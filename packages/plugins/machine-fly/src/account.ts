@@ -53,8 +53,8 @@ const materialize: NonNullable<ConnectedAccountPortableRuntime['materialize']> =
       return { kind: 'environment', env: { FLY_REGISTRY_TOKEN: token } };
     }
     if (request.kind === 'environment' && request.keys.every(key => key === 'FLY_ORGANIZATION')) {
-      const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
-      signal.throwIfAborted();
+      context.signal.throwIfAborted();
+      options?.signal?.throwIfAborted();
       const organizationSlug = context.configuration.values.organizationSlug;
       if (typeof organizationSlug !== 'string' || !organizationSlug.trim()) throw new PluginError({ code: 'credential_unavailable' });
       return { kind: 'environment', env: { FLY_ORGANIZATION: organizationSlug } };

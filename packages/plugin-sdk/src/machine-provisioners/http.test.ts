@@ -14,6 +14,24 @@ function boundary() {
 }
 
 describe('machine provisioner host HTTP bridge', () => {
+  it.each(['bound', 'materialized'] as const)('sends a GET when the platform has no AbortSignal.any (%s)', async mode => {
+    const b = boundary();
+    const materialize = async () => ({ kind: 'httpHeaders' as const, headers: { authorization: 'captured-api-key' } });
+    const request = mode === 'bound'
+      ? createMachineProvisionerFetch(b.context, { purpose: 'cloud-api', origins: [origin], headerName: 'authorization' })
+      : createMachineProvisionerMaterializedFetch({ ...b.context, services: { ...b.context.services, connectedAccounts: { materialize } } }, {
+        purpose: 'cloud-api', origin, headerName: 'authorization', methods: ['GET'],
+      });
+    const signalAny = Object.getOwnPropertyDescriptor(AbortSignal, 'any')!;
+    Reflect.deleteProperty(AbortSignal, 'any');
+    try {
+      await expect(request(origin, { signal: b.role.signal })).resolves.toMatchObject({ status: 200 });
+      expect(b.request.mock.calls[0]?.[0]).toMatchObject({ method: 'GET' });
+    } finally {
+      Object.defineProperty(AbortSignal, 'any', signalAny);
+    }
+  });
+
   it.each(['bound', 'materialized'] as const)('preserves completed buffered HTTP receipts after late cancellation (%s)', async mode => {
     for (const status of [200, 503]) {
       const b = boundary();

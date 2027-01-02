@@ -120,7 +120,7 @@ export function asProtocolZod<TInput, TOutput>(
       };
       return adapter;
     };
-    const adapter = createAdapter((value) => schema.safeParse(value), () => structuredClone(schema.jsonSchema));
+    const adapter = createAdapter((value) => schema.safeParse(value), () => schema.jsonSchema);
 
     return defineStoredReadProjection<mini.core.$ZodType<TOutput, TInput>>(adapter, () => {
       // The incumbent portable-schema owner already derives additive-open/drop

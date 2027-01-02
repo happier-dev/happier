@@ -1,4 +1,5 @@
 /** @moduleRealm any */
+import { mergeAbortSignals, throwIfAborted } from '@happier-dev/protocol/abortSignal';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '../errors.js';
 import type {
   ConnectedAccountAuthenticationContext,
@@ -50,7 +51,15 @@ export type ManualTokenConnectedAccountDefinition = Readonly<{
 
 const UTF8_DECODER = new TextDecoder();
 const validToken = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && !/[\r\n]/u.test(value);
-const operationSignal = (context: { signal: AbortSignal }, signal?: AbortSignal) => signal ? AbortSignal.any([context.signal, signal]) : context.signal;
+async function withOperationSignal<T>(
+  context: { signal: AbortSignal },
+  requestedSignal: AbortSignal | undefined,
+  operation: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const { signal, dispose } = mergeAbortSignals([context.signal, requestedSignal === context.signal ? undefined : requestedSignal]);
+  try { return await operation(signal); }
+  finally { dispose(); }
+}
 export const formatManualTokenAuthorization = (binding: ManualTokenHeaderBinding, token: string) => typeof binding.scheme === 'function'
   ? binding.scheme(token) : binding.scheme === 'bearer' ? `Bearer ${token}` : token;
 
@@ -93,14 +102,14 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     diagnostic: diagnostic('organization_missing', `Use a ${definition.name} key scoped to one organization.`) });
 
   async function probe(token: string, context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext, signal: AbortSignal): Promise<ProbeResult> {
-    signal.throwIfAborted();
+    throwIfAborted(signal);
     if ('request' in probeDefinition) return probeRequest(probeDefinition, token, context, signal);
     try {
       const result = await probeDefinition.verify(context, token, signal);
-      signal.throwIfAborted();
+      throwIfAborted(signal);
       return result ?? unexpected();
     } catch (error) {
-      signal.throwIfAborted();
+      throwIfAborted(signal);
       const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
       return unavailable(error, status);
     }
@@ -121,8 +130,8 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     try {
       response = await context.services.http.request({ ...request, redirect: 'error',
         headers: { ...request.headers, [binding.headerName]: formatManualTokenAuthorization(binding, token) } }, { signal });
-      signal.throwIfAborted();
-    } catch (error) { signal.throwIfAborted(); return unavailable(error); }
+      throwIfAborted(signal);
+    } catch (error) { throwIfAborted(signal); return unavailable(error); }
     if (response.finalUrl !== request.url || response.status >= 300 && response.status < 400) return unexpected();
     // A refusal needs no decodable body; a malformed 401 still says the key was refused.
     let value: unknown;
@@ -148,8 +157,8 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     let organizationId: string | null = null;
     if (organizationKey) {
       try { organizationId = await context.credentials.get(organizationKey, { signal }); }
-      catch { signal.throwIfAborted(); return storageUnavailable(); }
-      signal.throwIfAborted();
+      catch { throwIfAborted(signal); return storageUnavailable(); }
+      throwIfAborted(signal);
       if (!organizationId) return organizationMissing();
     }
     const result = await probeRequest(descriptor, token, context, signal, 'saved');
@@ -165,13 +174,14 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     options: { signal?: AbortSignal } | undefined,
     inspect: (token: string, signal: AbortSignal) => Promise<ProbeResult>,
   ): Promise<ProbeResult> {
-    const signal = operationSignal(context, options?.signal);
-    signal.throwIfAborted();
-    let token;
-    try { token = await context.credentials.get('token', { signal }); }
-    catch { signal.throwIfAborted(); return storageUnavailable(); }
-    signal.throwIfAborted();
-    return validToken(token) ? inspect(token, signal) : refused();
+    return await withOperationSignal(context, options?.signal, async signal => {
+      throwIfAborted(signal);
+      let token;
+      try { token = await context.credentials.get('token', { signal }); }
+      catch { throwIfAborted(signal); return storageUnavailable(); }
+      throwIfAborted(signal);
+      return validToken(token) ? inspect(token, signal) : refused();
+    });
   }
 
   async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
@@ -196,69 +206,72 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
   const runtime: ConnectedAccountRuntime = {
     ...connectionTest,
     authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
-      const signal = operationSignal(context, options?.signal);
-      signal.throwIfAborted();
-      const supplied = input.fields.token;
-      const token = supplied?.trim();
-      if (typeof supplied !== 'string' || /[\r\n]/u.test(supplied) || !validToken(token)) return refused();
-      const result = await probe(token, context, signal);
-      if (result.status !== 'connected') return result;
-      signal.throwIfAborted();
-      try {
-        if (organizationKey) {
-          const organizationId = result.providerIdentity?.organizationId;
-          if (!organizationId) return organizationMissing();
-          await context.attemptCredentials.set(organizationKey, organizationId, { signal });
-        }
-        await context.attemptCredentials.set('token', token, { signal });
-      } catch { signal.throwIfAborted(); return storageUnavailable(); }
-      signal.throwIfAborted();
-      return result;
+      return await withOperationSignal(context, options?.signal, async signal => {
+        throwIfAborted(signal);
+        const supplied = input.fields.token;
+        const token = supplied?.trim();
+        if (typeof supplied !== 'string' || /[\r\n]/u.test(supplied) || !validToken(token)) return refused();
+        const result = await probe(token, context, signal);
+        if (result.status !== 'connected') return result;
+        throwIfAborted(signal);
+        try {
+          if (organizationKey) {
+            const organizationId = result.providerIdentity?.organizationId;
+            if (!organizationId) return organizationMissing();
+            await context.attemptCredentials.set(organizationKey, organizationId, { signal });
+          }
+          await context.attemptCredentials.set('token', token, { signal });
+        } catch { throwIfAborted(signal); return storageUnavailable(); }
+        throwIfAborted(signal);
+        return result;
+      });
     } } } },
     status: health,
     refresh: health,
     async revoke(context, options) {
-      operationSignal(context, options?.signal).throwIfAborted();
+      throwIfAborted(context.signal);
+      throwIfAborted(options?.signal);
       return { status: 'remoteUnsupported', diagnostic: diagnostic('manual_revoke_required', `Revoke this key in the ${definition.name} dashboard.`) };
     },
     async materialize(request, context: ConnectedAccountPortableReadContext, options) {
-      const signal = operationSignal(context, options?.signal);
-      signal.throwIfAborted();
-      const binding = request.kind === 'httpHeaders' ? definition.headers.find(header => header.origin === request.origin) : undefined;
-      if (request.kind === 'httpHeaders') {
-        if (!binding || request.headerNames.some(name => name.toLowerCase() !== binding.headerName.toLowerCase())) {
+      return await withOperationSignal(context, options?.signal, async signal => {
+        throwIfAborted(signal);
+        const binding = request.kind === 'httpHeaders' ? definition.headers.find(header => header.origin === request.origin) : undefined;
+        if (request.kind === 'httpHeaders') {
+          if (!binding || request.headerNames.some(name => name.toLowerCase() !== binding.headerName.toLowerCase())) {
+            throw new PluginError({ code: 'credential_unavailable' });
+          }
+          if (!request.headerNames.length) return { kind: 'httpHeaders', headers: {} };
+        } else if (request.kind === 'files') {
+          if (request.fileIds.some(id => !Object.hasOwn(definition.files ?? {}, id))) {
+            throw new PluginError({ code: 'credential_unavailable' });
+          }
+          if (!request.fileIds.length) return { kind: 'files', files: {} };
+        } else if (request.kind === 'environment') {
+          if (request.keys.some(key => !definition.environment?.includes(key))) {
+            throw new PluginError({ code: 'credential_unavailable' });
+          }
+          if (!request.keys.length) return { kind: 'environment', env: {} };
+        } else {
           throw new PluginError({ code: 'credential_unavailable' });
         }
-        if (!request.headerNames.length) return { kind: 'httpHeaders', headers: {} };
-      } else if (request.kind === 'files') {
-        if (request.fileIds.some(id => !Object.hasOwn(definition.files ?? {}, id))) {
+        try {
+          const token = await context.credentials.get('token', { signal });
+          throwIfAborted(signal);
+          if (!validToken(token)) throw new PluginError({ code: 'credential_unavailable' });
+          if (binding) return { kind: 'httpHeaders', headers: { [binding.headerName]: formatManualTokenAuthorization(binding, token) } };
+          if (request.kind === 'files') return {
+            kind: 'files',
+            files: Object.fromEntries(request.fileIds.map(id => [id, definition.files![id]!(token)])),
+          };
+          if (request.kind === 'environment') return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, token])) };
+          throw new PluginError({ code: 'credential_unavailable' });
+        } catch (error) {
+          throwIfAborted(signal);
+          if (isPluginError(error)) throw error;
           throw new PluginError({ code: 'credential_unavailable' });
         }
-        if (!request.fileIds.length) return { kind: 'files', files: {} };
-      } else if (request.kind === 'environment') {
-        if (request.keys.some(key => !definition.environment?.includes(key))) {
-          throw new PluginError({ code: 'credential_unavailable' });
-        }
-        if (!request.keys.length) return { kind: 'environment', env: {} };
-      } else {
-        throw new PluginError({ code: 'credential_unavailable' });
-      }
-      try {
-        const token = await context.credentials.get('token', { signal });
-        signal.throwIfAborted();
-        if (!validToken(token)) throw new PluginError({ code: 'credential_unavailable' });
-        if (binding) return { kind: 'httpHeaders', headers: { [binding.headerName]: formatManualTokenAuthorization(binding, token) } };
-        if (request.kind === 'files') return {
-          kind: 'files',
-          files: Object.fromEntries(request.fileIds.map(id => [id, definition.files![id]!(token)])),
-        };
-        if (request.kind === 'environment') return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, token])) };
-        throw new PluginError({ code: 'credential_unavailable' });
-      } catch (error) {
-        signal.throwIfAborted();
-        if (isPluginError(error)) throw error;
-        throw new PluginError({ code: 'credential_unavailable' });
-      }
+      });
     },
   };
   return {

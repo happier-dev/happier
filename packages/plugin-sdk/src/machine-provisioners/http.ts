@@ -1,4 +1,5 @@
 /** @moduleRealm any */
+import { mergeAbortSignals, throwIfAborted } from '@happier-dev/protocol/abortSignal';
 import { projectMachineProvisionerActionFailure } from './actionFailure.js';
 import type { PluginAccountActionContext } from '../actions/index.js';
 import type { HttpMethod, HttpRequest, HttpService } from '../http.js';
@@ -34,8 +35,10 @@ async function send(
   signal: AbortSignal,
   credentialBinding?: HttpRequest['credentialBinding'],
 ): Promise<Response> {
-  const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
-  signal.throwIfAborted();
+  // React Native's Request has no body getter, even for requests with bytes. GET and HEAD cannot carry a body.
+  const body = request.method === 'GET' || request.method === 'HEAD' || request.body === null
+    ? undefined : new Uint8Array(await request.arrayBuffer());
+  throwIfAborted(signal);
   const response = await context.services.http.request({
     url: request.url, method: request.method as HttpMethod,
     headers: Object.fromEntries(headers.entries()), redirect: 'error',
@@ -47,6 +50,11 @@ async function send(
   }
   return new Response(response.status === 204 || response.status === 205 ? null : new Uint8Array(response.body),
     { status: response.status, headers: response.headers });
+}
+
+function mergeRequestSignal(signal: AbortSignal, input: RequestInfo | URL, init?: RequestInit) {
+  const requestSignal = init?.signal === null ? undefined : init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  return mergeAbortSignals([signal, requestSignal === signal ? undefined : requestSignal]);
 }
 
 type RequestBinding = Readonly<{
@@ -78,15 +86,17 @@ export function createMachineProvisionerFetchWithBinding(
     const url = new URL(request.url);
     const { purpose, headerName, credential } = resolveBinding(url);
     if (methods && !methods.includes(request.method as HttpMethod)) throw failure('invalid_request');
-    const signal = AbortSignal.any([context.signal, request.signal]);
-    signal.throwIfAborted();
-    const headers = new Headers(request.headers);
-    headers.delete(headerName);
-    if (credential !== undefined) new Headers(credential).forEach((value, name) => headers.set(name, value));
-    return send(context, request, headers, signal, credential === undefined ? {
-      kind: 'connectedAccountPurpose', purpose, origin: url.origin,
-      method: request.method as HttpMethod, headerNames: [headerName],
-    } : undefined);
+    const { signal, dispose } = mergeRequestSignal(context.signal, input, init);
+    try {
+      throwIfAborted(signal);
+      const headers = new Headers(request.headers);
+      headers.delete(headerName);
+      if (credential !== undefined) new Headers(credential).forEach((value, name) => headers.set(name, value));
+      return await send(context, request, headers, signal, credential === undefined ? {
+        kind: 'connectedAccountPurpose', purpose, origin: url.origin,
+        method: request.method as HttpMethod, headerNames: [headerName],
+      } : undefined);
+    } finally { dispose(); }
   };
 }
 
@@ -103,13 +113,13 @@ export function createMachineProvisionerMaterializedFetch(context: Materializati
   async function acquireAuthorization() {
     const material = await context.services.connectedAccounts.materialize(options.purpose,
       { kind: 'httpHeaders', origin: options.origin, headerNames: [options.headerName] }, { signal: context.signal });
-    context.signal.throwIfAborted();
+    throwIfAborted(context.signal);
     const value = material.kind === 'httpHeaders' ? new Headers(material.headers).get(options.headerName) : null;
     if (!value) throw failure('credential_unavailable');
     return value;
   }
   return async (input, init) => {
-    context.signal.throwIfAborted();
+    throwIfAborted(context.signal);
     let url: URL;
     try { url = new URL(input instanceof Request ? input.url : String(input)); }
     catch { throw failure('provider_unavailable'); }
@@ -119,24 +129,25 @@ export function createMachineProvisionerMaterializedFetch(context: Materializati
     let request: Request;
     try { request = new Request(input, init); }
     catch { throw failure('invalid_request'); }
-    const signal = AbortSignal.any([context.signal, request.signal]);
-    signal.throwIfAborted();
-    let admittedAuthorization: string;
+    const { signal, dispose } = mergeRequestSignal(context.signal, input, init);
     try {
-      admittedAuthorization = url.origin === options.origin ? await (authorization ??= acquireAuthorization()) : '';
-    } catch (error) {
-      signal.throwIfAborted();
-      return projectMachineProvisionerActionFailure(error, () => { throw failure('credential_unavailable'); });
-    }
-    signal.throwIfAborted();
-    const headers = new Headers(request.headers);
-    headers.delete(options.headerName);
-    if (url.origin === options.origin) headers.set(options.headerName, admittedAuthorization);
-    try { return await send(context, request, headers, signal); }
-    catch (error) {
-      signal.throwIfAborted();
-      const transportFailure = (): never => { throw failure('provider_unavailable'); };
-      return projectMachineProvisionerActionFailure(error, transportFailure);
-    }
+      throwIfAborted(signal);
+      let admittedAuthorization: string;
+      try {
+        admittedAuthorization = url.origin === options.origin ? await (authorization ??= acquireAuthorization()) : '';
+      } catch (error) {
+        throwIfAborted(signal);
+        return projectMachineProvisionerActionFailure(error, () => { throw failure('credential_unavailable'); });
+      }
+      throwIfAborted(signal);
+      const headers = new Headers(request.headers);
+      headers.delete(options.headerName);
+      if (url.origin === options.origin) headers.set(options.headerName, admittedAuthorization);
+      try { return await send(context, request, headers, signal); }
+      catch (error) {
+        throwIfAborted(signal);
+        return projectMachineProvisionerActionFailure(error, () => { throw failure('provider_unavailable'); });
+      }
+    } finally { dispose(); }
   };
 }

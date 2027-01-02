@@ -48,9 +48,9 @@ async function activated(response: unknown | ((request: { url: string; body?: Ui
     credentials: { get: async () => 'captured-private' },
   } as unknown as ConnectedAccountReadContext; // Seed only the host credential/configuration boundary.
   const context = { invokedAtMs: 1234, signal: new AbortController().signal, services: {
-    connectedAccounts: { materialize: async (_purpose: string, request: ConnectedAccountMaterializationRequest) => {
+    connectedAccounts: { materialize: async (_purpose: string, request: ConnectedAccountMaterializationRequest, options?: { signal: AbortSignal }) => {
       materializations.push(request);
-      return await connectedAccountRuntime.materialize(request, accountContext);
+      return await connectedAccountRuntime.materialize(request, accountContext, options);
     } },
     http: { request: async (request: HttpRequest) => {
       requests.push(request);
@@ -96,6 +96,21 @@ describe('public fly machine provisioner', () => {
     await executeManagedMachineAcquire({ ...input, host: 'native' });
     expect({ admissions, allocations }).toEqual({ admissions: 1, allocations: 1 });
   });
+  it('uses the saved organization for check and options without AbortSignal.any', async () => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Reflect.deleteProperty(AbortSignal, 'any');
+    try {
+      const runtime = await activated(request => request.url.endsWith('/volumes')
+        ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: null }] : {});
+      await expect(runtime.handlers.get('check')!({}, runtime.context)).resolves.toMatchObject({ available: true });
+      await expect(runtime.handlers.get('options')!(launch, runtime.context)).resolves.toMatchObject({ base: { available: true } });
+      expect(runtime.requests.some(request => request.method === 'POST' && request.url.endsWith('/graphql'))).toBe(true);
+      expect(runtime.requests.some(request => new URL(request.url).searchParams.get('org_slug') === 'selected-org')).toBe(true);
+    } finally {
+      if (any) Object.defineProperty(AbortSignal, 'any', any);
+    }
+  });
+
   it('keeps Fly header spend host-custodied across both native API origins', async () => {
     const runtime = await activated(request => request.url.endsWith('/volumes')
       ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: null }] : {});

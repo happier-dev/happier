@@ -2911,7 +2911,7 @@ describe('mounted managed configurator', () => {
       await reply.promise;
       return { body: { v: 1, actionId: 'machines.provisioners.options', requestId: request.requestId,
         execution: succeeds ? { ok: true, result: createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }]) }
-          : { ok: false, errorCode: 'action_failed', error: 'action_failed' } } };
+          : { ok: false, errorCode: 'plugin_fetch_adapter_unavailable', error: 'plugin_fetch_adapter_unavailable' } } };
     } });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const commits = vi.fn();
@@ -2921,6 +2921,8 @@ describe('mounted managed configurator', () => {
     </React.Profiler>);
     await act(async () => reply.resolve());
     await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('cloudComputers.providerRequestUnavailableHere'));
+    expect(screen.getTextContent()).toContain(t('managedMachines.actions.tryAgain'));
     await flushHookEffects();
     reply = createDeferred<void>();
     commits.mockClear();

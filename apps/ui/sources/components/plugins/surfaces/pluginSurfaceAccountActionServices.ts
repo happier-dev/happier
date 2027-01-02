@@ -298,8 +298,10 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         } catch (error) { cancellation.dispose(); throw error; }
     };
 
+    const managedRole = input.connectedAccountPurposeBinding?.managedOperation?.role;
     const network = createPluginSurfaceAccountNetworkServices({ pluginId: input.pluginId, accountLifetime: input.accountLifetime,
         signal: invocation.signal, isCurrent,
+        ...(managedRole === 'check' || managedRole === 'options' ? { actionSideEffectClass: 'read' } : {}),
         reviewedDatabaseLoginShare: input.reviewedDatabaseLoginShare,
         reviewedDatabaseReadOnlyShare: input.reviewedDatabaseReadOnlyShare,
         connectedAccounts: () => connectedAccounts });

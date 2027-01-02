@@ -59,6 +59,73 @@ describe.each(['request', 'requestStream'] as const)('%s Fetch acknowledgement',
     });
 });
 
+describe('Fetch Action outcome', () => {
+    it.each(['disconnect', 'cancel'] as const)('keeps a write outcome uncertain when its confirmation GET fails by %s', async failure => {
+        const cancellation = new AbortController();
+        const methods: (string | undefined)[] = [];
+        const origin = await listen((request, response) => {
+            methods.push(request.method);
+            if (request.method === 'POST') {
+                response.writeHead(201);
+                response.end('created');
+            } else if (failure === 'cancel') {
+                cancellation.abort();
+            } else {
+                request.socket.destroy();
+            }
+        });
+        const runtime = createFetchPluginHttpRuntime(globalThis.fetch);
+        const created = await runtime.request({ url: origin, method: 'POST', redirect: 'error' });
+        expect(created.status).toBe(201);
+        await expect(runtime.request({ url: origin, method: 'GET', redirect: 'error' }, { signal: cancellation.signal }))
+            .rejects.toMatchObject({ code: 'outcome_unknown', data: { failureCause: { phase: 'plugin.http.execute' } } });
+        expect(methods).toEqual(['POST', 'GET']);
+    });
+
+    it.each(['GET', 'POST'] as const)('reports a lost %s from an admitted read Action as a connection failure', async method => {
+        const origin = await listen(request => request.socket.destroy());
+        const runtime = createFetchPluginHttpRuntime(globalThis.fetch, 'read');
+        await expect(runtime.request({ url: origin, method, redirect: 'error' })).rejects.toMatchObject({
+            code: 'unreachable', retryable: true, data: { failureCause: { phase: 'plugin.http.execute' } },
+        });
+    });
+
+    it('reports cancellation during an admitted read Action', async () => {
+        const cancellation = new AbortController();
+        const origin = await listen(() => cancellation.abort());
+        const runtime = createFetchPluginHttpRuntime(globalThis.fetch, 'read');
+        await expect(runtime.request({ url: origin, method: 'GET', redirect: 'error' }, { signal: cancellation.signal }))
+            .rejects.toMatchObject({ code: 'plugin_action_aborted' });
+    });
+});
+
+describe.each(['request', 'requestStream'] as const)('%s Fetch response', operation => {
+    it.each([undefined, 'read'] as const)('reports an interrupted response body for Action class %s', async actionClass => {
+        const origin = await listen((_request, response) => {
+            response.writeHead(200, { 'content-length': '20' });
+            response.write('partial');
+        });
+        const runtime = createFetchPluginHttpRuntime(async (input, init) => {
+            const response = await globalThis.fetch(input, init);
+            // Close the socket after Fetch has returned the response headers.
+            servers.at(-1)!.closeAllConnections();
+            return response;
+        }, actionClass);
+        const read = async () => {
+            if (operation === 'request') return runtime.request({ url: origin, redirect: 'error' });
+            const response = await runtime.requestStream({ url: origin, redirect: 'error' });
+            for await (const _chunk of response.chunks) { /* Read to EOF. */ }
+        };
+        if (actionClass === 'read') {
+            await expect(read()).rejects.toMatchObject({
+                code: 'unreachable', retryable: true, data: { failureCause: { phase: 'plugin.http.execute' } },
+            });
+        } else {
+            await expect(read()).rejects.toMatchObject({ name: 'TypeError', message: 'terminated' });
+        }
+    });
+});
+
 it.each(['runtime', 'service'] as const)('preserves a completed portable native response after final-read cancellation (%s)', async owner => {
     const expected = new TextEncoder().encode('{"resourceId":"created-portable-resource"}');
     let requests = 0;

@@ -1,6 +1,7 @@
 import { bindReviewedDatabaseReadOnlyShare, type ReviewedDatabaseReadOnlyShare } from './reviewedDatabaseReadOnlyShare';
 import { bindReviewedDatabaseLoginShare, type ReviewedDatabaseLoginShare } from './reviewedDatabaseLoginShare';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { RuntimeActionSideEffectClass } from '@happier-dev/protocol/actions/safety';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
@@ -26,6 +27,7 @@ type AccountNetworkInput = Readonly<{
     isCurrent(): boolean;
     reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
     reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
+    actionSideEffectClass?: RuntimeActionSideEffectClass;
     connectedAccounts?: () => Pick<ConnectedAccountsService, 'materialize'>;
 }>;
 type AccountNetworkServices<Http> = Readonly<{ http: Http; secrets: SecretsService;
@@ -159,7 +161,7 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
         delete: (id, options) => mutate(id, { kind: 'delete' }, options),
         async saveShared() { throw new PluginError({ code: 'plugin_secret_save_not_admitted' }); },
     };
-    const transport = createFetchPluginHttpRuntime(runtimeFetchManualResponse);
+    const transport = createFetchPluginHttpRuntime(runtimeFetchManualResponse, input.actionSideEffectClass);
     const adapter: typeof transport = {
         ...transport,
         async request(request, options) {

@@ -1,3 +1,4 @@
+import type { RuntimeActionSideEffectClass } from '@happier-dev/protocol/actions/safety';
 import { isPluginError, PluginError } from '../errors.js';
 import type { HttpRequest, HttpStreamResponse } from './contracts.js';
 import type { PluginHttpRuntimeAdapter } from './service.js';
@@ -15,6 +16,20 @@ function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
 type FetchInit = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
 type Fetch = (input: string, init?: FetchInit) => Promise<Response>;
 
+async function throwFetchFailure(error: unknown, signal: AbortSignal | undefined, read: boolean): Promise<never> {
+    if (isPluginError(error)) throw error;
+    const { projectActionFailureCauseV1 } = await loadActionExecutionResult();
+    const failureCause = projectActionFailureCauseV1(error, 'plugin.http.execute');
+    // Fetch has no acknowledgement that a write took effect.
+    if (!read) throw new PluginError({ code: 'outcome_unknown', failureCause });
+    if (signal?.aborted) throw new PluginError({ code: 'plugin_action_aborted', failureCause });
+    // Fetch implementations use these TypeErrors for a failed connection or an interrupted body.
+    if (error instanceof TypeError && /^(?:fetch failed|failed to fetch|network request failed|load failed|network error|terminated)$/iu.test(error.message)) {
+        throw new PluginError({ code: 'unreachable', retryable: true, failureCause });
+    }
+    throw new PluginError({ code: 'plugin_fetch_adapter_unavailable', failureCause });
+}
+
 function reportFetchBodyCancellationFailure(): void {
     // A provider or platform error may contain request credentials or private response bytes.
     console.warn('[plugin HTTP] Fetch response body cancellation failed');
@@ -23,7 +38,10 @@ function reportFetchBodyCancellationFailure(): void {
 /** The HTTP owner selects native following only when Fetch preserves its credential policy. */
 export function createFetchPluginHttpRuntime(
     fetch: Fetch,
+    actionSideEffectClass?: RuntimeActionSideEffectClass,
 ): PluginHttpRuntimeAdapter & Required<Pick<PluginHttpRuntimeAdapter, 'requestStream'>> {
+    // A write Action can send GET to confirm an earlier effect. Only the admitted Action class establishes a read.
+    const readAction = actionSideEffectClass === 'read';
     const open = async (request: HttpRequest, signal?: AbortSignal) => {
         signal?.throwIfAborted();
         // Explicit reads revalidate even when a write changed a different URL.
@@ -32,14 +50,7 @@ export function createFetchPluginHttpRuntime(
             redirect: request.redirect, credentials: 'omit', cache: 'no-cache', ...(signal ? { signal } : {}) };
         let response: Response;
         try { response = await fetch(request.url, init); }
-        catch (error) {
-            if (isPluginError(error)) throw error;
-            // Fetch has no acknowledgement; cancellation after dispatch cannot
-            // establish whether the remote request took effect.
-            const { projectActionFailureCauseV1 } = await loadActionExecutionResult();
-            throw new PluginError({ code: 'outcome_unknown',
-                failureCause: projectActionFailureCauseV1(error, 'plugin.http.execute') });
-        }
+        catch (error) { return await throwFetchFailure(error, signal, readAction); }
         // Android's fetch sets `redirected` on the unfollowed 3xx answer itself, which is what `manual` asks for.
         const unfollowedRedirect = request.redirect === 'manual' && response.status >= 300 && response.status < 400;
         if (response.type === 'opaqueredirect' || response.status === 0
@@ -64,7 +75,10 @@ export function createFetchPluginHttpRuntime(
                     await response.body?.cancel().catch(reportFetchBodyCancellationFailure);
                     return { ...metadata(response, request.url), body: new Uint8Array() };
                 }
-                const body = await readBoundedPluginHttpResponseBody(response, controller);
+                const body = await readBoundedPluginHttpResponseBody(response, controller).catch(error => {
+                    if (!readAction) throw error;
+                    return throwFetchFailure(error, controller.signal, true);
+                });
                 return { ...metadata(response, request.url), body };
             } finally {
                 options.signal?.removeEventListener('abort', abort);
@@ -83,7 +97,10 @@ export function createFetchPluginHttpRuntime(
                 try {
                     while (reader && !disposed) {
                         options.signal?.throwIfAborted();
-                        const item = await reader.read();
+                        const item = await reader.read().catch(error => {
+                            if (!readAction) throw error;
+                            return throwFetchFailure(error, options.signal, true);
+                        });
                         if (item.done) return;
                         yield item.value;
                     }
