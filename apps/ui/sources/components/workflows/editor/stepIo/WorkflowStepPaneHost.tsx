@@ -74,7 +74,7 @@ export function useRevealAboveWorkflowStepPane(ref: React.RefObject<View | null>
   const reducedMotion = useReducedMotionPreference();
   const reveal = useEventCallback(() => {
     const host: unknown = ref.current;
-    if (typeof HTMLElement !== 'undefined' && host instanceof HTMLElement) {
+    if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && host instanceof HTMLElement) {
       // The pane lies over the scroller, so the browser is told how much of it to keep clear.
       host.style.scrollMarginTop = `${topClearPx + REVEAL_MARGIN_PX}px`;
       host.style.scrollMarginBottom = `${covered + bottomClearPx}px`;
