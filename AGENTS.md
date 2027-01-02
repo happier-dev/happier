@@ -90,7 +90,8 @@ Only on the user's explicit request: `happier-plan`, `happier-controlled-stack-q
 - The lead starts the parallel parts; a helper starts none unless its brief says so. The lead starts every useful independent part and keeps working meanwhile, without inventing work to fill helpers. A helper does its whole task itself and names a new independent part in its result. Models, effort and kind of run: the owner's current model rule.
 - Give a helper one complete task: goal, paths, end result, deciding check, what not to touch, when to stop. Send paths, not pasted text.
 - A command and its result are one step. Wait on its own end signal; don't poll, don't start the same thing twice, and work on something else meanwhile. Resume the same run where you can instead of starting over.
-- Search widely enough to find the owner, every caller and every second path, in named folders (never all of `.project` or the whole computer), but print little. An empty or oddly small result is not proof of absence. For failures, security, data and final checks, read the raw output.
+- Search named folders for the owner, every caller and every second path (never all of `.project` or the whole computer). Match output to the question. For files alone use `rg -l` or `grep -l`, for matching line counts by file `rg -c`, for all matching lines to read `rg --heading -n`. Go straight to the lines when needed. Keep machine-parsed output unchanged. An empty or oddly small result is not proof of absence.
+- For orientation use `git diff --stat`, named sections and selected JSON fields. Read the full relevant diff for review and raw evidence for failures, security, data and final checks. Reuse the original log for details without rerunning the job.
 - Paperwork is not evidence: no source hashes, manifests, leases, receipts, ledgers or mirrored status for our own work unless an approved product or release protocol needs exactly that.
 
 ## Product priorities
