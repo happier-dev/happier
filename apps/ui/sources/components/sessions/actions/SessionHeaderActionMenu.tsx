@@ -47,6 +47,7 @@ import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubsc
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { agentProjectionSectionsForIds } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAgentSessionCompactionAvailability, readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -758,10 +759,11 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const desiredExternalSessionFollowPolicy = useExternalSessionFollowPolicyIntent(sessionServerId ?? null, externalSessionLink);
   const externalSessionFollowPolicy = desiredExternalSessionFollowPolicy ?? readExternalSessionFollowPolicy(ownerMetadata);
   const daemonMergedProjection = useDaemonMergedProjectionInputs({
-    sections: ['agentsById'],
+    sections: agentProjectionSectionsForIds(declaredAgentId, externalSessionLink?.agentId),
     machineId: externalSessionLink?.machineId ?? reachableMachineId ?? ownerMetadata?.machineId ?? null,
     serverId: sessionServerId,
     enabled: externalSessionLink !== null || declaredAgentId !== null,
+    load: actionsPresented || externalSessionLink !== null,
   });
   const currentAgentCapabilities = React.useMemo(() => (
     daemonMergedProjection.phase === 'ready'

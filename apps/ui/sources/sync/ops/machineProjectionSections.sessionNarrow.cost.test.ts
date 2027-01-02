@@ -18,7 +18,7 @@ import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projectio
 import { DAEMON_PROJECTION_SESSION_INBOX_RESOURCES } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
-function buildRealisticSessionProjection() {
+function buildRealisticSessionProjectionResponse() {
     const pad = 'x'.repeat(2_000);
     const actionsById: Record<string, unknown> = {
         'happier.triage/session-reply': {
@@ -243,8 +243,12 @@ function buildRealisticSessionProjection() {
             },
         },
     });
+    return { protocolVersion: 1 as const, projectionDigest: '9'.repeat(64), projection };
+}
+
+function buildRealisticSessionProjection() {
     return buildDeferredDaemonProjectionSections(
-        { protocolVersion: 1, projectionDigest: '9'.repeat(64), projection },
+        buildRealisticSessionProjectionResponse(),
         { bindingOverlay: true },
     );
 }
@@ -457,5 +461,124 @@ describe('narrow Session-open projection sections', () => {
         expect(published.pluginUiProjection?.resourcesById['happier.triage/non-inbox-asset']).toBeDefined();
         // Retired sessionInbox Resource is settled absent because machine-selected answered sessionInboxResources.
         expect(published.pluginUiProjection?.resourcesById['happier.triage/session-inbox']).toBeUndefined();
+    });
+
+    it('excludes non-UI scopes:[session] actions and workItems-only plugins from sessionActions, sessionPluginUi, and sessionPluginIds', () => {
+        const response = buildRealisticSessionProjectionResponse();
+        const pad = 'w'.repeat(2_000);
+        // Add a workItems-only plugin (like Jira/Linear) and non-UI session-scoped backend actions (like GitHub webhooks/tools).
+        (response.projection.installedPackagesById as Record<string, unknown>)['happier.jira'] = {
+            id: 'happier.jira', displayName: 'Jira', enabled: true, source: { kind: 'local', locator: '/p/jira' },
+        };
+        (response.projection.actionsById as Record<string, unknown>)['happier.jira/issue-sync'] = {
+            id: 'issue-sync', pluginId: 'happier.jira', title: 'Sync Jira Issue', description: pad,
+            occurrenceId: 'jira:1', scopes: ['session'], surfaces: ['agent_tool'], placementBindings: [],
+            execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+        };
+        (response.projection.actionsById as Record<string, unknown>)['happier.scm.forge.github/session-backend-only'] = {
+            id: 'session-backend-only', pluginId: 'happier.scm.forge.github', title: 'Backend Only', description: pad,
+            occurrenceId: 'gh:1', scopes: ['session'], surfaces: ['ui'], placementBindings: [],
+            execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+        };
+        (response.projection.familiesById.pluginUi!.entriesById as Record<string, unknown>)['translations:happier.jira'] = {
+            id: 'translations:happier.jira', pluginId: 'happier.jira', contributionKind: 'translations',
+            occurrenceId: 'jira:1', locales: ['en'], bundles: { en: { huge: pad } },
+        };
+        (response.projection.familiesById as Record<string, unknown>).workItems = {
+            family: 'workItems',
+            entriesById: {
+                'happier.jira/issue': {
+                    id: 'happier.jira/issue', pluginId: 'happier.jira', occurrenceId: 'jira:1',
+                    definition: { id: 'issue', label: 'Jira Issue', listAction: { pluginId: 'happier.jira', localId: 'issue-sync' } },
+                },
+            },
+        };
+        const deferred = buildDeferredDaemonProjectionSections(response, { bindingOverlay: true });
+        expect(deferred.manifest.sessionPluginIds).not.toContain('happier.jira');
+        const readFull = (d: string) => {
+            let out = ''; let off = 0;
+            while (true) {
+                const r = deferred.read(d, off, []);
+                if (!r?.chunk) break;
+                out += r.chunk;
+                if (r.nextOffset == null) break;
+                off = r.nextOffset;
+            }
+            return out;
+        };
+        const sessionActionsText = (() => {
+            const idx = JSON.parse(readFull(deferred.manifest.sessionActions!));
+            return (idx.parts ?? []).map((p: any) => typeof p === 'string' ? p : readFull(p.digest)).join('');
+        })();
+        expect(sessionActionsText).not.toContain('happier.jira/issue-sync');
+        expect(sessionActionsText).not.toContain('happier.scm.forge.github/session-backend-only');
+        expect(sessionActionsText).toContain('happier.triage/session-reply');
+        expect(sessionActionsText).toContain('happier.triage/slash-summarize');
+        expect(sessionActionsText).toContain('happier.triage/open-picker');
+    });
+
+    it('hydrates only the single Session agent slice and 0 providers on cold Session open, then merges full agents + providers when picker opens', async () => {
+        const { sessionComposerProjectionSections } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const response = buildRealisticSessionProjectionResponse();
+        const pad = 'a'.repeat(1_500);
+        const agentsById: Record<string, unknown> = {};
+        for (const [id, pluginId] of [
+            ['codex', 'happier.agent.codex'],
+            ['claude', 'happier.agent.claude'],
+            ['cursor', 'happier.agent.cursor'],
+            ['gemini', 'happier.agent.gemini'],
+            ['opencode', 'happier.agent.opencode'],
+        ] as const) {
+            agentsById[id] = { id, title: `${id} ${pad}`, identity: { pluginId, localId: id } };
+        }
+        (response.projection as Record<string, unknown>).agentsById = agentsById;
+        (response.projection.familiesById as Record<string, unknown>).providers = {
+            family: 'providers',
+            entriesById: {
+                'happier.provider.cliproxyapi/cliproxyapi': {
+                    id: 'happier.provider.cliproxyapi/cliproxyapi',
+                    pluginId: 'happier.provider.cliproxyapi',
+                    provenance: 'first_party',
+                    sourceKind: 'bundled',
+                },
+            },
+        };
+        const deferred = buildDeferredDaemonProjectionSections(response, { bindingOverlay: true });
+        const coldSections = sessionComposerProjectionSections('happier.agent.codex');
+        expect(coldSections).toContain('agentsById#happier.agent.codex');
+        expect(coldSections).not.toContain('agentsById');
+        expect(coldSections).not.toContain('familiesById.providers');
+
+        const manifest = deferred.describe(coldSections);
+        const readCalls: string[] = [];
+        const cold = await readDeferredProjection({
+            manifest,
+            sections: coldSections,
+            held: new Map(),
+            read: async (digest, offset, includeDigests) => {
+                readCalls.push(digest);
+                return deferred.read(digest, offset, includeDigests);
+            },
+        });
+        expect(Object.keys(cold.projection.agentsById)).toEqual(['codex']);
+        expect(Object.keys(cold.projection.familiesById.providers?.entriesById ?? {})).toEqual([]);
+
+        // Picker opens -> demands full agents + providers and merges into the held projection cleanly.
+        const pickerSections = sessionComposerProjectionSections('happier.agent.codex', {
+            includeAllAgents: true,
+            includeProviders: true,
+        });
+        const picker = await readDeferredProjection({
+            manifest,
+            sections: pickerSections,
+            held: cold.sectionBodies,
+            read: async (digest, offset, includeDigests) => deferred.read(digest, offset, includeDigests),
+        });
+        const merged = mergeProjectionSections(
+            { supported: true, ...picker },
+            { supported: true, ...cold },
+        );
+        expect(Object.keys(merged.projection.agentsById).sort()).toEqual(['claude', 'codex', 'cursor', 'gemini', 'opencode']);
+        expect(merged.projection.familiesById.providers?.entriesById['happier.provider.cliproxyapi/cliproxyapi']).toBeDefined();
     });
 });

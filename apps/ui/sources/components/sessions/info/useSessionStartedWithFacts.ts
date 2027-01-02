@@ -50,7 +50,7 @@ export function useSessionStartedWithFacts(params: Readonly<{
   const { identity, definitionId } = birth.agentTarget;
   const agentId = resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity);
   const gate = useLayoutPresentationSignal();
-  const projection = useDaemonMergedProjectionSummary({ serverId, machineId, gate });
+  const projection = useDaemonMergedProjectionSummary({ serverId, machineId, gate, agentId });
   const acpCatalog = useAcpCatalogDataForServer(serverId, undefined, { enabled: definitionId !== undefined });
   const definition = definitionId ? acpCatalog?.definitions.find(candidate => candidate.id === definitionId) : undefined;
   const catalogParams = {

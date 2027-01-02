@@ -266,7 +266,7 @@ describe('deferred Machine projection demand', () => {
                     const scopes = plugin === 3 && index === 0 ? ['session'] : plugin === 9 && index === 0 ? ['message'] : ['global'];
                     return [`${pluginId}/${id}`, { id, pluginId, occurrenceId: `${pluginId}:7`, title: id,
                         description: 'Action documentation '.repeat(512), scopes, surfaces: ['ui'],
-                        placementBindings: scopes[0] === 'message' ? ['message.menu'] : [], execution: { target: 'daemon' },
+                        placementBindings: scopes[0] === 'message' ? ['message.menu'] : scopes[0] === 'session' ? ['composer.primary'] : [], execution: { target: 'daemon' },
                         dangerLevel: 'safe', available: true }];
                 }))),
             }),

@@ -32,6 +32,7 @@ export function mergeProjectionSections(incoming: ReadyProjection, previous: Rea
         || loaded.has(DAEMON_PROJECTION_SESSION_PLUGIN_UI));
     const pluginUi = partialPluginUi ? { ...previous.projection.familiesById.pluginUi?.entriesById,
         ...incoming.projection.familiesById.pluginUi?.entriesById } : undefined;
+    const partialAgents = !loaded.has('agentsById') && sliced('agentsById');
     const partialActions = !loaded.has('actionsById')
         && (loaded.has('searchProviders') || loaded.has(DAEMON_PROJECTION_SESSION_ACTIONS) || sliced('actionsById'));
     const partialResources = !loaded.has('resourcesById')
@@ -49,7 +50,8 @@ export function mergeProjectionSections(incoming: ReadyProjection, previous: Rea
             ...previous.projection,
             ...incoming.projection,
             installedPackagesById: field('installedPackagesById'),
-            agentsById: field('agentsById'),
+            agentsById: partialAgents
+                ? { ...previous.projection.agentsById, ...incoming.projection.agentsById } : field('agentsById'),
             actionsById: partialActions
                 ? { ...previous.projection.actionsById, ...incoming.projection.actionsById } : field('actionsById'),
             resourcesById: partialResources

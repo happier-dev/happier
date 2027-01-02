@@ -467,11 +467,23 @@ export async function machineContributionRegistryProjectionDescribe(
             readAdmission: projectionReadAdmission(scope, request),
         });
         // Existing section bytes and in-flight pages can serve later reads by digest.
-        const invokeDescribe = (request: typeof payload) => invoke('deferredSections' in request && request.deferredSections === true && opts?.sections !== undefined
-            && !opts.deferredProjection && !opts.sectionBodies?.size
-            && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
-            ? { ...request, sectionDemand: [...opts.sections] }
-            : request);
+        // When the device store already holds bodies for this Account/Machine target
+        // (warm reload), omit sectionDemand so the daemon sends manifest-only instead
+        // of duplicating ~40 KB of inlined bodies we already hold in IndexedDB.
+        const invokeDescribe = async (request: typeof payload) => {
+            const wantColdSectionDemand = 'deferredSections' in request && request.deferredSections === true && opts?.sections !== undefined
+                && !opts.deferredProjection && !opts.sectionBodies?.size
+                && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size;
+            const hasStoredBodies = wantColdSectionDemand && opts?.sectionStore
+                ? await opts.sectionStore.hasStoredBodies()
+                : false;
+            if (operationSignal?.aborted) {
+                throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'MACHINE_RPC_ABORTED' });
+            }
+            return invoke(wantColdSectionDemand && !hasStoredBodies
+                ? { ...request, sectionDemand: [...opts.sections!] }
+                : request);
+        };
         const hydrate = async (manifest: DaemonProjectionDeferredSectionsResponse) => {
             // Parallel carrier reads belong to this hydration, including
             // its failure. A retired batch must not retain sibling reads
@@ -593,6 +605,9 @@ export async function machineContributionRegistryProjectionDescribe(
                 : { machineRecipeTarget: parsed.machineRecipeTarget }),
         };
     } catch (error) {
+        if (operationSignal?.aborted) {
+            return { supported: false, reason: 'aborted' };
+        }
         if (isRpcMethodNotFoundError(error)) {
             return { supported: false, reason: 'not-supported' };
         }

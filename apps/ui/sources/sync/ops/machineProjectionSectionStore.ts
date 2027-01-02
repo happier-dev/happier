@@ -25,6 +25,8 @@ function hasDeviceStore(): boolean {
 }
 
 export type DaemonProjectionSectionStore = Readonly<{
+    /** True when the device already retains stored section bodies for this Account and Machine target. */
+    hasStoredBodies(): Promise<boolean>;
     /** The stored bodies for these digests; the reader verifies each digest. */
     read(digests: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>>;
     /** Records the bodies a Machine's admitted manifest used, storing those read from the Machine. */
@@ -90,6 +92,10 @@ export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targ
     if (!hasDeviceStore()) return null;
     const { serverId, accountId } = scope;
     return Object.freeze({
+        hasStoredBodies: () => enqueue(serverId, async () => {
+            const index = await readIndex(serverId);
+            return index?.accountId === accountId && (index.targets[targetKey]?.digests.length ?? 0) > 0;
+        }).catch(() => { reportFailure('read'); return false; }),
         read: (digests) => enqueue(serverId, async () => {
             const keys = digests.map(digest => bodyKey(serverId, accountId, digest));
             const records = await readBrowserRecords([indexKey(serverId), ...keys]);

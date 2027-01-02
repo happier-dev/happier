@@ -3,8 +3,8 @@ import * as React from 'react';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import {
     buildResumeCapabilityOptions,
-    RESUME_AGENT_PROJECTION_SECTIONS,
 } from '@/agents/runtime/buildResumeCapabilityOptions';
+import { agentProjectionSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBehavior';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -26,7 +26,7 @@ export function useResumeCapabilityOptions(opts: {
 } {
     const { snapshot: acpCatalog } = useAcpCatalogForServer(opts.serverId, opts.accountScope);
     const projection = useDaemonMergedProjectionInputs({
-        sections: RESUME_AGENT_PROJECTION_SECTIONS,
+        sections: agentProjectionSections(opts.agentId),
         machineId: opts.machineId,
         serverId: opts.serverId,
         enabled: opts.enabled !== false && opts.agentId !== null && opts.agentId !== undefined,

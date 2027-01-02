@@ -520,7 +520,7 @@ export function buildDeferredDaemonProjectionSections(
 }
 
 /** Sections a reader may read for selected plugins only: `${section}#${pluginId}`. */
-export const DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS = ['actionsById', 'resourcesById', 'familiesById.pluginUi', 'familiesById.machineProvisioners'] as const;
+export const DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS = ['agentsById', 'actionsById', 'resourcesById', 'familiesById.pluginUi', 'familiesById.machineProvisioners'] as const;
 /** Plugin token resolved against the manifest's `sessionPluginIds`. Never a plugin id (they start with a letter). */
 export const DAEMON_PROJECTION_SESSION_PLUGINS = '@session';
 export function daemonProjectionPluginSectionId(section: (typeof DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS)[number], pluginId: string): string {
@@ -531,10 +531,23 @@ function parsePluginSectionId(id: string): Readonly<{ section: string; pluginId:
   return at < 0 ? { section: id, pluginId: null } : { section: id.slice(0, at), pluginId: id.slice(at + 1) };
 }
 
-// Input types are not Session-facing by themselves: an open picker reads its own catalogue.
+// Input types and workItems are not Session-facing by themselves: an open picker or board reads its own catalogue.
 const SESSION_FAMILIES = ['composerControls', 'composerRegions', 'composerAttachments',
-  'dropTargets', 'dragSources', 'workItems'] as const;
+  'dropTargets', 'dragSources'] as const;
 const SESSION_UI_KINDS = new Set(['sessionHeaderAction', 'sessionInfoSection', 'transcriptActivity']);
+
+function isSessionOpenAction(
+  action: DaemonContributionRegistryProjectionDescribeResponse['projection']['actionsById'][string],
+): boolean {
+  if (action.slash !== undefined) return true;
+  if (!action.surfaces.includes('ui')) return false;
+  const bindings = action.placementBindings ?? [];
+  // An explicit empty placementBindings list declares mounted-UI-only reachability
+  // (PluginActionPlacementBindingsV2Schema), not an eagerly presented Session Action.
+  if (bindings.length === 0) return false;
+  return action.scopes.some(scope => scope === 'session' || scope === 'message')
+    || bindings.some(binding => binding.startsWith('composer.') || binding.startsWith('message.'));
+}
 const SESSION_OPEN_UI_KINDS = new Set(['sessionHeaderAction', 'sessionInfoSection', 'transcriptActivity', 'openableContentViewer']);
 const SESSION_OPEN_SURFACE_TARGET_KINDS = new Set(['session', 'browser', 'services']);
 
@@ -619,9 +632,7 @@ function collectSessionOpenActions(
   const allActions = response.projection.actionsById;
   const keys = new Set<string>();
   for (const [key, action] of Object.entries(allActions)) {
-    if (action.scopes.some(scope => scope === 'session' || scope === 'message')
-      || (action.placementBindings ?? []).some(binding => binding.startsWith('composer.') || binding.startsWith('message.'))
-      || action.slash !== undefined) {
+    if (isSessionOpenAction(action)) {
       keys.add(key);
     }
   }
@@ -650,9 +661,7 @@ function collectSessionOpenActions(
 function sessionFacingPluginIds(response: DaemonContributionRegistryProjectionDescribeResponse): string[] {
   const plugins = new Set<string>();
   for (const [key, action] of Object.entries(response.projection.actionsById)) {
-    if (action.scopes.some(scope => scope === 'session' || scope === 'message')
-      || (action.placementBindings ?? []).some(binding => binding.startsWith('composer.') || binding.startsWith('message.'))
-      || action.slash !== undefined) {
+    if (isSessionOpenAction(action)) {
       plugins.add(pluginKey(key, action));
     }
   }
@@ -707,7 +716,8 @@ export function demandedDaemonProjectionSections(manifest: DaemonProjectionDefer
     if (pluginId !== DAEMON_PROJECTION_SESSION_PLUGINS) return [id];
     return expandSessionToken(section);
   });
-  const whole = new Set(demand.filter(id => parsePluginSectionId(id).pluginId === null));
+  const whole = new Set(demand.filter(id => parsePluginSectionId(id).pluginId === null
+    && readDaemonProjectionSectionIndexDigest(manifest, id) !== undefined));
   // Overlapping narrow fragments assemble first so a combined demand keeps
   // the complete Action/UI catalogues, regardless of the caller's order.
   return [...new Set(['base', 'installedPackagesById',

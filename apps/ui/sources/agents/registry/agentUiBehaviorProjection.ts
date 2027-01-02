@@ -1,4 +1,5 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { resolveAgentProjectionPluginId } from '@/sync/domains/plugins/ui/projectionSections';
 
 import type { AgentUiBehavior } from './registryUiBehavior';
 import { createAgentUiBehaviorFromDescriptor } from './agentUiBehaviorDescriptors';
@@ -272,6 +273,12 @@ export function publishProjectedAgentUiBehaviorDescriptors(params: Readonly<{
     descriptorsByAgentId: Readonly<Record<string, unknown>>;
     pluginUiProjection?: PluginUiProjectionModel | null;
     locale?: string | null;
+    /** When true, merge partial agent slices into the existing published map without dropping other current-locale agents. */
+    merge?: boolean;
+    /** Plugins covered by this partial merge whose previous descriptors should be replaced. */
+    replacedPluginIds?: ReadonlySet<string>;
+    /** Current installed package ids on this Machine; merged entries for uninstalled plugins are dropped. */
+    installedPackageIds?: ReadonlySet<string>;
 }>): void {
     const machineId = normalizeId(params.machineId);
     if (!machineId) return;
@@ -283,19 +290,30 @@ export function publishProjectedAgentUiBehaviorDescriptors(params: Readonly<{
         if (!set.currentness.isCurrent()) PUBLISHED_BY_SCOPE.delete(key);
     }
 
+    const nextLocale = normalizeId(params.locale) || null;
+    const key = publishedSetKey(scopeKey, machineId);
+    const existing = params.merge === true ? PUBLISHED_BY_SCOPE.get(key) : undefined;
     const published = new Map<string, PublishedDescriptor>();
+    if (existing) {
+        for (const [existingAgentId, entry] of existing.descriptorsByAgentId) {
+            if (entry.locale !== nextLocale) continue;
+            const pluginId = resolveAgentProjectionPluginId(existingAgentId);
+            if (pluginId && params.replacedPluginIds?.has(pluginId)) continue;
+            if (pluginId && params.installedPackageIds && !params.installedPackageIds.has(pluginId)) continue;
+            published.set(existingAgentId, entry);
+        }
+    }
     for (const [rawAgentId, descriptor] of Object.entries(params.descriptorsByAgentId)) {
         const agentId = normalizeId(rawAgentId);
         if (!agentId || !isRecord(descriptor)) continue;
         published.set(agentId, {
             descriptor,
             pluginUiProjection: params.pluginUiProjection ?? null,
-            locale: normalizeId(params.locale) || null,
+            locale: nextLocale,
             interpreted: null,
         });
     }
 
-    const key = publishedSetKey(scopeKey, machineId);
     if (published.size === 0) {
         PUBLISHED_BY_SCOPE.delete(key);
         return;

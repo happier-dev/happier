@@ -5,6 +5,7 @@ import {
     type CurrentProjectedAgentCapabilities,
 } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { agentProjectionSections } from '@/sync/domains/plugins/ui/projectionSections';
 
 /**
  * Reads a lifecycle declaration only while the machine's daemon projection is
@@ -17,7 +18,7 @@ export function useCurrentProjectedAgentCapabilities(params: Readonly<{
     enabled?: boolean;
 }>): CurrentProjectedAgentCapabilities | null {
     const projection = useDaemonMergedProjectionInputs({
-        sections: ['agentsById'],
+        sections: agentProjectionSections(params.agentId),
         machineId: params.machineId,
         serverId: params.serverId,
         enabled: params.enabled !== false && params.agentId !== null && params.agentId !== undefined,

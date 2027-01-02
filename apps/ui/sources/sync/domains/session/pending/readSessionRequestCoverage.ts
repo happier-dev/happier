@@ -25,7 +25,7 @@ export function readSessionRequestCoverage(
         const qualifiedId = isBundledAgentId(agentId)
             ? buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId])
             : agentId;
-        const declaration = readDaemonMergedProjectionSummary({ machineId, serverId: session.serverId })
+        const declaration = readDaemonMergedProjectionSummary({ machineId, serverId: session.serverId, agentId })
             .inputs?.agentDeclarationsById?.[qualifiedId];
         // A selected Machine's declaration also owns the absence of coverage.
         if (declaration) return declaration.requestCoverage;

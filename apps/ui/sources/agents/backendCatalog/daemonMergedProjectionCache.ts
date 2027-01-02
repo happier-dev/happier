@@ -18,7 +18,7 @@ import { DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS, daemonProjectionSectionsC
     type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { getPreferredLanguage } from '@/text';
-import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { agentProjectionSections, agentProjectionSectionsForIds, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { DaemonMergedProjectionInputs } from './daemonContributionRegistryProjectionAdapters';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { WorkflowEventsListOutputV1 } from '@happier-dev/protocol/actions/specs/workflowEvents';
@@ -214,6 +214,8 @@ export function publishProjectionSummaries(inputs: DaemonMergedProjectionInputs 
 export function readDaemonMergedProjectionSummary(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
+    agentId?: string | null;
+    agentIds?: readonly string[];
 }>): DaemonMergedProjectionSummary {
     if (PROJECTION_CACHE.size === 0) {
         return EMPTY_PROJECTION_SUMMARY;
@@ -224,14 +226,23 @@ export function readDaemonMergedProjectionSummary(params: Readonly<{
     }
     const key = buildCacheKey(machineId, normalizeKeyPart(params.serverId) || null);
     const entry = currentProjectionCacheEntry(key);
-    if (!entry || !daemonProjectionHasSections(entry, ['agentsById'])) {
+    const requiredSections = params.agentIds !== undefined
+        ? agentProjectionSectionsForIds(...params.agentIds)
+        : params.agentId !== undefined
+            ? agentProjectionSections(params.agentId)
+            : ['agentsById'];
+    if (!entry || !daemonProjectionHasSections(entry, requiredSections)) {
         return EMPTY_PROJECTION_SUMMARY;
     }
-    return readProjectionSummary(entry, () => getMachineContributionRegistryProjectionRevisionByKey(key));
+    return readProjectionSummary(entry, () => getMachineContributionRegistryProjectionRevisionByKey(key), requiredSections);
 }
 
-function readProjectionSummary(entry: ProjectionCacheEntry | null, readRevision: () => number): DaemonMergedProjectionSummary {
-    if (!entry || !daemonProjectionHasSections(entry, ['agentsById']) || !entry.accountCurrentness || (entry.kind !== 'ready' && entry.kind !== 'error') || !entry.inputs) {
+function readProjectionSummary(
+    entry: ProjectionCacheEntry | null,
+    readRevision: () => number,
+    requiredSections: readonly string[] = ['agentsById'],
+): DaemonMergedProjectionSummary {
+    if (!entry || !daemonProjectionHasSections(entry, requiredSections) || !entry.accountCurrentness || (entry.kind !== 'ready' && entry.kind !== 'error') || !entry.inputs) {
         return EMPTY_PROJECTION_SUMMARY;
     }
     return entry.kind === 'ready'
@@ -293,11 +304,18 @@ export function captureDaemonMergedProjectionReader(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
     sections?: readonly string[];
+    agentId?: string | null;
+    agentIds?: readonly string[];
 }>, resolveScopeId?: ProfileScopeResolver) {
     const machineId = normalizeKeyPart(params.machineId);
     const scope = captureMachineContributionRegistryProjectionScope({
         machineId, serverId: normalizeKeyPart(params.serverId) || null,
     }, resolveScopeId);
+    const summarySections = params.agentIds !== undefined
+        ? agentProjectionSectionsForIds(...params.agentIds)
+        : params.agentId !== undefined
+            ? agentProjectionSections(params.agentId)
+            : ['agentsById'];
     const readAny = () => machineId ? currentProjectionCacheEntry(scope.key) : null;
     const readCached = () => {
         const entry = readAny();
@@ -307,7 +325,7 @@ export function captureDaemonMergedProjectionReader(params: Readonly<{
         readCached,
         readRevision: scope.readRevision,
         subscribeInvalidation: scope.subscribe,
-        readSummary: () => readProjectionSummary(readAny(), scope.readRevision),
+        readSummary: () => readProjectionSummary(readAny(), scope.readRevision, summarySections),
         subscribeSummary: (listener: () => void) => machineId
             ? subscribeProjectionSummary(scope.key, scope.subscribe, listener) : () => {},
     };

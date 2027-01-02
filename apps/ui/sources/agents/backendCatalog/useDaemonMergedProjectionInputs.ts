@@ -68,6 +68,8 @@ export function useDaemonMergedProjectionSummary(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
     gate?: ActiveSignal;
+    agentId?: string | null;
+    agentIds?: readonly string[];
 }>): DaemonMergedProjectionSummary {
     useSetting('preferredLanguage');
     const gate = params.gate ?? ALWAYS_ACTIVE;
@@ -76,8 +78,15 @@ export function useDaemonMergedProjectionSummary(params: Readonly<{
     const active = useActiveServerSnapshot(!serverId);
     const effectiveServerId = serverId || active.serverId;
     const profilesGeneration = useServerProfilesGeneration();
-    const reader = React.useMemo(() => captureDaemonMergedProjectionReader({ machineId, serverId: effectiveServerId }),
-        [effectiveServerId, machineId, profilesGeneration]);
+    const agentIdsKey = params.agentIds ? params.agentIds.join('\u0000') : '';
+    const reader = React.useMemo(() => captureDaemonMergedProjectionReader({
+        machineId,
+        serverId: effectiveServerId,
+        ...(params.agentIds !== undefined ? { agentIds: params.agentIds }
+            : params.agentId !== undefined ? { agentId: params.agentId } : {}),
+    }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [effectiveServerId, machineId, profilesGeneration, params.agentId, agentIdsKey]);
     return useActiveGatedExternalStore(gate, reader.subscribeSummary, reader.readSummary);
 }
 

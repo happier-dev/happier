@@ -112,6 +112,21 @@ type ProjectionRequest = Readonly<{
     manifest(reader: ActiveServerAccountScopeLifetime | null, signal?: AbortSignal): Promise<DaemonProjectionDeferredSectionsResponse | null>;
 }>;
 const LATEST_PROJECTION_REQUEST = new Map<string, ProjectionRequest>();
+type PendingProjectionBatchWaiter = {
+    params: LoadDaemonMergedProjectionCacheEntryParams;
+    sections: readonly string[] | undefined;
+    reuseFreshReady: boolean;
+    accountLifetime: ActiveServerAccountScopeLifetime | null;
+    signal?: AbortSignal;
+    resolve: (entry: ProjectionCacheEntry | null) => void;
+    reject: (error: unknown) => void;
+    cleanup: () => void;
+    settled: boolean;
+};
+type PendingProjectionBatch = {
+    waiters: PendingProjectionBatchWaiter[];
+};
+const PENDING_PROJECTION_BATCHES = new Map<string, PendingProjectionBatch>();
 
 export function clearDaemonMergedProjectionCacheForTests(): void {
     for (const entry of PROJECTION_CACHE.values()) {
@@ -125,6 +140,15 @@ export function clearDaemonMergedProjectionCacheForTests(): void {
     for (const subscription of PROJECTION_SUMMARY_SUBSCRIPTIONS.values()) subscription.notify();
     clearProjectedAgentUiBehaviorDescriptors();
     LATEST_PROJECTION_REQUEST.clear();
+    for (const batch of PENDING_PROJECTION_BATCHES.values()) {
+        for (const waiter of batch.waiters) {
+            if (waiter.settled) continue;
+            waiter.settled = true;
+            waiter.cleanup();
+            waiter.resolve(null);
+        }
+    }
+    PENDING_PROJECTION_BATCHES.clear();
 }
 
 /** The admitted catalog read belongs to this projection's existing Account lifetime. */
@@ -309,7 +333,7 @@ type DaemonMergedProjectionDemand = Readonly<
     | { selection: 'connectedAccountAdmission'; sections?: never }
 >;
 
-export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
+type LoadDaemonMergedProjectionCacheEntryParams = Readonly<{
     machineId: string;
     serverId?: string | null;
     /** Exact routed Account lifetime; required for background descriptor publication. */
@@ -322,7 +346,18 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     signal?: AbortSignal;
     /** Mounted surfaces share this exact question, never the full-catalogue answer. */
     mountedActions?: MountedActionsSelection;
-}> & DaemonMergedProjectionDemand): Promise<ProjectionCacheEntry | null> {
+}> & DaemonMergedProjectionDemand;
+
+export async function loadDaemonMergedProjectionCacheEntry(
+    params: LoadDaemonMergedProjectionCacheEntryParams,
+): Promise<ProjectionCacheEntry | null> {
+    return executeLoadDaemonMergedProjectionCacheEntry(params, true);
+}
+
+async function executeLoadDaemonMergedProjectionCacheEntry(
+    params: LoadDaemonMergedProjectionCacheEntryParams,
+    allowSameTickBatch: boolean,
+): Promise<ProjectionCacheEntry | null> {
     if (params.signal?.aborted) return null;
     const sections = params.selection === undefined ? daemonProjectionSectionList(params.sections) : undefined;
     const accountLifetime = params.accountLifetime ?? captureActiveServerAccountScopeLifetime();
@@ -378,6 +413,11 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         && incumbentRequest.locale === locale
         && areProjectionAccountScopesEquivalent(incumbentRequest.accountScope, accountScope)
     ) {
+        if (incumbentRequest.beside.get(sectionsKey) === incumbentRequest) {
+            const answer = await incumbentRequest.wait(accountLifetime, params.signal);
+            if (!answer || answer.kind !== 'ready' || daemonProjectionHasSections(answer, sections)) return answer;
+            return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
+        }
         const manifest = full ? await incumbentRequest.manifest(accountLifetime, params.signal) : null;
         if (params.signal?.aborted || (accountLifetime && !accountLifetime.isCurrent())) return null;
         const distinct = manifest !== null && (
@@ -428,6 +468,93 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         if (cached) {
             return accountLifetime && !accountLifetime.isCurrent() ? null : cached;
         }
+    }
+    // Same-tick cold/top-up readers mounting in one React commit coalesce into
+    // one union sectionDemand, one well-packed section hydration, and one parse.
+    if (allowSameTickBatch && full && !inFlightManifest && !incumbentRequest) {
+        const batchKey = JSON.stringify([requestKey, requestRevision, params.shareRetryCadence ?? null]);
+        let batch = PENDING_PROJECTION_BATCHES.get(batchKey);
+        if (!batch) {
+            batch = { waiters: [] };
+            PENDING_PROJECTION_BATCHES.set(batchKey, batch);
+            const scheduled = batch;
+            queueMicrotask(() => {
+                if (PENDING_PROJECTION_BATCHES.get(batchKey) !== scheduled) return;
+                PENDING_PROJECTION_BATCHES.delete(batchKey);
+                const activeWaiters: PendingProjectionBatchWaiter[] = [];
+                for (const waiter of scheduled.waiters) {
+                    waiter.cleanup();
+                    if (waiter.settled) continue;
+                    if (waiter.signal?.aborted || (waiter.accountLifetime && !waiter.accountLifetime.isCurrent())) {
+                        waiter.settled = true;
+                        waiter.resolve(null);
+                        continue;
+                    }
+                    activeWaiters.push(waiter);
+                }
+                if (activeWaiters.length === 0) return;
+                let unionSections: Set<string> | undefined = new Set<string>();
+                let batchReuseFreshReady = true;
+                for (const waiter of activeWaiters) {
+                    if (waiter.sections === undefined) unionSections = undefined;
+                    else if (unionSections !== undefined) {
+                        for (const section of waiter.sections) unionSections.add(section);
+                    }
+                    if (!waiter.reuseFreshReady) batchReuseFreshReady = false;
+                }
+                const mergedSections: DaemonProjectionSectionDemand = unionSections === undefined
+                    ? 'complete'
+                    : [...unionSections];
+                for (const waiter of activeWaiters) {
+                    void executeLoadDaemonMergedProjectionCacheEntry({
+                        ...waiter.params,
+                        sections: mergedSections,
+                        reuseFreshReady: batchReuseFreshReady,
+                        accountLifetime: waiter.accountLifetime,
+                        signal: waiter.signal,
+                    }, false).then(
+                        entry => {
+                            if (waiter.settled) return;
+                            waiter.settled = true;
+                            waiter.resolve(entry);
+                        },
+                        error => {
+                            if (waiter.settled) return;
+                            waiter.settled = true;
+                            waiter.reject(error);
+                        },
+                    );
+                }
+            });
+        }
+        const targetBatch = batch;
+        return await new Promise<ProjectionCacheEntry | null>((resolve, reject) => {
+            let onAbort: (() => void) | undefined;
+            let retirement: Readonly<{ dispose(): void }> | undefined;
+            const waiter: PendingProjectionBatchWaiter = {
+                params,
+                sections,
+                reuseFreshReady,
+                accountLifetime,
+                signal: params.signal,
+                resolve,
+                reject,
+                settled: false,
+                cleanup: () => {
+                    if (onAbort) params.signal?.removeEventListener('abort', onAbort);
+                    retirement?.dispose();
+                },
+            };
+            onAbort = () => {
+                if (waiter.settled) return;
+                waiter.settled = true;
+                waiter.cleanup();
+                resolve(null);
+            };
+            params.signal?.addEventListener('abort', onAbort, { once: true });
+            retirement = accountLifetime?.onRetire(onAbort);
+            targetBatch.waiters.push(waiter);
+        });
     }
     // Retained answers follow each reader's Account, not the mount that asked:
     // a surface leaving and the next mount of it share one answer until the
@@ -751,7 +878,12 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                 projection: res.projection,
             });
         }
-        if (full && daemonProjectionHasSections(res, ['agentsById']) && routedAccount && locale === getPreferredLanguage()) {
+        const hasCompleteAgents = daemonProjectionHasSections(res, ['agentsById']);
+        const partialAgentPlugins = !hasCompleteAgents && res.deferredProjection !== undefined
+            ? readDaemonProjectionSectionPlugins(res.deferredProjection.loadedSections, 'agentsById')
+            : null;
+        const hasPartialAgents = partialAgentPlugins instanceof Set;
+        if (full && (hasCompleteAgents || hasPartialAgents) && routedAccount && locale === getPreferredLanguage()) {
             publishProjectedAgentUiBehaviorDescriptors({
                 machineId: projectionScope.machineId,
                 accountScope: routedAccount.scope,
@@ -759,6 +891,11 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                 descriptorsByAgentId: readProjectedAgentUiBehaviorDescriptors(inputs.mergedProviderProjectionById),
                 pluginUiProjection: inputs.pluginUiProjection,
                 locale,
+                ...(hasPartialAgents ? {
+                    merge: true,
+                    replacedPluginIds: partialAgentPlugins,
+                    installedPackageIds: new Set(Object.keys(res.projection.installedPackagesById)),
+                } : {}),
             });
         }
         return publish({

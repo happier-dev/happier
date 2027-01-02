@@ -220,4 +220,151 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
         expect(rb.supported).toBe(true);
         expect(describeRequests()).toHaveLength(1);
     });
+
+    it("coalesces same-tick cold Session-open section demands into 1 manifest with union sectionDemand, 1 hydration, and 0 RPCs on 2nd open", async () => {
+        const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema } =
+            await import("@happier-dev/protocol/daemon/contributionRegistryProjection");
+        const { SESSION_PLUGIN_UI_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS } =
+            await import("@/sync/domains/plugins/ui/projectionSections");
+
+        const snapshot = buildDeferredDaemonProjectionSections(
+            DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1,
+                projectionDigest: "d".repeat(64),
+                projection: {
+                    ...daemonProjection(4),
+                    agentsById: {
+                        codex: { id: "codex", title: "Codex", identity: { pluginId: "happier.agent.codex", localId: "codex" } },
+                        claude: { id: "claude", title: "Claude", identity: { pluginId: "happier.agent.claude", localId: "claude" } },
+                    },
+                },
+            }),
+            { bindingOverlay: true },
+        );
+
+        const manifestDemands: Array<readonly string[] | undefined> = [];
+        let bodyReadCount = 0;
+        network.setRpcAckResponder(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error(`unexpected RPC ${request.method}`);
+            }
+            const payload = request.payload as Readonly<{
+                sectionDemand?: readonly string[];
+                sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] };
+            }>;
+            if (payload.sectionRead) {
+                bodyReadCount += 1;
+                return { ok: true, result: snapshot.read(payload.sectionRead.digest, payload.sectionRead.offset, payload.sectionRead.includeDigests) };
+            }
+            manifestDemands.push(payload.sectionDemand);
+            return { ok: true, result: snapshot.describe(payload.sectionDemand) };
+        });
+
+        const parseSpy = vi.spyOn(PluginProjectionV2Schema, "safeParse");
+        try {
+            const lifetime = makeLifetime(profileId);
+            const results = await Promise.all([
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: ["agentsById#happier.agent.codex"] }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: LIST_EXTENSION_PROJECTION_SECTIONS }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: SESSION_PLUGIN_UI_SECTIONS }),
+            ]);
+            expect(results.every(r => r?.kind === "ready")).toBe(true);
+            expect(manifestDemands).toHaveLength(1);
+            // Union demand includes sections from ALL same-tick cold callers (not just the first narrow caller!).
+            expect(manifestDemands[0]).toEqual(expect.arrayContaining([
+                "agentsById#happier.agent.codex",
+                ...LIST_EXTENSION_PROJECTION_SECTIONS,
+                ...SESSION_PLUGIN_UI_SECTIONS,
+            ]));
+            // Single coalesced hydration + single boundary parse (not 4 staggered beside passes).
+            expect(parseSpy).toHaveBeenCalledTimes(1);
+            const totalAfterFirstOpen = describeRequests().length;
+            expect(bodyReadCount).toBeLessThanOrEqual(3);
+
+            // Second open of the same Session: 0 additional describe RPCs!
+            const second = await loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-1", serverId: profileId, accountLifetime: lifetime,
+                sections: SESSION_PLUGIN_UI_SECTIONS, reuseFreshReady: true,
+            });
+            expect(second?.kind).toBe("ready");
+            expect(describeRequests()).toHaveLength(totalAfterFirstOpen);
+        } finally {
+            parseSpy.mockRestore();
+        }
+    });
+
+    it("omits sectionDemand on warm reload when IndexedDB section store already holds bodies so the daemon sends manifest-only (0 duplicate inlined bodies)", async () => {
+        const hadIndexedDb = typeof globalThis.indexedDB !== "undefined";
+        if (!hadIndexedDb) {
+            const { IDBFactory } = await import("fake-indexeddb");
+            vi.stubGlobal("indexedDB", new IDBFactory());
+        }
+        try {
+            const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } =
+                await import("@happier-dev/protocol/daemon/contributionRegistryProjection");
+            const { forgetDaemonProjectionSectionStore } = await import("@/sync/ops/machineProjectionSectionStore");
+            const snapshot = buildDeferredDaemonProjectionSections(
+                DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                    protocolVersion: 1,
+                    projectionDigest: "e".repeat(64),
+                    projection: {
+                        ...daemonProjection(5),
+                        agentsById: {
+                            codex: { id: "codex", title: "Codex", identity: { pluginId: "happier.agent.codex", localId: "codex" } },
+                        },
+                    },
+                }),
+                { bindingOverlay: true },
+            );
+            const manifestReplies: Array<{ sectionDemand?: readonly string[]; inlinedBodies: number }> = [];
+            let bodyReads = 0;
+            network.setRpcAckResponder(async request => {
+                if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    throw new Error(`unexpected RPC ${request.method}`);
+                }
+                const payload = request.payload as Readonly<{
+                    sectionDemand?: readonly string[];
+                    sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] };
+                }>;
+                if (payload.sectionRead) {
+                    bodyReads += 1;
+                    return { ok: true, result: snapshot.read(payload.sectionRead.digest, payload.sectionRead.offset, payload.sectionRead.includeDigests) };
+                }
+                const reply = snapshot.describe(payload.sectionDemand);
+                manifestReplies.push({ sectionDemand: payload.sectionDemand, inlinedBodies: reply.bodies?.length ?? 0 });
+                return { ok: true, result: reply };
+            });
+
+            const lifetime = makeLifetime(profileId);
+            await forgetDaemonProjectionSectionStore(lifetime.scope);
+            // 1) Cold load populates IndexedDB (and sends sectionDemand to inline bodies on cold start).
+            const cold = await loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-warm-reload", serverId: profileId, accountLifetime: lifetime,
+                sections: ["agentsById#happier.agent.codex"],
+            });
+            expect(cold?.kind).toBe("ready");
+            expect(manifestReplies[0]?.sectionDemand).toEqual(["agentsById#happier.agent.codex"]);
+            expect(manifestReplies[0]?.inlinedBodies).toBeGreaterThan(0);
+
+            // Allow async IndexedDB retain() to flush, then simulate a full page reload (clear in-memory cache).
+            await new Promise(resolve => setTimeout(resolve, 50));
+            clearDaemonMergedProjectionCacheForTests();
+            bodyReads = 0;
+
+            // 2) Warm reload: IndexedDB already has the bodies -> omit sectionDemand so manifest reply has 0 duplicate inlined bodies and 0 body reads!
+            const warm = await loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-warm-reload", serverId: profileId, accountLifetime: lifetime,
+                sections: ["agentsById#happier.agent.codex"],
+            });
+            expect(warm?.kind).toBe("ready");
+            expect(manifestReplies).toHaveLength(2);
+            expect(manifestReplies[1]?.sectionDemand).toBeUndefined();
+            expect(manifestReplies[1]?.inlinedBodies).toBe(0);
+            expect(bodyReads).toBe(0);
+            await forgetDaemonProjectionSectionStore(lifetime.scope);
+        } finally {
+            if (!hadIndexedDb) vi.unstubAllGlobals();
+        }
+    });
 });

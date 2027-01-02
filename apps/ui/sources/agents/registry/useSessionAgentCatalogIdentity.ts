@@ -56,15 +56,16 @@ export function useAgentCatalogIdentities(input: Readonly<{
     gate?: ActiveSignal;
 }>): readonly SessionAgentCatalogIdentity[] {
     const gate = input.gate ?? ALWAYS_ACTIVE;
-    const projection = useDaemonMergedProjectionSummary({
-        machineId: input.machineId,
-        serverId: input.serverId,
-        gate,
-    });
     const key = input.agentIds.join('\u0000');
     // The selected value may be a persisted target key; resolve just those identities.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const agentIds = React.useMemo(() => input.agentIds.map(normalizeAgentCatalogId), [key]);
+    const projection = useDaemonMergedProjectionSummary({
+        machineId: input.machineId,
+        serverId: input.serverId,
+        gate,
+        agentIds,
+    });
     const needsDefinitions = React.useMemo(() => agentIds.some(agentId => !isBuiltInBackendId(agentId)), [agentIds]);
     const accountScope = useAccountSettingsScope();
     const scope = needsDefinitions && accountScope && (!input.serverId

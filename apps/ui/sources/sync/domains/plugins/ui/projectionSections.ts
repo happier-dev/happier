@@ -1,3 +1,4 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import {
     DAEMON_PROJECTION_LIST_EXTENSIONS,
     DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS,
@@ -7,6 +8,10 @@ import {
     DAEMON_PROJECTION_SESSION_PLUGINS,
     daemonProjectionPluginSectionId,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    normalizeBundledAgentRoutingIdV1,
+    parseQualifiedPluginContributionKey,
+} from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { PluginUiProjectionModel } from './projection';
 
@@ -167,3 +172,90 @@ export const COMPOSER_HOST_PROJECTION_SECTIONS = Object.freeze([
     'contributionIntrospection',
     'composerSurfaceCatalog',
 ]);
+
+/**
+ * Resolves the owning plugin id for an Agent routing id so a Session can
+ * request only `agentsById#<pluginId>` instead of all installed Agents.
+ */
+export function resolveAgentProjectionPluginId(agentId: string | null | undefined): string | null {
+    const trimmed = typeof agentId === 'string' ? agentId.trim() : '';
+    if (!trimmed) return null;
+    const normalized = normalizeBundledAgentRoutingIdV1(trimmed);
+    if (isBundledAgentId(normalized)) {
+        return BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[normalized].pluginId;
+    }
+    const parsed = parseQualifiedPluginContributionKey(trimmed);
+    return parsed?.pluginId ?? null;
+}
+
+const ALL_AGENTS_PROJECTION_SECTIONS = Object.freeze(['agentsById']);
+const SINGLE_AGENT_PROJECTION_SECTIONS_BY_PLUGIN = new Map<string, readonly string[]>();
+/** Narrows `agentsById` to one owning Agent plugin when known; falls back to whole `agentsById`. */
+export function agentProjectionSections(agentId?: string | null): readonly string[] {
+    const pluginId = resolveAgentProjectionPluginId(agentId);
+    if (!pluginId) return ALL_AGENTS_PROJECTION_SECTIONS;
+    let sections = SINGLE_AGENT_PROJECTION_SECTIONS_BY_PLUGIN.get(pluginId);
+    if (!sections) {
+        sections = Object.freeze([daemonProjectionPluginSectionId('agentsById', pluginId)]);
+        SINGLE_AGENT_PROJECTION_SECTIONS_BY_PLUGIN.set(pluginId, sections);
+    }
+    return sections;
+}
+
+/** Narrows `agentsById` to the union of known owning Agent plugins for the supplied routing ids. */
+export function agentProjectionSectionsForIds(...agentIds: readonly (string | null | undefined)[]): readonly string[] {
+    const pluginIds = new Set<string>();
+    let sawAny = false;
+    for (const raw of agentIds) {
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (!trimmed) continue;
+        sawAny = true;
+        const pluginId = resolveAgentProjectionPluginId(trimmed);
+        if (!pluginId) return ALL_AGENTS_PROJECTION_SECTIONS;
+        pluginIds.add(pluginId);
+    }
+    if (!sawAny) return ALL_AGENTS_PROJECTION_SECTIONS;
+    const sorted = [...pluginIds].sort();
+    const key = sorted.join('\0');
+    let sections = SINGLE_AGENT_PROJECTION_SECTIONS_BY_PLUGIN.get(key);
+    if (!sections) {
+        sections = Object.freeze(sorted.map(pluginId => daemonProjectionPluginSectionId('agentsById', pluginId)));
+        SINGLE_AGENT_PROJECTION_SECTIONS_BY_PLUGIN.set(key, sections);
+    }
+    return sections;
+}
+
+const SESSION_COMPOSER_PROJECTION_SECTIONS_CACHE = new Map<string, readonly string[]>();
+/**
+ * Open-Session composer sections: reads only the Session's owning Agent slice
+ * and defers `familiesById.providers` until a provider binding is active or
+ * the model/agent picker opens.
+ */
+export function sessionComposerProjectionSections(
+    agentPluginId?: string | null,
+    options?: Readonly<{ includeProviders?: boolean; includeAllAgents?: boolean }>,
+): readonly string[] {
+    const includeProviders = options?.includeProviders === true;
+    const includeAllAgents = options?.includeAllAgents === true || !agentPluginId;
+    const agentSection = includeAllAgents
+        ? 'agentsById'
+        : daemonProjectionPluginSectionId('agentsById', agentPluginId);
+    const key = `${agentSection}\0${includeProviders ? '1' : '0'}`;
+    let sections = SESSION_COMPOSER_PROJECTION_SECTIONS_CACHE.get(key);
+    if (!sections) {
+        sections = Object.freeze([
+            agentSection,
+            DAEMON_PROJECTION_SESSION_ACTIONS,
+            daemonProjectionPluginSectionId('resourcesById', DAEMON_PROJECTION_SESSION_PLUGINS),
+            DAEMON_PROJECTION_SESSION_PLUGIN_UI,
+            ...(includeProviders ? ['familiesById.providers'] : []),
+            'familiesById.composerAttachments',
+            'familiesById.composerControls',
+            'familiesById.composerRegions',
+            'contributionIntrospection',
+            'composerSurfaceCatalog',
+        ]);
+        SESSION_COMPOSER_PROJECTION_SECTIONS_CACHE.set(key, sections);
+    }
+    return sections;
+}

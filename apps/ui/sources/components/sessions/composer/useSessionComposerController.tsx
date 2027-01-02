@@ -211,7 +211,7 @@ import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from "@/agents/back
 import { buildRolesRailPickerOption } from "@/components/roles/rail/buildRolesRailPickerOption";
 import { useSessionRolesRailParams } from "@/components/roles/session/sessionRole";
 import { useDaemonMergedProjectionInputs } from "@/agents/backendCatalog/useDaemonMergedProjectionInputs";
-import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { resolveAgentProjectionPluginId, sessionComposerProjectionSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAgentSessionCompactionAvailability, readAgentSessionUsageLimitRecoveryOperations, readCurrentProjectedAgentCapabilities, supportsAgentLifecycleCapability } from "@/agents/backendCatalog/currentAgentCapabilities";
 import { deriveLinkFromHostedMetadata, parsePermissionIntentAlias, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
 import { useInSessionAgentPickerControls } from "@/components/sessions/agentPicker/useInSessionAgentPickerControls";
@@ -1127,35 +1127,10 @@ export function useSessionComposerController({
         ?? (agentId && isBundledAgentId(agentId)
             ? readBackendTargetKeyV2({ kind: 'backend', backendId: agentId })
             : null);
-    const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        // Visible Composer chips/regions need Actions and Composer selections;
-        // Settings, Voice, Automation and unrelated catalogues load at their consumers.
-        sections: COMPOSER_HOST_PROJECTION_SECTIONS,
-        machineId,
-        serverId: sessionRouteServerId,
-        enabled: Boolean(machineId),
-    });
-    const declarationProjection = daemonMergedProjection.phase === 'ready'
-        ? daemonMergedProjection.inputs?.pluginProjectionV2 ?? null : null;
-    // Team discovery reads the exact declaration sections through the shared
-    // Machine cache while the rest of the composer catalog is still hydrating.
-    const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
-        serverId: sessionRouteServerId,
-        machineId,
-        agentTargetKey: providerAgentTargetKey,
-        enabled: teamCredentialResourcesEnabled,
-    });
-    const declarationContext = React.useMemo(
-        () => teamCredentialResourcesEnabled && providerAgentTargetKey && !embedded
-            ? teamCredentialCatalog.declarationContext
-            : providerDeclarationContext(machineId, declarationProjection),
-        [declarationProjection, embedded, machineId, providerAgentTargetKey, teamCredentialCatalog.declarationContext, teamCredentialResourcesEnabled],
-    );
-    const teamCredentialSelectionCatalogRef = React.useRef(teamCredentialCatalog);
-    teamCredentialSelectionCatalogRef.current = teamCredentialCatalog;
-    const teamCredentialConnectedServiceResources = React.useMemo(() => (
-        teamCredentialCatalog.resources.filter((resource) => resource.connectedServiceSelections.length > 0)
-    ), [teamCredentialCatalog.resources]);
+    const [providerModelPickerDemanded, setProviderModelPickerDemanded] = React.useState(false);
+    const boundConnectedServices = React.useMemo(() => agentId
+        ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId })
+        : null, [agentId, ownerMetadata]);
     const providerLaunchBinding = React.useMemo(
         () => readSessionProviderBindingMetadataV1(ownerMetadata),
         [ownerMetadata],
@@ -1168,6 +1143,57 @@ export function useSessionComposerController({
         : providerModelSelectionIntent?.selection
         ? { v: 1 as const, updatedAt: providerModelSelectionIntent.updatedAt, ref: providerModelSelectionIntent.selection }
         : null, [currentModelSelection, providerModelSelectionIntent]);
+    const sessionAgentPluginId = React.useMemo(
+        () => resolveAgentProjectionPluginId(agentInputAgentType),
+        [agentInputAgentType],
+    );
+    const needsProviderDeclarations = providerModelPickerDemanded
+        || providerLaunchBinding !== null
+        || Boolean(providerModelSelection?.ref.providerConnectionId)
+        || Boolean(providerModelSelectionIntent?.selection?.providerConnectionId)
+        || Boolean(currentModelSelection && 'source' in currentModelSelection.ref && currentModelSelection.ref.source !== 'native')
+        || Boolean(boundConnectedServices && Object.keys(boundConnectedServices).length > 0);
+    const storedSessionDraft = sessionAccountScope
+        ? getSessionDraftSnapshot(sessionAccountScope, { kind: 'session', sessionId })?.document
+        : null;
+    const hasArmedAgentContinuation = storedSessionDraft?.target.kind === 'session'
+        && storedSessionDraft.target.routing.agentContinuation.value !== null
+        && storedSessionDraft.target.routing.agentContinuation.value !== undefined;
+    const composerProjectionSections = sessionComposerProjectionSections(sessionAgentPluginId, {
+        includeProviders: needsProviderDeclarations,
+        includeAllAgents: providerModelPickerDemanded || hasArmedAgentContinuation,
+    });
+    const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        // Visible Composer chips/regions need the Session's owning Agent slice,
+        // Session Actions, and Composer controls; all 25 Agents and Providers load
+        // only when a provider binding is active or the model/agent picker opens.
+        sections: composerProjectionSections,
+        machineId,
+        serverId: sessionRouteServerId,
+        enabled: Boolean(machineId),
+    });
+    const declarationProjection = daemonMergedProjection.phase === 'ready'
+        ? daemonMergedProjection.inputs?.pluginProjectionV2 ?? null : null;
+    // Team discovery uses already-held Machine declarations while the composer
+    // is idle; full Machine provider declarations load when needed or picked.
+    const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
+        serverId: sessionRouteServerId,
+        machineId,
+        agentTargetKey: providerAgentTargetKey,
+        enabled: teamCredentialResourcesEnabled,
+        loadMachineDeclarations: needsProviderDeclarations,
+    });
+    const declarationContext = React.useMemo(
+        () => teamCredentialResourcesEnabled && providerAgentTargetKey && !embedded
+            ? teamCredentialCatalog.declarationContext
+            : providerDeclarationContext(machineId, declarationProjection),
+        [declarationProjection, embedded, machineId, providerAgentTargetKey, teamCredentialCatalog.declarationContext, teamCredentialResourcesEnabled],
+    );
+    const teamCredentialSelectionCatalogRef = React.useRef(teamCredentialCatalog);
+    teamCredentialSelectionCatalogRef.current = teamCredentialCatalog;
+    const teamCredentialConnectedServiceResources = React.useMemo(() => (
+        teamCredentialCatalog.resources.filter((resource) => resource.connectedServiceSelections.length > 0)
+    ), [teamCredentialCatalog.resources]);
     const providerBindingStatus = useProviderBindingStatus({
         enabled: providersFeatureEnabled,
         // A visible pane that is not focused keeps the status it last showed (P03 ORCH 2026-11-16).
@@ -1183,10 +1209,6 @@ export function useSessionComposerController({
         // A created computer is connected before it has finished starting; the binding is read again once it is ready.
         machineReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable' && !machinePower,
     });
-    const [providerModelPickerDemanded, setProviderModelPickerDemanded] = React.useState(false);
-    const boundConnectedServices = React.useMemo(() => agentId
-        ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId })
-        : null, [agentId, ownerMetadata]);
     const favoriteSettingsScope = useAccountSettingsScope(providerModelPickerDemanded);
     const pickerFavorites = useScopedAccountSetting(
         providerModelPickerDemanded && providersFeatureEnabled && !embedded
