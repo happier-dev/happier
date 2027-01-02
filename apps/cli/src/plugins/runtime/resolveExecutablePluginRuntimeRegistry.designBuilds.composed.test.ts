@@ -20,7 +20,7 @@ import { designBuiltActions } from '../../../../../packages/plugins/design/src/u
 import { createRetainedAccountExecutionRuntime } from './accountExecutionRuntime';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 
-it('opens a saved Build and both of its pictures through action.invoke with one numbered Build read', { timeout: 120_000 }, async () => {
+it('opens a saved Build and both of its pictures through action.invoke, each picture from that Build\'s own list', { timeout: 120_000 }, async () => {
     const serverId = 'srv_design_build_home';
     const origin = 'https://design-build.test';
     const accountId = 'reader';
@@ -93,5 +93,5 @@ it('opens a saved Build and both of its pictures through action.invoke with one 
             data: blobs.get(`${artifactPath}/blobs/${address.blobId}`), mime: 'image/png',
         });
     }
-    expect(reads).toEqual([buildPath, ...blobs.keys()]);
+    expect(reads).toEqual([buildPath, ...[...blobs.keys()].flatMap(blob => [buildPath, blob])]);
 });
