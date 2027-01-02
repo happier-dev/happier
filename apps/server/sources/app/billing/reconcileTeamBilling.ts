@@ -337,29 +337,30 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         return { ok: false, reason: "provider_unavailable" };
     }
     if (confirmedUnits < desired) return { ok: false, reason: "provider_unavailable" };
+    const confirmedPlan = {
+        paidSeats: confirmedUnits, planEndsAt, planVoiceBillingBlocked: false,
+        planCancellationScheduled: subscription.cancel_at_period_end === true && !keepsPlan,
+        planSubscriptionId: subscription.id,
+    } satisfies TeamPlanState;
 
     let result: Awaited<ReturnType<typeof finalizeConfirmedTeamSeatRequestInTx>>;
     try {
         result = await inTx(async tx => {
             const finalized = await finalizeConfirmedTeamSeatRequestInTx(tx, {
                 requestId: request.id, teamId: input.teamId,
-                accountId: request.accountId, requestedRole: request.requestedRole, env: input.env,
+                accountId: request.accountId, requestedRole: request.requestedRole, env: input.env, confirmedPlan,
             });
             if (finalized.outcome === "already_confirmed") return finalized;
             // Membership finalization holds the Team lock through quantity publication.
             // Another approval can take the seat this one was given while Polar answered.
             const plan = await readTeamPlanStateInTx(tx, input.teamId);
-            if (!plan || (plan.planSubscriptionId !== team.planSubscriptionId && plan.planSubscriptionId !== subscription.id)
-                || await countActiveTeamSeats(tx, input.teamId) > confirmedUnits) throw new TeamSeatTakenError();
+            if (!plan || (plan.planSubscriptionId !== team.planSubscriptionId && plan.planSubscriptionId !== confirmedPlan.planSubscriptionId)
+                || await countActiveTeamSeats(tx, input.teamId) > confirmedPlan.paidSeats) throw new TeamSeatTakenError();
             await supersedeBillingReconcileEpochInTx(tx, teamCustomerId(input.teamId));
-            if (plan.planEndsAt && planEndsAt && planEndsAt > plan.planEndsAt) {
-                await extendSubscriberTermInTx(tx, "team", input.teamId, { planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt: planEndsAt });
+            if (plan.planEndsAt && confirmedPlan.planEndsAt && confirmedPlan.planEndsAt > plan.planEndsAt) {
+                await extendSubscriberTermInTx(tx, "team", input.teamId, { planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt: confirmedPlan.planEndsAt });
             }
-            await writeTeamPlanStateInTx(tx, input.teamId, {
-                paidSeats: confirmedUnits, planEndsAt, planVoiceBillingBlocked: false,
-                planCancellationScheduled: subscription.cancel_at_period_end === true && !keepsPlan,
-                planSubscriptionId: subscription.id,
-            }, { current: plan });
+            await writeTeamPlanStateInTx(tx, input.teamId, confirmedPlan, { current: plan });
             // Filling a seat the Team already paid for changes this person's plan, not the Team's.
             await markAccountChangedForPlanInTx(tx, request.accountId);
             await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);

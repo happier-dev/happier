@@ -27,7 +27,8 @@ import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTe
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { db } from "@/storage/db";
-import type { Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { logger } from "@/utils/logging/log";
@@ -1239,36 +1240,108 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(polar.charges(teamId).filter(charge => charge.reason === "subscription_update")).toHaveLength(1);
     });
 
-    it("counts the renewed Team term when a seat is confirmed", async () => {
+    it.each(["renewed", "interrupted", "ended"] as const)("settles a waiting seat when the Team term is %s", async outcome => {
         const [owner, joining] = [await createAccount(), await createAccount()];
-        const teamId = await createTeam("Renewed Team", owner, []);
+        const teamId = await createTeam("Team term at seat approval", owner, []);
         await buy(teamId, owner);
         const requestId = await requestSeat(teamId, owner, joining);
-        const previousEnd = polar.live(teamId).end;
-        const readTerm = () => db.planSubscriberOccupancy.findUniqueOrThrow({
-            where: { subjectKind_subjectId_planId: { subjectKind: "team", subjectId: teamId, planId: "team" } },
-            select: { endsAt: true },
+        const subscription = polar.live(teamId);
+        const membershipKey = { teamId_accountId: { teamId, accountId: joining } };
+        const termKey = { subjectKind_subjectId_planId: { subjectKind: "team", subjectId: teamId, planId: "team" } };
+        const readTerm = () => db.planSubscriberOccupancy.findUniqueOrThrow({ where: termKey, select: { endsAt: true } });
+        const readStanding = () => db.team.findUniqueOrThrow({ where: { id: teamId }, select: { paidSeats: true, planEndsAt: true } });
+        const readMembership = () => db.teamMembership.findUnique({ where: membershipKey });
+        const readRequest = () => db.teamSeatRequest.findUniqueOrThrow({ where: { id: requestId } });
+        expect(await readTerm()).toEqual({ endsAt: new Date(subscription.end) });
+        expect(await readMembership()).toBeNull();
+
+        const previousEnd = await inTx(async tx => {
+            const now = await readTransactionDatabaseTime(tx);
+            const endsAt = new Date(now.getTime() - 1000);
+            await tx.team.update({ where: { id: teamId }, data: { planEndsAt: endsAt } });
+            await tx.planSubscriberOccupancy.update({ where: termKey, data: { endsAt } });
+            return endsAt;
         });
-        expect(await readTerm()).toEqual({ endsAt: new Date(previousEnd) });
+        expect(await readStanding()).toEqual({ paidSeats: 1, planEndsAt: previousEnd });
+        expect(previousEnd.getTime()).toBeLessThan((await inTx(readTransactionDatabaseTime)).getTime());
 
-        vi.useFakeTimers({ toFake: ["Date"] });
-        try {
-            vi.setSystemTime(new Date(previousEnd + 1));
-            polar.reachPeriodEnd(teamId);
-            const renewedEnd = new Date(polar.live(teamId).end);
-            const yes = await quoteApproval(teamId, owner);
-            expect(await readTerm()).toEqual({ endsAt: new Date(previousEnd) });
-
-            const decided = await approve(teamId, owner, requestId, yes);
-            expect(decided.statusCode, decided.body).toBe(200);
-            expect(decided.json()).toMatchObject({ status: "confirmed" });
-            expect(await db.team.findUniqueOrThrow({
-                where: { id: teamId }, select: { paidSeats: true, planEndsAt: true },
-            })).toEqual({ paidSeats: 2, planEndsAt: renewedEnd });
-            expect(await readTerm()).toEqual({ endsAt: renewedEnd });
-        } finally {
-            vi.useRealTimers();
+        subscription.start = previousEnd.getTime() - PERIOD_MS;
+        subscription.end = previousEnd.getTime();
+        subscription.cancelAtPeriodEnd = outcome === "ended";
+        polar.reachPeriodEnd(teamId);
+        const attempts = polar.unitChangeAttempts();
+        if (outcome === "ended") {
+            const charges = polar.charges(teamId);
+            const refused = await approve(teamId, owner, requestId, {});
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ error: "team_seat_request_conflict", details: { reason: "active_team_subscription_required" } });
+            expect(polar.unitChangeAttempts()).toBe(attempts);
+            expect(polar.charges(teamId)).toEqual(charges);
+            expect(await readMembership()).toBeNull();
+            expect(await readRequest()).toMatchObject({ status: "pending_approval" });
+            expect(await readStanding()).toEqual({ paidSeats: 1, planEndsAt: previousEnd });
+            return;
         }
+
+        const renewedEnd = new Date(subscription.end);
+        const yes = await quoteApproval(teamId, owner);
+        expect(readTeamSeatPurchaseTermsV1(yes.purchaseShown)).toMatchObject({ subscriptionId: subscription.id, dueNowMinor: SEAT_CENTS });
+        const invoices = () => polar.charges(teamId).filter(charge => charge.reason === "subscription_update");
+        const paidInvoice = [{ reason: "subscription_update", amount: SEAT_CENTS, paid: true }];
+        const secondApp = createAuthenticatedTestApp();
+        onTestFinished(() => secondApp.close());
+        billingRoutes(secondApp, { env, fetchImpl: polar.fetchImpl });
+        const reopenApproval = () => secondApp.inject({
+            method: "POST", url: "/v1/teams/seats/requests/decide", headers: { "x-test-user-id": owner },
+            payload: { v: 1, teamId, requestId, decision: "approve", ...yes },
+        });
+
+        if (outcome === "interrupted") {
+            let accepted = false;
+            let interrupted = false;
+            polar.interleaveNextUnitChange(async () => { accepted = true; });
+            const stop = observeSqliteRequests({ before: ({ model, action, transactionId }) => {
+                if (!accepted || interrupted || !transactionId || model !== "TeamSeatRequest" || action !== "findUnique") return;
+                interrupted = true;
+                throw new Error("Seat confirmation interrupted");
+            } });
+            try {
+                const first = await approve(teamId, owner, requestId, yes);
+                expect(first.statusCode, first.body).toBe(500);
+            } finally {
+                stop();
+            }
+            expect(interrupted).toBe(true);
+            expect(invoices()).toEqual(paidInvoice);
+            expect(await readRequest()).toMatchObject({ status: "pending_confirmation", purchaseAgreed: true });
+            expect(await readStanding()).toEqual({ paidSeats: 1, planEndsAt: previousEnd });
+            expect(await readTerm()).toEqual({ endsAt: previousEnd });
+            expect(await readMembership()).toBeNull();
+        }
+
+        const decided = outcome === "interrupted" ? await reopenApproval() : await approve(teamId, owner, requestId, yes);
+        expect(invoices()).toEqual(paidInvoice);
+        expect(decided.statusCode, decided.body).toBe(200);
+        expect(decided.json()).toEqual({ requestId, status: "confirmed" });
+        const membership = await readMembership();
+        expect(membership).toMatchObject({ role: "member", status: "active" });
+        const confirmed = await readRequest();
+        expect(confirmed.status).toBe("confirmed");
+        expect(await readStanding()).toEqual({ paidSeats: 2, planEndsAt: renewedEnd });
+        expect(await readTerm()).toEqual({ endsAt: renewedEnd });
+        expect(await readPlan(joining)).toMatchObject({ via: "team" });
+        const cursor = await readTeamChangeCursor(joining);
+
+        const replay = await reopenApproval();
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toEqual(decided.json());
+        expect(polar.unitChangeAttempts()).toBe(attempts + 1);
+        expect(invoices()).toEqual(paidInvoice);
+        expect(await readMembership()).toEqual(membership);
+        expect(await readRequest()).toEqual(confirmed);
+        expect(await readStanding()).toEqual({ paidSeats: 2, planEndsAt: renewedEnd });
+        expect(await readTerm()).toEqual({ endsAt: renewedEnd });
+        expect(await readTeamChangeCursor(joining)).toBe(cursor);
     });
 
     it("honors the shown terms when the charge for the same seat falls", async () => {

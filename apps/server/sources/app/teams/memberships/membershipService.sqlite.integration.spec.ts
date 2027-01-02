@@ -128,6 +128,7 @@ describe("Team member admission (SQLite integration)", () => {
         });
         const confirmed = await inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
             requestId: result.requestId, teamId: team.id, accountId: newcomer.id, requestedRole: "member",
+            confirmedPlan: { paidSeats: 2, planEndsAt: team.planEndsAt },
         }));
         expect(confirmed.outcome).toBe("confirmed");
         expect(await db.teamMembership.findUnique({
@@ -156,6 +157,7 @@ describe("Team member admission (SQLite integration)", () => {
         await db.teamSeatRequest.update({ where: { id: queued.requestId }, data: { status: "pending_confirmation" } });
         const confirmed = await inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
             requestId: queued.requestId, teamId: team.id, accountId: guest.id, requestedRole: "member",
+            confirmedPlan: { paidSeats: 2, planEndsAt: team.planEndsAt },
         }));
         expect(confirmed).toMatchObject({ outcome: "confirmed", membershipId: membership.id });
         expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } }))

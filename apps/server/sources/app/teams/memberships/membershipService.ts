@@ -270,9 +270,15 @@ export async function admitTeamMemberInTx(
     return await admitTeamMemberWithConfirmedRequestInTx(tx, params);
 }
 
+type ConfirmedTeamSeat = Readonly<{
+    requestId: string;
+    confirmedPlan: Parameters<typeof hasActiveTeamPlan>[0];
+}>;
+
 async function admitTeamMemberWithConfirmedRequestInTx(
     tx: Tx,
-    params: TeamMemberAdmissionParams & Readonly<{ confirmedSeatRequestId?: string }>,
+    params: TeamMemberAdmissionParams,
+    confirmedSeat?: ConfirmedTeamSeat,
 ): Promise<TeamMemberAdmissionResult> {
     const membershipChange = { kind: "teamMembership" as const, teamId: params.teamId };
     if (!hasAdmittedTeamSessionAccessScopeInTx(tx, params.sessionAccessImpacts, {
@@ -317,15 +323,16 @@ async function admitTeamMemberWithConfirmedRequestInTx(
     // value captured before a retry would no longer belong to the committing attempt.
     const activationNow = await readTransactionDatabaseTime(tx);
     const refusal = await assertTeamCanGrowInTx(tx, {
-        teamId: params.teamId, env, now: activationNow, countPending: false, role: params.role, teamPlan: team,
+        teamId: params.teamId, env, now: activationNow, countPending: false, role: params.role,
+        teamPlan: confirmedSeat?.confirmedPlan ?? team,
     });
     if (refusal) return refusal;
     if (params.role === "guest" && params.seatRequestContext === undefined) {
         const conflict = await withdrawWaitingTeamSeatRequestInTx(tx, { teamId: params.teamId, accountId: params.accountId });
         if (conflict) return conflict;
     }
-    if (hasActiveTeamPlan(team, activationNow) && isSeatedTeamRole(params.role)) {
-        if (params.confirmedSeatRequestId === undefined) {
+    if (isSeatedTeamRole(params.role) && (confirmedSeat || hasActiveTeamPlan(team, activationNow))) {
+        if (!confirmedSeat) {
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: params.teamId, accountId: params.accountId, requestedRole: params.role,
                 historyAccess: params.historyAccess,
@@ -335,7 +342,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
             });
         }
         const confirmed = await tx.teamSeatRequest.findUnique({
-            where: { id: params.confirmedSeatRequestId },
+            where: { id: confirmedSeat.requestId },
             select: { teamId: true, accountId: true, requestedRole: true, status: true },
         });
         if (confirmed?.teamId !== params.teamId || confirmed.accountId !== params.accountId
@@ -373,7 +380,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
             },
         });
         if (created.id === proposedId) {
-            if (isSeatedTeamRole(created.role) && !params.confirmedSeatRequestId) scheduleTeamSeatSyncInTx(tx, params.teamId);
+            if (isSeatedTeamRole(created.role) && !confirmedSeat) scheduleTeamSeatSyncInTx(tx, params.teamId);
             await publishTeamCredentialMembershipChangedInTx(tx, params.teamId);
         }
         return {
@@ -601,10 +608,10 @@ export async function assertTeamSeatRequestCanJoinInTx(
     if (refusal?.error === "team_member_limit_reached") throw new TeamSeatAdmissionRefusedError(refusal.error);
 }
 
-/** Publish a paid seat only after the billing owner has verified Polar quantity. */
+/** Admit against the plan the billing owner will publish in this transaction. */
 export async function finalizeConfirmedTeamSeatRequestInTx(
     tx: Tx,
-    input: Readonly<{ requestId: string; teamId: string; accountId: string; requestedRole: TeamRole; env?: NodeJS.ProcessEnv }>,
+    input: ConfirmedTeamSeat & Readonly<{ teamId: string; accountId: string; requestedRole: TeamRole; env?: NodeJS.ProcessEnv }>,
 ): Promise<Readonly<{ outcome: "confirmed" | "already_confirmed"; membershipId: string }>> {
     const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
         teamId: input.teamId,
@@ -634,9 +641,9 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
         return { outcome: "already_confirmed", membershipId: member.id };
     }
     const team = await tx.team.findUnique({
-        where: { id: input.teamId }, select: { archivedAt: true, paidSeats: true, planEndsAt: true },
+        where: { id: input.teamId }, select: { archivedAt: true },
     });
-    if (!team || team.archivedAt !== null || !hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx))) {
+    if (!team || team.archivedAt !== null || !hasActiveTeamPlan(input.confirmedPlan, await readTransactionDatabaseTime(tx))) {
         throw new Error("team_seat_request_team_inactive");
     }
     if (request.provisionedIdentityId !== null && request.teamIdentityConnectionId !== null) {
@@ -661,8 +668,8 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
     } else {
         const admitted = await admitTeamMemberWithConfirmedRequestInTx(tx, {
             teamId: input.teamId, accountId: input.accountId, role: input.requestedRole,
-            historyAccess: request.historyAccess, confirmedSeatRequestId: request.id, env: input.env,
-        });
+            historyAccess: request.historyAccess, env: input.env,
+        }, input);
         if (!admitted.ok) throw new TeamSeatAdmissionRefusedError(admitted.error);
         if (admitted.outcome !== "added") throw new Error("team_seat_request_admission_failed");
         membershipId = admitted.membership.teamMembershipId;
