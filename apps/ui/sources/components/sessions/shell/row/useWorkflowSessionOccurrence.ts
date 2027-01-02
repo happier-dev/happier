@@ -76,9 +76,13 @@ type OccurrenceAddress = Readonly<{
     sessionId: string; origin?: SessionAwarenessOriginV1; serverId?: string; enabled: boolean;
 }>;
 
+function requestedOccurrenceRunId(address: OccurrenceAddress): string | undefined {
+    return address.enabled && address.origin?.kind === 'run_step' ? address.origin.runId : undefined;
+}
+
 function occurrenceRunKey(scope: StorageState['profileScope'], address: OccurrenceAddress): string | null {
-    const runId = address.origin?.kind === 'run_step' ? address.origin.runId : undefined;
-    if (!address.enabled || !runId || !scope
+    const runId = requestedOccurrenceRunId(address);
+    if (!runId || !scope
         || (address.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, address.serverId))) return null;
     return workflowRunStoreKey(runId);
 }
@@ -96,7 +100,8 @@ export function readWorkflowSessionOccurrence(state: StorageState, address: Occu
 
 /** A nested Workflow conversation previews the Map's exact occurrence when that evidence is available. */
 export function useWorkflowSessionOccurrence(params: OccurrenceAddress): Occurrence | null {
-    const runKey = useStorage(state => occurrenceRunKey(state.profileScope, params));
+    const runId = requestedOccurrenceRunId(params);
+    const runKey = useStorage(state => runId ? occurrenceRunKey(state.profileScope, params) : null);
     const summary = useStorage(state => runKey ? state.workflowRunsById[runKey]?.summary ?? null : null,
         runKey ? { workflowRunsById: [runKey] } : undefined);
     const detail = useStorage(state => runKey ? state.workflowRunDetailsById[runKey] : undefined,
