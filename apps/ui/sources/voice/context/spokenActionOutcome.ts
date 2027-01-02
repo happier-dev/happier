@@ -166,6 +166,22 @@ export function readGitReport(result: unknown): Readonly<{ worked: boolean; says
   return { worked, says: worked ? `${t('common.done')}. ${outcome.message}` : outcome.message };
 }
 
+/** The direct readout and the waiting card use the same reason for a failed send. */
+export function readVoiceSendFailurePresentation(result: unknown): Readonly<{ explanation: string; notSent: boolean }> | null {
+  const failure = record(result);
+  if (failure?.ok !== false) return null;
+  const { errorCode } = failure;
+  if (errorCode === 'session_input_archived') {
+    const explanation = resolveActionExecutionFailureMessage({ ok: false, errorCode }, '');
+    // An archived Session refuses admission. Its rejection receipt may omit the no-effect flag.
+    return explanation ? { explanation, notSent: failure.effectAttempted !== true } : null;
+  }
+  const details = record(failure.details);
+  if (typeof details?.explanation !== 'string') return null;
+  return { explanation: details.explanation,
+    notSent: failure.effectAttempted === false && details.reason === 'held_item_unavailable' };
+}
+
 /** A message that was not sent; when the person's access is why, the App's own words for that refusal follow. */
 function describeUnsentMessage(errorCode: unknown): string {
   const notSent = t('session.askRecord.notSent');
@@ -303,8 +319,9 @@ export function resolveSpokenActionOutcome(
     if (hasUnconfirmedSendOutcome(envelope, send)) {
       return message && !('kind' in message) ? describeSessionSend(message, send?.title) : describeUnconfirmedMessage();
     }
-    const explanation = record(envelope?.details)?.explanation;
-    if (envelope?.ok === false && typeof explanation === 'string') return explanation;
+    const refusal = readVoiceSendFailurePresentation(message && !('kind' in message) && message.status === 'rejected'
+      ? { ok: false, errorCode: message.code } : envelope);
+    if (refusal) return refusal.explanation;
   }
   const gitReport = readGitReport(envelope);
   if (gitReport) return gitReport.says;

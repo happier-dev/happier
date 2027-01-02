@@ -2,18 +2,27 @@ import * as React from 'react';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceBrowserStep, VoiceBrowserWorkState } from '@/voice/visual/voiceBrowserWork';
-import type { VoiceWaitingRequest } from '@/voice/visual/voiceWaitingRequest';
+import type { VoiceWaitingCards, VoiceWaitingRequest } from '@/voice/visual/voiceWaitingRequest';
 
 import { useVoiceVisualRegistration } from './useVoiceVisualFeature';
 
 const noSubscription = () => () => {};
 const NOTHING: readonly VoiceWaitingRequest[] = [];
 const readNothing = () => NOTHING;
+const EMPTY_CARDS: VoiceWaitingCards = { waiting: NOTHING, failedSend: null };
+const readEmptyCards = () => EMPTY_CARDS;
 
 /** What Voice asked for in this call: the person still has to answer it, or it is on its way. */
 export function useVoiceWaitingRequests(scope: ServerAccountScope | null): readonly VoiceWaitingRequest[] {
     const requests = useVoiceVisualRegistration(scope)?.waitingRequests;
     const read = requests?.read ?? readNothing;
+    return React.useSyncExternalStore(requests?.subscribe ?? noSubscription, read, read);
+}
+
+/** The on-card requests and the latest send refusal. */
+export function useVoiceWaitingApprovalCards(scope: ServerAccountScope | null): VoiceWaitingCards {
+    const requests = useVoiceVisualRegistration(scope)?.waitingRequests;
+    const read = requests?.readCards ?? readEmptyCards;
     return React.useSyncExternalStore(requests?.subscribe ?? noSubscription, read, read);
 }
 

@@ -1,4 +1,4 @@
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -15,6 +15,7 @@ import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readVoiceSendFailurePresentation } from '@/voice/context/spokenActionOutcome';
 import { readVoiceActionNestedFailure } from '@/voice/tools/voiceActionResult';
 
 type LocalDecision = 'approve' | 'reject' | 'cancel';
@@ -66,9 +67,17 @@ type VoiceRequest = Readonly<{
     }>): Promise<ActionExecuteResult>;
 }>;
 
+type FailedSendCard = Readonly<{ explanation: string; dismiss(): void }>;
+
+export type VoiceWaitingCards = Readonly<{
+    waiting: readonly VoiceWaitingRequest[];
+    failedSend: FailedSendCard | null;
+}>;
+
 export type VoiceWaitingRequests = Readonly<{
-    /** What the Voice card draws. */
+    /** Requests that still need a decision or are on their way. */
     read(): readonly VoiceWaitingRequest[];
+    readCards(): VoiceWaitingCards;
     subscribe(listener: () => void): () => void;
     /** What Voice was answered when it asked for this request, while that still waits: who decides it and what is asked aloud. */
     readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
@@ -106,13 +115,17 @@ export function createVoiceWaitingRequests(host: Readonly<{
     }>>();
     let stops = 0;
     // Not `key`: the card draws an entry by spreading it, and React keeps that name for itself.
-    let cards: readonly (VoiceWaitingRequest & Readonly<{ cardKey: string }>)[] = [];
-    const draw = (next: typeof cards) => {
-        cards = next;
+    let cards: Readonly<{
+        waiting: readonly (VoiceWaitingRequest & Readonly<{ cardKey: string }>)[];
+        failedSend: (FailedSendCard & Readonly<{ cardKey: string }>) | null;
+    }> = { waiting: [], failedSend: null };
+    const draw = (waiting: typeof cards.waiting, failedSend = cards.failedSend) => {
+        cards = { waiting, failedSend };
         for (const listener of [...listeners]) listener();
     };
     const work: VoiceWaitingRequests = {
-        read: () => cards,
+        read: () => cards.waiting,
+        readCards: () => cards,
         subscribe(listener) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
@@ -141,8 +154,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
             let settleReply: ReturnType<typeof host.beginSessionReply>;
             let withdrawn: Promise<ActionExecuteResult> | undefined;
             let decided: Readonly<{ answer: Promise<ActionExecuteResult>; isTold(): Promise<boolean> }> | undefined;
-            /** Ends the request here: off the card, and nothing left that would take it back. */
-            let forget = () => {};
+            /** Detaches the request and optionally leaves its refusal on the card. */
+            let forget = (_explanation?: string) => {};
             let stopRetrying = () => {};
             return new Promise((resolve, reject) => {
                 const ask: AskVoiceApproval = (artifactId, scope, spokenQuestion, local) => {
@@ -187,7 +200,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     signal?.removeEventListener('abort', endCall);
                     // A saved approval can arrive after its tool was interrupted. Keep watching it until the call or its subject ends.
                     if (call.signal.aborted) call = new AbortController();
-                    if (cardKey !== undefined) for (const card of cards) if (card.cardKey === cardKey) void waiting.get(card.artifactId)?.withdraw();
+                    if (cardKey !== undefined) for (const card of cards.waiting) if (card.cardKey === cardKey) void waiting.get(card.artifactId)?.withdraw();
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
@@ -203,27 +216,49 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const lives = [subject, local ? stopSignal : undefined].filter(life => life !== undefined);
                     for (const life of lives) life.addEventListener('abort', endWith, { once: true });
                     host.signal.addEventListener('abort', endWithCall, { once: true });
-                    forget = () => {
+                    forget = explanation => {
                         host.signal.removeEventListener('abort', endWithCall);
                         for (const life of lives) life.removeEventListener('abort', endWith);
                         waiting.delete(artifactId);
-                        if (cards.some(card => card.artifactId === artifactId)) draw(cards.filter(card => card.artifactId !== artifactId));
+                        const card = cards.waiting.find(card => card.artifactId === artifactId);
+                        if (!card) return;
+                        const remaining = cards.waiting.filter(item => item !== card);
+                        if (explanation === undefined) {
+                            draw(remaining);
+                            return;
+                        }
+                        const failedSend = {
+                            cardKey: card.cardKey, explanation,
+                            dismiss() {
+                                if (cards.failedSend === failedSend) draw(cards.waiting, null);
+                            },
+                        };
+                        draw(remaining, failedSend);
                     };
                     answered = true;
                     resolve(answer);
                     if (cardKey !== undefined && !host.signal.aborted) {
-                        draw([...cards, { artifactId, actionId, scope, guidance, cardKey,
+                        draw([...cards.waiting, { artifactId, actionId, scope, guidance, cardKey,
                             ...(local && decideLocal ? { local: { title: local.title, body: local.body,
-                                decide: decision => fireAndForget(decideLocal(decision, false), { tag: 'Voice.approval.local' }) } } : {}) }]);
+                                decide: decision => fireAndForget(decideLocal(decision, false), { tag: 'Voice.approval.local' }) } } : {}) }],
+                            cards.failedSend?.cardKey === cardKey ? null : cards.failedSend);
                         host.present();
                     }
                     return call.signal;
                 };
+                const detach = (explanation?: string) => {
+                    signal?.removeEventListener('abort', endCall);
+                    stopRetrying();
+                    forget(explanation);
+                };
                 const settle = async (result: ActionExecuteResult) => {
+                    const outcome = answered && result.ok ? readVoiceActionNestedFailure(actionId, result.result) ?? result : result;
+                    const failure = answered && !host.signal.aborted && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+                        ? readVoiceSendFailurePresentation(outcome) : null;
+                    detach(failure?.notSent ? failure.explanation : undefined);
                     settleReply?.(result);
                     if (!answered) return resolve(result);
                     if (host.signal.aborted || (!result.ok && TAKEN_BACK.has(result.errorCode))) return;
-                    const outcome = result.ok ? readVoiceActionNestedFailure(actionId, result.result) ?? result : result;
                     const end = { actionId, input, result: outcome, continues: () => outcome.ok && !withdrawn && stops === stopsBefore };
                     if (onEnd) onEnd(end);
                     else if (!await decided?.isTold()) host.tell(end);
@@ -234,12 +269,11 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         if (!answered) onSessionReplyAwaited?.(address);
                         else if (!host.signal.aborted) settleReply ??= host.beginSessionReply(address);
                     },
-                    onSending: () => { draw(cards.map(card => card.cardKey === cardKey ? { ...card, sending: true } : card)); } }).finally(() => {
-                    signal?.removeEventListener('abort', endCall);
-                    stopRetrying();
-                    forget();
-                }).then(settle, error => answered
-                    ? settle({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }) : reject(error));
+                    onSending: () => { draw(cards.waiting.map(card => card.cardKey === cardKey ? { ...card, sending: true } : card)); } }).then(settle, error => {
+                    if (answered) return settle({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+                    detach();
+                    reject(error);
+                });
             });
         },
     };

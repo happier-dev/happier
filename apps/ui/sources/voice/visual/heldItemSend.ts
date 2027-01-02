@@ -61,7 +61,7 @@ async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldF
     const marked = held.person.marks.length > 0 || !!held.person.crop;
     const image = await renderHeldComputerAttachment(held, uri);
     if (!image.ok) return unavailable;
-    const refusal = () => privateEntry.aborted || !review.isCurrent() ? unavailable : null;
+    const refusal = () => privateEntry.aborted ? unavailable : review.isCurrent() ? null : noSendablePicture;
     return { ok: true, label: marked ? t('voicePresence.heldPicture.marked') : t('voicePresence.heldPicture.screen'), refusal,
         source: { kind: 'memory', bytes: image.png, name: marked ? 'Marked picture.png' : 'Picture.png', mimeType: 'image/png' } };
 }

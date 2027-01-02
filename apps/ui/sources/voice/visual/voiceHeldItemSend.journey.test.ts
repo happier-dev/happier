@@ -681,6 +681,12 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             const read = () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!));
             return { ...card, read, status: () => read().status, approve: () => decide('approve'), decline: () => decide('reject') };
         },
+        archiveTarget() {
+            const session = { ...listed.find(session => session.id === TARGET)!, active: false, archivedAt: 1 };
+            for (const query of ['', '?accessProjectionVersion=1']) {
+                home.answer(serverId, `/v2/sessions/${TARGET}${query}`, { body: { session } });
+            }
+        },
         call, send: (heldItem: unknown) => call('sendSessionMessage', { ...recipient, message: 'What is this?', reply: 'wait', heldItem }),
         drafts() {
             const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document;
@@ -1692,6 +1698,75 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             expect(held.received).toHaveLength(1);
         } finally {
             notices.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it('shows and tells why the reviewed picture was not sent after the person taps Send', async () => {
+        installImageAnnotationCanvasBoundary();
+        const direct = await held.send({ kind: 'picture' });
+        expect(direct).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'held_item_unavailable' } });
+        const explanation: unknown = direct.details?.explanation;
+        if (typeof explanation !== 'string') throw new Error('Expected the direct picture refusal to explain why it could not send');
+
+        expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+            .toMatchObject({ ok: true, result: { status: 'captured' } });
+        const card = await asks({ kind: 'picture' });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceWaitingApprovals } = await import('@/components/voice/presence/VoiceWaitingApproval');
+        const screen = await renderScreen(createElement(VoiceWaitingApprovals));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('voice-waiting-approval-approve')).not.toBeNull());
+            expect(held.share.marks.update(held.share.marks.read()!.picture, 'person', [
+                { id: 'cover', kind: 'blur', rect: { x: 1, y: 1, width: 8, height: 8 }, size: 's' },
+            ])).toBe(true);
+            expect(card.status()).toBe('open');
+            await screen.pressByTestIdAsync('voice-waiting-approval-approve');
+            let ending: Awaited<ReturnType<typeof held.ending>> | undefined;
+            await act(async () => { ending = await held.ending(); });
+
+            expect(upload).not.toHaveBeenCalled();
+            expect(held.received).toEqual([]);
+            expect.soft(screen.getTextContent()).toContain(t('session.askRecord.notSent'));
+            expect.soft(screen.getTextContent()).toContain(explanation);
+            expect.soft(ending).toEqual({ text: expect.stringContaining(explanation), continues: false });
+            expect(screen.findByTestId('voice-waiting-approval-approve')).toBeNull();
+            await screen.pressByTestIdAsync('voice-waiting-approval-dismiss');
+            expect(screen.findByTestId('voice-waiting-approval')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows and tells why the picture was not sent when the destination stops accepting input before Send', async () => {
+        installImageAnnotationCanvasBoundary();
+        expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+            .toMatchObject({ ok: true, result: { status: 'captured' } });
+        const card = await asks({ kind: 'picture' });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceWaitingApprovals } = await import('@/components/voice/presence/VoiceWaitingApproval');
+        const screen = await renderScreen(createElement(VoiceWaitingApprovals));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('voice-waiting-approval-approve')).not.toBeNull());
+            held.archiveTarget();
+            expect(card.status()).toBe('open');
+            await screen.pressByTestIdAsync('voice-waiting-approval-approve');
+            let ending: Awaited<ReturnType<typeof held.ending>> | undefined;
+            await act(async () => { ending = await held.ending(); });
+
+            expect(upload).not.toHaveBeenCalled();
+            expect(held.received).toEqual([]);
+            expect(ending).toEqual({ text: expect.stringContaining('session_input_archived'), continues: false });
+            const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            if (!ending) throw new Error('Expected the ending to reach Voice');
+            const line = ending.text.split('\n', 1)[0]!;
+            const receipt = JSON.parse(line.slice(line.indexOf('{'))) as { result: unknown; summary: unknown };
+            const explanation = t('session.pendingMessages.admissionRejected.archived');
+            expect(resolveActionExecutionFailureMessage(receipt.result, '')).toBe(explanation);
+            expect.soft(screen.getTextContent()).toContain(t('session.askRecord.notSent'));
+            expect.soft(screen.getTextContent()).toContain(explanation);
+            expect.soft(receipt.summary).toBe(explanation);
+        } finally {
             await screen.unmount();
         }
     });

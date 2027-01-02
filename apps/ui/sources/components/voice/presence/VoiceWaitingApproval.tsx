@@ -12,6 +12,7 @@ import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
+import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -24,7 +25,7 @@ import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import type { VoiceBrowserStep } from '@/voice/visual/voiceBrowserWork';
 import type { VoiceWaitingRequest } from '@/voice/visual/voiceWaitingRequest';
 
-import { useVoiceWaitingRequests } from './useVoiceWaitingRequests';
+import { useVoiceWaitingApprovalCards } from './useVoiceWaitingRequests';
 
 type OpenRequest = Readonly<{
     artifact: DecryptedArtifact;
@@ -61,7 +62,8 @@ const SentMessage = z.object({ message: z.string() });
 /** The requests of this call, beside Mute and End, so the person can go on talking while one waits. */
 export const VoiceWaitingApprovals = React.memo(function VoiceWaitingApprovals() {
     const scope = useStorage(state => state.profileScope);
-    return <>{useVoiceWaitingRequests(scope ?? null).map(request => request.local
+    const { waiting, failedSend } = useVoiceWaitingApprovalCards(scope ?? null);
+    return <>{waiting.map(request => request.local
         ? <ApprovalPromptChrome key={request.artifactId} testID="voice-share-use-approval" tone="attention"
             title={request.local.title} subtitle={request.local.body} subtitleNumberOfLines={5}
             footer={<ApprovalDecisionBar size="small"
@@ -69,7 +71,13 @@ export const VoiceWaitingApprovals = React.memo(function VoiceWaitingApprovals()
                 reject={{ testID: 'voice-share-use-decline', onPress: () => request.local?.decide('reject') }} />}>
             {request.guidance === 'spoken_decision' ? <Text variant="meta">{t('voicePresence.needsYouHint.spoken')}</Text> : null}
         </ApprovalPromptChrome>
-        : <WaitingApproval key={request.artifactId} {...request} />)}</>;
+        : <WaitingApproval key={request.artifactId} {...request} />)}
+        {failedSend ? <ApprovalPromptChrome testID="voice-waiting-approval" tone="danger" icon="warning-circle"
+            title={t('session.askRecord.notSent')}
+            headerAccessory={<ApprovalDecisionFooter testIDPrefix="voice-waiting-approval" isDeciding={false} onDismiss={failedSend.dismiss} />}>
+            <View accessibilityRole="alert"><Text>{failedSend.explanation}</Text></View>
+        </ApprovalPromptChrome> : null}
+    </>;
 });
 
 function WaitingApproval({ artifactId, actionId, scope, guidance, sending }: VoiceWaitingRequest) {
