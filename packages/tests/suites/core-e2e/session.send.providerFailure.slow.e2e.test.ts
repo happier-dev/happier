@@ -50,10 +50,13 @@ describe('signed Send observes a terminal native OpenCode refusal', () => {
     console.info('[OPUS_F1_FIXTURE] enroll_account');
     owner = await fixture.createAccount('signed-sender');
     console.info('[OPUS_F1_FIXTURE] enroll_machine');
-    machine = await fixture.enrollDaemon(owner, { env: {
-      HAPPIER_OPENCODE_BACKEND_MODE: 'server',
-      HAPPIER_OPENCODE_PATH: join(bin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
-    } });
+    machine = await fixture.enrollDaemon(owner, {
+      recoverMachineContentRoot: true,
+      env: {
+        HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+        HAPPIER_OPENCODE_PATH: join(bin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
+      },
+    });
     console.info('[OPUS_F1_FIXTURE] machine_ready');
   });
 
