@@ -20,7 +20,8 @@ import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
 import { readSettledPaidAutomaticWorkMonthInTx, readWorkflowRunUsageInTx } from '@/app/usage/usageQueryService';
 import type { WorkSpendingLimitDateRange, WorkflowScheduleSpendingUsageV1, WorkSpendingLimitRunUsageV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { recordWorkflowPaidWorkUsageInTx } from '@/app/usage/usageWriteService';
-import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
+import { listAutomationTriggerDispositionsInSnapshot, readRecoveryRotatedScheduleSignInsInTx,
+    RECOVERY_ROTATED_SCHEDULE_REASON } from "@/app/automations/automationTriggerDispositionStore";
 import { readSharedWorkflowTriggerAudienceInTx } from '@/app/automations/automationSharedWorkflowSummaries';
 import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -1019,10 +1020,22 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
             assignments: { some: { machineId: input.machineId,
                 admittedMachineInstallationId: input.installationId } },
         }, select: { accountId: true, state: true, claimedByMachineId: true, revision: true,
-            executionInputEnvelope: true, startedAt: true } });
+            executionInputEnvelope: true, startedAt: true, causeTriggerKind: true, triggerId: true, createdAt: true } });
         if (!current) return;
         if (current.claimedByMachineId !== null && current.claimedByMachineId !== input.machineId) return;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: current.accountId, runIds: [input.runId] });
+        const rotations = current.causeTriggerKind === 'schedule' && current.triggerId !== null
+            ? (await readRecoveryRotatedScheduleSignInsInTx(tx, [current.triggerId])).get(current.triggerId) : undefined;
+        const signInEnded = (machineId: string): boolean => {
+            const endedAt = rotations?.get(machineId);
+            return endedAt !== undefined && endedAt >= current.createdAt;
+        };
+        const recoveryRotation = signInEnded(input.machineId);
+        if (recoveryRotation && current.state === 'queued') {
+            // A stale wake from this installation cannot settle a Run whose other placement can still take it.
+            const assignments = await tx.automationRunAssignment.findMany({ where: { runId: input.runId }, select: { machineId: true } });
+            if (assignments.some(({ machineId }) => !signInEnded(machineId))) return;
+        }
         const now = new Date();
         let previousState = current.state;
         if (previousState === 'queued') {
@@ -1038,7 +1051,8 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
         const accessReduced = current.startedAt !== null && await resolveEffectiveMachineAccessClassInTx(tx, {
             machineId: input.machineId, actorAccountId: current.accountId,
         }) === 'restricted';
-        const errorCode = accessReduced ? WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1 : 'requester_custody_unavailable';
+        const errorCode = recoveryRotation ? RECOVERY_ROTATED_SCHEDULE_REASON
+            : accessReduced ? WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1 : 'requester_custody_unavailable';
         const unsettled = await findUnsettledWorkflowInvocationInTx(tx, input.runId);
         const result = await failAutomationRunWithoutContentInTx({ tx, accountId: current.accountId, runId: input.runId,
             previousState: previousState as WorkflowRunState,

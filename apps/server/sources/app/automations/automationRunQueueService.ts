@@ -28,6 +28,7 @@ import {
     type AutomationRunAdmissionRequest,
     toPreloadedAdmissionTrigger,
 } from "./automationRunAdmissionService";
+import { RECOVERY_ROTATED_SCHEDULE_REASON } from "./automationTriggerDispositionStore";
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
 import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
@@ -99,7 +100,8 @@ export async function readScheduleComputerHolds(
         if (await hasKeptScheduleSignIn(reader, { accountId, machineId, custodianAccountId: admission.custodianAccountId,
             schedule: { updatedAt: automation.updatedAt, armedWorkflowGrant: kept ? null : signed } })) return null;
         return await reader.automationTriggerDisposition.findFirst({ where: { triggerId: { in: triggers.map(trigger => trigger.id) },
-            sourceMachineId: machineId, reasonCode: MACHINE_RESTRICTED_TRIGGER_REASON_V1, observedAt: { gte: automation.updatedAt } },
+            sourceMachineId: machineId, reasonCode: { in: [MACHINE_RESTRICTED_TRIGGER_REASON_V1, RECOVERY_ROTATED_SCHEDULE_REASON] },
+            observedAt: { gte: automation.updatedAt } },
             select: { id: true } }) ? "sign_in_ended" : "signed_out";
     };
     for (const entry of scheduled) {

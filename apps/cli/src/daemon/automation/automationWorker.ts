@@ -1,3 +1,5 @@
+import axios from '@/api/client/credentialAxios';
+import { isStoredSignInBearerRefusal } from '@/auth/refreshStoredCredentials';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { ScheduledComposerAttachments } from './automationComposerRun';
 import { releaseConfirmedScheduledAttachmentClaims } from './releaseConfirmedScheduledAttachmentClaims';
@@ -907,11 +909,20 @@ export function startAutomationWorker(params: {
       const selectedCredentials = requester?.credentials ?? params.credentials;
       const selectedClaimClient = requester ? createAutomationClaimClient({ token: selectedCredentials.token }) : claimClient;
       if (!requesterWake) pendingQueuedWake = false;
-      const claimResult = await selectedClaimClient.claimRun({
-        machineId: params.machineId,
-        leaseDurationMs: scheduler.leaseDurationMs,
-        scope: requester ? 'workflow' : 'execution',
-      });
+      let claimResult: AutomationClaimRunResponse;
+      try {
+        claimResult = await selectedClaimClient.claimRun({
+          machineId: params.machineId,
+          leaseDurationMs: scheduler.leaseDurationMs,
+          scope: requester ? 'workflow' : 'execution',
+        });
+      } catch (error) {
+        const response = axios.isAxiosError(error) ? error.response : undefined;
+        if (!requester || !requesterWake?.runId || !response || !isStoredSignInBearerRefusal(response.status, response.data)) throw error;
+        await reportMissingRequesterCustody(requesterWake.runId);
+        consumeRequesterWake(requesterWake);
+        return;
+      }
 
       // A completed claim is authoritative progress for this loop, regardless
       // of whether the server had a Run ready for this machine.
@@ -1185,12 +1196,12 @@ export function startAutomationWorker(params: {
       const retry = retryDelayMs === null ? undefined : { nextClaimAt: Date.now() + retryDelayMs, failedClaims };
       // One person's failed claim holds back neither this Account's claims nor another person's.
       if (requesterWake && retry) Object.assign(requesterWake, retry);
+      // A refused claim is not tried again; left due, it would take every later turn of the claim loop.
+      else if (requesterWake && retryAfterMs === null) consumeRequesterWake(requesterWake);
       else {
         claimReadFailed = true;
         claimRetryAfter = retryAfterMs === null ? 0 : Date.now() + retryAfterMs;
         if (!requesterWake) installedClaimRetry = retry;
-        // A refused claim is not tried again; left due, it would take every later turn of the claim loop.
-        else if (retryAfterMs === null) consumeRequesterWake(requesterWake);
       }
       logAutomationWarn('Automation worker tick failed', error, {
         machineId: params.machineId,

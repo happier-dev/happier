@@ -1322,9 +1322,15 @@ the message for that installation. It verifies the returned Run key against the
 key derived from the current root and the saved placement before sending a reply.
 Switching Account encryption mode, signing out everywhere or replacing the
 recovery key clears the kept start and its conversation recipient. Save the
-Workflow again before using that trigger. These Account changes also end
-saved Broker check permissions on the Home. The review and past looks remain
-available under the Account's current encryption mode. Save the check again
+Workflow again before using that trigger.
+
+For a schedule on another person's Full computer, replacing the recovery key
+ends the saved sign-in. The App saves that start again after you sign in with
+the new key. Until then, the schedule shows that it needs a save and due Runs
+finish with that reason.
+
+These Account changes also end saved Broker check permissions on the Home.
+The review and past looks remain available under the Account's current encryption mode. Save the check again
 to resume readings. On a mode switch, the App also withdraws the Broker
 permission if it can open the review and reach the Broker.
 The hosted escrow setting applies

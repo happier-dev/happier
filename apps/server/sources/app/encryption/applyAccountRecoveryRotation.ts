@@ -15,6 +15,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { auth } from '@/app/auth/auth';
+import { retireRecoveryRotatedScheduleStartsInTx } from '@/app/automations/retireRecoveryRotatedScheduleStarts';
 import { issueKeyChallengeV2, readAccountContinuationProof } from '@/app/auth/keyChallengeV2';
 import { PasswordHashOverloadedError } from '@/app/auth/password/passwordHashAdmission';
 import {
@@ -173,6 +174,7 @@ async function applyAccountRecoveryRotationInTx(
     await tx.authPairingSession.deleteMany({ where: { accountId, flow: 'direct_qr' } });
     await tx.accountAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
     await tx.terminalAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
+    await retireRecoveryRotatedScheduleStartsInTx(tx, accountId, new Date());
     await auth.revokeAllAccountCredentialsInTx(tx, accountId, {
         preserveEmbedSetup: true, confirmedBrokerPermissions: readConfirmedBrokerPermissions(brokerSignerChange),
     });

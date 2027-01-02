@@ -124,6 +124,21 @@ export async function findOtherComputerSignInInTx(tx: Tx, accountId: string, mac
         select: { id: true } }))?.id ?? null;
 }
 
+/** The retained sign-ins a recovery-key replacement is about to end. */
+export async function listOtherComputerScheduleSignInsInTx(tx: Tx, accountId: string): Promise<readonly Readonly<{
+    machineId: string; createdAt: Date;
+}>[]> {
+    const signIns = await tx.accountSignIn.findMany({
+        where: { accountId, kind: "terminal", method: { startsWith: OTHER_COMPUTER_METHOD_PREFIX } },
+        select: { method: true, createdAt: true },
+    });
+    return signIns.flatMap(({ method, createdAt }) => {
+        const listed = readListedSignInMethod({ method, machineId: null });
+        return listed.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 && listed.machineId !== null
+            ? [{ machineId: listed.machineId, createdAt }] : [];
+    });
+}
+
 /** Currentness of the exact computer sign-in the person brought back in a sealed Session grant. */
 export async function isRenewedOtherComputerSignInCurrentInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; signInId: string; expectedAccountMode: "e2ee";

@@ -595,6 +595,53 @@ describe('automationWorker', () => {
     } finally { worker.stop(); }
   });
 
+  it('reports an ended guest sign-in refused by Home between custody lookup and claim using the exact Run', async () => {
+    const now = Date.now();
+    const machineId = 'machine-1';
+    const homeId = 'srv_guest_home';
+    const currentness = { ...V3_CLAIM_CURRENTNESS, mode: 'e2ee' as const, contentKeyFingerprint: 'fixture-guest-content-key' };
+    const pushed = Promise.withResolvers<void>();
+    let guestClaims = 0;
+    const runId = 'due-guest-schedule';
+    const triggerId = 'saved-guest-trigger';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-rotation-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
+    await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: triggerId, attribution,
+      homeServerIdentityId: homeId, credentials: { token: 'guest-token', encryption: null } });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { ...currentness, signingKeyFingerprint: null, updatedAt: now }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (url.endsWith('/requester-custody-unavailable')) return { data: { recorded: true } };
+      if (url.endsWith('/runs/claim') && options.headers.Authorization === 'Bearer guest-token') {
+        // The claim from catching up names no Run. The Run's own push arrives while it is still open.
+        guestClaims += 1;
+        if (guestClaims === 1) await pushed.promise;
+        throw { response: { status: 401, data: { error: 'invalid_token' } } };
+      }
+      return { data: { run: null, automation: null, accountCurrentness: null } };
+    });
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId, requesterHomeServerIdentityId: homeId, requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      const caughtUp = worker.catchUp();
+      await waitForCondition(() => guestClaims === 1);
+      worker.handleServerUpdate({ id: runId, seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: triggerId },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId,
+      } } satisfies Update);
+      pushed.resolve();
+      await caughtUp;
+      await expect.poll(() => mockPost.mock.calls.filter(([url]) => String(url).endsWith('/requester-custody-unavailable'))).toEqual([[
+        expect.stringContaining(`/runs/${runId}/requester-custody-unavailable`), { machineId },
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer custodian-token' }) }),
+      ]]);
+    } finally { await worker.stop(); }
+  });
+
   it('keeps an admitted guest Run pending when the daemon stops during custody lookup', async () => {
     const now = Date.now();
     process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-lookup-stop-${now}-${Math.random()}`);

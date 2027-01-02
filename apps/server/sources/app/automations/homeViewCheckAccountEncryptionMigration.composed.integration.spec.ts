@@ -33,6 +33,8 @@ import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSche
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
+import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HOSTED_DATA_VIEW_BROKER_REVIEW_CONTENT_KIND,
     HomeViewCheckReachedEvidenceV1Schema, openHomeViewCheckInvestigationV1, sealHomeViewCheckInvestigationV1, startHomeViewCheckResponsePathV1 } from "@happier-dev/protocol/dataViews/homeViewCheckV1";
@@ -47,6 +49,26 @@ import { expect, it, vi } from "vitest";
 import { registerHostedDataViewRoutes } from "@/app/api/routes/automations/registerHostedDataViewRoutes";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { auth } from "@/app/auth/auth";
+import { resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
+import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService";
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
+import { AccountSettingsSchema } from "@happier-dev/protocol";
+import { prepareAutomationKeptStartGrantV1 } from "@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1";
+import { registerAccountSignInRoutes } from "@/app/api/routes/auth/registerAccountSignInRoutes";
+import { registerKeyChallengeAuthRoute } from "@/app/api/routes/auth/registerKeyChallengeAuthRoute";
+import { readWorkflowRunRecipientCensusInTx } from "@/app/workflows/workflowRunAccess";
+import { registerAccountProfileRoute } from "@/app/api/routes/account/registerAccountProfileRoute";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import { readHeldStartRenewalV1 } from "@happier-dev/protocol/workflows/armedWorkflowCopyV1";
+import { registerProjectAccountRowRoutes } from "@/app/api/routes/projects/registerProjectAccountRowRoutes";
+import { registerConnectedAccountConfigurationRowsRoutes } from "@/app/account/connectedAccounts/registerConfigurationRowsRoutes";
+import { registerAuthoringMemoryRoutes } from "@/app/api/routes/account/registerAuthoringMemoryRoutes";
+import { registerAccountSettingsRoutes } from "@/app/api/routes/account/registerAccountSettingsRoutes";
+import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
+import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
+import { registerAutomationActionIndexRoutes } from "@/app/api/routes/automations/registerAutomationActionIndexRoutes";
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountEncryptionCurrentness";
+import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { registerAccountEncryptionMigrateRoutes } from "@/app/api/routes/account/registerAccountEncryptionMigrateRoutes";
 import { createArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
@@ -54,7 +76,7 @@ import { publishHostedDataView } from "@/app/dataViews/hostedDataViewPublication
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { serializeMachineKeyBasis } from "@/app/machines/machineSerialization";
-import { resolveAutomationWorkflowAcceptedSnapshot } from "@/app/workflows/workflowRunService";
+import { recordWorkflowRequesterCustodyUnavailable, resolveAutomationWorkflowAcceptedSnapshot } from "@/app/workflows/workflowRunService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createAccountPqMigrationRecipient, signAccountPqModeConversion } from "@/testkit/accountEncryption";
@@ -62,15 +84,24 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 
+import type { AuthCredentials } from "../../../../ui/sources/auth/storage/tokenStorage";
+import type { ServerAccountScopeLifetime } from "../../../../ui/sources/sync/domains/scope/serverAccountScope";
+import { installRealActionExecutorModuleLoader } from "../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness";
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from "../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness";
 import { buildAccountEncryptionMigrationAutomations } from "../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrationAutomations";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 import { claimNextCloudAutomationRun, readHostedDataViewDeliveryForClaim, settleCloudAutomationRun, startCloudAutomationRun } from "./automationCloudClaimService";
 import { claimAutomationRun } from "./automationClaimService";
 import { startHomeViewCheckResponse } from "./automationEventAdmissionService";
 import { createAutomation, createAutomationTrigger, reconcileAutomationDefinition } from "./automationCrudService";
+import { prepareAutomationKeptStartGrantInTx } from "./automationKeptStart";
 import { failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
 
 // Native App dependencies use the same test boundaries as the composed Home journey.
+vi.mock("socket.io-client", async importOriginal =>
+    (await import("../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness")).createSocketIoClientBoundary(importOriginal));
+vi.mock("react-native", async () => (await import("../../../../ui/sources/dev/testkit/mocks/reactNative")).createReactNativeWebMock());
+vi.mock("../../../../ui/sources/modal", async () => (await import("../../../../ui/sources/dev/testkit/mocks/modal")).createModalModuleMock().module);
 vi.mock("expo-router", async () => (await import("../../../../ui/sources/dev/testkit/mocks/router")).createExpoRouterMock().module);
 vi.mock("expo-updates", async () => (await import("../../../../ui/sources/dev/testkit/mocks/expoUpdates")).createExpoUpdatesMock());
 vi.mock("react-native-unistyles", async () => (await import("../../../../ui/sources/dev/testkit/mocks/unistyles")).createUnistylesMock());
@@ -96,7 +127,21 @@ it.each([
     registerAccountEncryptionMigrateRoutes(app);
     registerAutomationV3Routes(app);
     const rotationApp = recovery ? createAuthenticatedTestApp({ authentication: "real" }) : undefined;
-    if (rotationApp) registerAccountEncryptionRoutes(rotationApp);
+    if (rotationApp) {
+        registerAccountEncryptionRoutes(rotationApp);
+        registerAccountSignInRoutes(rotationApp);
+        registerAccountSettingsRoutes(rotationApp);
+        registerProjectAccountRowRoutes(rotationApp);
+        registerAuthoringMemoryRoutes(rotationApp);
+        registerConnectedAccountConfigurationRowsRoutes(rotationApp);
+        registerWorkflowRunStorageRoutes(rotationApp);
+        registerAutomationActionIndexRoutes(rotationApp);
+        machinesRoutes(rotationApp);
+        featuresRoutes(rotationApp);
+        registerKeyChallengeAuthRoute(rotationApp);
+        registerAccountProfileRoute(rotationApp);
+        registerAutomationV3Routes(rotationApp);
+    }
     registerHostedDataViewRoutes(app);
     try {
         const fixture = await createAccountPqMigrationRecipient("plain", 61);
@@ -165,7 +210,7 @@ it.each([
             triggers: [{ triggerId: checkTriggerId, trigger: { kind: "schedule", enabled: true, schedule } }],
         }) });
 
-        const machineMetadata = { host: "worker", platform: "linux", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" };
+        const machineMetadata = { host: "worker", platform: "linux", happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" };
         const machineId = randomUUID();
         const machineWhere = { accountId_id: { accountId, id: machineId } };
         await db.machine.create({ data: {
@@ -391,9 +436,197 @@ it.each([
             await expect(db.account.findUniqueOrThrow({ where: { id: accountId } })).resolves.toMatchObject({ encryptionMode: toMode });
             if (rotationApp) {
                 expect((await readReview()).json()).toMatchObject({ enabled: true });
-                const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+                const ed25519Pk = fixture.enrollment.binding.ed25519Pk;
+                const locator = decodeBase64(ed25519Pk, "base64url");
+                const signIn = async (signingSeed: Uint8Array): Promise<string> => {
+                    const issue = await rotationApp.inject({ method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId: accountId } });
+                    expect(issue.statusCode, issue.body).toBe(200);
+                    const loginChallenge = KeyChallengeV2IssueResponseSchema.parse(issue.json());
+                    const login = await rotationApp.inject({ method: "POST", url: "/v1/auth", payload: {
+                        publicKey: encodeBase64(locator), challengeId: loginChallenge.challengeId, proofSuite: "ml-dsa-65",
+                        expectedAccountId: accountId, requireExistingAccount: true,
+                        signature: encodeBase64(await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+                            proofSuite: "ml-dsa-65", purpose: "account", credentialKind: "account", locator,
+                            challenge: { ...loginChallenge, expectedAccountId: accountId, requireExistingAccount: true },
+                        }), signingSeed, randomBytes)),
+                    } });
+                    expect(login.statusCode, login.body).toBe(200);
+                    return AccountSignInForOtherComputerOutputSchema.parse({ token: login.json().token }).token;
+                };
+                const token = await signIn(encryptedSignerSeed);
                 const rotate = (payload: object) => rotationApp.inject({ method: "POST", headers: { authorization: `Bearer ${token}` },
                     url: ACCOUNT_RECOVERY_ROTATION_PATH_V1, payload });
+                const other = await db.account.create({ data: { encryptionMode: "plain" } });
+                const createHost = (installationId: string) => db.machine.create({ data: {
+                    id: randomUUID(), accountId: other.id, installationId, active: true,
+                    metadata: encodePlainMachineStoredContent(machineMetadata),
+                    dataEncryptionKey: Buffer.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+                } });
+                const fullHost = await createHost(randomUUID());
+                await db.machine.update({ where: { accountId_id: { accountId: other.id, id: fullHost.id } }, data: {
+                    lastActiveAt: new Date(),
+                    installationMlDsa65PublicKey: Uint8Array.from(await deriveAccountMlDsa65PublicKey(randomBytes(32))),
+                    installationXWingPublicKey: Uint8Array.from((await createXWingDraft11Recipient(randomBytes(32))).publicKey),
+                } });
+                const restrictedInstallationId = randomUUID();
+                const restrictedHost = await createHost(restrictedInstallationId);
+                const grant = { actorAccountId: other.id, principal: { kind: "account" as const, accountId }, level: "view" as const };
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, machineId: fullHost.id }))).toMatchObject({ kind: "saved" });
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    ...grant, machineId: restrictedHost.id, accessClass: "restricted",
+                }))).toMatchObject({ kind: "saved" });
+                const readAdmission = (target: string) => inTx(async tx => (await resolveMachineAdmissionsInTx(tx, {
+                    actorAccountId: accountId, purpose: "workflow", requesterStart: { kind: "kept_workflow" }, machineIds: [target],
+                })).get(target));
+                expect(await readAdmission(fullHost.id)).toMatchObject({ kind: "admitted", effectiveAccessClass: "full" });
+                const mintKeptSignIn = async (bearer: string) => {
+                    const response = await rotationApp.inject({ method: "POST", url: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+                        headers: { authorization: `Bearer ${bearer}` }, payload: { machineId: fullHost.id } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AccountSignInForOtherComputerOutputSchema.parse(response.json()).token;
+                };
+                const custodyMethod = `${fullHost.id}:${RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY}`;
+                type AppEvents = { methods: string[]; saves: string[]; issuedSignIns: string[] };
+                const withGuestApp = async <T>(credentials: AuthCredentials,
+                    use: (lifetime: ServerAccountScopeLifetime, events: AppEvents) => Promise<T>,
+                ): Promise<T> => {
+                    const currentness = projectAccountEncryptionCurrentnessFromRow(await db.account.findUniqueOrThrow({
+                        where: { id: accountId }, select: accountEncryptionCurrentnessSelect,
+                    }));
+                    setSocketInitialCurrentnessBoundary(() => currentness);
+                    const events: AppEvents = { methods: [], saves: [], issuedSignIns: [] };
+                    const restoreLoader = await installRealActionExecutorModuleLoader();
+                    let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+                    try {
+                        connection = await restoreServerAccountForTest({ serverUrl: "https://home.happier.example",
+                            serverIdentityId: homeId, accountId, credentials,
+                            configureSocket(socket) {
+                                configureConnectedServerSocketBoundary(socket);
+                                socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, packet) => {
+                                    if (event !== SOCKET_RPC_EVENTS.CALL) return {};
+                                    expect(packet).toMatchObject({ method: custodyMethod });
+                                    events.methods.push(custodyMethod);
+                                    return { ok: true, result: { ok: true } };
+                                });
+                            },
+                            request: async (url, init) => {
+                                const parsed = new URL(String(url));
+                                const method = (init?.method ?? "GET") as "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+                                const response = await rotationApp.inject({ method, url: parsed.pathname + parsed.search,
+                                    headers: Object.fromEntries(new Headers(init?.headers)),
+                                    ...(init?.body ? { payload: String(init.body) } : {}) });
+                                if (["POST", "PUT"].includes(method) && /^\/v3\/automations(?:\/[^/]+)?$/.test(parsed.pathname)
+                                    && parsed.pathname !== "/v3/automations/query" && response.statusCode < 300) {
+                                    events.saves.push(`${method} ${parsed.pathname}`);
+                                }
+                                if (method === "POST" && parsed.pathname === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 && response.statusCode === 200) {
+                                    events.issuedSignIns.push(AccountSignInForOtherComputerOutputSchema.parse(response.json()).token);
+                                }
+                                return new Response([204, 304].includes(response.statusCode) ? null : response.body,
+                                    { status: response.statusCode, headers: { "Content-Type": "application/json" } });
+                            },
+                        });
+                        const { captureActiveServerAccountScopeLifetime } = await import("../../../../ui/sources/sync/domains/scope/activeServerAccountScope");
+                        const { sync } = await import("../../../../ui/sources/sync/syncEngine");
+                        const lifetime = captureActiveServerAccountScopeLifetime();
+                        if (!lifetime || lifetime.scope.accountId !== accountId) throw new Error("Missing the guest's App account");
+                        const { refreshAuthenticatedServerFeaturesSnapshot } = await import("../../../../ui/sources/sync/api/capabilities/serverFeaturesClient");
+                        const features = await refreshAuthenticatedServerFeaturesSnapshot({
+                            credentials: connection.credentials, serverId: lifetime.scope.serverId, force: true,
+                        });
+                        expect(features).toMatchObject({ status: "ready", features: { features: { workflows: { enabled: true } } } });
+                        await sync.refreshMachines({ serverId: lifetime.scope.serverId });
+                        return await use(lifetime, events);
+                    } finally {
+                        await connection?.dispose();
+                        restoreLoader();
+                        setSocketInitialCurrentnessBoundary(() => null);
+                    }
+                };
+                const saved = await withGuestApp({ ...targetCredentials, token }, async (accountLifetime, events) => {
+                    const { addWorkflowTrigger } = await import("../../../../ui/sources/sync/domains/workflows/workflowTriggerActions");
+                    const { createWorkflowDefinitionFixture } = await import("../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures");
+                    const { set } = await addWorkflowTrigger({
+                        target: { kind: "inline", definition: createWorkflowDefinitionFixture({
+                            defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.claude", localId: "claude" } } },
+                            blocks: [{ kind: "step", id: "check", document: { text: "Check the project", references: [], attachments: [] },
+                                input: [], result: { kind: "text" }, execution: { conversation: { kind: "fresh" }, profileId: null } }],
+                        }) },
+                        project: { machineId: fullHost.id, directory: "/repo" },
+                        trigger: { kind: "schedule", enabled: true, schedule },
+                    }, { accountLifetime, confirmed: true });
+                    expect(events.methods).toEqual([custodyMethod]);
+                    expect(events.saves).toEqual(["POST /v3/automations"]);
+                    expect(events.issuedSignIns).toHaveLength(1);
+                    return { id: set.automationId, keptToken: events.issuedSignIns[0]! };
+                });
+                const { keptToken } = saved;
+                const otherGuest = await db.account.create({ data: { encryptionMode: "plain" } });
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    ...grant, principal: { kind: "account", accountId: otherGuest.id }, machineId: fullHost.id,
+                }))).toMatchObject({ kind: "saved" });
+                const otherToken = await auth.createToken(otherGuest.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+                const otherKeptToken = await mintKeptSignIn(otherToken);
+                const otherSchedule = await db.automation.create({ data: {
+                    accountId: otherGuest.id, name: "Another guest's saved schedule", enabled: true, templateVersion: 1,
+                    templateCiphertext: recipe.serialized,
+                    assignments: { create: { machineId: fullHost.id, enabled: true } },
+                    triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000 } },
+                }, include: { triggers: true } });
+                const profile = (bearer: string) => rotationApp.inject({ url: "/v1/account/profile", headers: { authorization: `Bearer ${bearer}` } });
+                expect((await profile(keptToken)).statusCode).toBe(200);
+                const stored = await db.automation.findUniqueOrThrow({ where: { id: workflow.id } });
+                const restrictedAutomationId = randomUUID();
+                const restrictedRecipient = await createXWingDraft11Recipient(randomBytes(32));
+                const restrictedArm = await prepareAutomationKeptStartGrantV1({
+                    mode: "e2ee", computer: { homeId, accountId, machineId: restrictedHost.id, installationId: restrictedInstallationId,
+                        installationXWingPublicKey: encodeBase64(restrictedRecipient.publicKey, "base64url") },
+                    contentRoot: material.contentRoot, randomBytes,
+                    runKeyCensus: await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, { actorAccountId: accountId, runId: randomUUID() })),
+                    armingGrantId: randomUUID(), keepStartContent: false, settings: AccountSettingsSchema.parse({}),
+                    start: { automationId: restrictedAutomationId, templateVersion: stored.templateVersion, content: definition,
+                        workflowCopy: { children: {} } },
+                });
+                const storedRestrictedArm = await inTx(tx => prepareAutomationKeptStartGrantInTx(tx, {
+                    accountId, automationId: restrictedAutomationId, enabled: true, scopeSessionId: null,
+                    templateCiphertext: stored.templateCiphertext, templateVersion: stored.templateVersion,
+                    assignments: [{ machineId: restrictedHost.id }], grant: restrictedArm,
+                }));
+                const saveSchedule = async (targets: readonly string[], restricted = false) => db.automation.create({ data: {
+                    accountId, name: "Saved schedule", enabled: true, templateVersion: stored.templateVersion,
+                    templateCiphertext: stored.templateCiphertext,
+                    assignments: { create: targets.map(machineId => ({ machineId, enabled: true })) },
+                    ...(restricted ? { id: restrictedAutomationId, armedWorkflowGrant: { ...storedRestrictedArm } } : {}),
+                    triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000 } },
+                }, include: { triggers: true } });
+                const sharedSchedule = await db.automation.findUniqueOrThrow({ where: { id: saved.id }, include: { triggers: true } });
+                const ownSchedule = await saveSchedule([machineId]);
+                const mixedSchedule = await saveSchedule([fullHost.id, machineId]);
+                const restrictedSchedule = await saveSchedule([restrictedHost.id], true);
+                const readSchedule = async (id: string, bearer: string) => {
+                    const response = await rotationApp.inject({ url: `/v3/automations/${id}`, headers: { authorization: `Bearer ${bearer}` } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AutomationDefinitionDetailSchema.parse(response.json());
+                };
+                expect(readHeldStartRenewalV1(await readSchedule(sharedSchedule.id, token))).toBeNull();
+                expect(readHeldStartRenewalV1(await readSchedule(otherSchedule.id, otherToken))).toBeNull();
+                const due = async (schedule: typeof sharedSchedule) => {
+                    const dueAt = new Date(Date.now() - 1_000);
+                    const { id, revision } = await db.automationTrigger.update({
+                        where: { id: schedule.triggers[0]!.id }, data: { nextRunAt: dueAt },
+                    });
+                    return inTx(tx => admitDueAutomationScheduleTriggerTx({
+                        tx, triggerId: id, expectedRevision: revision, expectedNextRunAt: dueAt, now: new Date(),
+                    }));
+                };
+                expect(await readAdmission(restrictedHost.id)).toMatchObject({ kind: "admitted", effectiveAccessClass: "restricted" });
+                expect((await readSchedule(restrictedSchedule.id, token)).scheduleHolds).toBeUndefined();
+                const waiting = await due(sharedSchedule);
+                const mixedWaiting = await due(mixedSchedule);
+                if (mixedWaiting?.kind !== "admitted" || mixedWaiting.run.state !== "queued") throw new Error("Missing queued mixed schedule");
+                if (waiting?.kind !== "admitted" || waiting.run.state !== "queued") {
+                    throw new Error("The shared schedule should queue with the saved sign-in");
+                }
                 const prepared = await rotate({ operation: "read" });
                 expect(prepared.statusCode, prepared.body).toBe(200);
                 const ready = AccountRecoveryRotationResponseV1Schema.parse(prepared.json());
@@ -402,8 +635,6 @@ it.each([
                 const nextSeed = deriveAccountSigningSeedV2(replacement);
                 const nextSigningKey = encodeBase64(await deriveAccountMlDsa65PublicKey(nextSeed), "base64url");
                 const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(replacement)));
-                const ed25519Pk = fixture.enrollment.binding.ed25519Pk;
-                const locator = decodeBase64(ed25519Pk, "base64url");
                 const history = sealAccountRecoveryHistoryV1({
                     scope: { homeId, accountId, locator }, recoverySecret: replacement, legacyContentKey: material.machineKey,
                     legacySecretboxKey: fixture.recoverySecret, predecessorContentRoots: [material.contentRoot], randomBytes,
@@ -433,6 +664,66 @@ it.each([
                 });
                 expect(rotation.statusCode, rotation.statusCode === 200 ? "" : rotation.json().error).toBe(200);
                 expect(rotation.json()).toMatchObject({ status: "rotated" });
+                const refused = await profile(keptToken);
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(refused.json()).toMatchObject({ error: "invalid_token" });
+                const signedIn = await signIn(nextSeed);
+                expect((await profile(otherKeptToken)).statusCode).toBe(200);
+                expect(await readAdmission(fullHost.id)).toMatchObject({ kind: "admitted", effectiveAccessClass: "full" });
+                const held = await readSchedule(sharedSchedule.id, signedIn);
+                expect.soft(held.scheduleHolds).toEqual([{ triggerId: held.triggers[0]?.id, reason: "sign_in_ended" }]);
+                expect.soft(readHeldStartRenewalV1(held)).toBe("again");
+                expect((await readSchedule(ownSchedule.id, signedIn)).scheduleHolds).toBeUndefined();
+                expect((await readSchedule(mixedSchedule.id, signedIn)).scheduleHolds).toEqual([
+                    expect.objectContaining({ reason: "open_occurrence", runId: mixedWaiting.run.id }),
+                ]);
+                expect(await due(ownSchedule)).toMatchObject({ kind: "admitted", run: { state: "queued" } });
+                await recordWorkflowRequesterCustodyUnavailable({
+                    runId: mixedWaiting.run.id, machineId: fullHost.id, installationId: fullHost.installationId!,
+                });
+                expect.soft(await db.automationRun.findUniqueOrThrow({ where: { id: mixedWaiting.run.id } })).toMatchObject({ state: "queued" });
+                const restricted = await readSchedule(restrictedSchedule.id, signedIn);
+                expect(restricted.scheduleHolds).toEqual([{ triggerId: restricted.triggers[0]?.id, reason: "machine_restricted" }]);
+                expect(readHeldStartRenewalV1(restricted)).toBe("never");
+                expect(await db.automation.findUniqueOrThrow({ where: { id: restrictedSchedule.id } })).toMatchObject({ armedWorkflowGrant: null });
+                expect.soft(await db.automationRun.findUniqueOrThrow({ where: { id: waiting.run.id } })).toMatchObject({
+                    state: "failed", errorCode: "automation_rearm_required", workflowCustodyState: "settled",
+                });
+                expect.soft(await due(sharedSchedule)).toMatchObject({
+                    kind: "admitted", run: { state: "failed", errorCode: "automation_rearm_required" },
+                });
+
+                const { Modal } = await import("../../../../ui/sources/modal");
+                const question = vi.spyOn(Modal, "alertAsync");
+                try {
+                    const renewedSignIn = await withGuestApp({ token: signedIn,
+                        secret: encodeBase64(replacement, "base64url"),
+                        recoveryLocator: fixture.enrollment.binding.ed25519Pk,
+                        legacyContentKey: encodeBase64(material.machineKey, "base64url"),
+                    }, async (lifetime, events) => {
+                        const { observeAccountsKeptElsewhere } = await import("../../../../ui/sources/sync/domains/workflows/renewTriggersAfterKeyChange");
+                        const stopRenewing = observeAccountsKeptElsewhere(lifetime);
+                        try {
+                            await vi.waitFor(() => {
+                                expect(events.methods).toEqual([custodyMethod]);
+                                expect(events.saves).toEqual([`PUT /v3/automations/${held.id}`]);
+                                expect(events.issuedSignIns).toHaveLength(1);
+                            });
+                            return events.issuedSignIns[0]!;
+                        } finally {
+                            stopRenewing();
+                        }
+                    });
+                    expect((await profile(renewedSignIn)).statusCode).toBe(200);
+                    expect(question).not.toHaveBeenCalled();
+                } finally {
+                    question.mockRestore();
+                }
+                expect((await readSchedule(sharedSchedule.id, signedIn)).scheduleHolds).toBeUndefined();
+                expect(await due(sharedSchedule)).toMatchObject({ kind: "admitted", run: { state: "queued" } });
+                await expect(db.automation.findUniqueOrThrow({ where: { id: otherSchedule.id }, include: { triggers: true } }))
+                    .resolves.toEqual(otherSchedule);
+                expect((await readSchedule(otherSchedule.id, otherToken)).scheduleHolds).toBeUndefined();
             }
             const storedView = await db.dataView.findUniqueOrThrow({ where: { id: view.id } });
             expect.soft(storedView.invalidatedAt, `Publication after switching to ${toMode}`).toBeNull();

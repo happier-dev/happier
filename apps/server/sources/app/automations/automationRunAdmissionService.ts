@@ -3,6 +3,7 @@ import { derivePrivateProvisionBrokerIdsV1, namesPrivateProvisionBrokerArmV1, ty
 import type { Prisma } from "@prisma/client";
 import { readSchedulesWithoutKeptSignIn } from "@/app/auth/accountSignIns";
 import { storeKeptWorkflowRunAssignment } from "@/app/workflows/pressedWorkflowRunAdmission";
+import { RECOVERY_ROTATED_SCHEDULE_REASON, readRecoveryRotatedScheduleSignInsInTx } from "./automationTriggerDispositionStore";
 import { matchesAutomationKeptStartPlacement, readAutomationKeptConversationRecipient, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
@@ -753,6 +754,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     triggersById: ReadonlyMap<string, AutomationAdmissionTrigger>;
     oneTimeWakeBindings: ManagedWakeBindings;
     selectedScheduleAssignment?: AutomationAdmissionDefinition["assignments"][number] | null;
+    recoveryEndedScheduleSignIn: boolean;
     scopedConversationMatches: boolean;
     placement: Extract<ParsedAutomationTemplate, { kind: 'workflow' }>['recipe']['placement'];
     checkNowReadyMachineIds: ReadonlySet<string>;
@@ -983,7 +985,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const fixedScheduleAccessDenied = cause.kind === "trigger" && cause.triggerKind === "schedule"
         && !hasRunTarget && !usePresetTarget && params.poolId === undefined
         && params.assignmentAccessDenied.all;
-    const placementRefusal = selected === null ? "workflow_conversation_unavailable"
+    const recoveryHold = !hasRunTarget && !usePresetTarget && params.poolId === undefined
+        && availableAssignments.length === 0 && params.recoveryEndedScheduleSignIn;
+    const placementRefusal = recoveryHold ? RECOVERY_ROTATED_SCHEDULE_REASON
+        : selected === null ? "workflow_conversation_unavailable"
         : selected === undefined && fixedScheduleAccessDenied ? "permission_denied"
         : cause.kind === "manual" || params.poolId === undefined && !neverStarts ? null
         : params.presetPlacement?.kind === "unavailable" ? params.presetPlacement.reason
@@ -1845,10 +1850,11 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const selectedAssignmentsByAutomation = new Map(placedAdmissions.flatMap(({ request, selectedSessionId }) =>
         selectedSessionId === undefined ? [] : [[request.automationId, selectedAssignmentsBySession.get(selectedSessionId) ?? null] as const]));
     const pausedBotSessionIds = new Set(pausedSessionRows.map(row => row.id));
-    // A due schedule waits while a computer lacks the sign-in it was saved with, as its page says. Another start brings its own.
+    // An ordinary missing sign-in holds its schedule. Recovery rotation ends the due Run with the saved hold reason.
     const scheduledAutomationIds = new Set(placedAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "trigger" && cause.triggerKind === "schedule" ? [request.automationId] : []));
     const signInChecks: Array<{
+        automationId: string;
         assignment: AutomationAdmissionDefinitionRow["assignments"][number];
         machineId: string;
         custodianAccountId: string;
@@ -1861,13 +1867,21 @@ export async function admitAutomationRunsTx(params: Readonly<{
         for (const assignment of selected === undefined ? automation.assignments : selected ? [selected] : []) {
             const admission = machineAdmissions.get(assignment.machineId);
             if (admission?.kind === "admitted" && admission.effectiveAccessClass !== "restricted") {
-                signInChecks.push({ assignment, machineId: assignment.machineId, custodianAccountId: admission.custodianAccountId,
+                signInChecks.push({ automationId: automation.id, assignment, machineId: assignment.machineId, custodianAccountId: admission.custodianAccountId,
                     schedule: { updatedAt: automation.updatedAt,
                         armedWorkflowGrant: keptStarts.get(automation.id) ? null : automation.armedWorkflowGrant } });
             }
         }
     }
     const refusedSignIns = await readSchedulesWithoutKeptSignIn(params.tx, params.accountId, signInChecks);
+    const refusedByAutomation = new Map<string, typeof refusedSignIns>();
+    for (const refusal of refusedSignIns) {
+        const previous = refusedByAutomation.get(refusal.automationId);
+        if (previous) previous.push(refusal);
+        else refusedByAutomation.set(refusal.automationId, [refusal]);
+    }
+    const rotationsByTrigger = await readRecoveryRotatedScheduleSignInsInTx(params.tx, placedAdmissions.flatMap(({ request, cause }) =>
+        cause.kind === "trigger" && cause.triggerKind === "schedule" && refusedByAutomation.has(request.automationId) ? [cause.triggerId] : []));
     const assignmentsWithoutSignIn = new Set(refusedSignIns.map(({ assignment }) => assignment));
     const selectedScheduleAssignments = new Map([...selectedAssignmentsByAutomation].map(([automationId, assignment]) => {
         const admission = assignment ? machineAdmissions.get(assignment.machineId) : undefined;
@@ -2070,6 +2084,11 @@ export async function admitAutomationRunsTx(params: Readonly<{
             ? { kind: 'unavailable' as const, reason: poolSelection.code }
             : !presetTarget && poolSelection?.kind !== 'pool_start' ? undefined
             : presetPlacements.get(request.automationId) ?? { kind: 'unavailable' as const, reason: 'target_unavailable' as const };
+        const rotations = cause.kind === "trigger" && cause.triggerKind === "schedule" ? rotationsByTrigger.get(cause.triggerId) : undefined;
+        const recoveryEndedScheduleSignIn = rotations !== undefined && (refusedByAutomation.get(request.automationId)?.some(({ machineId, schedule }) => {
+            const endedAt = rotations.get(machineId);
+            return endedAt !== undefined && endedAt >= schedule.updatedAt;
+        }) ?? false);
         return prepareAutomationRunAdmission({
             request,
             cause,
@@ -2077,6 +2096,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             triggersById,
             oneTimeWakeBindings,
             selectedScheduleAssignment: selectedSessionId === undefined ? undefined : selectedScheduleAssignments.get(request.automationId) ?? null,
+            recoveryEndedScheduleSignIn,
             scopedConversationMatches: scopedConversationMatches[index] === true,
             placement,
             checkNowReadyMachineIds,

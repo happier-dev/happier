@@ -18,6 +18,8 @@ import { validateAutomationStoredContentEnvelopeOuterForMode } from './automatio
 import { readSharedWorkflowTriggerRecipientsInTx } from './automationSharedWorkflowSummaries';
 import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunTerminalState } from './automationTypes';
 
+export const RECOVERY_ROTATED_SCHEDULE_REASON = 'automation_rearm_required';
+
 type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_ran' | 'cancelled' | 'failed'>;
 
 export type AutomationTriggerDispositionWrite = Readonly<{
@@ -27,6 +29,7 @@ export type AutomationTriggerDispositionWrite = Readonly<{
     disposition: NonRunDisposition;
     reasonCode?: string;
     filterRuleIndex?: number;
+    sourceMachineId?: string;
     id?: string;
     /** Protected webhook evidence or a Home crossing retained by a placement refusal. */
     missedIssueEvidenceEnvelope?: string;
@@ -100,22 +103,30 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
             filterRuleIndex: 'filterRuleIndex' in entry ? entry.filterRuleIndex : null,
             ...('missedIssueEvidenceEnvelope' in entry ? { missedIssueEvidenceEnvelope: entry.missedIssueEvidenceEnvelope } : {}),
             runId: 'runId' in entry ? entry.runId : null,
-            sourceMachineId: 'disposition' in entry ? params.sourceMachineId : null,
+            sourceMachineId: 'disposition' in entry ? entry.sourceMachineId ?? params.sourceMachineId : null,
             sourceTeamId: 'disposition' in entry ? audienceByAutomation.get(entry.automationId)?.visibleTeamId : null,
         })) });
     }
 
     const table = id('AutomationTriggerDisposition');
     const triggerIds = [...new Set(newEntries.map(entry => entry.triggerId))];
-    for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+    for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        // A recovery marker remains the schedule's hold until it is saved. It can leave with ordinary History after that.
         await tx.$executeRaw(prismaRuntime.sql`
             DELETE FROM ${table}
             WHERE ${id('id')} IN (
                 SELECT ranked.${id('id')} FROM (
-                    SELECT ${id('id')}, ROW_NUMBER() OVER (PARTITION BY ${id('triggerId')}
-                        ORDER BY ${id('observedAt')} DESC, ${id('id')} DESC) AS ${id('dispositionRank')}
-                    FROM ${table}
-                    WHERE ${id('triggerId')} IN (${prismaRuntime.join([...ids])})
+                    SELECT d.${id('id')}, ROW_NUMBER() OVER (PARTITION BY d.${id('triggerId')}
+                        ORDER BY d.${id('observedAt')} DESC, d.${id('id')} DESC) AS ${id('dispositionRank')}
+                    FROM ${table} d
+                    WHERE d.${id('triggerId')} IN (${prismaRuntime.join([...ids])})
+                        AND NOT EXISTS (
+                            SELECT 1 FROM ${id('Automation')} a
+                            WHERE a.${id('id')} = d.${id('automationId')}
+                                AND d.${id('reasonCode')} = ${RECOVERY_ROTATED_SCHEDULE_REASON}
+                                AND d.${id('sourceMachineId')} IS NOT NULL
+                                AND d.${id('observedAt')} >= a.${id('updatedAt')}
+                        )
                 ) AS ranked
                 WHERE ranked.${id('dispositionRank')} > ${DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1}
             )
@@ -142,6 +153,27 @@ export async function noteRestrictedSchedulesInTx(tx: Tx, params: Readonly<{ acc
     await appendAutomationTriggerDispositionsInTx(tx, { accountId: params.accountId, observedAt: new Date(), sourceMachineId: params.machineId,
         entries: triggers.map(({ id: triggerId, automationId }) => ({ automationId, triggerId,
             disposition: 'source_unavailable' as const, reasonCode: MACHINE_RESTRICTED_TRIGGER_REASON_V1 })) });
+}
+
+/** Read dates of recovery holds only for schedules whose kept sign-in admission has already failed. */
+export async function readRecoveryRotatedScheduleSignInsInTx(tx: Tx, triggerIds: readonly string[]): Promise<ReadonlyMap<
+    string, ReadonlyMap<string, Date>
+>> {
+    const byTrigger = new Map<string, Map<string, Date>>();
+    for (const ids of portableQueryChunks({ values: [...new Set(triggerIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.automationTriggerDisposition.groupBy({
+            by: ['triggerId', 'sourceMachineId'],
+            where: { triggerId: { in: [...ids] }, reasonCode: RECOVERY_ROTATED_SCHEDULE_REASON, sourceMachineId: { not: null } },
+            _max: { observedAt: true },
+        });
+        for (const { triggerId, sourceMachineId, _max } of rows) {
+            if (sourceMachineId === null || _max.observedAt === null) continue;
+            const byMachine = byTrigger.get(triggerId) ?? new Map<string, Date>();
+            byMachine.set(sourceMachineId, _max.observedAt);
+            byTrigger.set(triggerId, byMachine);
+        }
+    }
+    return byTrigger;
 }
 
 type TriggerDispositionSelection = Readonly<{
