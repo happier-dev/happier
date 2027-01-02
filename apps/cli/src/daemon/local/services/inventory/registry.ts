@@ -29,6 +29,7 @@ import type {
     NormalizedLocalServiceInventorySnapshot,
     NormalizedSessionBackgroundProgram,
 } from './scanner';
+import { describeSessionProgram } from './sessionProgramLabel';
 import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 import { indexSessionHeldAgentProcesses, type SessionHeldAgentProcesses } from '../sessionHeldAgents';
 
@@ -428,16 +429,6 @@ export function createLocalServiceInventoryRegistry(
     };
 }
 
-function compactProgramLabel(command: string): string {
-    const trimmed = command.trim();
-    if (!trimmed) return 'Background process';
-    const parts = trimmed.split(/\s+/u);
-    const head = parts[0]?.split(/[\\/]/u).at(-1) ?? trimmed;
-    if (parts.length === 1) return head;
-    const second = parts[1]?.split(/[\\/]/u).at(-1);
-    return second ? `${head} ${second}` : head;
-}
-
 /** Session-owned programs started directly by a live Session runner. */
 export function indexSessionRunnerChildPids(input: Pick<ProjectSessionBackgroundProgramsInput,
     'processRoots' | 'ownership' | 'processes' | 'sessionHeldAgents' | 'processRoleCatalog'>): ReadonlySet<number> {
@@ -456,7 +447,7 @@ export function indexSessionRunnerChildPids(input: Pick<ProjectSessionBackground
         const proc = input.processes.get(row.pid);
         const parentPid = proc?.ppid ?? proc?.censusRow?.ppid;
         if (!proc || parentPid == null || !sessionIdsByRoot.get(parentPid)?.has(row.owner.sessionId)) continue;
-        if (classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog }).role === 'agent') continue;
+        if (classifyProcessRole({ command: proc.command, argv: proc.censusRow?.argv, cwd: proc.cwd, ...input.processRoleCatalog }).role === 'agent') continue;
         // The Session waits for direct shell requests and handles their cancellation. Detached leftovers have a different parent.
         result.add(row.pid);
     }
@@ -502,7 +493,7 @@ export function projectSessionBackgroundPrograms(
             if (sessionRootPids.has(row.pid) || input.sessionRunnerChildPids?.has(row.pid)) continue;
             if (heldAgents.agentPids.has(row.pid)
                 || heldAgents.isHolderProcess(row.pid, parentPidOf(proc), proc.censusRow?.name)) continue;
-            const { role } = classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog });
+            const { role } = classifyProcessRole({ command: proc.command, argv: proc.censusRow?.argv, cwd: proc.cwd, ...input.processRoleCatalog });
             if (role === 'agent' || role === 'mcp_server') continue;
         }
         const terminalId = owner.kind === 'terminal' ? owner.terminalId : undefined;
@@ -528,11 +519,15 @@ export function projectSessionBackgroundPrograms(
             });
         const primaryPreviewUrl = ports.find((p) => p.previewUrl)?.previewUrl;
         const primaryEntry = listenerEntries[0];
-        const command = redactProcessCommand(proc.censusRow?.argv ?? proc.command).trim()
-            || proc.censusRow?.name.trim() || 'Background process';
+        // The row leaves this computer, so it carries the command only without its values.
+        const command = describeSessionProgram({
+            command: redactProcessCommand(proc.censusRow?.argv ?? proc.command).trim()
+                || proc.censusRow?.name.trim() || 'Background process',
+            argv: proc.censusRow?.argv, commandLine: proc.censusRow?.commandLine,
+        });
         const label = primaryEntry?.presentation?.displayName
             ?? primaryEntry?.classification?.displayName
-            ?? compactProgramLabel(command);
+            ?? command;
         const startedAt = typeof proc.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
             ? Math.max(0, Math.trunc(proc.processStartTimeMs))
             : undefined;
@@ -572,9 +567,20 @@ export function projectSessionBackgroundPrograms(
         }
     }
 
-    return programs.filter(program =>
+    const rows = new Map(programs.filter(program =>
         program.ports.length > 0 || !launchers.has(`${program.sessionId}:${program.pid}`),
-    ).sort((a, b) => {
+    ).map(program => [`${program.sessionId}:${program.pid}`, program]));
+    // One running command is one row: what it started without a port belongs to it, and its Stop ends the whole tree.
+    const isPartOfAnotherRow = (program: NormalizedSessionBackgroundProgram): boolean => {
+        const seen = new Set<number>();
+        for (let pid = parentPidOf(input.processes.get(program.pid)); pid != null && pid > 1 && !seen.has(pid); pid = parentPidOf(input.processes.get(pid))) {
+            if (rows.has(`${program.sessionId}:${pid}`)) return true;
+            seen.add(pid);
+        }
+        return false;
+    };
+
+    return [...rows.values()].filter(program => program.ports.length > 0 || !isPartOfAnotherRow(program)).sort((a, b) => {
         const aPort = a.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         const bPort = b.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         return aPort - bPort || a.pid - b.pid;

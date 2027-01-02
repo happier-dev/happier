@@ -112,6 +112,10 @@ including workers without a listening port. **Stop** acts on one program and **S
 tries each running program. The panel shows which program needs attention if a stop fails.
 If you view someone else's shared Session on their computer, its running programs aren't shown to you.
 
+A command an Agent runs is one row, named after the command without its values. Stopping it
+also ends everything it started. A program it started that listens on its own port has a row
+of its own.
+
 In 0.3 development builds, **Machine > Local Services** shows the Session name for a
 program when that Session is visible to you on the same Home. The name stays on the
 service row and its detail when the program starts listening. **Restart** is available

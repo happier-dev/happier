@@ -1,7 +1,7 @@
 import { cpus, endianness } from 'node:os';
 import { parseLinuxProcStat } from '@happier-dev/cli-common/processInstance';
 import type { ProcessCensusField, ProcessCensusRow, ProcessCensusSnapshot } from './processCensus';
-import { ancestorsOf, indexCensus } from '../tree/processTree';
+import { ancestorsOf, descendantsOf, indexCensus } from '../tree/processTree';
 
 export const DAEMON_OWNERSHIP_ENVIRONMENT_VARIABLE_KEYS = [
     'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
@@ -119,7 +119,7 @@ async function mapInSyncChunks<T, R>(
 
 type LinuxCensusInput = Readonly<{
     selfPid: number; pids?: readonly number[]; scope?: 'own_principal' | 'all'; capturedAtMs: number; logicalCpus?: number;
-    fields?: readonly ProcessCensusField[]; commandRoots?: readonly number[]; includeAncestors?: boolean; includeDescendants?: boolean;
+    fields?: readonly ProcessCensusField[]; commandRoots?: readonly number[]; programRoots?: readonly number[]; includeAncestors?: boolean; includeDescendants?: boolean;
     /** Optional Linux procfs UID pre-filter; when supplied, /proc/<pid> is filtered by lstatSync().uid before opening procfs files. */
     allowedUids?: ReadonlySet<number>;
     /** Optional targeted PIDs that require cwd even when `fields` omits `'cwd'` (e.g. listening sockets). */
@@ -390,6 +390,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const index = indexCensus(rows);
         const missingByPid = new Map(partial.map(item => [item.pid, item.missing]));
         const commandPids = input.commandRoots ? new Set(input.commandRoots.flatMap(pid => [pid, ...ancestorsOf(index, pid).map(row => row.pid)])) : null;
+        const programPids = input.programRoots ? new Set(descendantsOf(index, input.programRoots).map(row => row.pid)) : null;
         const cwdPids = input.cwdPids?.length ? new Set(input.cwdPids) : null;
         // These procfs entries disappear with the process. Symlinks such as cwd
         // can also disappear while the process still exists.
@@ -406,10 +407,10 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 cmdline?: string;
                 cwd?: string;
                 executablePath?: string;
-                environ?: string | Buffer;
+                ownership: ReturnType<typeof readOwnershipFields>;
             }>,
         ): ProcessCensusRow => {
-            const { ownerTag, ownershipEnvironment } = readOwnershipFields(values.environ);
+            const { ownerTag, ownershipEnvironment } = values.ownership;
             const cgroupPath = /^0::(.*)$/mu.exec(values.cgroup ?? '')?.[1] || undefined;
             if (wants('cgroup') && values.cgroup !== undefined && cgroupPath === undefined) missing.push('cgroup');
             const argv = values.cmdline?.split('\0').filter((value, index, values) => index < values.length - 1 || value !== '');
@@ -423,6 +424,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 ...(ownershipEnvironment !== undefined ? { ownershipEnvironment } : {}),
             };
         };
+        const isProgram = (pid: number, ownerTag: string | undefined) => programPids !== null && (programPids.has(pid) || ownerTag !== undefined);
         const useSyncEnrichment = Boolean(readFileSync && (!wants('cwd') && !cwdPids && !wants('executablePath') || readlinkSync));
         const enriched = useSyncEnrichment
             ? await mapInSyncChunks(rows, LINUX_PROCFS_SYNC_CHUNK_SIZE, row => {
@@ -446,12 +448,13 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                     try { return readFileSync!(`${root}/${row.pid}/${name}`); }
                     catch { missing.push(name); return undefined; }
                 };
+                const ownership = readOwnershipFields(optionalRawSync(own && wants('ownershipEnvironment'), 'environ'));
                 return finishEnrichedRow(row, missing, {
+                    ownership,
                     cgroup: optionalTextSync(readCgroup && wants('cgroup'), 'cgroup'),
-                    cmdline: optionalTextSync(command && wants('argv'), 'cmdline'),
+                    cmdline: optionalTextSync((command || own && isProgram(row.pid, ownership.ownerTag)) && wants('argv'), 'cmdline'),
                     cwd: optionalLinkSync(command && wantCwd, 'cwd'),
                     executablePath: optionalLinkSync(command && wants('executablePath'), 'exe'),
-                    environ: optionalRawSync(own && wants('ownershipEnvironment'), 'environ'),
                 });
             })
             : await mapWithConcurrency(rows, LINUX_PROCFS_READ_CONCURRENCY, async row => {
@@ -465,14 +468,14 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                     try { return link ? await boundary.readlink(`${root}/${row.pid}/${name}`) : await text(`${root}/${row.pid}/${name}`); }
                     catch (error) { noteUnread(row.pid, missing, name, error); return undefined; }
                 }
-                const [cgroup, cmdline, cwd, executablePath, environ] = await Promise.all([
+                const ownership = readOwnershipFields(await optional(own && wants('ownershipEnvironment'), 'environ'));
+                const [cgroup, cmdline, cwd, executablePath] = await Promise.all([
                     optional(readCgroup && wants('cgroup'), 'cgroup'),
-                    optional(command && wants('argv'), 'cmdline'),
+                    optional((command || own && isProgram(row.pid, ownership.ownerTag)) && wants('argv'), 'cmdline'),
                     optional(command && wantCwd, 'cwd', true),
                     optional(command && wants('executablePath'), 'exe', true),
-                    optional(own && wants('ownershipEnvironment'), 'environ'),
                 ]);
-                return finishEnrichedRow(row, missing, { cgroup, cmdline, cwd, executablePath, environ });
+                return finishEnrichedRow(row, missing, { cgroup, cmdline, cwd, executablePath, ownership });
             });
         const observed = exitedPids.size ? enriched.filter(row => !exitedPids.has(row.pid)) : enriched;
         if (!observed.some(row => row.pid === selfPid)) return { status: 'unavailable', reason: 'self_absent' };

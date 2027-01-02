@@ -734,7 +734,7 @@ describe('Services inventory admission', () => {
             expect(wireSnap.backgroundPrograms?.[0]).toMatchObject({
                 sessionId: 'sess-bg',
                 pid: 1002,
-                command: 'node scripts/worker.js',
+                command: 'node worker.js',
                 ports: [],
                 status: 'running',
             });

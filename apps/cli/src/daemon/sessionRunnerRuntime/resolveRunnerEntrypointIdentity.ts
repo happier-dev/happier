@@ -6,6 +6,7 @@ import { resolveInstalledCliRuntimeRootPath } from '@happier-dev/cli-common/firs
 import type { HappyCliSubprocessLaunchSpec } from '../../utils/spawnHappyCLI';
 import { buildHappyCliSubprocessLaunchSpec } from '../../utils/spawnHappyCLI';
 import { readNpmInstalledCliBuild } from '../../packagedRuntime/npmInstalledCliBuild';
+import { NODE_OPTIONS_WITH_VALUE } from '../../subprocess/nodeOptionsWithValue';
 import { normalizeProcessCommandPathValue } from '../../subprocess/processCommandPathMatch';
 import { isAgentIsolationMemberCliRuntimeRoot, resolveAgentIsolationMemberCliVersionRoot } from '../agentIsolation/memberCliRuntime';
 import type { TrackedSession } from '../types';
@@ -183,8 +184,7 @@ function findEntrypointToken(tokens: readonly string[]): string | null {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token && (isCliEntrypointPath(token) || isCliBinaryPath(token))) return token;
-    if (token === '--import' || token === '--loader' || token === '--require' || token === '-r'
-      || token === '--conditions' || token === '-C') index += 1;
+    if (token && NODE_OPTIONS_WITH_VALUE.has(token)) index += 1;
   }
   return null;
 }

@@ -320,6 +320,7 @@ export async function readLinuxLocalServiceListeners(boundary: LinuxProcfsBounda
         const readProcessFacts = async (additionalSeedPids: readonly number[] = []): Promise<ReadonlyMap<number, LocalServiceProcessFact>> => listenerPids.length > 0 || additionalSeedPids.length > 0
             ? await projectLocalServiceProcessFacts({
                 seedPids: [...listenerPids, ...additionalSeedPids],
+                programRootPids: additionalSeedPids,
                 onReadFailure: () => {
                     diagnostics.push({
                         code: 'linux_process_fact_scan_failed',

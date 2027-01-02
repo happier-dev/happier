@@ -233,7 +233,7 @@ export function normalizeLocalServiceScan(input: Readonly<{
             && terminalRoots?.get(owned.pid) === owned.owner.terminalId ? owned.owner.terminalId : undefined;
         const listenerProcess = listener.pid ? input.processes.get(listener.pid) : undefined;
         const listenerClassification = listenerProcess?.command
-            ? classifyLocalServiceProcess({ command: listenerProcess.command, cwd: listenerProcess.cwd, ...input.processRoleCatalog })
+            ? classifyLocalServiceProcess({ command: listenerProcess.command, argv: listenerProcess.censusRow?.argv, cwd: listenerProcess.cwd, ...input.processRoleCatalog })
             : undefined;
         // A browser, shell or Agent does not become a web server through its launcher.
         // Generic runtime children still inherit their dev command's useful classification.

@@ -6,8 +6,11 @@ import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
+import { PluginSystemToolContributionV1Schema } from '@happier-dev/protocol';
 import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
 
+import { projectPluginSystemToolContributions } from './definitions';
 import { createPluginExecSystemToolResolver } from './resolveGrant';
 
 const temporaryRoots = new Set<string>();
@@ -21,6 +24,27 @@ afterEach(async () => {
 });
 
 describe('createPluginExecSystemToolResolver', () => {
+    it('never resolves the Codex code-mode host as the Codex CLI', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-codex-cli-lookup-'));
+        temporaryRoots.add(root);
+        const suffix = process.platform === 'win32' ? '.exe' : '';
+        const helperName = 'codex-code-mode-host';
+        await writeFile(join(root, helperName + suffix), '', { mode: 0o755 });
+        const resolver = createPluginExecSystemToolResolver({
+            definitions: projectPluginSystemToolContributions((CODEX_MANIFEST.contributes.systemTools ?? [])
+                .map(tool => PluginSystemToolContributionV1Schema.parse(tool))),
+            baseEnv: { PATH: root },
+            registerGrant() {},
+        });
+        const request = { toolId: 'codex-cli', purpose: 'Resolve the Codex CLI' };
+
+        await expect(resolver.resolve(request)).rejects.toMatchObject({ code: 'plugin_exec_system_tool_unavailable' });
+        await expect(resolver.resolve({ ...request, preferredCommand: helperName }))
+            .rejects.toMatchObject({ code: 'plugin_exec_system_tool_invalid_command' });
+        const cli = join(root, 'codex' + suffix);
+        await writeFile(cli, '', { mode: 0o755 });
+        await expect(resolver.resolve(request)).resolves.toMatchObject({ executablePath: cli });
+    });
     it.skipIf(process.platform === 'win32')('runs the executable symlink after a PATH directory named gh', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-system-grant-path-'));
         temporaryRoots.add(root);

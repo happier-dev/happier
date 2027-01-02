@@ -6,10 +6,13 @@ import type { LocalServiceProcessFact } from '@/daemon/local/services/inventory/
 /** Socket enrichment projects the canonical census; ownership is resolved by the daemon owner. */
 export async function projectLocalServiceProcessFacts(input: Readonly<{
     seedPids: readonly number[];
+    /** Sessions and terminals: the commands of everything they started are read too. */
+    programRootPids?: readonly number[];
     onReadFailure?: () => void;
 }>): Promise<ReadonlyMap<number, LocalServiceProcessFact>> {
     const snapshot = await readProcessCensus({ freshness: 'shared', scope: 'all',
-        fields: ['argv', 'cwd', 'ownershipEnvironment', 'cgroup'], commandRoots: input.seedPids });
+        fields: ['argv', 'cwd', 'ownershipEnvironment', 'cgroup'], commandRoots: input.seedPids,
+        ...(input.programRootPids ? { programRoots: input.programRootPids } : {}) });
     if (snapshot.status !== 'ok') {
         input.onReadFailure?.();
         return new Map();

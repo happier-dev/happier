@@ -1,4 +1,5 @@
 import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
+import { NODE_OPTIONS_WITH_VALUE } from '@/subprocess/nodeOptionsWithValue';
 
 export type LocalServiceProcessClassification = Readonly<{
     kind?: string;
@@ -56,8 +57,29 @@ const SYSTEM_LISTENER_PATTERN = /\b(?:postgres(?:ql)?|redis-server|mysql(?:d)?|m
 const CHROMIUM_CHILD_PATTERN = /--type=(?:renderer|gpu-process|gpu|utility|zygote|plugin|ppapi|broker|crashpad-handler)\b/i;
 const APP_HELPER_PATTERN = /\bhelper\s+\((?:renderer|gpu|plugin|alerts)\)/i;
 
+/** These run the script they are given; that script is the program. */
+const SCRIPT_RUNNER = /^(?:node|nodejs|bun|deno|python[\d.]*|ruby|npx|bunx|(?:ba|da|z|k)?sh)$/iu;
+/** Options after which the rest is code or a module, not a script file. */
+const INLINE_CODE_OPTION = /^(?:-[a-z]*[cemp]|--eval|--print)$/iu;
+
+/** The names a process is known by: its program and, for an interpreter, the script it runs. */
+function readProgramNames(command: string, argv: readonly string[] | undefined): readonly string[] {
+    const words = argv?.length ? argv : command.match(/"[^"]*"|'[^']*'|\S+/gu) ?? [];
+    const names = words.map(word => word.replace(/^['"]|['"]$/gu, '').split(/[\\/]/u).at(-1)!.replace(/\.exe$/iu, ''));
+    if (!names[0] || !SCRIPT_RUNNER.test(names[0])) return names.slice(0, 1);
+    for (let index = 1; index < words.length; index++) {
+        const word = words[index]!;
+        if (NODE_OPTIONS_WITH_VALUE.has(word)) index++;
+        else if (INLINE_CODE_OPTION.test(word)) break;
+        else if (!word.startsWith('-')) return [names[0], names[index]!];
+    }
+    return [names[0]];
+}
+
 export function classifyProcessRole(input: Readonly<{
     command: string;
+    /** The separate arguments where they are known; otherwise `command` is split. */
+    argv?: readonly string[];
     cwd?: string;
     agentExecutables?: readonly Readonly<{ name: string; executable: string }>[];
     mcpServers?: readonly Readonly<{ name: string; executable: string }>[];
@@ -77,7 +99,11 @@ export function classifyProcessRole(input: Readonly<{
         lowSignal = true;
         signals.push('noise:system-listener');
     }
-    for (const definition of DEV_SERVER_PATTERNS) {
+    const programNames = readProgramNames(input.command, input.argv);
+    const agent = input.agentExecutables?.find(item => programNames.includes(item.executable));
+    const mcp = input.mcpServers?.find(item => programNames.includes(item.executable));
+    // An Agent's arguments may hold a whole instruction; words in it say nothing about the process.
+    for (const definition of agent ? [] : DEV_SERVER_PATTERNS) {
         if (definition.pattern.test(input.command)) {
             return {
                 kind: definition.kind,
@@ -90,12 +116,6 @@ export function classifyProcessRole(input: Readonly<{
         }
     }
     const command = input.command;
-    const executableMatch = (executable: string) => command.split(/\s+/u).some(arg => {
-        const name = arg.replace(/^['"]|['"]$/gu, '').split(/[\\/]/u).at(-1);
-        return name === executable || name === `${executable}.exe`;
-    });
-    const agent = input.agentExecutables?.find(item => executableMatch(item.executable));
-    const mcp = input.mcpServers?.find(item => executableMatch(item.executable));
     const browserEngine = /\b(?:chrom(?:e|ium)|msedge|playwright.*chromium)\b/iu.test(command) ? 'chromium'
         : /\bfirefox\b/iu.test(command) ? 'firefox' : /\b(?:webkit|safari)\b/iu.test(command) ? 'webkit' : undefined;
     const role: ProcessRole | undefined = agent ? 'agent' : mcp ? 'mcp_server'

@@ -54,6 +54,9 @@ export type ProcessCensusInput = Readonly<{
      * Keep the full identity/ownership table for native roots and group-peer evidence.
      */
     commandRoots?: readonly number[];
+    /** Linux, beside `commandRoots`: also read argv of everything these PIDs started. A process that left their
+     * tree keeps its Happier owner mark, so a marked process is read as well. */
+    programRoots?: readonly number[];
     /** Linux: optional UID pre-filter for full-host procfs scans; omitted scans all host UIDs. */
     allowedUids?: ReadonlySet<number>;
     /** Optional targeted PIDs that require cwd even when `fields` omits `'cwd'` (e.g. listening sockets). */
@@ -118,7 +121,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
             if (platform === 'linux') {
                 const read = () => readLinux({
                     selfPid, pids: requested, scope: input.scope ?? 'own_principal', capturedAtMs, logicalCpus: dependencies.logicalCpus,
-                    fields: input.fields, commandRoots: input.commandRoots, includeAncestors: input.includeAncestors,
+                    fields: input.fields, commandRoots: input.commandRoots, programRoots: input.programRoots, includeAncestors: input.includeAncestors,
                     includeDescendants: input.includeDescendants,
                     ...(input.allowedUids ? { allowedUids: input.allowedUids } : {}),
                     ...(input.cwdPids ? { cwdPids: input.cwdPids } : {}),
@@ -175,7 +178,8 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
             input.pids ? [...new Set(input.pids)].sort((a, b) => a - b) : null,
             [...new Set(input.verifiedJobNames ?? [])].sort(),
             input.fields ? [...new Set(input.fields)].sort() : null,
-            input.commandRoots ? [...new Set(input.commandRoots)].sort((a, b) => a - b) : null, input.includeAncestors === true,
+            input.commandRoots ? [...new Set(input.commandRoots)].sort((a, b) => a - b) : null,
+            input.programRoots ? [...new Set(input.programRoots)].sort((a, b) => a - b) : null, input.includeAncestors === true,
             input.includeDescendants === true,
             input.allowedUids ? [...input.allowedUids].sort((a, b) => a - b) : null,
             input.cwdPids ? [...new Set(input.cwdPids)].sort((a, b) => a - b) : null]);

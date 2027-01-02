@@ -288,6 +288,42 @@ describe('process census', () => {
         expect(reads.every(path => path.endsWith('/stat') || path.endsWith('/status'))).toBe(true);
     });
 
+    it('reads the command of everything a program root started, also after it left the tree, and nothing else for it', async () => {
+        const { files, boundary } = fixture();
+        const row = (pid: number, ppid: number, environ: string) => {
+            files.set(`/proc/${pid}/stat`, stat(pid, pid * 10).replace(' S 1 ', ` S ${ppid} `));
+            files.set(`/proc/${pid}/status`, 'Uid:\t1000\n');
+            files.set(`/proc/${pid}/cmdline`, `command-${pid}\0`);
+            files.set(`/proc/${pid}/environ`, environ);
+            files.set(`/proc/${pid}/cgroup`, '0::/user.slice\n');
+        };
+        row(50, 1, ''); // the Session
+        row(51, 50, ''); // its command, with a cleared environment
+        row(52, 51, '');
+        row(53, 1, 'HAPPIER_PROCESS_OWNER=v1.scope.session.id\0'); // detached from the Session
+        row(54, 1, ''); // somebody else's
+        for (const sync of [false, true]) {
+            const reads: string[] = [];
+            const read = (path: string) => {
+                reads.push(path);
+                const value = files.get(path);
+                if (value === undefined) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                return value;
+            };
+            const reader = createProcessCensusReader({ platform: 'linux', selfPid: 42, linuxBoundary: {
+                ...boundary, readdir: async () => ['42', '50', '51', '52', '53', '54'], readFile: async path => read(path),
+                ...(sync ? { readFileSync: read, readlinkSync: (path: string) => { reads.push(path); return '/work'; } } : {}),
+            } });
+            const snapshot = await reader({ freshness: 'shared', scope: 'all',
+                fields: ['argv', 'cwd', 'ownershipEnvironment', 'cgroup'], commandRoots: [50], programRoots: [50] });
+            if (snapshot.status !== 'ok') throw new Error('Fixture census unavailable');
+            expect(Object.fromEntries(snapshot.rows.filter(item => item.pid >= 50).map(item => [item.pid, item.argv?.[0]])))
+                .toEqual({ 50: 'command-50', 51: 'command-51', 52: 'command-52', 53: 'command-53', 54: undefined });
+            expect(reads).not.toContain('/proc/54/cmdline');
+            expect(snapshot.rows.filter(item => item.cwd).map(item => item.pid)).toEqual([50]);
+        }
+    });
+
     it('shares only identical field demand and retains only the immutable page-size observation', async () => {
         const { files, boundary } = fixture();
         const reads: string[] = [];

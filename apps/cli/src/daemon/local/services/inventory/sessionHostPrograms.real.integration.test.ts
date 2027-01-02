@@ -121,6 +121,75 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists 
     });
 });
 
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('shows a running command of the Agent as one row and ends all of it with that row', async () => {
+    await withTempDir('session-one-command-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const sessionId = 'session-one-command';
+        const machineId = 'machine-one-command';
+        const spawn = "require('node:child_process').spawn";
+        const record = "require('node:fs').writeFileSync";
+        const command = 'echo building > build.log; "$NODE" tree.cjs & wait';
+        await writeFile(join(cwd, 'tree.cjs'), `
+            const own = ${spawn}(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+            own.once('spawn', () => ${record}('tree.json', JSON.stringify({ outer: process.ppid, middle: process.pid, ownGroup: own.pid })));
+            setInterval(() => {}, 1000);
+        `);
+        await writeFile(join(cwd, 'agent.cjs'), `
+            ${spawn}('/bin/bash', ['-c', ${JSON.stringify(command)}], { stdio: 'ignore', env: { ...process.env, NODE: process.execPath } });
+            ${record}('agent.json', JSON.stringify({ holder: process.ppid, agent: process.pid }));
+            setInterval(() => {}, 1000);
+        `);
+        // The holder is a native program of its own, not one of the shells the Agent starts.
+        const holderBinary = join(cwd, 'session-holder-bin');
+        await symlink('/bin/bash', holderBinary);
+        const runner = spawnInlineNodeTestProcess(`
+            ${spawn}(${JSON.stringify(holderBinary)}, ['-c', '"$1" agent.cjs & wait', 'holder', process.execPath], { stdio: 'ignore' });
+            setInterval(() => {}, 1000);
+        `, { cwd, env: withProcessOwnerEnvironment(process.env, { kind: 'session', sessionId }, cwd) });
+        const terminalRegistry = createTerminalProcessRegistry();
+        const daemonScopeKey = resolveProcessOwnerScopeKey(cwd);
+        const held: Pick<TrackedSession, 'heldAgentsV1'>[] = [];
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            activeSessionProcessPids: () => [runner.pid!],
+            processOwnershipRuntime: createProcessOwnershipRuntime({
+                platform: process.platform, daemonScopeKey,
+                listRoots: snapshot => listHappierProcessRoots({ snapshot, daemonScopeKey,
+                    trackedSessions: [{ pid: runner.pid!, happySessionId: sessionId, spawnOptions: { directory: cwd } }] }),
+            }),
+            sessionHeldAgents: () => readSessionHeldAgents(held),
+        });
+        const started: number[] = [];
+        try {
+            const [host, tree]: [{ holder: number; agent: number }, { outer: number; middle: number; ownGroup: number }] = await vi.waitFor(async () => [
+                JSON.parse(await readFile(join(cwd, 'agent.json'), 'utf8')), JSON.parse(await readFile(join(cwd, 'tree.json'), 'utf8'))]);
+            started.push(tree.ownGroup, tree.middle, tree.outer, host.agent, host.holder);
+            held.push({ heldAgentsV1: [{ role: 'primary', socketPath: join(cwd, 'holder.sock'), holderPid: host.holder, agentPid: host.agent }] });
+
+            const { backgroundPrograms } = await runtime.refreshInventoryNow();
+            expect(backgroundPrograms?.map(({ pid, label }) => ({ pid, label }))).toEqual([{ pid: tree.outer, label: 'echo …; "$NODE" tree.cjs & wait' }]);
+            await expect(runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId }))
+                .resolves.toEqual({ changed: true, snapshot: { runningCount: 1, ports: [] } });
+
+            await expect(runtime.actionRoutes.execute({
+                action: 'terminate_detected', force: false, requestId: 'stop-one-command',
+                target: { kind: 'inventory_entry', inventoryEntryId: backgroundPrograms![0]!.id, machineId, sessionId },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            for (const pid of [tree.outer, tree.middle, tree.ownGroup]) expect(await waitForProcessExit(pid)).toBe(true);
+            expect(isPidAlive(host.agent)).toBe(true);
+            expect((await runtime.refreshInventoryNow()).backgroundPrograms ?? []).toEqual([]);
+        } finally {
+            await runtime.stop();
+            runner.kill('SIGKILL');
+            for (const pid of started) if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
 it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists Session programs by their real parent, including a detached shell leftover', async () => {
     await withTempDir('session-runner-programs-', async cwd => {
         const sessionId = 'session-runner-programs';
