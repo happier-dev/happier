@@ -12318,7 +12318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "Diese Aufgabe konnte nicht vergeben werden. Es wurde nichts gesendet.",
   "plugins.triage.tasks.give.refused.paused": "Für diese Aufgabe ist neue Arbeit pausiert. Es wurde nichts gesendet.",
   "plugins.triage.tasks.give.refused.waiting": "Diese Aufgabe wartet noch auf eine andere. Es wurde nichts gesendet.",
-  "plugins.triage.tasks.give.started": "{session} hat damit begonnen.",
+  "plugins.triage.tasks.give.started": "Die Arbeit hat begonnen ({session}).",
   "plugins.triage.tasks.give.undo": "Rückgängig",
   "plugins.triage.tasks.give.undoFailed": "Das Rückgängigmachen wurde nicht bestätigt. Versuch es noch einmal.",
   "plugins.triage.tasks.give.undoTooLate": "Es ging schon weiter und lässt sich nicht mehr rückgängig machen.",

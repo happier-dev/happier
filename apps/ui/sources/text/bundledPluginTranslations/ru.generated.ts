@@ -12320,7 +12320,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "Не удалось передать задачу. Ничего не отправлено.",
   "plugins.triage.tasks.give.refused.paused": "Новая работа по этой задаче приостановлена. Ничего не отправлено.",
   "plugins.triage.tasks.give.refused.waiting": "Эта задача ещё ждёт другую. Ничего не отправлено.",
-  "plugins.triage.tasks.give.started": "{session}: работа началась.",
+  "plugins.triage.tasks.give.started": "Работа началась ({session}).",
   "plugins.triage.tasks.give.undo": "Отменить",
   "plugins.triage.tasks.give.undoFailed": "Отмена не подтверждена. Попробуйте ещё раз.",
   "plugins.triage.tasks.give.undoTooLate": "Работа уже продвинулась, отменить нельзя.",

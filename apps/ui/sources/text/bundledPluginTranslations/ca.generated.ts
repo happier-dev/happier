@@ -12318,7 +12318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "No s’ha pogut assignar aquesta tasca. No s’ha enviat res.",
   "plugins.triage.tasks.give.refused.paused": "La feina nova està en pausa en aquesta tasca. No s’ha enviat res.",
   "plugins.triage.tasks.give.refused.waiting": "Aquesta tasca encara n’espera una altra. No s’ha enviat res.",
-  "plugins.triage.tasks.give.started": "{session} ha començat.",
+  "plugins.triage.tasks.give.started": "La feina ha començat a {session}.",
   "plugins.triage.tasks.give.undo": "Desfés",
   "plugins.triage.tasks.give.undoFailed": "No s’ha pogut confirmar que s’hagi desfet. Torna-ho a provar.",
   "plugins.triage.tasks.give.undoTooLate": "Ja ha avançat, així que no es pot desfer.",

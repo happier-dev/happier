@@ -12320,7 +12320,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "Nie udało się przydzielić tego zadania. Nic nie wysłano.",
   "plugins.triage.tasks.give.refused.paused": "Nowa praca nad tym zadaniem jest wstrzymana. Nic nie wysłano.",
   "plugins.triage.tasks.give.refused.waiting": "To zadanie wciąż czeka na inne. Nic nie wysłano.",
-  "plugins.triage.tasks.give.started": "{session}: praca rozpoczęta.",
+  "plugins.triage.tasks.give.started": "Praca została rozpoczęta ({session}).",
   "plugins.triage.tasks.give.undo": "Cofnij",
   "plugins.triage.tasks.give.undoFailed": "Nie potwierdzono cofnięcia. Spróbuj ponownie.",
   "plugins.triage.tasks.give.undoTooLate": "Praca poszła dalej, nie można już tego cofnąć.",
