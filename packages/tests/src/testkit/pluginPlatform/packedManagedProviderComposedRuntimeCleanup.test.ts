@@ -2,6 +2,7 @@ import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -38,7 +39,7 @@ describe('packed managed Provider composed-runtime cleanup', () => {
         readFile(join(pluginRoot, 'src', 'index.ts'), 'utf8'),
         readFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), 'utf8'),
       ]);
-      const manifest = JSON.parse(manifestText);
+      const manifest = PluginManifestV2Schema.parse(JSON.parse(manifestText));
       expect(source).toContain("from '@happier-dev/plugin-sdk/connected-accounts'");
       expect(source).toContain('buildConnectedAccountRequestAuthClientSource');
       expect(source).toContain('lookupConnectedAccountRequestAuth({ purpose })');
@@ -50,7 +51,7 @@ describe('packed managed Provider composed-runtime cleanup', () => {
       expect(manifest.contributes.connectedAccountDescriptors).toEqual([
         expect.objectContaining({ id: 'novel-cloud' }),
       ]);
-      expect(manifest.contributes.providers[0].connectedAccounts).toEqual(
+      expect(manifest.contributes.providers?.[0]?.connectedAccounts).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             purpose: 'novel-upstream',

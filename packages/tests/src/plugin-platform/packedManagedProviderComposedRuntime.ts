@@ -2928,25 +2928,25 @@ export async function writeCandidateHandoffProviderSource(input: Readonly<{
         },
       }],
     },
+    connectedAccounts: [{
+      purpose: 'novel-upstream',
+      service: {
+        pluginId: CANDIDATE_HANDOFF_PROVIDER_PLUGIN_ID,
+        localId: 'novel-cloud',
+      },
+      required: false,
+      materializationKinds: ['httpHeaders'],
+    }],
+    requestAuthUses: [{
+      purpose: 'novel-upstream',
+      materialization: {
+        kind: 'httpHeaders',
+        origin: 'https://chatgpt.com',
+        headerNames: ['authorization'],
+      },
+    }],
     managedRuntime: {
       kind: 'managed',
-      connectedAccounts: [{
-        purpose: 'novel-upstream',
-        service: {
-          pluginId: CANDIDATE_HANDOFF_PROVIDER_PLUGIN_ID,
-          localId: 'novel-cloud',
-        },
-        required: false,
-        materializationKinds: ['httpHeaders'],
-      }],
-      requestAuthUses: [{
-        purpose: 'novel-upstream',
-        materialization: {
-          kind: 'httpHeaders',
-          origin: 'https://chatgpt.com',
-          headerNames: ['authorization'],
-        },
-      }],
       endpointTemplateIds: [CANDIDATE_HANDOFF_PROVIDER_ENDPOINT_ID],
     },
   };
@@ -3097,10 +3097,10 @@ export async function writeCandidateHandoffProviderSource(input: Readonly<{
     "        credential: { kind: 'apiKey', required: false, slotId: 'apiKey', transports: [{ id: 'runtime-bearer', protocols: ['openai-responses'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },",
     `        endpointTemplates: [{ id: ${JSON.stringify(CANDIDATE_HANDOFF_PROVIDER_ENDPOINT_ID)}, protocol: 'openai-responses', baseUrl: 'https://example.test/v1', capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } }],`,
     `        catalog: { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: ${JSON.stringify(CANDIDATE_HANDOFF_MODEL_ID)}, name: 'Packed public model', capabilities: { toolRoundTrips: 'supported', reasoningControls: 'supported' } }] },`,
+    `        connectedAccounts: [{ purpose: 'novel-upstream', service: { pluginId: ${JSON.stringify(CANDIDATE_HANDOFF_PROVIDER_PLUGIN_ID)}, localId: 'novel-cloud' }, required: false, materializationKinds: ['httpHeaders'] }],`,
+    `        requestAuthUses: [{ purpose: 'novel-upstream', materialization: { kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['authorization'] } }],`,
     '        managedRuntime: {',
     "          kind: 'managed',",
-    `          connectedAccounts: [{ purpose: 'novel-upstream', service: { pluginId: ${JSON.stringify(CANDIDATE_HANDOFF_PROVIDER_PLUGIN_ID)}, localId: 'novel-cloud' }, required: false, materializationKinds: ['httpHeaders'] }],`,
-    `          requestAuthUses: [{ purpose: 'novel-upstream', materialization: { kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['authorization'] } }],`,
     `          endpointTemplateIds: [${JSON.stringify(CANDIDATE_HANDOFF_PROVIDER_ENDPOINT_ID)}],`,
     '        },',
     '      },',
