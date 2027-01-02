@@ -9,7 +9,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { getBuiltinWorkflowCatalogV1, resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { createDeepWorkflowDefinition } from '../../../../../../packages/protocol/src/workflows/workflowDefinition.testkit';
 import { HAPPIER_WORK_MAP_LANE_MIN_WIDTH } from '@happier-dev/plugin-ui/presentation';
 import { installWebLayoutBridge, measureWebLayout, resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
@@ -451,6 +451,26 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         expect(state[0].top).toBeGreaterThanOrEqual(texts[0].bottom);
         expect(texts[0].clipped, JSON.stringify(texts[0])).toBe(false);
         expect(texts[0].width + 1, JSON.stringify({ text: texts[0], card })).toBeGreaterThanOrEqual(Math.min(HAPPIER_WORK_MAP_LANE_MIN_WIDTH, card.width - 24));
+    });
+
+    it.each([228, 240, 258])('keeps the names of a small map\'s deepest cards beside their marks (%spx, a phone\'s Session)', async width => {
+        const projection = projectWorkflowFlow(resolveBuiltinWorkflowDefinitionV1('keep-going')!.definition);
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<View style={{ width }}>
+            <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow" density="compact" />
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 390, height: 1200 }, settle: replay => act(replay) });
+        const cards = projection.nodes.filter(node => node.stepOrdinal !== undefined);
+        expect(cards.length).toBeGreaterThan(4);
+        for (const { nodeId, label } of cards) {
+            const mark = layout.rect(`flow-node-${nodeId}-mark`);
+            const name = layout.rect(`flow-node-${nodeId}-label`);
+            expect(name.left, label).toBeGreaterThanOrEqual(mark.right);
+            expect(name.top, label).toBeLessThan(mark.bottom);
+            expect(name.clipped, label).toBe(false);
+        }
     });
 
     it('keeps a narrow lane card\'s name beside its ordinal and mark, wrapping there (lab map-M1, QA-DESIGN-R2 M1)', async () => {

@@ -78,6 +78,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   leadingMinWidth: number;
   /** The readable width a name keeps beside its leading (a card: the narrowest lane's name width, in text). */
   copyFloor: number;
+  /** The same beside a drawn state or time, which goes under the name short of it. */
+  besideStatusCopyFloor: number;
   framePadding: number;
   scale: number;
   rootSequencePosition: number | undefined;
@@ -171,7 +173,8 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   // A full-width card trails its status on the name's row, so states line up down the map's right edge
   // (lab `map-M1`, `session-A2`); a narrow lane card, a compressed one or one at the floor stacks it.
   const statusSpan = trailingStatusWidth ? trailingStatusWidth + props.leadingGap : 0;
-  const statusCrowdsName = appearance === 'card' && besideLeading !== null && besideLeading - statusSpan < copyFloor;
+  const statusCrowdsName = appearance === 'card' && besideLeading !== null && statusSpan > 0
+    && besideLeading - statusSpan < Math.max(copyFloor, props.besideStatusCopyFloor);
   // On the spine a card's second line holds its fact and, at its end, its state (lab `.wc-node .s`), so the name
   // keeps the row to itself.
   const statusOnSecondLine = appearance === 'card' && props.detailBelow && !cardAtFloor && Boolean(subtitle);

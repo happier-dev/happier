@@ -126,6 +126,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         leadingGap={0}
         leadingMinWidth={0}
         copyFloor={0}
+        besideStatusCopyFloor={0}
         framePadding={0}
         scale={1}
         rootSequencePosition={undefined}
