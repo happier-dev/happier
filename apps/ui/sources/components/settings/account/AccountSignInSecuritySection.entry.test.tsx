@@ -6,7 +6,7 @@ import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 
 import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
@@ -231,6 +231,85 @@ it.each([
         await vi.waitFor(() => expect(screen.findByTestId('settings-account-encryption')).not.toBeNull());
         await flushHookEffects();
         expect(typeof screen.findByTestId('settings-account-encryption')?.props.onPress).toBe(leads ? 'function' : 'undefined');
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each([
+    { says: 'a recovery key would replace the certificate', policy: 'optional', recoveryKeySignIn: true, mode: 'plain', text: 'certificateOnlyWayUntilEncrypted' },
+    { says: 'this Home offers no other way where it stores everything unencrypted', policy: 'plaintext_only', recoveryKeySignIn: true, mode: 'plain', text: 'certificateOnlyWayOffered' },
+    { says: 'this Home offers no other way where recovery keys do not sign in', policy: 'optional', recoveryKeySignIn: false, mode: 'plain', text: 'certificateOnlyWayOffered' },
+    { says: 'only the reason while the Account encryption is unknown', policy: 'optional', recoveryKeySignIn: true, mode: null, text: 'certificateLastLoginMethod' },
+    { says: 'only the reason while the Home encryption choice is unknown', policy: null, recoveryKeySignIn: true, mode: 'plain', text: 'certificateLastLoginMethod' },
+] as const)('says of a certificate that is the only way in: $says', async ({ policy, recoveryKeySignIn, mode, text }) => {
+    const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+    const serverId = await homes.addHome({
+        name: 'Studio', serverUrl: endpoint, serverIdentityId: 'srv_account_entry',
+        accountId: 'account-a', credentials, currentAccount: true, accountEncryptionMode: 'plain',
+    });
+    const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    resetServerFeaturesClientForTests();
+    if (policy) {
+        const features = createRootLayoutFeaturesResponse({
+            features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: false } } },
+            capabilities: { encryption: { storagePolicy: policy } },
+        });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    } else {
+        homes.answer(serverId, '/v1/features', { status: 503, body: {} });
+        homes.answer(serverId, '/v1/features/authenticated', { status: 503, body: {} });
+    }
+    const offer = (methodId: 'mtls' | 'key_challenge', action: 'login' | 'connect', mode: 'keyless' | 'keyed' | 'either', displayName: string) => ({
+        kind: 'authenticate', methodId, action, mode, origin: 'home', presentation: { displayName },
+    });
+    homes.answer(serverId, `POST ${entryPath}`, { body: AuthEntryProjectionV1Schema.parse({
+        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+        actions: [
+            offer('mtls', 'login', 'keyless', 'Certificate this Home offers'),
+            offer('mtls', 'connect', 'either', 'Certificate this Home offers'),
+            ...(recoveryKeySignIn ? [offer('key_challenge', 'login', 'keyed', 'Recovery key')] : []),
+        ],
+    }) });
+    homes.answer(serverId, '/v1/account/profile', { body: AccountProfileSchema.parse({
+        id: 'account-a',
+        linkedProviders: [{ id: 'mtls', login: null, displayName: null, avatarUrl: null, profileUrl: null, showOnProfile: false }],
+        linkedIdentityManagementV1: [{
+            v: 1, providerId: 'mtls', descriptor: { displayName: 'Company certificate', iconHint: null, source: 'built_in' },
+            managedBy: null, requiredByTeams: [], canDisconnect: false, disconnectReason: 'last_login_method',
+            canPublishProfile: false, publishProfileReason: 'management_unavailable',
+        }],
+    }) });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    connection = await restoreServerAccountForTest({
+        serverUrl: endpoint, serverIdentityId: 'srv_account_entry', credentials,
+        request: async (input, init) => {
+            const response = await homes.request(input, init);
+            const url = new URL(String(input));
+            return response.status === 404 ? createEmptyAccountBootstrapHttpResponse(url.pathname + url.search, init) ?? response : response;
+        },
+    });
+    await vi.waitFor(() => expect(storage.getState().profile.linkedProviders?.map(provider => provider.id)).toEqual(['mtls']));
+    const screen = await renderScreen(
+        <InjectedAuthProvider credentials={credentials}>
+            <AccountSignInSecuritySection
+                homeName="Studio" credentials={credentials}
+                security={mode ? { kind: 'ready', projection: AccountSecurityGetResponseV1Schema.parse({
+                    v: 1, encryptionMode: mode, nativeEmail: null, password: { status: 'not_enrolled', revision: null },
+                }) } : { kind: 'unavailable' }}
+                profile={storage.getState().profile}
+                applyProfile={storage.getState().applyProfile}
+            />
+        </InjectedAuthProvider>,
+    );
+    try {
+        // The Home's own name for the certificate stands on the row once its answer is in use.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Certificate this Home offers'));
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain(t(`settingsAccount.${text}`));
+        expect(screen.findByTestId('settings-account-identity-mtls-add-another-way')).toBeNull();
     } finally {
         await screen.unmount();
     }

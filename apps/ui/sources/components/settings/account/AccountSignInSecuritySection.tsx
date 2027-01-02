@@ -56,7 +56,7 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
     const { theme } = useUnistyles();
     const [moreExpanded, setMoreExpanded] = React.useState(false);
     const projection = props.security.kind === 'ready' ? props.security.projection : null;
-    const { canChange: encryptionControlsEnabled } = useCanChangeAccountEncryptionMode(projection?.encryptionMode ?? null);
+    const { canChange: encryptionControlsEnabled, canTurnOn: canTurnEncryptionOn } = useCanChangeAccountEncryptionMode(projection?.encryptionMode ?? null);
     const recoveryKey = describeHomeRecoveryKey(projection, props.credentials);
     const rowMetrics = usePageRowMetrics();
     const emailPasswordFacts = describeEmailPassword(props.security);
@@ -102,6 +102,7 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
                 credentials={props.credentials}
                 applyProfile={props.applyProfile}
                 returnTo="/settings/account"
+                canTurnEncryptionOn={canTurnEncryptionOn}
             />
             {recoveryKey.applicable ? (
                 <AccountRecoveryKeyItem

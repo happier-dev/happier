@@ -13,6 +13,7 @@ import type { Profile } from '@/sync/domains/profiles/profile';
 import { getLinkedProvider } from '@/sync/domains/profiles/profile';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { AccountCertificateIdentityItem } from './AccountCertificateIdentityItem';
+import type { AnotherSignInWays } from './showAnotherSignInWay';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { sync } from '@/sync/sync';
@@ -22,6 +23,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { authProviderRegistry, getAuthProvider, normalizeProviderId } from '@/auth/providers/registry';
+import type { AuthProvider } from '@/auth/providers/types';
 import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import {
     isNativeAuthenticationMethodId,
@@ -48,6 +50,8 @@ type ProviderIdentityItemsProps = Readonly<{
     credentials: AuthCredentials | null;
     applyProfile: (profile: Profile) => void;
     returnTo: string;
+    /** Whether this Account may turn encryption on at this Home; undefined while that isn't known. */
+    canTurnEncryptionOn?: boolean | undefined;
 }>;
 
 type ProviderIdentityRowProvider = (typeof authProviderRegistry)[number] | Readonly<{
@@ -75,6 +79,8 @@ type ProviderDescriptor = Readonly<{
     displayName: string;
     iconHint?: string | null;
     canConnect: boolean;
+    /** Once connected, it signs in to an Account without end-to-end encryption, the kind a certificate alone signs in to. */
+    canSignIn: boolean;
 }>;
 
 type ManagedTeamAddress = Readonly<{
@@ -85,7 +91,7 @@ type ManagedTeamAddress = Readonly<{
 type ProviderCatalogState =
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'legacy' }>
-    | Readonly<{ kind: 'current'; descriptors: readonly ProviderDescriptor[] }>
+    | Readonly<{ kind: 'current'; descriptors: readonly ProviderDescriptor[]; anotherWays: AnotherWaysOffered }>
     | Readonly<{ kind: 'unavailable' }>;
 
 type ProviderCatalogSnapshot = Readonly<{
@@ -160,9 +166,22 @@ function providerDescriptorsFrom(methods: AuthenticationMethodCapabilities['cata
                 ? { iconHint: method.presentation.iconHint }
                 : {}),
             canConnect: method.enabledActions.some((action) => action.id === 'connect'),
+            canSignIn: method.enabledActions.some((action) => action.id === 'login' && action.mode !== 'keyed'),
         });
     }
     return [...descriptors.values()];
+}
+
+/** Whether the Home offers a password or a provider at all, whether a password can be added and signed in with, and recovery-key sign-in. */
+type AnotherWaysOffered = Readonly<{ any: boolean; password: boolean; recoveryKey: boolean }>;
+
+function anotherWaysOfferedBy(methods: AuthenticationMethodCapabilities['catalog']['methods']): AnotherWaysOffered {
+    const password = methods.find((method) => method.id === 'email_password')?.enabledActions ?? [];
+    return {
+        any: methods.some((method) => method.id === 'email_password' || !isNativeAuthenticationMethodId(method.id)),
+        password: password.some((action) => action.id === 'connect') && password.some((action) => action.id === 'login'),
+        recoveryKey: methods.some((method) => method.id === 'key_challenge' && method.enabledActions.some((action) => action.id === 'login')),
+    };
 }
 
 /**
@@ -238,6 +257,26 @@ function releasedIdentityControlsApply(catalog: ProviderCatalogState): boolean {
     return catalog.kind === 'legacy';
 }
 
+/** Opens a provider's own page to connect it; its answer comes back to `returnTo`. */
+function useProviderConnect(
+    credentials: AuthCredentials | null,
+    returnTo: string,
+): ReturnType<typeof useHappyAction<[AuthProvider]>> {
+    return useHappyAction(async (provider: AuthProvider) => {
+        const providerId = normalizeProviderId(provider.id);
+        if (!credentials || !providerId) return;
+
+        try {
+            await TokenStorage.setPendingExternalConnect({ provider: providerId, returnTo });
+            const url = await provider.getConnectUrl(credentials);
+            await openProviderConnectUrl({ url });
+        } catch (error) {
+            await TokenStorage.clearPendingExternalConnect();
+            await Modal.alert(t('common.error'), mapIdentityErrorToMessage(error, provider.displayName ?? provider.id));
+        }
+    });
+}
+
 function ProviderIdentityItem(props: Readonly<{
     provider: (typeof authProviderRegistry)[number];
     management: NonNullable<Profile['linkedIdentityManagementV1']>[number] | null;
@@ -281,19 +320,7 @@ function ProviderIdentityItem(props: Readonly<{
         await sync.refreshProfile();
     });
 
-    const [connecting, connect] = useHappyAction(async () => {
-        if (connectAvailable !== true) return;
-        if (!props.credentials || !providerId) return;
-
-        try {
-            await TokenStorage.setPendingExternalConnect({ provider: providerId, returnTo: props.returnTo });
-            const url = await props.provider.getConnectUrl(props.credentials);
-            await openProviderConnectUrl({ url });
-        } catch (error) {
-            await TokenStorage.clearPendingExternalConnect();
-            await Modal.alert(t('common.error'), mapIdentityErrorToMessage(error, providerDisplayName));
-        }
-    });
+    const [connecting, connect] = useProviderConnect(props.credentials, props.returnTo);
 
     const onToggleShowOnProfile = async (value: boolean) => {
         if (
@@ -365,7 +392,7 @@ function ProviderIdentityItem(props: Readonly<{
                         display="secondary"
                         title={t('settingsAccount.connect')}
                         accessibilityLabel={t('friends.providerGate.connect', { provider: providerDisplayName })}
-                        onPress={connect}
+                        onPress={() => connect(props.provider)}
                         disabled={connectAvailable !== true || connecting}
                         loading={connecting || connectAvailable == null}
                     />
@@ -540,7 +567,11 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                 const capabilities = projectAuthEntryMethodCapabilities(result.projection);
                 settle({
                     targetKey,
-                    catalog: { kind: 'current', descriptors: providerDescriptorsFrom(capabilities.catalog.methods) },
+                    catalog: {
+                        kind: 'current',
+                        descriptors: providerDescriptorsFrom(capabilities.catalog.methods),
+                        anotherWays: anotherWaysOfferedBy(capabilities.catalog.methods),
+                    },
                     requestStatus: 'ready',
                 });
             })
@@ -629,6 +660,21 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
 
     const releasedControls = releasedIdentityControlsApply(catalog);
 
+    // What could take the certificate's place. Null until the Home has answered, and where it offers a method that
+    // can't take that place: only a Home that offers none at all is said to have none, and only once it is known
+    // whether encryption would bring a recovery key instead.
+    const anotherWays = React.useMemo((): AnotherSignInWays | null => {
+        if (catalog.kind !== 'current') return null;
+        const { any, password, recoveryKey } = catalog.anotherWays;
+        const providers = rows.flatMap(({ provider }) => 'getConnectUrl' in provider
+            && !getLinkedProvider(props.profile, provider.id)
+            && catalog.descriptors.some((descriptor) => descriptor.id === normalizeProviderId(provider.id)
+                && descriptor.canConnect && descriptor.canSignIn) ? [provider] : []);
+        if (!password && providers.length === 0 && (any || props.canTurnEncryptionOn === undefined)) return null;
+        return { password, providers, recoveryKeyInstead: recoveryKey && props.canTurnEncryptionOn === true };
+    }, [catalog, props.canTurnEncryptionOn, props.profile, rows]);
+    const [connectingAnotherWay, connectAnotherWay] = useProviderConnect(props.credentials, props.returnTo);
+
     // Retry stays pending (and not pressable again) until the retried read settles.
     const retrySettledRef = React.useRef<(() => void) | null>(null);
     React.useEffect(() => {
@@ -693,6 +739,9 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                     connectAvailable={connectAvailable === true}
                     management={management}
                     managedTeamAddress={certificateTeamAddress(activeServer.serverId, management)}
+                    anotherWays={anotherWays}
+                    connectProvider={connectAnotherWay}
+                    connectingProvider={connectingAnotherWay}
                 />
             ))}
         </>

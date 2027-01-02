@@ -39,15 +39,6 @@ installAccountCommonModuleMocks({
     icons: () => ({
         Ionicons: 'Ionicons',
     }),
-    reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            Linking: {
-                canOpenURL: shared.canOpenURL,
-                openURL: shared.openURL,
-            },
-        });
-    },
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         return createModalModuleMock({ confirmResult: true }).module;
@@ -102,6 +93,7 @@ function inlineActionProps(node: React.ReactNode) {
     return props;
 }
 
+const { Linking } = await import('react-native');
 const { Item } = await import('@/components/ui/lists/Item');
 await import('@/sync/syncEngine');
 const { ProviderIdentityItems, resetProviderCatalogForTests } = await import('./ProviderIdentityItems');
@@ -200,6 +192,9 @@ describe('ProviderIdentityItems', () => {
         resetProviderCatalogForTests();
         shared.canOpenURL.mockClear();
         shared.openURL.mockClear();
+        // The system browser, on the Linking the page itself holds.
+        vi.spyOn(Linking, 'canOpenURL').mockImplementation(shared.canOpenURL);
+        vi.spyOn(Linking, 'openURL').mockImplementation(shared.openURL);
         shared.routerPush.mockClear();
         shared.readAuthEntryReply.mockReset();
         shared.readAuthEntryReply.mockImplementation(async () => shared.authEntryReply.current);
@@ -481,29 +476,110 @@ describe('ProviderIdentityItems', () => {
         }
     });
 
-    it('says on the row why the last certificate cannot be disconnected, and keeps Disconnect off in its menu', async () => {
-        shared.authEntryReply.current = { status: 200, body: {
-            v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null,
-        } };
-        await renderScreen(<ProviderIdentityItems profile={linkedCertificateProfile} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
-
-        const row = () => itemProps().find(item => item.title === 'Company certificate');
-        await vi.waitFor(() => expect(row()?.subtitle)
-            .toBe('settingsAccount.certificateConnected\nsettingsAccount.certificateLastLoginMethod'));
-        // The certificate's subject is never shown: the linked projection carries no identity.
-        expect(row()?.detail).toBeUndefined();
-        // The menu says why, in the reason's own words.
-        expect(certificateMenuAction('disconnect')).toMatchObject({
-            disabled: true, subtitle: 'settingsAccount.certificateLastLoginMethod',
+    describe('while the certificate is the last way to sign in', () => {
+        const offer = (methodId: string, action: 'login' | 'connect', displayName: string, extra: { passwordReset?: 'email' } = {}) => ({
+            kind: 'authenticate' as const, methodId, action, mode: action === 'connect' ? 'either' as const : 'keyless' as const,
+            origin: 'home' as const, presentation: { displayName }, ...extra,
         });
-        // The way out (AS5): Add another way opens the Account's existing sign-in method setup.
-        const addAnotherWay = mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-add-another-way' })
+        const passwordWithMail = [offer('email_password', 'login', 'Email and password', { passwordReset: 'email' }), offer('email_password', 'connect', 'Email and password')];
+        const passwordWithoutMail = [offer('email_password', 'login', 'Email and password'), offer('email_password', 'connect', 'Email and password')];
+        const workforce = [offer('workforce', 'login', 'Acme Workforce'), offer('workforce', 'connect', 'Acme Workforce')];
+        const row = () => itemProps().find(item => item.title === 'Company certificate');
+        const addAnotherWay = () => mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-add-another-way' })
             .find(node => typeof node.props.onPress === 'function');
-        expect(addAnotherWay).toBeDefined();
-        await act(async () => { addAnotherWay?.props.onPress(); });
-        const { ACCOUNT_SECURITY_SETTINGS } = await import('@/components/settings/account/accountSecuritySettings');
-        expect(shared.routerPush).toHaveBeenCalledWith(
-            `/settings/account/security?setting=${encodeURIComponent(ACCOUNT_SECURITY_SETTINGS.settings.password.anchor)}`);
+        const passwordPlace = async () => {
+            const { ACCOUNT_SECURITY_SETTINGS } = await import('@/components/settings/account/accountSecuritySettings');
+            return `/settings/account/security?setting=${encodeURIComponent(ACCOUNT_SECURITY_SETTINGS.settings.password.anchor)}`;
+        };
+
+        async function renderLastCertificate(actions: readonly ReturnType<typeof offer>[], status: 200 | 503 = 200, canTurnEncryptionOn?: boolean) {
+            shared.authEntryReply.current = status === 503 ? { status } : { status, body: {
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [offer('mtls', 'login', 'Company certificate'), offer('mtls', 'connect', 'Company certificate'), ...actions],
+            } };
+            await renderScreen(<ProviderIdentityItems profile={linkedCertificateProfile} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account"
+                canTurnEncryptionOn={canTurnEncryptionOn} />);
+            await vi.waitFor(() => expect(row()).toBeDefined());
+        }
+
+        /** The choice sheet as the window shows it: its rows and its buttons. */
+        async function openChoice() {
+            const { Modal } = await import('@/modal');
+            const show = vi.mocked(Modal.show);
+            show.mockClear();
+            await act(async () => { addAnotherWay()?.props.onPress(); });
+            expect(show).toHaveBeenCalledTimes(1);
+            const config = show.mock.calls[0]![0];
+            const Sheet = config.component as React.ComponentType<Record<string, unknown>>;
+            const onClose = vi.fn();
+            function Window() {
+                const [chrome, setChrome] = React.useState<{ footer?: React.ReactNode } | null>(null);
+                return <><Sheet {...config.props} onClose={onClose} setChrome={setChrome} />{chrome?.footer}</>;
+            }
+            return { sheet: await renderTestkitScreen(<Window />), onClose };
+        }
+
+        it.each([
+            { mail: 'can send the email it needs', actions: passwordWithMail },
+            // The Account's email may be confirmed already, so the Home answers for itself there.
+            { mail: 'cannot send email now', actions: passwordWithoutMail },
+        ])('leads to the password where this Home offers only that and $mail', async ({ actions }) => {
+            await renderLastCertificate(actions);
+            await vi.waitFor(() => expect(addAnotherWay()).toBeDefined());
+            expect(row()?.subtitle).toBe('settingsAccount.certificateConnected\nsettingsAccount.certificateLastLoginMethod');
+            // The certificate's subject is never shown: the linked projection carries no identity.
+            expect(row()?.detail).toBeUndefined();
+            // The menu says why, in the reason's own words.
+            expect(certificateMenuAction('disconnect')).toMatchObject({ disabled: true, subtitle: 'settingsAccount.certificateLastLoginMethod' });
+            await act(async () => { addAnotherWay()?.props.onPress(); });
+            expect(shared.routerPush).toHaveBeenCalledWith(await passwordPlace());
+        });
+
+        it('connects the way this Home offers where it offers no password', async () => {
+            await renderLastCertificate(workforce);
+            await vi.waitFor(() => expect(addAnotherWay()).toBeDefined());
+            const { sheet, onClose } = await openChoice();
+            expect(sheet.findAllByTestId('another-sign-in-way:email_password')).toHaveLength(0);
+            expect(sheet.getTextContent()).toContain('Acme Workforce');
+            await sheet.pressByTestIdAsync('another-sign-in-way-continue');
+            expect(onClose).toHaveBeenCalled();
+            await vi.waitFor(() => expect(shared.openURL).toHaveBeenCalledWith('https://auth.example.test/connect'));
+            expect(shared.pendingConnectAtRequest).toMatchObject({ provider: 'workforce', returnTo: '/settings/account' });
+            expect(shared.routerPush).not.toHaveBeenCalled();
+        });
+
+        it('lets the person choose where this Home offers a password and a provider', async () => {
+            await renderLastCertificate([...passwordWithMail, ...workforce]);
+            await vi.waitFor(() => expect(addAnotherWay()).toBeDefined());
+            const { sheet } = await openChoice();
+            await sheet.pressByTestIdAsync('another-sign-in-way:workforce');
+            await sheet.pressByTestIdAsync('another-sign-in-way:email_password');
+            await sheet.pressByTestIdAsync('another-sign-in-way-continue');
+            expect(shared.routerPush).toHaveBeenCalledWith(await passwordPlace());
+            expect(shared.openURL).not.toHaveBeenCalled();
+        });
+
+        it('says so and leads nowhere where this Home offers nothing else', async () => {
+            await renderLastCertificate([], 200, false);
+            await vi.waitFor(() => expect(row()?.subtitle)
+                .toBe('settingsAccount.certificateConnected\nsettingsAccount.certificateOnlyWayOffered'));
+            expect(certificateMenuAction('disconnect')).toMatchObject({ disabled: true, subtitle: 'settingsAccount.certificateOnlyWayOffered' });
+            expect(addAnotherWay()).toBeUndefined();
+        });
+
+        it('claims nothing about a Home whose other connection does not sign in', async () => {
+            await renderLastCertificate([offer('workforce', 'connect', 'Acme Workforce')]);
+            await vi.waitFor(() => expect(itemProps().some(item => item.title === 'Acme Workforce')).toBe(true));
+            expect(row()?.subtitle).toBe('settingsAccount.certificateConnected\nsettingsAccount.certificateLastLoginMethod');
+            expect(addAnotherWay()).toBeUndefined();
+        });
+
+        it('claims nothing about this Home while its answer is missing', async () => {
+            await renderLastCertificate([], 503);
+            await vi.waitFor(() => expect(mountedScreen?.findAllByTestId('settings-account-identity-catalog').length).toBeGreaterThan(0));
+            expect(row()?.subtitle).toBe('settingsAccount.certificateConnected\nsettingsAccount.certificateLastLoginMethod');
+            expect(addAnotherWay()).toBeUndefined();
+        });
     });
 
     it('links a certificate a Team requires to that Team, and offers no invented way out', async () => {

@@ -17,7 +17,9 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
+import type { AuthProvider } from '@/auth/providers/types';
 import { t } from '@/text';
+import { showAnotherSignInWay, type AnotherSignInWays } from './showAnotherSignInWay';
 import {
     useAccountCertificateIdentity,
     type AccountCertificateIdentityInput,
@@ -28,16 +30,31 @@ export type AccountCertificateIdentityItemProps = AccountCertificateIdentityInpu
     displayName: string;
     /** The Team that requires this certificate, when it is one: its sign-in page is the way out. */
     managedTeamAddress?: Readonly<{ serverId: string; teamId: string }> | undefined;
+    /** What this Home offers as a further way to sign in; null while nothing can be said about that. */
+    anotherWays: AnotherSignInWays | null;
+    connectProvider: (provider: AuthProvider) => void;
+    connectingProvider: boolean;
 }>;
 
-function failureMessage({ code, gatewayUrl }: NonNullable<AccountCertificateIdentityState['failure']>): string {
+/** Why the last way to sign in stays: add another one, turn encryption on, or this Home has none to add. */
+function lastLoginMethodMessage(ways: AnotherSignInWays | null): string {
+    if (!ways || ways.password || ways.providers.length > 0) return t('settingsAccount.certificateLastLoginMethod');
+    return ways.recoveryKeyInstead
+        ? t('settingsAccount.certificateOnlyWayUntilEncrypted')
+        : t('settingsAccount.certificateOnlyWayOffered');
+}
+
+function failureMessage(
+    { code, gatewayUrl }: NonNullable<AccountCertificateIdentityState['failure']>,
+    ways: AnotherSignInWays | null,
+): string {
     if (gatewayUrl) return t('homesJourneys.certificate.gatewayElsewhere', { address: gatewayUrl });
     switch (code) {
         case 'identity_unavailable': return t('settingsAccount.certificateElsewhereSummary');
         case 'window_closed': return t('settingsAccount.certificateWindowClosed');
         case 'check_expired': return t('settingsAccount.certificateCheckExpired');
         case 'return_refused': return t('settingsAccount.certificateReturnRefused');
-        case 'last_login_method': return t('settingsAccount.certificateLastLoginMethod');
+        case 'last_login_method': return lastLoginMethodMessage(ways);
         case 'destination_unavailable': return t('settingsAccount.connectionNotOffered');
         case 'certificate_required': return t('welcome.certificateRequiredBody');
         default: return identityAdministrationFailureMessage(code);
@@ -62,10 +79,11 @@ function CertificateElsewhereSteps() {
 function certificateDisconnectBlockedReason(
     management: AccountCertificateIdentityInput['management'],
     reason: AccountCertificateIdentityState['disconnectReason'],
+    ways: AnotherSignInWays | null,
 ): string | null {
     switch (reason) {
         case 'last_login_method':
-            return t('settingsAccount.certificateLastLoginMethod');
+            return lastLoginMethodMessage(ways);
         case 'required_by_team':
             return t('teams.groups.managedBy', {
                 source: management?.requiredByTeams.map((team) => team.name).join(', ')
@@ -90,7 +108,7 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
     // reason it can't be disconnected written on the row itself, not only in the menu.
     const busy = state.pending !== null;
     const actionsReady = state.ready;
-    const failure = state.failure ? failureMessage(state.failure) : null;
+    const failure = state.failure ? failureMessage(state.failure, props.anotherWays) : null;
     const homeId = props.scope?.serverId;
     if (state.status === 'unlinked') {
         return (
@@ -121,7 +139,7 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
             />
         );
     }
-    const blockedReason = certificateDisconnectBlockedReason(props.management, state.disconnectReason);
+    const blockedReason = certificateDisconnectBlockedReason(props.management, state.disconnectReason, props.anotherWays);
     const canOpenDeviceCertificate = resolveHomeClientCertificateControlNative() !== null;
     const certificateMenu: ItemAction[] = [
         {
@@ -151,9 +169,10 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
         }] : []),
     ];
     // AS5: the reason stands on its own line under "Connected", with its way out where one exists: Add another way for
-    // the last way in, the Team for a Team requirement. A temporary management failure has none.
+    // the last way in when this Home offers one, the Team for a Team requirement. A temporary management failure has none.
     const teamAddress = state.disconnectReason === 'required_by_team' ? props.managedTeamAddress ?? null : null;
-    const addAnotherWay = state.disconnectReason === 'last_login_method' && !busy;
+    const ways = state.disconnectReason === 'last_login_method' && !busy ? props.anotherWays : null;
+    const openPassword = () => router.push(buildSettingHref(SETTINGS_ROUTES.accountSecurity, ACCOUNT_SECURITY_SETTINGS.settings.password) as never);
     const status = state.pending === 'replace'
         ? t('settingsAccount.certificateReplacing')
         : t('settingsAccount.certificateConnected');
@@ -188,14 +207,16 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
             ) : state.failure?.code === 'identity_unavailable' ? <CertificateElsewhereSteps /> : undefined}
             bottomElementInset="text"
             rightElementOutsidePressable
-            rightElement={busy ? undefined : addAnotherWay ? (
+            rightElement={busy ? undefined : ways && (ways.password || ways.providers.length > 0) ? (
                 <View style={styles.actions}>
                     <RoundButton
                         testID="settings-account-identity-mtls-add-another-way"
                         size="small"
                         display="secondary"
                         title={t('settingsAccount.certificateAddAnotherWay')}
-                        onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.accountSecurity, ACCOUNT_SECURITY_SETTINGS.settings.password) as never)}
+                        loading={props.connectingProvider}
+                        onPress={() => ways.providers.length === 0 ? openPassword()
+                            : showAnotherSignInWay({ ways, onPassword: openPassword, onProvider: props.connectProvider })}
                     />
                     {menu}
                 </View>

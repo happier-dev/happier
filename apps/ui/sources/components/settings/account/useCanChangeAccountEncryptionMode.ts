@@ -7,8 +7,15 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 const selectStoragePolicy = (features: FeaturesResponse) => features.capabilities.encryption.storagePolicy;
 const runtimeScope = { scopeKind: 'runtime' } as const;
 
-/** The Home's opt-out and the resulting decision for an Account in this mode; null while the mode is unknown. */
-export function useCanChangeAccountEncryptionMode(mode: 'e2ee' | 'plain' | null): Readonly<{ canChange: boolean; accountOptOut: boolean }> {
+/**
+ * The Home's opt-out and the resulting decision for an Account in this mode; null while the mode is unknown.
+ * `canTurnOn` says it for an unencrypted Account, and stays undefined until both the mode and the Home's answer are known.
+ */
+export function useCanChangeAccountEncryptionMode(mode: 'e2ee' | 'plain' | null): Readonly<{
+    canChange: boolean;
+    accountOptOut: boolean;
+    canTurnOn: boolean | undefined;
+}> {
     const accountOptOut = useFeatureEnabled('encryption.accountOptOut', runtimeScope);
     const storagePolicy = useFeatureDetails({
         featureId: 'encryption.plaintextStorage',
@@ -16,5 +23,6 @@ export function useCanChangeAccountEncryptionMode(mode: 'e2ee' | 'plain' | null)
         fallback: null,
         select: selectStoragePolicy,
     });
-    return { canChange: canChangeAccountEncryptionMode({ storagePolicy, accountOptOut, mode }), accountOptOut };
+    const canChange = canChangeAccountEncryptionMode({ storagePolicy, accountOptOut, mode });
+    return { canChange, accountOptOut, canTurnOn: mode === 'plain' && storagePolicy !== null ? canChange : undefined };
 }
