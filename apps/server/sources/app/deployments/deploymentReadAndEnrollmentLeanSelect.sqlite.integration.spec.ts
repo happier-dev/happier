@@ -40,6 +40,8 @@ type ObservedPrismaQuery = Readonly<{
     action: string;
 }>;
 
+const RUNNING_HOSTED_OPERATION_SENTINEL = "large-hosted-op-running";
+
 const EXCLUDED_DEPLOYMENT_COLUMNS = [
     "acceptedHostedOperation",
     "teardownProof",
@@ -293,7 +295,7 @@ describe("W8-3 — Lean column projections on Deployment reads, account pages, a
                 actionOperationId: `op-running-${randomUUID()}`,
                 acceptedControllerMachineId: controllerMachine.id,
                 acceptedControllerInstallationId: controllerInstallationId,
-                acceptedHostedOperation: { sentinel: "large-hosted-op-running" },
+                acceptedHostedOperation: { sentinel: RUNNING_HOSTED_OPERATION_SENTINEL },
                 teardownProof: { sentinel: "large-teardown-proof-running" },
                 requestedAt: new Date(1_700_000_005_000),
                 startedAt: new Date(1_700_000_006_000),
@@ -343,7 +345,7 @@ describe("W8-3 — Lean column projections on Deployment reads, account pages, a
         await harness?.close();
     });
 
-    it("omits Deployment JSON columns and DeploymentEnvironment JSON/telemetry columns across receipt reads, receipt lists, and environment lists", async () => {
+    it("keeps receipt reads and lists lean while keeping stored hosted operations out of the response", async () => {
         const f = await seedDeploymentFixture();
 
         // 1. readDeploymentReceiptInTx
@@ -371,9 +373,12 @@ describe("W8-3 — Lean column projections on Deployment reads, account pages, a
                 },
             },
         });
+        expect(JSON.stringify(receiptRead.result)).not.toContain(RUNNING_HOSTED_OPERATION_SENTINEL);
         const receiptReadDeploymentSql = receiptRead.sqlStatements.filter(isDeploymentSelectSql);
         expect(receiptReadDeploymentSql.length).toBeGreaterThanOrEqual(1);
-        expect(findExcludedColumnsInSql(receiptReadDeploymentSql, EXCLUDED_DEPLOYMENT_COLUMNS)).toEqual([]);
+        // The single receipt reads the hosted operation to compute cancellable.
+        const excludedReceiptReadColumns = EXCLUDED_DEPLOYMENT_COLUMNS.filter((column) => column !== "acceptedHostedOperation");
+        expect(findExcludedColumnsInSql(receiptReadDeploymentSql, excludedReceiptReadColumns)).toEqual([]);
 
         // 2. listDeploymentReceiptsInTx (full list)
         const receiptList = await observeOperation(() => inTx((tx) =>
