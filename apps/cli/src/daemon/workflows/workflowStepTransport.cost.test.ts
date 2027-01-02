@@ -6,16 +6,14 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { FeaturesResponseSchema, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol';
+import { type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { createWorkflowRunSessionStartupScope, deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
-import { runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
-import * as persistence from '@/persistence';
+import { installFreshStartupSuccessBoundaries, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 
 vi.mock('@/api/session/sockets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/session/sockets')>();
@@ -180,87 +178,77 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
   it('workflowSessionStartup deduplicates concurrent in-flight /v1/features fetches across parallel session spawns', async () => {
     const credentials = {
       token: `header.${Buffer.from(JSON.stringify({ sub: 'acc-1' })).toString('base64url')}.sig`,
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32) },
+      encryption: null,
     };
-    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-
+    const scope = { accountId: 'acc-1', machineId: 'machine-1' };
+    const serverId = 'server-1';
+    const bornSessionIds: string[] = [];
+    const creationKeys = Array.from({ length: 4 }, (_, index) => `workflow:par:${index}`);
+    const allObserved = Promise.withResolvers<void>();
+    let observed = 0;
     let featuresFetchCalls = 0;
-    let releaseFeatures!: () => void;
-    const featuresGate = new Promise<void>((resolve) => {
-      releaseFeatures = resolve;
-    });
-    const readyFeatures = FeaturesResponseSchema.parse({
-      features: {},
-      capabilities: { serverIdentity: { serverIdentityId: 'server-identity-1' } },
-    });
-
-    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
-      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url);
-      if (url.pathname === '/v1/features/authenticated' || url.pathname === '/v1/features') {
+    installFreshStartupSuccessBoundaries(credentials, async request => request,
+      () => {
+        const sessionId = `spawned-session-${bornSessionIds.length}`;
+        bornSessionIds.push(sessionId);
+        return sessionId;
+      }, undefined, async () => {
         featuresFetchCalls += 1;
-        await featuresGate;
-        return new Response(JSON.stringify(readyFeatures), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      return new Response('{}', { status: 200 });
-    }));
+        await allObserved.promise;
+      });
 
     const startupScope = createWorkflowRunSessionStartupScope();
     const operations = createHostActionOperationRuntime({
-      machineId: 'machine-1',
-      resolveAccountId: async () => 'acc-1',
+      machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId,
+      supportsCoreCancellation: () => true,
     });
-    const machineAdmissionTransport = async () => ({ status: 'accepted' as const, localId: 'unused' });
-
-    const controllers = Array.from({ length: 4 }, () => new AbortController());
-    const startups = runWithServerHttpBaseUrl('http://127.0.0.1:43198', () =>
-      controllers.map((controller, idx) =>
-        runAdmittedObservedWorkflowSessionStartup({
-          creationKey: `workflow:par:${idx}`,
+    try {
+      const starts = await runWithServerHttpBaseUrl('http://127.0.0.1:43198', () =>
+        Promise.all(creationKeys.map(creationKey => runAdmittedObservedWorkflowSessionStartup({
+          creationKey,
           runStartupScope: startupScope,
+          onObservation: async () => {
+            observed += 1;
+            if (observed === creationKeys.length) allObserved.resolve();
+          },
           request: {
             credentials,
-            serverId: 'server-1',
-            machineId: 'machine-1',
+            serverId,
+            machineId: scope.machineId,
             directory: process.cwd(),
-            spawnNonce: `workflow:par:${idx}`,
-            sessionCreationTag: deriveWorkflowSessionCreationTag('server-1', 'run-parallel-1', `workflow:par:${idx}`),
+            spawnNonce: creationKey,
+            sessionCreationTag: deriveWorkflowSessionCreationTag(serverId, 'run-parallel-1', creationKey),
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            machineAdmissionTransport,
+            machineAdmissionTransport: vi.fn(),
           },
         }, {
-          serverId: 'server-1',
-          machineId: 'machine-1',
+          serverId,
+          machineId: scope.machineId,
           observeExecution: operations.observeExecution,
           rpcContext: {},
           transport: () => ({
-            spawn: async () => {
-              controller.abort();
-              throw new Error('aborted_after_features');
-            },
-            resolveSpawnSessionByNonce: async () => normalizeSpawnSessionNonceResolution(null),
+            spawn: (request, options) => machineRpc.callExactMachineRpc({
+              credentials, machineId: scope.machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION, request, ...options,
+            }),
+            resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
           }),
           observeOperation: (target, options) => operations.handlers.getV2({
             operationId: target.operationId,
             ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
             ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
           }, options.signal ? { signal: options.signal } : undefined),
-          cancelOperation: async (target) => operations.runner.cancel({ accountId: 'acc-1', machineId: 'machine-1' }, target.operationId),
+          cancelOperation: async target => operations.runner.cancel(scope, target.operationId),
           cleanupOnFailure: async () => {},
-        }).catch(() => undefined),
-      ),
-    );
-
-    // Let all 4 reach resolveScopedFeatures concurrently, then release the single in-flight fetch.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    releaseFeatures();
-    await Promise.all(startups);
-    startupScope.dispose();
-
-    // Before fix: 4 duplicate GET /v1/features/authenticated requests! After fix: 1.
-    expect(featuresFetchCalls).toBe(1);
+        }))),
+      );
+      expect(bornSessionIds).toHaveLength(creationKeys.length);
+      expect(starts.map(start => start.sessionId).sort()).toEqual(bornSessionIds);
+      expect(featuresFetchCalls).toBe(1);
+    } finally {
+      allObserved.resolve();
+      startupScope.dispose();
+    }
   });
 });

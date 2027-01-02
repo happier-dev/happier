@@ -19,12 +19,10 @@ import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSess
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
-import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import {
   ActionOperationGetV1ResponseSchema,
   ActionOperationSnapshotV1Schema,
@@ -37,7 +35,6 @@ import {
 import * as persistence from '@/persistence';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
-import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
@@ -50,7 +47,7 @@ import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryOb
 import { createProductionFreshWorkflowSessionConversation, createProductionWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
-import { createAdmittedFreshWorkflowSessionConversation, createAdmittedWorkflowSessionHost, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
+import { createAdmittedFreshWorkflowSessionConversation, createAdmittedWorkflowSessionHost, installFreshStartupSuccessBoundaries, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
@@ -110,147 +107,6 @@ afterEach(() => {
   resetInMemoryAccountSettingsContextForTests();
   resetActiveAccountSettingsSnapshotForTests();
 });
-
-function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCredentials,
-  prepareAtMachine: (options: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>) => Promise<ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>> = async options => options,
-  sessionIdFor = (_options: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>) => 'session-created-1',
-  encryption?: NonNullable<ReturnType<typeof FeaturesResponseSchema.parse>['capabilities']>['encryption']) {
-  const metadataBySessionId = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
-  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-  const readyFeatures = FeaturesResponseSchema.parse({
-    features: {},
-    capabilities: { serverIdentity: { serverIdentityId: 'server-identity-1' }, ...(encryption ? { encryption } : {}) },
-  });
-  vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
-    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url);
-    if (url.pathname === '/v1/features/authenticated' || url.pathname === '/v1/features') {
-      return new Response(JSON.stringify(readyFeatures), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    return new Response('{}', { status: 200 });
-  }));
-  vi.spyOn(axios, 'get').mockImplementation(async input => {
-    const path = new URL(String(input)).pathname;
-    if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
-    if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
-      return {
-        status: 200,
-        data: {
-          status: 'listed',
-          rows: [{ key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
-        },
-      };
-    }
-    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
-    if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-    if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
-      return {
-        status: 200,
-        data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({
-          status: 'present',
-          revision: 1,
-          content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
-        }),
-      };
-    }
-    const sessionMatch = /^\/v2\/sessions\/([^/]+)$/.exec(path);
-    if (sessionMatch) {
-      const sessionId = sessionMatch[1]!;
-      const birthMetadata = metadataBySessionId.get(sessionId);
-      return {
-        status: 200,
-        data: {
-          session: createSessionRecordFixture({
-            id: sessionId,
-            encryptionMode: 'plain',
-            metadata: JSON.stringify({ path: process.cwd(), host: 'fixture', ...birthMetadata }),
-          }),
-        },
-      };
-    }
-    return { status: 404, data: { error: 'unsupported' } };
-  });
-  vi.spyOn(axios, 'post').mockImplementation(async input => {
-    if (new URL(String(input)).pathname === '/v2/sessions/lookup-by-tags') {
-      return { status: 200, data: { sessions: [] } };
-    }
-    throw new Error(`Unexpected Home mutation: ${String(input)}`);
-  });
-  vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
-    const pathname = new URL(String(url)).pathname;
-    if (pathname === '/v1/home/governance/get') {
-      return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
-    }
-    return { status: 404, data: { error: 'unsupported' } };
-  });
-
-  const machineBoundary: typeof machineRpc.callExactMachineRpc = async ({ method, request }) => {
-    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
-      return {
-        protocolVersion: 1,
-        projection: {
-          v: 2,
-          generation: 1,
-          familiesById: {},
-          agentsById: {
-            claude: {
-              id: 'claude',
-              title: 'Claude',
-              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
-            },
-          },
-        },
-      };
-    }
-    if (method === RPC_METHODS.CAPABILITIES_DETECT) {
-      return {
-        protocolVersion: 1,
-        results: {
-          'cli.claude': {
-            ok: true,
-            checkedAt: 1,
-            data: {
-              installed: true,
-              version: null,
-              latestVersion: null,
-              update: { supported: false, command: null },
-              signIn: { status: 'signedIn', loginSupport: 'unsupported' },
-              platform: { supported: true },
-              install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
-              dependencies: [],
-            },
-          },
-        },
-      };
-    }
-    if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
-      return prepareSessionCreationTarget({
-        request: SessionCreationTargetPreparationRequestV1Schema.parse(request),
-      });
-    }
-    if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
-      const parsed = await prepareAtMachine(SpawnDaemonSessionRequestSchema.parse(request));
-      const sessionId = sessionIdFor(parsed);
-      metadataBySessionId.set(sessionId, buildCommittedLaunchMetadata({
-        options: parsed,
-        directory: process.cwd(),
-        accountSettings: {},
-      }));
-      return {
-        type: 'success',
-        sessionId,
-        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
-      };
-    }
-    throw new Error(`Unexpected Machine method: ${method}`);
-  };
-  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(machineBoundary);
-  vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(machineBoundary as typeof machineRpc.callMachineRpc);
-}
 
 describe('Workflow Session startup on the installed Account', () => {
   it('continues a Workflow try with the same Session after Home commits the birth and drops the reply', async () => {
