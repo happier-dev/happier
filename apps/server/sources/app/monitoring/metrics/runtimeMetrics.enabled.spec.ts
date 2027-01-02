@@ -103,6 +103,7 @@ describe("runtime metric sampling demand", () => {
                         module: "runtime-metrics",
                         level: "warn",
                         durationMs: expect.any(Number),
+                        cpuMs: expect.any(Number),
                         httpRoutes: [{ route: "/diagnostic/:id", startedAtMs: expect.any(Number) }],
                         socketEvents: [],
                     },
@@ -115,6 +116,49 @@ describe("runtime metric sampling demand", () => {
             }
         } finally {
             await app.close();
+        }
+    });
+
+    it.each([
+        { stall: "waiting", usedCpuMs: 20 },
+        { stall: "working", usedCpuMs: 640 },
+    ])("reports the processor time a $stall stall used beside its length", async ({ usedCpuMs }) => {
+        vi.stubEnv("METRICS_ENABLED", "false");
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        let monotonicMs = 0;
+        let cpuMs = 9_000;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+        const cpuClock = vi.spyOn(process, "cpuUsage").mockImplementation(
+            (since) => ({ user: cpuMs * 750 - (since?.user ?? 0), system: cpuMs * 250 - (since?.system ?? 0) }),
+        );
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as HappierFastify;
+        try {
+            const { enableMonitoring } = await import("@/app/api/utils/enableMonitoring");
+            const { log } = await import("@/utils/logging/log");
+            vi.mocked(log).mockClear();
+            enableMonitoring(app);
+            app.get("/stall", async () => {
+                // Work before the last sample is not part of the stall.
+                cpuMs += 300;
+                monotonicMs += 20;
+                vi.advanceTimersByTime(20);
+                cpuMs += usedCpuMs;
+                monotonicMs += 650;
+                return { ok: true };
+            });
+            await app.ready();
+            expect((await app.inject("/stall")).statusCode).toBe(200);
+
+            const warnings = vi.mocked(log).mock.calls.filter(([, message]) => message === "Long event-loop block");
+            expect(warnings).toEqual([[
+                expect.objectContaining({ durationMs: 650, cpuMs: usedCpuMs }),
+                "Long event-loop block",
+            ]]);
+        } finally {
+            await app.close();
+            clock.mockRestore();
+            cpuClock.mockRestore();
+            vi.useRealTimers();
         }
     });
 
@@ -191,6 +235,7 @@ describe("runtime metric sampling demand", () => {
                     module: "runtime-metrics",
                     level: "warn",
                     durationMs: expect.any(Number),
+                    cpuMs: expect.any(Number),
                     httpRoutes: [],
                     socketEvents: [{ event: "diagnostic", startedAtMs: expect.any(Number) }],
                 },

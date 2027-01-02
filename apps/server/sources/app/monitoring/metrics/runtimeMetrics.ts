@@ -28,15 +28,18 @@ const EVENT_LOOP_PERIOD_MS = 60_000;
 const inFlightHttpRoutes = new Map<ServerResponse, { route: string; startedAtMs: number }>();
 const inFlightSocketEvents = new Set<{ event: string; startedAtMs: number }>();
 let lastSampleAt = 0;
+let lastSampleCpu: NodeJS.CpuUsage | undefined;
 let longBlockTimer: NodeJS.Timeout | undefined;
 
 function startLongBlockSampling(): void {
     if (longBlockTimer || isShutdown()) return;
     lastSampleAt = performance.now();
+    lastSampleCpu = process.cpuUsage();
     longBlockTimer = setInterval(() => {
         const now = performance.now();
         reportLongBlock(now);
         lastSampleAt = now;
+        lastSampleCpu = process.cpuUsage();
     }, EVENT_LOOP_SAMPLE_MS).unref();
 }
 
@@ -60,11 +63,16 @@ function reportLongBlock(now: number): void {
     if (!longBlockTimer) return;
     const durationMs = Math.round(now - lastSampleAt);
     if (durationMs <= LONG_BLOCK_MS) return;
+    // Close to the length: this process was working. Far below it: it waited for
+    // the computer or the disk. Counts every thread, so it can exceed the length.
+    const cpu = process.cpuUsage(lastSampleCpu);
     lastSampleAt = now;
+    lastSampleCpu = process.cpuUsage();
     log({
         module: "runtime-metrics",
         level: "warn",
         durationMs,
+        cpuMs: Math.round((cpu.user + cpu.system) / 1000),
         httpRoutes: Array.from(inFlightHttpRoutes.values()),
         socketEvents: Array.from(inFlightSocketEvents),
     }, "Long event-loop block");
