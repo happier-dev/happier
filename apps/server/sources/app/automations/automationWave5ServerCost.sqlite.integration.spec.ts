@@ -153,7 +153,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         expect(countOps(measured.ops, "AutomationTrigger", ["findMany"])).toBe(0);
     });
 
-    it("W5-BE-03: HTTP /v3/automations/runs/claim reads Machine 1x total and preserves maxConcurrentRuns = 1 post-lock enforcement", async () => {
+    it("W5-BE-03: HTTP /v3/automations/runs/claim reads Machine 1x per claim, plus the share of another person's claimed start, and preserves maxConcurrentRuns = 1 post-lock enforcement", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = `machine-w5be03-${randomUUID()}`;
         const installationId = `inst-${randomUUID()}`;
@@ -344,7 +344,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
             expect(claim2.statusCode).toBe(200);
             expect(claim2.json().run).toBeNull();
 
-            // Workflow claim with cross-custodian persistent machine -> 1 Machine read across route + service!
+            // Workflow claim with cross-custodian persistent machine, across route + service.
             const wfBody = { machineId: wfMachineId, scope: "workflow", leaseDurationMs: 30_000 };
             const wfMeasured = await measureSqliteOps(() => app.inject({
                 method: "POST",
@@ -370,7 +370,29 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
                 custodianAccountId: custodian.id,
                 role: "use",
             });
-            expect(countReads(wfMeasured.ops, "Machine")).toBe(1);
+            // One read verifies the computer; a claimed start of another person also reads their current share.
+            expect(countReads(wfMeasured.ops, "Machine")).toBe(2);
+
+            // Asking again with nothing waiting stays at the one verifying read.
+            const idle = await measureSqliteOps(() => app.inject({
+                method: "POST",
+                url: claimPath,
+                headers: {
+                    "x-test-user-id": account.id,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair: wfKeyPair,
+                        machineId: wfMachineId,
+                        installationId: wfInstallationId,
+                        path: claimPath,
+                        body: wfBody,
+                        nonce: "nonce-w5be03-wf-2",
+                    }),
+                },
+                payload: wfBody,
+            }));
+            expect(idle.result.statusCode).toBe(200);
+            expect(idle.result.json().run).toBeNull();
+            expect(countReads(idle.ops, "Machine")).toBe(1);
         });
     });
 
