@@ -213,6 +213,9 @@ test.describe('ui e2e: machine identity and replacement surfaces', () => {
         token: accessKey.token,
         publicKey: Buffer.from(accessKey.encryption.publicKey, 'base64'),
         machineKey: Buffer.from(accessKey.encryption.machineKey, 'base64'),
+        contentRoot: accessKey.encryption.contentRoot
+          ? Buffer.from(accessKey.encryption.contentRoot, 'base64')
+          : undefined,
         replacementCandidate: {
           machineId: firstMachineId,
           replacementReason: 'reauth',
