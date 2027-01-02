@@ -555,18 +555,20 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 ...(temporaryComputerSubmission ? { temporaryComputerSubmission } : {}),
                 // Generic file upload and Temporary Computer need an existing
                 // Session ID; their prepared first turn still enters Message admission.
-                afterCreated: async ({ taskTakeReceipt, sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, planFirstText, preuploadedAttachments, signal, onFirstTurnAccepted }) => {
+                afterCreated: async ({ taskTakeReceipt, sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, planFirstText, preuploadedAttachments, signal, onFirstTurnAccepted, firstMessageLocalId }) => {
                     const attachmentMessageLocalId = params.firstMessageRequiresSession
                         ? launchAttempt.firstTurnLocalId : launchAttempt.attachmentMessageLocalId;
                     // Temporary Computer persists this first-turn id before
                     // materialization; its mounted send and recovery must agree
                     // even when files use a separate upload id. The coordinator
                     // route also reuses its launch attempt id on retry.
-                    const messageLocalId = params.isTemporaryComputer || hostCreatesSession || params.firstMessageRequiresSession
-                        ? launchAttempt.firstTurnLocalId
-                        : input.deferAcceptedDraftClearToDocument && !hasAttachments && !hasReviewCommentDrafts
+                    const messageLocalId = firstMessageLocalId ?? (
+                        params.isTemporaryComputer || hostCreatesSession || params.firstMessageRequiresSession
                             ? launchAttempt.firstTurnLocalId
-                            : (hasAttachments || hasReviewCommentDrafts ? attachmentMessageLocalId : undefined);
+                            : input.deferAcceptedDraftClearToDocument && !hasAttachments && !hasReviewCommentDrafts
+                                ? launchAttempt.firstTurnLocalId
+                                : (hasAttachments || hasReviewCommentDrafts ? attachmentMessageLocalId : undefined)
+                    );
                     const prompt = planFirstText ?? input.initialPrompt.trim();
                     let attachmentsMetaOverrides: Record<string, unknown> | undefined;
 

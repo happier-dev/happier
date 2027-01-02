@@ -5,6 +5,7 @@ import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/acti
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { ComposerSnapshotV1 } from '@happier-dev/plugin-sdk/ui';
+import { bindPluginUiNewSessionPostCreateActionV1, PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginUiContextEnrichmentV1Schema } from '@happier-dev/protocol';
@@ -227,6 +228,7 @@ it('accepts the second proposal that came while the design was closed, and hands
 
 it.each([
     { scenario: 'after reopening', matched: true },
+    { scenario: 'from a new Session after editing the prompt', matched: true, newSession: true },
     { scenario: 'from CLI against an older Built', matched: true, cli: true, newer: true },
     { scenario: 'Look again before a fresh request', matched: true, reopenOrder: 'fresh' },
     { scenario: 'Look again after an earlier request', matched: true, reopenOrder: 'stale' },
@@ -269,7 +271,8 @@ it.each([
         async save(input) {
             const number = builds.size + 1;
             builds.set(number, { number, createdAt: number, bytes: 240,
-                manifest: input.manifest({ kind: 'agent', accountId: 'requester', sessionId: session.sessionId },
+                manifest: input.manifest('newSession' in scenario ? { kind: 'person', accountId: 'requester' }
+                    : { kind: 'agent', accountId: 'requester', sessionId: session.sessionId },
                     input.images.map((_, index) => ({ ...picture, blobId: `3a2eb97c-be3e-4547-bf38-86f6f006cd3${index}` }))),
                 decisionSnapshot: { version: 0 }, decisionHistory: { incomplete: false, earlier: [] },
                 laterBuilds: { incomplete: false, entries: [] } });
@@ -352,10 +355,12 @@ it.each([
     }, { surface: 'agent', sessionId: session.sessionId }) as { number: number };
 
     const sibling = { ...observation, id: 'sibling-gap', number: 2, text: 'The header has a second gap.' };
-    const withSibling = 'approve' in scenario || 'ownReply' in scenario || 'contested' in scenario || 'reopenOrder' in scenario;
+    const withSibling = 'newSession' in scenario || 'approve' in scenario || 'ownReply' in scenario
+        || 'contested' in scenario || 'reopenOrder' in scenario;
     const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', withSibling ? [observation, sibling] : [observation]);
     const executeAction = homeActions(home);
     const sessionInputCaller = { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_ACTION_IDS.mixHandoff };
+    const openSideChat = vi.fn<PluginUiHostApi['openSideChat']>(async () => {});
     async function open(device: Map<string, JsonValue>, canEdit = true, sessionRefine = false) {
         const view = surface();
         const reopened = () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!,
@@ -386,7 +391,7 @@ it.each([
                 }
                 return reopened();
             }, onImplement: async () => {},
-            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}), readSession: async () => null, watchSession: async () => ({ dispose() {} }),
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat, readSession: async () => null, watchSession: async () => ({ dispose() {} }),
                 async deviceState(state: PluginUiDeviceStateRequestV1) {
                     if (state.operation === 'write') device.set(state.key, state.value);
                     if (state.operation === 'update') device.set(state.key, { ...(device.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
@@ -400,6 +405,54 @@ it.each([
     const first = await open(sendingDevice);
     await first.press(`Built ${number}`);
     await first.press('Change the design');
+    if ('newSession' in scenario) {
+        expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'seed', seed: expect.objectContaining({ postCreateAction: expect.any(Object) }),
+        }), expect.anything());
+        const draft = PluginUiOpenSideChatRequestV1Schema.parse(openSideChat.mock.calls[0]?.[0]);
+        if (draft.kind !== 'seed' || !draft.seed.postCreateAction) throw new Error('Expected the Built refinement draft');
+        const detail = draft.seed.currentUiContext?.detail;
+        expect(detail).toMatchObject({
+            builtObservation: { number, observationId: observation.id, text: observation.text },
+        });
+        expect(home.sends).toHaveLength(0);
+        const snapshot = () => builds.get(number)?.decisionSnapshot;
+        expect(snapshot()).toEqual({ version: 0 });
+        await first.press(`Built ${number}`);
+        await first.press('Change the design');
+        expect(openSideChat.mock.calls[1]?.[0]).toEqual(draft);
+        await first.close();
+
+        const newSessionId = session.sessionId;
+        const firstInputId = 'new-session-first-input';
+        const binding = bindPluginUiNewSessionPostCreateActionV1(draft.seed.postCreateAction,
+            newSessionId, 'Leave everything else as it is.', firstInputId);
+        expect(binding.action).toEqual({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtAccept });
+        await home.invoke(binding.action.localId, binding.input as Invocation);
+        expect(snapshot()?.decisions?.repairs).toEqual([expect.objectContaining({
+            kind: 'change', observationId: observation.id, sessionId: newSessionId, inputId: firstInputId,
+        })]);
+        expect(snapshot()?.decisions?.decisions).toEqual({});
+
+        // Supply the admitted source identity at the Agent boundary.
+        if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error('Expected Design context');
+        source = { sourceSessionId: newSessionId, sourceInputId: firstInputId };
+        const proposal = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            ...change('With a gap'), target: detail.target,
+        } as Invocation, { surface: 'agent', sessionId: newSessionId }) as { firstMessage: { messageRef: ProposalRef } };
+        const accept = () => home.decideProposal({
+            proposalRef: proposal.firstMessage.messageRef, decision: 'accept', expectedRevision: revision,
+        }, 'cli');
+        await expect(accept()).resolves.toMatchObject({ builtSettlement: { state: 'settled' } });
+        const settled = snapshot();
+        expect(settled?.decisions?.decisions).toEqual({ [observation.id]: 'accepted' });
+        await expect(accept()).resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+        expect(snapshot()).toEqual(settled);
+        const built = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+        expect(built).toMatchObject({ decisions: { [observation.id]: { state: 'accepted' } } });
+        expect(built).not.toHaveProperty(['decisions', sibling.id]);
+        return;
+    }
     if ('failWrite' in scenario) {
         expect(home.sends).toHaveLength(0);
         expect(first.element.querySelector('[role="alert"]')?.textContent).toContain('Decision store unavailable');

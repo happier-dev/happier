@@ -1770,13 +1770,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     };
   }
 
-  function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+  function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef'],
+    builtObservation?: Readonly<{ number: number; observationId: string; text: string }>) {
     const selection = refinementSelection(target, parentMessageRef);
     return input.hostApi?.openSideChat({ kind: 'seed', record: refinementRecord, seed: {
       prompt,
       attachments: [designSelectionAttachment(selection, DESIGN_REFINEMENT_ATTACHMENT_ID)],
+      ...(builtObservation ? { postCreateAction: {
+        action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtAccept },
+        input: { designArtifactRef: { kind: 'artifact', ...target.ref }, number: builtObservation.number,
+          update: { kind: 'change', observationId: builtObservation.observationId } },
+        sessionIdPath: 'update.sessionId', firstInputIdPath: 'update.inputId', beforeFirstMessage: true,
+      } } : {}),
       currentUiContext: designUiContext({ title, reference: target.ref, revision: target.baseRevision.bodyVersion,
-        detail: { ...(projectKey ? { projectKey } : {}), ...selection } }),
+        detail: { ...(projectKey ? { projectKey } : {}), ...selection, ...(builtObservation ? { builtObservation } : {}) } }),
     } }, { signal: observationSignal });
   }
 
@@ -1978,7 +1985,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!saved?.artifact || !nodeId) throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
     const target = designCanvasNodeRef(saved.work, saved.artifact, { frameId, nodeId });
     const prompt = `Change the design so that it matches Built ${number}: ${text}`;
-    if (sessionId === undefined) await openRefinementDraft(prompt, target);
+    if (sessionId === undefined) await openRefinementDraft(prompt, target, undefined, { number, observationId, text });
     else {
       const serverId = saved.artifact.ref.serverId;
       const caller = input.sessionInputCaller;

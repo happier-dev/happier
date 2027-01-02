@@ -298,6 +298,8 @@ export type CreatedSessionFollowUpContext = Readonly<{
     signal?: AbortSignal;
     effectiveSpawnServerId: string | null;
     launchAttempt: NewSessionLaunchAttempt;
+    /** Local ID already bound by a seeded Action for the callback's first message. */
+    firstMessageLocalId?: string;
     /** Already resolved by this Start before its mode was seeded. */
     planFirstText?: string;
     taskTakeReceipt?: TaskTakeFirstTurnReceipt;
@@ -1534,6 +1536,7 @@ export function useCreateNewSession(params: Readonly<{
         const runSeededPostCreateAction = async (input: Readonly<{
             scope: ServerAccountScope;
             sessionId: string;
+            firstInputId: string;
             machineId?: string;
             sessionAlreadyCreated?: true;
             requestId: string;
@@ -1588,7 +1591,9 @@ export function useCreateNewSession(params: Readonly<{
                         ...normalizeActionExecutorThrownError(error),
                         ok: false,
                     }));
-                const binding = bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId, submittedPrompt);
+                const binding = bindPluginUiNewSessionPostCreateActionV1(
+                    seededAction.intent, input.sessionId, submittedPrompt, input.firstInputId,
+                );
                 const result = await invoke(binding, actionRequestId);
                 if (beforeFirstMessage) {
                     unconfirmedTaskTake = !result.ok && canArchiveRefusedTaskSession
@@ -2312,7 +2317,7 @@ export function useCreateNewSession(params: Readonly<{
                                 await runWithHomeCredentialRequestSignal(capturedTargetScope.serverId, async signal => {
                                     const settleSeededAction = () => runSeededPostCreateAction({
                                         scope: capturedTargetScope, sessionId, requestId: launchAttempt.attemptId,
-                                        signal, alert: Modal.alert,
+                                        firstInputId: launchAttempt.firstTurnLocalId, signal, alert: Modal.alert,
                                     }, capturedDraftScope);
                                     const prerequisite = beforeFirstMessage ? await settleSeededAction() : undefined;
                                     await opts.afterCreated?.({
@@ -2790,6 +2795,9 @@ export function useCreateNewSession(params: Readonly<{
                                 ?? homeCloudDraft.permissionModeUpdatedAt ?? nowServerMs(),
                         });
                     const creationKey = buildManualSessionCreationKey(attempt.attemptId);
+                    const plannedFirstTurnLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
+                    }) });
                     const startTask: { taken?: Awaited<ReturnType<typeof runSeededPostCreateAction>>; took: boolean; released?: true } = { took: false };
                     if (retainedPictures?.taskStart) {
                         admittedTaskStartForLaunch = retainedPictures.taskStart.admission;
@@ -2910,7 +2918,7 @@ export function useCreateNewSession(params: Readonly<{
                                     take: async target => {
                                         startTask.taken = await runSeededPostCreateAction({
                                             scope: executionAccountScope, sessionId: target, requestId: attempt.attemptId,
-                                            signal: sourceDraftCancellation.signal, alert: launchDialogs.alert,
+                                            firstInputId: plannedFirstTurnLocalId, signal: sourceDraftCancellation.signal, alert: launchDialogs.alert,
                                         }, current.draftScope);
                                         startTask.took = true;
                                     },
@@ -2987,9 +2995,7 @@ export function useCreateNewSession(params: Readonly<{
                         }
                         return;
                     }
-                    const firstTurnLocalId = acceptedFirstTurn && startTask.took ? acceptedFirstTurn.localId : buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
-                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
-                    }) });
+                    const firstTurnLocalId = acceptedFirstTurn && startTask.took ? acceptedFirstTurn.localId : plannedFirstTurnLocalId;
                     const createdAttempt = markNewSessionLaunchAttemptCreated(attempt, { createdSessionId: sessionId });
                     submittedLaunch.attempt(createdAttempt);
                     let transferredPictureDrafts = false;
@@ -3024,7 +3030,7 @@ export function useCreateNewSession(params: Readonly<{
                         followUp: async () => {
                             const settleSeededAction = () => runSeededPostCreateAction({
                                 scope: executionAccountScope, sessionId, sessionAlreadyCreated: true, requestId: attempt.attemptId,
-                                signal: sourceDraftCancellation.signal, alert: launchDialogs.alert,
+                                firstInputId: firstTurnLocalId, signal: sourceDraftCancellation.signal, alert: launchDialogs.alert,
                             }, current.draftScope);
                             const taskFirstTurn = {
                                 scope: executionAccountScope, sessionId, localId: firstTurnLocalId,
@@ -4623,6 +4629,7 @@ export function useCreateNewSession(params: Readonly<{
                         const settleSeededAction = () => runSeededPostCreateAction({
                             scope: executionAccountScope,
                             sessionId: createdSessionId,
+                            firstInputId: launchAttempt.firstTurnLocalId,
                             // The admitted start already knows the Machine, even before the Session projects locally.
                             machineId: launchAttempt.submittedStart?.executionTarget.machineId,
                             sessionAlreadyCreated: true,
@@ -4663,6 +4670,9 @@ export function useCreateNewSession(params: Readonly<{
                             await opts?.afterCreated?.({
                                 planFirstText,
                                 taskTakeReceipt: deferredTaskTakeReceipt,
+                                ...(followUpOwnsFirstMessage && submittedPostCreateAction && 'intent' in submittedPostCreateAction
+                                    && submittedPostCreateAction.intent.firstInputIdPath !== undefined
+                                    ? { firstMessageLocalId: firstTurn.localId } : {}),
                                 sessionId: createdSessionId,
                                 sessionTarget: { ...executionAccountScope, sessionId: createdSessionId },
                                 signal: cancellation.signal,

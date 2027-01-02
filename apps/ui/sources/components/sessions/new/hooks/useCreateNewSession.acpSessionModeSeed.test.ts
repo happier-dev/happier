@@ -1145,8 +1145,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   it.each([
     { target: 'its own Action', requester: 'the person' },
     { target: "another plugin's Action", requester: 'nobody' },
+    { target: 'its own Action before the first message', requester: 'the person' },
   ] as const)('starts $target after creation for $requester', async ({ target, requester }) => {
-    const { useCreateNewSession } = await setupHarness();
+    const beforeFirstMessage = target === 'its own Action before the first message';
+    const ownAction = requester === 'the person';
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ taskPendingInput: beforeFirstMessage });
+    if (beforeFirstMessage) await installFirstTurnComposerAdmissionBoundary();
+    const effects: unknown[] = [];
+    if (beforeFirstMessage) taskPendingWrite.handle = body => { effects.push({ send: body }); };
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
@@ -1163,6 +1169,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) throw new Error('Expected creator Account custody');
     const { scope } = accountLifetime;
+    const localId = beforeFirstMessage ? DESIGN_ACTION_IDS.builtAccept : DESIGN_ACTION_IDS.panelStart;
     const authoredTitle = designPanelStartAction.confirmation?.title;
     const reviewTitle = typeof authoredTitle === 'string' ? authoredTitle : authoredTitle?.fallback;
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, accountLifetime,
@@ -1171,10 +1178,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'm1', active: true, activeAt: Date.now(),
       access: createPlainMachineRowFixture({ id: 'm1', accountId: scope.accountId }).access })]);
     const { hostAccountOrigin: _origin, accountActionDeclaration: _declaration, ...offered }
-      = installed.projection.actionsById[`${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}`]!;
+      = installed.projection.actionsById[`${DESIGN_PLUGIN_ID}/${localId}`]!;
     const offer = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
       v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
-      actionsById: { [`${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}`]: PluginProjectedActionV2Schema.parse(offered) },
+      actionsById: { [`${DESIGN_PLUGIN_ID}/${localId}`]: PluginProjectedActionV2Schema.parse(offered) },
     } });
     const callMachine = machineTransport.machineRpcWithServerScope;
     const offers = vi.spyOn(machineTransport, 'machineRpcWithServerScope').mockImplementation(async request => {
@@ -1189,16 +1196,18 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       if (!invocation) throw new Error('Expected the requester invocation');
       const executor = createActionExecutorWithEmptyAutomationPort({
         listContributedActionDefinitions: () => [{
-          kindVersion: 1, inputHints: null, id: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelStart}`, title: 'Start', description: 'Start',
+          kindVersion: 1, inputHints: null, id: `${DESIGN_PLUGIN_ID}/actions/${localId}`, title: 'Start', description: 'Start',
           safety: 'safe', sideEffectClass: 'write', placements: [], slash: null, bindings: null, examples: null,
           surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false, plugin: true },
-          sessionTarget: { field: 'sessionId', cardinality: 'one' }, inputSchema: { type: 'object' },
+          ...(!beforeFirstMessage ? { sessionTarget: { field: 'sessionId', cardinality: 'one' } as const } : {}),
+          inputSchema: { type: 'object' },
         }],
         resolveSessionReference: async ({ sessionId }) => sessionId
           ? { kind: 'unique', address: { serverId: scope.serverId, sessionId } } : { kind: 'none' },
         sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, sessionIds),
-        invokeContributedAction: async ({ context }) => {
+        invokeContributedAction: async ({ input, context }) => {
           requesters.push(context.actionRequestAttributionV1?.requester);
+          effects.push({ action: input });
           return { ok: true, result: null };
         },
       });
@@ -1218,26 +1227,52 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     let unmountHook: (() => Promise<void>) | undefined;
     try {
       const open = createPluginOpenNewSessionHandler({ contributionLocalId: 'design-studio',
-        pluginId: target === 'its own Action' ? DESIGN_PLUGIN_ID : 'com.acme.other',
+        pluginId: ownAction ? DESIGN_PLUGIN_ID : 'com.acme.other',
         accountLifetime, isCurrent: accountLifetime.isCurrent,
         executeSelectedOperation: async () => { throw new Error('No workspace preparation is requested'); } });
       newSessionPush.mockClear();
       expect(await open({ placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'm1', directory: '/tmp' },
-        postCreateAction: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart }, sessionIdPath: 'sessionId',
+        postCreateAction: beforeFirstMessage ? {
+          action: { pluginId: DESIGN_PLUGIN_ID, localId }, sessionIdPath: 'update.sessionId',
+          beforeFirstMessage: true, firstInputIdPath: 'update.inputId',
+          input: { designArtifactRef: { kind: 'artifact', serverId: scope.serverId, artifactId: 'design' },
+            number: 1, update: { kind: 'change', observationId: 'gap' } },
+        } : { action: { pluginId: DESIGN_PLUGIN_ID, localId }, sessionIdPath: 'sessionId',
           input: designPanelStartInput({ brief: 'A bolder hero', ref: { serverId: scope.serverId, artifactId: 'design' },
             revision: { headerVersion: 1, bodyVersion: 4 }, frame: { frameId: 'home', frameRevision: 1 },
             engines: ['agent:happier.agent.claude/claude'] }) } })).toBeNull();
       const route = newSessionPush.mock.calls[0]?.[0] as { params: { draftId: string } };
       const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({ draftId: route.params.draftId,
-        draftScope: scope, targetServerId: scope.serverId, selectedMachineId: 'm1', selectedPath: '/tmp' }) as never));
+        draftScope: scope, targetServerId: scope.serverId, selectedMachineId: 'm1', selectedPath: '/tmp',
+        ...(beforeFirstMessage ? { promptStore: createNewSessionPromptStore('Leave everything else as it is.') } : {}),
+      }) as never));
       unmountHook = () => hook.unmount();
       // Send was the person's yes for the plugin's own Action. Another plugin's Action still asks them.
-      designPanelReview.pendingTitle = target === 'its own Action' ? undefined : reviewTitle;
+      designPanelReview.pendingTitle = ownAction ? undefined : reviewTitle;
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
       expect(designPanelReview.pendingTitle).toBeUndefined();
-      expect(requesters, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
-        requester === 'the person' ? { serverId: scope.serverId, accountId: scope.accountId } : undefined,
-      ]);
+      if (beforeFirstMessage) {
+        // Built is a global Account Action, so check the signed caller at the Machine boundary.
+        expect(machine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          account: expect.objectContaining({ accountLifetime: expect.objectContaining({ scope }) }),
+          invocation: expect.objectContaining({ authority: 'present_user', caller: { kind: 'host' } }),
+        }));
+        expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+        expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+        expect(effects).toMatchObject([
+          { action: { update: { kind: 'change', observationId: 'gap', sessionId: 'sess_new', inputId: expect.any(String) } } },
+          { send: { localId: expect.any(String),
+            content: { t: 'plain', v: { content: { text: 'Leave everything else as it is.' } } },
+          } },
+        ]);
+        expect(effects[0]).toMatchObject({
+          action: { update: { inputId: (effects[1] as { send: { localId: string } }).send.localId } },
+        });
+      } else {
+        expect(requesters, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
+          ownAction ? { serverId: scope.serverId, accountId: scope.accountId } : undefined,
+        ]);
+      }
     } finally {
       designPanelReview.pendingTitle = undefined;
       await unmountHook?.();

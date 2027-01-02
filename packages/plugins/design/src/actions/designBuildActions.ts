@@ -37,7 +37,9 @@ const readInput = DesignBuildNumberAddressV1Schema.extend({
 const acceptInput = z.union([
     DesignBuildNumberAddressV1Schema.extend({ observationId: designId, accepted: z.boolean().default(true) }),
     DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildRepairV1Schema, remove: z.boolean().default(false) }),
-    DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildChangeV1Schema }),
+    DesignBuildNumberAddressV1Schema.extend({
+        update: z.strictObject({ ...DesignBuildChangeV1Schema.shape, at: z.optional(DesignBuildChangeV1Schema.shape.at) }),
+    }),
 ]);
 
 function fail(code: string, message?: string): never { throw new PluginError({ code, ...(message === undefined ? {} : { message }) }); }
@@ -479,7 +481,8 @@ export async function writeDesignBuildDecision(input: WriteDesignBuildDecision, 
     if (source && !('update' in input) && (current.decisions?.decisions[input.observationId] === 'accepted'
         || findDesignChange(source, [current])?.observationId !== input.observationId)) return;
     const decisions = ('update' in input
-        ? setBuildFollowup(current, input.update, 'remove' in input && input.remove)
+        ? setBuildFollowup(current, input.update.kind === 'change' ? { ...input.update, at: input.update.at ?? Date.now() } : input.update,
+            'remove' in input && input.remove)
         : setBuildObservationDecision(current, input.observationId, input.accepted))
         ?? fail('artifact_design_build_observation_not_found');
     if (!pluginJsonValuesEqual(current.decisions, decisions)) {

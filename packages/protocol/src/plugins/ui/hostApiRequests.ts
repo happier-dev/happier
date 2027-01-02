@@ -941,6 +941,8 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
   sessionIdPath: InputPathSchema,
   /** Action input path that receives the text the person sent, which they may have edited in the draft. */
   promptPath: z.optional(InputPathSchema),
+  /** Action input path for the admitted first message's local ID. */
+  firstInputIdPath: z.optional(InputPathSchema),
   /** Require this Action to succeed before delivering the first message. */
   beforeFirstMessage: z.optional(z.literal(true)),
   /** A private Start can refuse after the prerequisite succeeded. Feed its receipt back to the same Action. */
@@ -958,6 +960,9 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
   { message: 'The Action input path must address a writable field.', path: ['sessionIdPath'] },
 ), z.refine(intent => intent.promptPath === undefined || isWritableInputPath(intent.input, intent.promptPath),
   { message: 'The Action input path must address a writable field.', path: ['promptPath'] },
+), z.refine(intent => intent.firstInputIdPath === undefined
+    || (intent.beforeFirstMessage === true && isWritableInputPath(intent.input, intent.firstInputIdPath)),
+  { message: 'The first message ID needs a writable Action input before the first message.', path: ['firstInputIdPath'] },
 )));
 
 export function bindPluginUiNewSessionStartRefusalV1(
@@ -991,9 +996,13 @@ export function bindPluginUiNewSessionPostCreateActionV1(
   intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
   sessionId: string,
   sentPrompt: string,
+  firstInputId?: string,
 ): ActionInvokeInput {
-  const input = intent.promptPath === undefined ? intent.input : writeInputPath(intent.input, intent.promptPath, sentPrompt);
-  return ActionInvokeInputSchema.parse({ action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) });
+  const withPrompt = intent.promptPath === undefined ? intent.input : writeInputPath(intent.input, intent.promptPath, sentPrompt);
+  const input = writeInputPath(withPrompt, intent.sessionIdPath, sessionId);
+  if (intent.firstInputIdPath === undefined) return ActionInvokeInputSchema.parse({ action: intent.action, input });
+  if (!firstInputId) throw new Error('The first message ID is required by the New Session Action.');
+  return ActionInvokeInputSchema.parse({ action: intent.action, input: writeInputPath(input, intent.firstInputIdPath, firstInputId) });
 }
 
 const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
