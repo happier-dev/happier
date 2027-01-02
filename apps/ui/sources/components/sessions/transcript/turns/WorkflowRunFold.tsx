@@ -161,6 +161,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
             state: summary.state,
             errorCode: summary.errorCode,
             workflowCustodyState: summary.workflowCustodyState,
+            hasFailedSteps: summary.hasFailedSteps,
           }
         : null,
       result,

@@ -30,6 +30,7 @@ export type WorkflowTriggerRunFoldInput = Readonly<{
     state: WorkflowRunStateV1;
     errorCode?: WorkflowRunSummaryV1['errorCode'];
     workflowCustodyState: WorkflowRunSummaryV1['workflowCustodyState'];
+    hasFailedSteps?: WorkflowRunSummaryV1['hasFailedSteps'];
   }> | null;
   /** The run's final output; for both built-ins it is the `turns`/`rounds` loop's recorded outcome (08 §3.5, §4.4). */
   result: unknown;
@@ -142,7 +143,9 @@ export function describeWorkflowTriggerRunFold(
     || (finalLoopOutcome?.kind === 'stop_condition' && finalLoopOutcome.arm !== undefined)
     ? finalLoopOutcome : null;
   const runState = input.run
-    ? describeWorkflowRunState({ state: input.run.state, errorCode: input.run.errorCode }, {
+    ? describeWorkflowRunState({ state: input.run.state, errorCode: input.run.errorCode,
+        // A recorded end already says how the run finished and stays neutral.
+        ...(outcome === null && input.run.hasFailedSteps ? { hasFailedSteps: true } : {}) }, {
         workflowCustodyState: input.run.workflowCustodyState,
       })
     : null;

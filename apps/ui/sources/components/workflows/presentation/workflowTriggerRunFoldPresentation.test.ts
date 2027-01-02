@@ -65,6 +65,17 @@ describe('trigger-run fold presentation (07 S15)', () => {
         expect(settled(undefined, { run: { state: 'failed', workflowCustodyState: 'settled' } }).verb).toBe('workflows.triggerRunFold.keptGoing');
     });
 
+    it('says that a finished Run had failed steps, as its Run page does, unless it recorded its own end', () => {
+        const run = { state: 'succeeded', workflowCustodyState: 'settled', hasFailedSteps: true } as const;
+        const custom = settled(undefined, { catalogRef: null, workflowTitle: 'Nightly triage', turnCount: 0, run });
+        expect(custom.details).toEqual(['workflows.runState.completed_with_failures']);
+        expect(custom.runState?.label).toBe('workflows.runState.completed_with_failures');
+        // A Goal that changed meanwhile is recorded as a failed step; the fold still says what that means, and stays neutral.
+        const goal = settled({ kind: 'stop_condition', arm: 0 }, { completionRefused: true, run });
+        expect(goal.details[1]).toBe('goalControl.standing.stillOpen');
+        expect(goal.runState?.label).toBe('workflows.runState.succeeded');
+    });
+
     it('names any other workflow by its own title and reads live or unread runs from the run state word', () => {
         const custom = settled(undefined, { catalogRef: null, workflowTitle: 'Nightly triage', run: { state: 'running', workflowCustodyState: null } });
         expect(custom).toMatchObject({ verb: 'Nightly triage', icon: null });
