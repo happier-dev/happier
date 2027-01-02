@@ -1529,15 +1529,19 @@ function DiskList(
         );
       },
       fields,
-      // Phone (lab `rs` Mp): the list has no size column, so the row says its size at the right.
+      // Phone (lab `rs` Mp): the list has no size column, so the row says its size at the right, or the change since
+      // the last scan while the list is in that order and its head says so.
       ...(props.compact
         ? {
-            reason: (row: StorageDiskRow) =>
-              hasSize(row) ? (
+            titleMetaAlign: 'row' as const,
+            titleMeta: (row: StorageDiskRow) => {
+              const value = props.sort.by === 'since' ? since(row) : sizeText(row);
+              return value ? (
                 <Text style={styles.size} numberOfLines={1}>
-                  {sizeText(row)}
+                  {value}
                 </Text>
-              ) : null,
+              ) : null;
+            },
           }
         : {}),
       accessibilityLabel: (row) => {
@@ -1553,7 +1557,7 @@ function DiskList(
       testID: (row) => `machine-storage-disk-row-${row.key}`,
       columnTitles: { title: t('machineStorage.disk.columns.name') },
     }),
-    [language, describe, fields, props.compact, theme.colors.text.secondary, boxOf],
+    [language, describe, fields, props.compact, props.sort.by, theme.colors.text.secondary, boxOf],
   );
   const sort = React.useMemo(
     () => ({

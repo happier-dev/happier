@@ -2525,8 +2525,11 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // reveal it): without it the values stood left of their titles by the ⋯'s width.
   const precisePointer = useHappierPrecisePointer();
   // Rows that end in a figure end in that cell on every pointer: laid over the figure, the ⋯ made "59%" unreadable.
+  // So does one whose rows end in their own value (a phone's sizes): a row without a ⋯ ends it where the others do.
   const restingActions = geometry === 'table' ? rowActionsAtRest || stage.trailingValueStays
-    : stage.pageSections && !catalog && stage.listColumns.length > 0 && (rowActionsAtRest || stage.trailingValueStays || !precisePointer);
+    : stage.pageSections && !catalog && (stage.listColumns.length > 0
+      ? rowActionsAtRest || stage.trailingValueStays || !precisePointer
+      : anatomy.titleMetaAlign === 'row' && (rowActionsAtRest || !precisePointer));
   // A page list's rows keep that slot too, so a row's ⋯ never pushes its figure off the edge the others' share (R4-15,
   // Processes at 390: "9 MiB" stood 41 px left of the Happier row's memory).
   const slotted = (geometry === 'table' || (geometry === 'list' && stage.pageSections && !catalog)) && !restingActions;

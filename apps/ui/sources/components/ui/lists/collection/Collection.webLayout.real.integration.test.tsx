@@ -471,6 +471,37 @@ function PageList() {
     </CoreCollectionScope>;
 }
 
+function PhoneSizes() {
+    const model = useHappierCollection({ items, keyOf, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
+    return <CoreCollectionScope renderPageScroller={renderPageScroller}>
+        <Collection model={model} accessibilityLabel="Entries" presentation="list" detail="none" scroll="page"
+            minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
+            anatomy={{ ...anatomy, testID: keyOf, byline: () => 'In use', titleMetaAlign: 'row', titleMeta: () => '11.5 MB' }}
+            useRowActions={(item) => item.key === 'a' ? { secondaryActions: [{ id: 'copy', label: 'Copy path' }], onSecondaryAction: () => {} } : {}} />
+    </CoreCollectionScope>;
+}
+
+// A disk list on a phone: "8 small items" has no ⋯ and ended its size 37 px further right than the folder above it.
+it('ends every phone row\'s value at one edge, with a ⋯ after it or not', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    try {
+        await act(async () => root.render(<View style={{ width: 390, height: 844 }}><PhoneSizes /></View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: ['11.5 MB'], settle: replay => act(replay) });
+        const sizes = layout.textRects('11.5 MB');
+        expect(sizes).toHaveLength(2);
+        expect(sizes[1]!.right).toBeCloseTo(sizes[0]!.right, 0);
+    } finally {
+        await act(async () => root.unmount());
+        dimensions.mockRestore();
+        vi.unstubAllGlobals();
+        host.remove();
+    }
+});
+
 function PluginsList() {
     const model = useHappierCollection({ items, keyOf, groups, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
     return <PluginsPageCollection model={model} anatomy={anatomy} accessibilityLabel="Entries" presentation="list"
