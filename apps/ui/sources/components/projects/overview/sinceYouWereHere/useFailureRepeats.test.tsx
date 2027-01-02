@@ -17,6 +17,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { InboxWorkProjectionBoundary } from '@/hooks/inbox/useInboxWorkProjection';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -100,6 +101,7 @@ beforeEach(async () => {
             const response = await beforeReviewRead?.(read);
             if (response) return response;
             const eligible = reviews.filter(({ reviewId, sourceSessionId }) => (read.reviewIds?.includes(reviewId) ?? true)
+                && (read.subjectKind !== 'document' || reviews.some(review => review.reviewId === reviewId && review.rounds.at(-1)?.subject))
                 && (!read.sourceSessionId || sourceSessionId === read.sourceSessionId)
                 && (!read.sourceSessionIds || (sourceSessionId !== null && read.sourceSessionIds.includes(sourceSessionId))))
                 .filter(row => read.scope !== 'needsYou' || row.rounds.at(-1)?.asksYou);
@@ -444,6 +446,25 @@ describe('What came back in a Project', () => {
             attention.resolve();
             await page.unmount();
         }
+    });
+
+    it('asks the person for a returned document whose Review names no conversation, and says in its row how that Review stands', async () => {
+        const { serverId, workspaceRef } = seedProjectConversations(1);
+        const artifactId = '11111111-1111-4111-8111-111111111131';
+        boundary!.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, title: 'Letter', isDecrypted: true, headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 2, rawHeader: { kind: 'markdown', title: 'Letter' }, body: 'Dear all',
+            provenance: { projectKey: 'anchor', returned: { v: 1, at: 2, by: { kind: 'session', id: 'here' } } } }, 'nora'));
+        reviews = [{ reviewId: 'asked', sourceSessionId: null, updatedAt: 9, rounds: [
+            { state: 'completed', finishedAt: 9, subject: { artifactId, bodyVersion: 1 }, reviewers: ['claude'], asksYou: true },
+        ] }];
+        const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+        const page = await renderScreen(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
+        try {
+            await vi.waitFor(() => expect(page.findByTestId('since.needsYou.review:asked')).not.toBeNull());
+            await vi.waitFor(() => expect(page.getTextContent(page.findByTestId(`since.cameBack.${artifactId}`)!)).toContain('Claude'));
+            expect(page.getTextContent()).not.toContain(t('sessionCompanion.overview.nothingNeedsYou'));
+            expect(page.findByTestId('since.cameBack.review:asked:1')).toBeNull();
+        } finally { await page.unmount(); }
     });
 
     it('keeps the empty heading during a pushed refresh of settled lists', async () => {

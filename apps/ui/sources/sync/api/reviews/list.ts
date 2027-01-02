@@ -26,7 +26,7 @@ export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'r
     }>[];
     comparisonSubjectKind?: ReviewArtifactV1['comparisonSubjectKind'];
     /** How each round of the opened Review ended, the Document edition it read, and who reviewed it. */
-    rounds?: readonly Pick<ReviewArtifactV1['rounds'][number], 'ordinal' | 'state' | 'finishedAt' | 'subject' | 'runs' | 'reviewerIds'
+    rounds?: readonly Pick<ReviewArtifactV1['rounds'][number], 'ordinal' | 'state' | 'startedAt' | 'finishedAt' | 'subject' | 'runs' | 'reviewerIds'
         | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds' | 'reviewerOutcomes'>[];
 };
 export type OpenedReviewListPage = Omit<ReviewListResponseV1, 'items'> & {
@@ -91,8 +91,8 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             ...(evidenceInput?.record?.rounds[0]?.comparisonCapture?.input.source.kind === 'pullRequest' ? { evidenceInput } : {}),
             ...(record
                 ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind, requestedBy: record.requestedBy,
-                    rounds: record.rounds.map(({ ordinal, state, finishedAt, subject, runs, reviewerIds, reviewerDisplayNames, reviewerAgentIds,
-                        reviewerEngineIds, tryItReviewerIds, reviewerOutcomes }) => ({ ordinal, state, finishedAt, subject, runs, reviewerIds,
+                    rounds: record.rounds.map(({ ordinal, state, startedAt, finishedAt, subject, runs, reviewerIds, reviewerDisplayNames, reviewerAgentIds,
+                        reviewerEngineIds, tryItReviewerIds, reviewerOutcomes }) => ({ ordinal, state, startedAt, finishedAt, subject, runs, reviewerIds,
                         reviewerDisplayNames, reviewerAgentIds, reviewerEngineIds, tryItReviewerIds, reviewerOutcomes })) }
                 : {}),
             ...(currentRound ? { openedRound: {

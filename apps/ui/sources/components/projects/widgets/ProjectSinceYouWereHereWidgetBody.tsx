@@ -24,7 +24,7 @@ import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useReturnedItemOpener } from '@/components/results/useReturnedItemOpener';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
-import { newestCameBack, useProjectReviews } from '@/components/results/useFinishedReviews';
+import { describeCameBackReview, newestCameBack, returnedDocumentOf, useProjectReviews } from '@/components/results/useFinishedReviews';
 import { WaitingReviewCard } from '@/components/results/WaitingReviewCard';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
@@ -93,7 +93,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
     useReturnedRunsRead(shown, presented);
     const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
-    const reviews = useProjectReviews({ serverId, projectKey: scope.projectKey, sessionIds, enabled: presented, limit: GROUP_ROWS });
+    const reviews = useProjectReviews({ serverId, projectKey: scope.projectKey, sessionIds, results: results.rows, enabled: presented, limit: GROUP_ROWS });
     const references = React.useMemo(() => shown.map(row => readReturnedArtifactReference(row.artifact, row.returnedVersion)), [shown]);
     const itemOf = useReturnedItemOpener(serverId, references);
     const items = React.useMemo(() => newestCameBack(shown.map((row, index) => ({
@@ -101,6 +101,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
         testID: `${testID}.cameBack.${row.key}`,
         reference: references[index]!,
         cameBack: { at: row.returned.at, by: row.returned.by, to: { serverId: row.serverId, sessionId: row.returned.forSessionId ?? row.returned.by.sessionId ?? null } },
+        review: describeCameBackReview(row, reviews.outcomes.get(row.key)),
         onOpen: () => {
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
             return true;
@@ -110,12 +111,13 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
         key: round.key,
         testID: `${testID}.cameBack.${round.key}`,
         reference: round.reference,
+        documentId: returnedDocumentOf(shown, round),
         cameBack: { at: round.at, to: { serverId, sessionId: round.sessionId } },
         onOpen: () => {
             navigate(round.route);
             return true;
         },
-    })), GROUP_ROWS), [itemOf, navigate, references, reviews.rounds, serverId, shown, testID]);
+    })), GROUP_ROWS), [itemOf, navigate, references, reviews.outcomes, reviews.rounds, serverId, shown, testID]);
     const allowedScope = React.useMemo(() => ({ kind: 'project' as const, serverId, sessionIds }), [serverId, sessionIds]);
     const allowedActions = useAllowedActions(allowedScope, { enabled: presented });
     const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });

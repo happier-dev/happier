@@ -29,6 +29,8 @@ export type ReturnedResultsItem = Readonly<{
     /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
     cameBack?: Readonly<{ at: number; by?: ArtifactReturnedV1['by']; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
     sourceName?: string;
+    /** How its Review stands, as one more line. */
+    review?: string;
     /** A refusal may carry the destination's reason. */
     onOpen?: () => Promise<boolean | Readonly<{ reason: string }>> | boolean | Readonly<{ reason: string }>;
 }>;
@@ -139,7 +141,9 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file' && reference.kind !== 'review'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
         version={layout === 'sheet' ? version : undefined}
         checked={checked}
-        fact={unavailable ?? problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
+        fact={unavailable ?? problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)}
+        below={item.review ? <Text testID={`${item.testID}:review`} variant="body" numberOfLines={2} style={styles.fact}>{item.review}</Text> : undefined}
+        open={press && open ? { label: [item.review, open].filter(Boolean).join('. '), onPress: press } : undefined} />;
 }
 
 /** The bordered sheet rows of results stand on. */

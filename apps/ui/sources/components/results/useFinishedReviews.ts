@@ -3,10 +3,8 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
-import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
 import { reviewRowFact } from '@/components/reviews/list/reviewRowFact';
 import { reviewSubjectIcon } from '@/components/reviews/list/reviewSubjectLabel';
-import { projectReviewRoundReviewers, reviewRosterOf } from '@/components/reviews/reviewRoundReviewers';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import type { OpenedReviewListRow } from '@/sync/api/reviews/list';
 import { selectActiveServerAccountScopeForServer, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -16,6 +14,9 @@ import { t } from '@/text';
 
 import type { ReturnedReviewReference } from './returnedResult';
 import type { ReturnedResultsItem } from './ReturnedResults';
+import { describeResultReview } from './resultAcceptance';
+import type { ReturnedResultRow } from './useReturnedResults';
+import { readRoundReviewers, useListedDocuments, useReviewedDocuments, useWaitingDocumentReviews, type DocumentReviewOutcome } from './useReviewedDocuments';
 
 /** One finished round of a Review: what a person comes back to, and where it opens. */
 export type FinishedReviewRound = Readonly<{
@@ -47,12 +48,19 @@ export type WaitingReview = Readonly<{
     route: ReturnType<typeof reviewViewRoute>;
 }>;
 
+/** One Run that reviews: the Review's own title, and whether its round is still open. */
+export type ReviewRun = Readonly<{ title: string | null; open: boolean }>;
+
 /** The Reviews of one place, parted once: what waits for this person, and the rounds that came back. */
 export type PlacedReviews = Readonly<{
     waiting: readonly WaitingReview[];
     /** Waiting Reviews on the Home’s attention page, including those not shown here. */
     waitingCount: number;
     rounds: readonly FinishedReviewRound[];
+    /** How the returned edition of each newest document was reviewed. */
+    outcomes: ReadonlyMap<string, DocumentReviewOutcome>;
+    /** The Runs of these Reviews' newest rounds: what each reviews, and whether its round still waits for its end. */
+    runs: ReadonlyMap<string, ReviewRun>;
     /** False until the Home said which Reviews there are: one of them may be asking. */
     known: boolean;
     loading: boolean;
@@ -64,25 +72,34 @@ const NO_ROWS: readonly OpenedReviewListRow[] = Object.freeze([]);
 const NO_REQUEST = Object.freeze({ limit: 1 });
 
 type CameBackItem = ReturnedResultsItem & Required<Pick<ReturnedResultsItem, 'cameBack'>>;
+type CameBackReview = CameBackItem & Readonly<{ /** The document it reviewed. */ documentId?: string }>;
 
-/** What was returned and the Reviews of the same place, as one list: the newest first. */
-export function newestCameBack(results: readonly CameBackItem[], reviews: readonly CameBackItem[], limit: number): readonly CameBackItem[] {
+/** What was returned and the Reviews of the same place, as one list: the newest first. A Review stands in its document's row while that row is here. */
+export function newestCameBack(results: readonly CameBackItem[], reviews: readonly CameBackReview[], limit: number): readonly CameBackItem[] {
     if (reviews.length === 0) return results;
-    return [...results, ...reviews].sort((left, right) => right.cameBack.at - left.cameBack.at).slice(0, limit);
+    const listed = new Set(results.map(({ key }) => key));
+    for (;;) {
+        const shown = [...results.filter(({ key }) => listed.has(key)), ...reviews.filter(({ documentId }) => documentId === undefined || !listed.has(documentId))]
+            .sort((left, right) => right.cameBack.at - left.cameBack.at).slice(0, limit);
+        const left = [...listed].filter(key => !shown.some(item => item.key === key));
+        if (left.length === 0) return shown;
+        for (const key of left) listed.delete(key);
+    }
+}
+
+/** How a returned document's Review stands, as a line of its row, with who reviews it. */
+export function describeCameBackReview(row: ReturnedResultRow, review: DocumentReviewOutcome | undefined): string | undefined {
+    return review && joinHappierFacts(describeResultReview(row, review), review.outcome === null ? null : review.reviewers) || undefined;
+}
+
+/** The returned document whose row says how this round came out: the one that read the returned edition. Another edition's round stands for itself. */
+export function returnedDocumentOf(rows: readonly ReturnedResultRow[], { subject }: FinishedReviewRound): string | undefined {
+    return subject && rows.find(row => row.key === subject.artifactId && row.returnedVersion === subject.bodyVersion)?.key;
 }
 
 const readKind = () => t('detailsSurface.review.title');
 const readRoundWord = (row: OpenedReviewListRow, ordinal: number) => row.currentRoundOrdinal > 1
     ? t('reviewWalkthrough.detail.round', { round: ordinal }) : null;
-
-/** Who reviewed a finished round, by the names its page gives them. One that failed, or has no recorded name, is left out. */
-function readRoundReviewers(row: OpenedReviewListRow, ordinal: number): string | null {
-    const round = row.rounds?.find(round => round.ordinal === ordinal);
-    if (!row.rounds || (round?.state !== 'completed' && round?.state !== 'partial')) return null;
-    const names = projectReviewRoundReviewers(round, undefined, reviewRosterOf(row.rounds)).flatMap(({ named, name, outcome }) =>
-        named && outcome !== 'failed' && outcome !== 'cancelled' ? [name] : []);
-    return names.length > 0 ? formatAgentNameListFolded(names) : null;
-}
 
 /** One round of a Review as something that came back. The list has the outcome of the newest round alone. */
 function describeReviewRound(row: OpenedReviewListRow, ordinal: number): Readonly<{ reference: ReturnedReviewReference; kind: string; round: string | null; outcome: string | null }> {
@@ -131,7 +148,7 @@ function readWaitingReview(row: OpenedReviewListRow, serverId: string): WaitingR
     };
 }
 
-type PlacedReviewsOptions = Readonly<{ enabled: boolean; limit: number }>;
+type PlacedReviewsOptions = Readonly<{ results: readonly ReturnedResultRow[]; enabled: boolean; limit: number }>;
 
 type ReviewConversationSelection = Pick<ReviewListRequestV1, 'sourceSessionId' | 'sourceSessionIds'>;
 
@@ -144,7 +161,7 @@ function isReviewReadFailed({ error }: ReturnType<typeof useReviewList>): boolea
 }
 
 /** Read the newest work and the work that waits together, then open the few rows the overview can show. */
-function usePlacedReviews(serverId: string, placeId: string, conversations: ReviewConversationSelection | null, { enabled, limit }: PlacedReviewsOptions): PlacedReviews {
+function usePlacedReviews(serverId: string, placeId: string, conversations: ReviewConversationSelection | null, { results, enabled, limit }: PlacedReviewsOptions): PlacedReviews {
     const lifetime = useActiveServerAccountScopeLifetime();
     const scope = selectActiveServerAccountScopeForServer(lifetime?.scope ?? null, serverId);
     const selected = conversations !== null;
@@ -187,16 +204,42 @@ function usePlacedReviews(serverId: string, placeId: string, conversations: Revi
     } else if (held && !previous) {
         setHeld(null);
     }
+    const reviewedDocuments = useListedDocuments(React.useMemo(() => results.slice(0, limit), [limit, results]));
+    const reviewed = useReviewedDocuments({ scope, documents: reviewedDocuments, enabled });
+    // A Review started on a document's page names no conversation, yet its question belongs where the document came back.
+    const ofDocuments = useWaitingDocumentReviews({ scope, documents: useListedDocuments(results), enabled });
+    const shown = previous?.placed ?? placed;
+    const waitsHere = React.useMemo(() => {
+        const named = new Set(waiting.map(row => `review:${row.reviewId}`));
+        for (const { key } of shown.waiting) named.add(key);
+        const others = ofDocuments.rows.map(row => readWaitingReview(row, serverId)).filter(({ key }) => !named.has(key));
+        return { count: others.length, rows: others.length === 0 ? shown.waiting
+            : [...shown.waiting, ...others].sort((left, right) => right.at - left.at).slice(0, limit) };
+    }, [limit, ofDocuments.rows, serverId, shown.waiting, waiting]);
+    const runs = React.useMemo(() => new Map([...rows, ...reviewed.rows, ...ofDocuments.rows].flatMap(row =>
+        (row.rounds?.find(({ ordinal }) => ordinal === row.currentRoundOrdinal)?.runs ?? []).map(({ runId }): [string, ReviewRun] =>
+            [runId, { title: row.openedTitle || null, open: row.state === 'running' }]))), [ofDocuments.rows, reviewed.rows, rows]);
     const { refresh: refreshNewest } = newest;
     const { refresh: refreshAttention } = attention;
     const { refresh: refreshOpened } = opened;
+    const { refresh: refreshReviewed } = reviewed;
+    const { refresh: refreshOfDocuments } = ofDocuments;
     return {
-        ...(previous?.placed ?? placed),
-        waitingCount: previous?.waitingCount ?? waitingCount,
-        known: !selected || previous !== null || (!listsPending && !listsFailed),
-        loading: reads && scope !== null && pending && previous === null,
-        failed,
-        retry: React.useCallback(() => { void refreshNewest(); void refreshAttention(); void refreshOpened(); }, [refreshAttention, refreshNewest, refreshOpened]),
+        rounds: shown.rounds,
+        waiting: waitsHere.rows,
+        waitingCount: (previous?.waitingCount ?? waitingCount) + waitsHere.count,
+        outcomes: reviewed.outcomes,
+        runs,
+        known: (!selected || previous !== null || (!listsPending && !listsFailed)) && !ofDocuments.loading && !ofDocuments.failed,
+        loading: (reads && scope !== null && pending && previous === null) || ofDocuments.loading,
+        failed: failed || reviewed.failed || ofDocuments.failed,
+        retry: React.useCallback(() => {
+            void refreshNewest();
+            void refreshAttention();
+            void refreshOpened();
+            refreshReviewed();
+            void refreshOfDocuments();
+        }, [refreshAttention, refreshNewest, refreshOfDocuments, refreshOpened, refreshReviewed]),
     };
 }
 

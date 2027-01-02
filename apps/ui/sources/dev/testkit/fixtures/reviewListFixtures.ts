@@ -4,10 +4,11 @@ import { ReviewListResponseV1Schema, type ReviewListResponseV1, type ReviewListR
 
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 
-export type ReviewRoundsFixture = readonly Readonly<{ state: 'running' | 'completed' | 'partial'; finishedAt: number | null; startedAt?: number; /** Its own people were asked, and the reader hasn't answered. */ asksYou?: true;
+export type ReviewRoundsFixture = readonly Readonly<{ state: 'running' | 'completed' | 'partial' | 'failed' | 'cancelled'; finishedAt: number | null; startedAt?: number; /** Its own people were asked, and the reader hasn't answered. */ asksYou?: true;
     /** Findings the reader still has to decide. */ toDecide?: number; changesRequested?: true; hasFinding?: boolean;
     /** The saved version of a document it read. */ subject?: Readonly<{ artifactId: string; bodyVersion: number }>;
     /** Who reviewed it, in order: the bundled Agent the round recorded, or null for one it recorded by its id alone. */ reviewers?: readonly (string | null)[];
+    /** The Run that reviews it. */ runId?: string;
     /** Those of its reviewers that failed. */ failed?: readonly string[] }>[];
 
 function describeReviewersFixture({ reviewers, failed = [], state }: ReviewRoundsFixture[number]) {
@@ -26,10 +27,10 @@ export function createReviewListResponseFixture(reviews: readonly Readonly<{
 }>[], ownerAccountId: string, cursor: string | null = null, addresses?: Exclude<ReviewListRequestV1['includeRoundEvidence'], true>): ReviewListResponseV1 {
     return ReviewListResponseV1Schema.parse({ cursor, items: reviews.map(({ reviewId, sourceSessionId, rounds, updatedAt = 2, canReadEvidence, cannotReadAddressedEvidence }) => {
         const roundOrdinal = rounds.length;
-        const { asksYou = false, toDecide = 0, subject: reviewed, changesRequested: _changesRequested, hasFinding: _hasFinding, reviewers: _reviewers, failed: _failed, ...current } = rounds[roundOrdinal - 1]!;
+        const { asksYou = false, toDecide = 0, subject: reviewed, changesRequested: _changesRequested, hasFinding: _hasFinding, reviewers: _reviewers, failed: _failed, runId: _runId, ...current } = rounds[roundOrdinal - 1]!;
         const header = ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: `Look at ${reviewId}` });
-        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: rounds.map(({ state, finishedAt, startedAt = 1, subject, reviewers, failed }, index) => ({
-            ...(subject ? { subject: { kind: 'document', ...subject } } : {}), ordinal: index + 1, startedAt, state, finishedAt, runs: [],
+        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: rounds.map(({ state, finishedAt, startedAt = 1, subject, reviewers, failed, runId }, index) => ({
+            ...(subject ? { subject: { kind: 'document', ...subject } } : {}), ordinal: index + 1, startedAt, state, finishedAt, runs: runId ? [{ kind: 'execution', runId, machineId: 'review-machine' }] : [],
             ...describeReviewersFixture({ state, finishedAt, reviewers, failed }),
         })) }));
         return {

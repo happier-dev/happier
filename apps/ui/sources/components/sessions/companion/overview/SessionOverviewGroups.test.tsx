@@ -18,13 +18,14 @@ import {
 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
 import { ReviewListHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createReviewListResponseFixture, type ReviewRoundsFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
-import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -80,6 +81,8 @@ let runListReads = 0;
 const exactRunReads: string[][] = [];
 let queuedRuns: WorkflowRunSummaryV1[] = [];
 let reviewRounds: Readonly<Record<string, ReviewRoundsFixture>> = {};
+/** What the Home knows of a Review beside its rounds. Without an entry it names the lead. */
+let reviewFacts: Readonly<Record<string, Readonly<{ sourceSessionId?: null; canReadEvidence?: false }>>> = {};
 const reviewReads: unknown[] = [];
 let reviewStatus = 200;
 const allowedReads: { sessionIds: string[]; allowedActions: { before?: unknown } }[] = [];
@@ -116,8 +119,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
             reviewReads.push(query);
             if (reviewStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: reviewStatus });
             const reviews = createReviewListResponseFixture(Object.entries(reviewRounds)
-                .filter(([reviewId]) => query.reviewIds?.includes(reviewId) ?? true)
-                .map(([reviewId, rounds]) => ({ reviewId, sourceSessionId: leadId, rounds })), accountId);
+                .filter(([reviewId, rounds]) => query.reviewIds ? query.reviewIds.includes(reviewId)
+                    : (query.subjectKind !== 'document' || rounds.at(-1)?.subject) && (!query.sourceSessionId || reviewFacts[reviewId]?.sourceSessionId !== null))
+                .map(([reviewId, rounds]) => ({ reviewId, sourceSessionId: leadId, rounds, ...reviewFacts[reviewId] })), accountId, null, query.includeRoundEvidence);
             return Response.json(query.scope === 'needsYou'
                 ? { ...reviews, items: reviews.items.filter(row => row.needsYou.needsYou) } : reviews);
         }
@@ -162,6 +166,7 @@ beforeEach(() => {
     exactRunReads.length = 0;
     queuedRuns = [];
     reviewRounds = {};
+    reviewFacts = {};
     reviewReads.length = 0;
     reviewStatus = 200;
     allowedReads.length = 0;
@@ -284,7 +289,9 @@ function workerUpdate(ownerState: 'failed' | 'settled', seq: number) {
     }]);
 }
 
-function testIdsInOrder(screen: Awaited<ReturnType<typeof renderScreen>>, ids: string[]) {
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+
+function testIdsInOrder(screen: Screen, ids: string[]) {
     return screen.findAll(node => typeof node.type === 'string' && ids.includes(node.props.testID))
         .map(node => node.props.testID);
 }
@@ -523,6 +530,8 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(testIdsInOrder(screen, [...rows, 'overview-came-back:review:prices:2', 'overview-came-back:review:labels:1', 'overview-came-back:review:boxes:1'])).toEqual(rows));
             expect(reviewReads).toMatchObject([
                 { sourceSessionId: leadId }, { sourceSessionId: leadId, scope: 'needsYou' },
+                // The document that came back: its Reviews may name no conversation.
+                { subjectKind: 'document' }, { subjectKind: 'document', scope: 'needsYou' },
                 { reviewIds: ['labels', 'boxes', 'letter', 'prices'] },
             ]);
             expect(testIdsInOrder(screen, ['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]!]))
@@ -558,6 +567,127 @@ describe('Session Overview groups', () => {
             expect(line('boxes:1')).not.toMatch(/Reviewer|one|two|three/);
             expect(reviewReads).toHaveLength(3);
         } finally { await screen.unmount(); }
+    });
+
+    describe('a returned document and its Review', () => {
+        const subject = { artifactId: returnedId, bodyVersion: 1 };
+        const documentRow = `overview-came-back:${returnedId}`;
+        const document = (screen: Screen) => screen.getTextContent(screen.findByTestId(documentRow)!);
+        const changeReviews = (next: typeof reviewRounds) => act(async () => {
+            reviewRounds = next;
+            publishHomeAccountChange(runtime.serverId, ['changed-review'], {
+                feedPageConsumed: true, changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
+            });
+        });
+
+        it.each([
+            { state: 'running' as const, finishedAt: null, says: 'reviewWalkthrough.collection.stateRunning' as const },
+            { state: 'failed' as const, finishedAt: 9, says: 'reviewWalkthrough.collection.stateFailed' as const },
+            { state: 'cancelled' as const, finishedAt: 9, says: 'reviewWalkthrough.collection.stateCancelled' as const },
+        ])('says in the document’s own row that its newest round is $state, and by whom', async ({ state, finishedAt, says }) => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            reviewFacts = { letter: { sourceSessionId: null } };
+            reviewRounds = { letter: [
+                { state: 'completed', finishedAt: 3, subject, hasFinding: false, reviewers: ['claude'] },
+                { state, finishedAt, startedAt: 8, subject, reviewers: ['codex'] },
+            ] };
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(document(screen)).toContain(t(says)));
+                expect(document(screen)).toContain('Codex');
+                expect(document(screen)).not.toContain('Claude');
+                expect(document(screen)).not.toContain(t('reviewWalkthrough.detail.glanceNoFindings'));
+            } finally { await screen.unmount(); }
+        });
+
+        it('changes the same row when the Review ends, and lists no second one', async () => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            reviewRounds = {
+                letter: [{ state: 'running', finishedAt: null, startedAt: 8, subject, reviewers: ['codex'] }],
+                elsewhere: [{ state: 'completed', finishedAt: 4, subject: { artifactId: 'another-document', bodyVersion: 1 } }],
+                edited: [{ state: 'completed', finishedAt: 5, subject: { ...subject, bodyVersion: 7 } }],
+            };
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(document(screen)).toContain(t('reviewWalkthrough.collection.stateRunning')));
+                await changeReviews({ ...reviewRounds, letter: [{ state: 'completed', finishedAt: 9, startedAt: 8, subject, hasFinding: false, reviewers: ['codex'] }] });
+                await vi.waitFor(() => expect(document(screen)).toContain(t('reviewWalkthrough.detail.glanceNoFindings')));
+                expect(document(screen)).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
+                expect(screen.findByTestId('overview-came-back:review:letter:1')).toBeNull();
+                // A document that isn't here leaves its Review a row of its own, and so does an edition that didn't come back.
+                expect(screen.findByTestId('overview-came-back:review:elsewhere:1')).not.toBeNull();
+                expect(screen.findByTestId('overview-came-back:review:edited:1')).not.toBeNull();
+            } finally { await screen.unmount(); }
+        });
+
+        it.each([{ names: 'no conversation', facts: { sourceSessionId: null } }, { names: 'this conversation', facts: {} }])(
+            'asks the person once under Needs you when its Review names $names', async ({ facts }) => {
+                storage.getState().applySessions([session(leadId)]);
+                heldReturn();
+                reviewFacts = { letter: facts };
+                reviewRounds = { letter: [{ state: 'completed', finishedAt: 3, subject }, { state: 'completed', finishedAt: 9, subject, toDecide: 1 }] };
+                let reassured = false;
+                const frame = (demanded: boolean) => <runtime.Wrapper><Groups demanded={demanded} /></runtime.Wrapper>;
+                const screen = await renderScreen(frame(false));
+                try {
+                    await flushHookEffects();
+                    expect(reviewReads).toEqual([]);
+                    await screen.update(frame(true));
+                    await vi.waitFor(() => {
+                        reassured ||= screen.findByTestId('overview-nothing-waits') !== null;
+                        expect(screen.findHostByTestId('overview-needs-you:review:letter')).not.toBeNull();
+                        expect(document(screen)).toContain(t('reviewWalkthrough.detail.glanceToDecide', { count: 1 }));
+                    });
+                    expect(reassured).toBe(false);
+                    expect(testIdsInOrder(screen, ['overview-needs-you:review:letter', documentRow])).toEqual(['overview-needs-you:review:letter', documentRow]);
+                    await screen.pressByTestIdAsync('overview-needs-you:review:letter');
+                    expect(router.push).toHaveBeenLastCalledWith(reviewViewRoute('letter', { serverId: runtime.serverId }));
+                } finally { await screen.unmount(); }
+            });
+
+        it('claims nothing from a Review this device cannot open', async () => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            reviewFacts = { letter: { sourceSessionId: null, canReadEvidence: false } };
+            reviewRounds = { letter: [{ state: 'completed', finishedAt: 9, subject, toDecide: 1 }] };
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
+                expect(screen.findByTestId('overview-needs-you')).toBeNull();
+                expect(screen.findByTestId(`${documentRow}:review`)).toBeNull();
+            } finally { await screen.unmount(); }
+        });
+
+        it('names the Run that reviews by its Review, and says nothing of what waits until its answer is here', async () => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            const reviewRun = (state: 'running' | 'completed') => act(async () => {
+                const createdAt = Date.now();
+                const message = createToolCallMessageFixture({ id: 'review-start', createdAt, tool: {
+                    id: 'review-start', name: 'SubAgentRun', state, input: { runId: 'review-run', intent: 'review', backendId: 'codex' },
+                    ...(state === 'completed' ? { result: { status: 'succeeded' } } : {}),
+                    createdAt, startedAt: createdAt, completedAt: state === 'completed' ? createdAt : null, description: null,
+                } });
+                storage.setState(current => ({ sessionMessages: { ...current.sessionMessages,
+                    [leadId]: createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, messagesVersion: state === 'running' ? 1 : 2 }) } }));
+            });
+            reviewFacts = { letter: { sourceSessionId: null } };
+            const round = { startedAt: 8, subject, runId: 'review-run', reviewers: ['codex'] };
+            reviewRounds = { letter: [{ ...round, state: 'running', finishedAt: null }] };
+            await reviewRun('running');
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId('overview-in-progress')!)).toContain('Look at letter'));
+                expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull();
+                await reviewRun('completed');
+                await vi.waitFor(() => expect(screen.findByTestId('overview-in-progress')).toBeNull());
+                expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
+                await changeReviews({ letter: [{ ...round, state: 'completed', finishedAt: 9, hasFinding: false }] });
+                await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
+            } finally { await screen.unmount(); }
+        });
     });
 
     it('leads to All results from a finished Review alone', async () => {

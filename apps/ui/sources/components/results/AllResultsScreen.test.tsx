@@ -948,7 +948,14 @@ describe('/projects/results', () => {
                 <AppPaneProvider><ArtifactDetailScreen /></AppPaneProvider>
             </InjectedAuthProvider></DestinationInstanceContext.Provider>);
         }
-        async function expectFinished(view: Screen) {
+        /** The row names its newest round; the document's page opens that one. */
+        async function expectNamedRound(view: Screen) {
+            if (running) {
+                await vi.waitFor(() => expect(view.getTextContent()).toContain(t('documentReview.readingHint')));
+                await view.pressByTestIdAsync('document-review:open');
+                expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 2 }));
+                return;
+            }
             await vi.waitFor(() => {
                 const details = view.findHostByTestId('document-review.detail');
                 expect(details ? textOf(details) : '').toContain(t('reviewWalkthrough.collection.statePartial'));
@@ -957,12 +964,12 @@ describe('/projects/results', () => {
             expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 1 }));
         }
         const page = await openPage({ serverId: serverId(), sessionId }, width);
-        const standing = t('reviewWalkthrough.detail.glancePartialNoFindings');
+        const standing = t(running ? 'reviewWalkthrough.collection.stateRunning' : 'reviewWalkthrough.detail.glancePartialNoFindings');
         await vi.waitFor(() => expect(page.getTextContent()).toContain(standing));
         canOpen = !withdrawn;
         await page.pressByTestIdAsync(row(1));
         if (width === 1440) {
-            await expectFinished(page);
+            await expectNamedRound(page);
             await page.pressByTestIdAsync('results:detail:openAsPage');
         }
         const href = String(navigation.pushRetainingCurrent.mock.lastCall?.[0]);
@@ -972,7 +979,7 @@ describe('/projects/results', () => {
                 await vi.waitFor(() => expect(documentPage.getTextContent()).toContain(t('artifacts.notFoundReason')));
                 expect(documentPage.findHostByTestId('document-review:open')).toBeNull();
             } else {
-                await expectFinished(documentPage);
+                await expectNamedRound(documentPage);
             }
         } finally { await documentPage.unmount(); }
 
@@ -983,7 +990,7 @@ describe('/projects/results', () => {
             const reloaded = hrefForDestinationRef(catalog, documentRef);
             expect(reloaded).not.toBeNull();
             const reopened = await openDocument(reloaded!);
-            try { await expectFinished(reopened); } finally { await reopened.unmount(); }
+            try { await expectNamedRound(reopened); } finally { await reopened.unmount(); }
 
             const resultsHref = `${pathname}?${new URLSearchParams({ serverId: serverId(), sessionId })}`;
             const history = [
@@ -995,7 +1002,7 @@ describe('/projects/results', () => {
             }), createWorkspaceNavigationHistory());
             const backToDocument = stepWorkspaceNavigation(history, -1);
             const restored = await openDocument(hrefForDestinationRef(catalog, backToDocument.entry!.target)!);
-            try { await expectFinished(restored); } finally { await restored.unmount(); }
+            try { await expectNamedRound(restored); } finally { await restored.unmount(); }
             const backToResults = stepWorkspaceNavigation(backToDocument.history, -1);
             expect(hrefForDestinationRef(catalog, backToResults.entry!.target)).toBe(resultsHref);
             expect(page.getTextContent()).toContain(standing);
@@ -1185,6 +1192,20 @@ describe('/projects/results', () => {
                 reviewAddress: reply === 'failure' ? undefined : { reviewId: later.reviewId, roundOrdinal: laterOrdinal },
             }));
         } finally { release.resolve(); }
+    });
+
+    it.each([
+        ['running', null, 'reviewWalkthrough.collection.stateRunning'], ['failed', 30, 'reviewWalkthrough.collection.stateFailed'],
+        ['cancelled', 30, 'reviewWalkthrough.collection.stateCancelled'],
+    ] as const)('says that the newest round is %s instead of how the one before came out', async (state, finished, says) => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        const subject = { artifactId: id(1), bodyVersion: 1 };
+        const before = ofDocument('r-letter', id(1), 1, updatedAt + 10, { hasFinding: false });
+        const held = (rounds: HeldReview['rounds']): HeldReview[] => [{ ...before, updatedAt: updatedAt + 30, rounds: [...before.rounds, ...rounds] }];
+        holdReviews(held([{ state, finishedAt: finished && updatedAt + finished, startedAt: updatedAt + 20, subject }]));
+        const page = await openPage({ serverId: serverId(), sessionId }, 1440);
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:standing`)!)).toContain(t(says)));
+        expect(textOf(page.findHostByTestId(`${row(1)}:standing`)!)).not.toContain(t('reviewWalkthrough.detail.glanceNoFindings'));
     });
 
     it('shows the returned edition’s own Review when later editions have been reviewed', async () => {
