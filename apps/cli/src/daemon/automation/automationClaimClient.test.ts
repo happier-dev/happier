@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
 import axios from 'axios';
+import { AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER } from '@happier-dev/protocol/automations/automationApiV3';
+import { toWorkflowClaimForCoordination } from '../workflows/worker';
 import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 
 const { axiosGet, axiosPost, axiosLifecycleGet } = vi.hoisted(() => ({
@@ -584,6 +586,29 @@ describe('createAutomationClaimClient', () => {
 
     await expect(client.claimRun({ machineId: 'machine-claim-cancelled', leaseDurationMs: 45_000 })).rejects.toBe(cancelled);
     expect(axiosPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries the admitted Event subject from Home to Workflow coordination', async () => {
+    const eventSubject = { subjectKind: 'plugin', subjectKey: 'A'.repeat(43) };
+    axiosPost.mockResolvedValue({ data: {
+      run: {
+        id: 'run-event', automationId: 'automation-event', attempt: 1, revision: 0,
+        leaseExpiresAt: CLAIM_LEASE_EXPIRES_AT, recipeKind: 'workflow-v2', triggerId: 'event-trigger',
+        triggerRetired: false, executionInputEnvelope: 'frozen-definition',
+        automationEvidenceEnvelope: 'frozen-evidence', triggerDefinitionEnvelope: 'frozen-trigger',
+        cause: { kind: 'trigger', triggerId: 'event-trigger', triggerRevision: 1, triggerKind: 'pluginEvent',
+          occurredAt: 1, occurrenceKey: 'A'.repeat(43),
+          evidence: { eventRef: { pluginId: 'fixture.events', localId: 'changed' },
+            sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' } },
+      },
+      automation: { id: 'automation-event', name: 'Check new Event', enabled: true },
+      accountCurrentness: CLAIM_CURRENTNESS, eventSubject,
+    } });
+    const client = createAutomationClaimClient({ token: 'token' });
+    const claimed = await client.claimRun({ machineId: 'machine-1', leaseDurationMs: 30_000, scope: 'workflow' });
+    expect(axiosPost.mock.calls[0]?.[2].headers[AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER]).toBe('1');
+    if (!claimed.run) throw new Error('Expected the Event Run');
+    expect(toWorkflowClaimForCoordination(claimed).eventSubject).toEqual(eventSubject);
   });
 
   it('preserves one server-admitted session-lifecycle trigger cause without re-evaluating it in the worker', async () => {

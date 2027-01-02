@@ -6552,12 +6552,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const reserveObservation = !canReserveObservation ? undefined : async (fingerprint: JsonValue) => {
       // Preserve scheduled reservation digests. A manual scope names the admitted
       // source, subject and requester separately from its changing evidence.
+      const triggerReading = observationSourceScope === undefined
+        ? ['happier:workflow-observation-reservation:v1', observationTriggerId,
+          workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]
+        : ['happier:workflow-observation-reservation:v2', observationTriggerId, observationSourceScope, fingerprint];
       const key = observationDigest(comparisonScope !== undefined
         ? ['happier:workflow-manual-observation:v1', fingerprint]
-        : observationSourceScope === undefined
-          ? ['happier:workflow-observation-reservation:v1', observationTriggerId,
-            workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]
-          : ['happier:workflow-observation-reservation:v2', observationTriggerId, observationSourceScope, fingerprint]);
+        : claim.eventSubject === undefined ? triggerReading
+          : ['happier:workflow-event-observation-reservation:v1', claim.eventSubject, triggerReading]);
       const reservation = WorkflowRunObservationReservationResponseV1Schema.parse(await storage.execute({
         operation: 'observation.reserve', runId: claim.runId,
         parentAttempt: claim.attempt, accountCurrentness: accountWitness, key,

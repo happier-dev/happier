@@ -4758,7 +4758,8 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
         }
         const admitted = workflowInputAdmissionWhere(params);
         const run = await tx.automationRun.findFirst({ where: admitted,
-            select: { triggerId: true, causeKind: true, causeTriggerKind: true, observationReservationKey: true } });
+            select: { triggerId: true, causeKind: true, causeTriggerKind: true, observationReservationKey: true,
+                subjectKind: true, subjectKey: true } });
         if (!run) throw new WorkflowRunServiceError("run_access_denied");
         if (params.comparisonScope !== undefined) {
             if (!isManualObservationComparison(run.observationReservationKey)) throw new WorkflowRunServiceError("run_access_denied");
@@ -4797,9 +4798,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
             if (!isReleasedAutomationRunState(incumbent.state)) return { reserved: false, runId: incumbent.id };
             if (incumbent.state === "succeeded") {
                 const latest = await tx.automationRun.findFirst({
-                    ...latestObservedTriggerRunQuery({
-                        accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind,
-                    }),
+                    ...latestObservedTriggerRunQuery({ ...run, accountId: params.accountId, triggerId }),
                     select: { id: true },
                 });
                 if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };

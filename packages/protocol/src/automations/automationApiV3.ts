@@ -23,7 +23,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { SharedChartCheckOccurrenceKindV1Schema } from './sharedChartCheckConsentV1.js';
 import { WorkflowMetricCrossingV1Schema } from '../workflows/workflowMetricAnomalyV1.js';
-import { WorkflowRunMetricCheckSubjectV1Schema } from './automationSubjectV1.js';
+import { WorkflowRunMetricCheckSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
 import { AutomationActionTriggerDefinitionEnvelopeV1Schema } from './automationActionTriggerV1.js';
@@ -1775,6 +1775,7 @@ export type AutomationV3WorkerClaimedAutomation = z.infer<
 /** Only clients that accept the additive claim projection send this header. */
 export const AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER = 'x-happier-workflow-claim-snapshot';
 export const AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER = 'x-happier-automation-claim-schedule-zone';
+export const AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER = 'x-happier-automation-claim-event-subject';
 
 const AutomationV3WorkerWorkflowSnapshotSchema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
@@ -1851,6 +1852,8 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
   /** Negotiated zone for a schedule date or saved Workflow Run now. Null permits the Workflow fallback. */
   admittedScheduleTimezone: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
+  /** Negotiated structural subject of the admitted Event Workflow. */
+  eventSubject: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
   /** The exact fresh Workflow state at the returned claim revision, when requested and available. */
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */

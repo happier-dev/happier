@@ -275,12 +275,13 @@ export function releasedObservationReservationKey(run: Pick<AutomationRun, "id" 
 }
 
 /** A quiet Run that reserved a reading can supersede an earlier finding. */
-export function latestObservedTriggerRunQuery(run: TriggerRunScope) {
+export function latestObservedTriggerRunQuery(run: TriggerRunScope & Pick<AutomationRun, "subjectKind" | "subjectKey">) {
     const query = latestTriggerRunQuery(run);
     return {
         ...query,
         where: {
             ...query.where,
+            ...(run.causeTriggerKind === "pluginEvent" ? { subjectKind: run.subjectKind, subjectKey: run.subjectKey } : {}),
             observationReservationKey: { not: null },
             OR: completeObservationOutcomes,
         },

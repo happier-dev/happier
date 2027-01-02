@@ -132,13 +132,19 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     agentId: string;
     first: JsonValue;
     changed: JsonValue;
+    reordered?: JsonValue;
   }>([
     { starterKey: 'check-first-dependency-advisory', inputName: 'advisories', idField: 'id', agentId: 'assess-advisories',
       first: { package: 'demo', cve: 'CVE-2025-1111', severity: 'high' },
+      reordered: { severity: 'high', cve: 'CVE-2025-1111', package: 'demo' },
       changed: { package: 'demo', cve: 'CVE-2025-2222', severity: 'high' } },
     { starterKey: 'check-first-flaky-test-evidence', inputName: 'flakes', idField: 'name', agentId: 'collect-flake-evidence',
+      first: { history: [{ job: 'unit', result: 'failed' }, { job: 'unit', result: 'passed' }] },
+      reordered: { history: [{ result: 'failed', job: 'unit' }, { result: 'passed', job: 'unit' }] },
+      changed: { history: [{ job: 'unit', result: 'passed' }, { job: 'unit', result: 'failed' }] } },
+    { starterKey: 'check-first-flaky-test-evidence', inputName: 'flakes', idField: 'name', agentId: 'collect-flake-evidence',
       first: { name: 'renders cart', testId: 'shop/cart' }, changed: { name: 'renders cart', testId: 'admin/cart' } },
-  ])('does not skip changed supplied subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, changed }) => {
+  ])('does not skip changed supplied subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, reordered, changed }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === starterKey);
     if (!starter) throw new Error(`Missing starter ${starterKey}`);
     const definition = withoutWorkflowStepRole(
@@ -174,10 +180,17 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     await expect(runOccurrence(3000, named('beta', 'alpha'))).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     await expect(runOccurrence(4000, [first])).resolves.toMatchObject({ state: 'succeeded' });
     await expect(runOccurrence(5000, [first])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    if (reordered !== undefined) {
+      await expect(runOccurrence(5500, [reordered])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    }
     await expect(runOccurrence(6000, [changed])).resolves.toMatchObject({ state: 'succeeded' });
     await expect(runOccurrence(7000, [changed])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     await expect(runOccurrence(8000, [])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
-    expect(handoffs).toEqual([agentId, agentId, agentId, agentId]);
+    if (reordered !== undefined) {
+      await expect(runOccurrence(8100, [{ ...named('stable')[0], details: first }])).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(runOccurrence(8500, [{ ...named('stable')[0], details: changed }])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    }
+    expect(handoffs).toEqual(Array(reordered === undefined ? 4 : 5).fill(agentId));
   });
 
   it('investigates the same pull request when a person runs an unchanged CI event again anyway', async () => {

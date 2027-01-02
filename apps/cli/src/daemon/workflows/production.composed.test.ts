@@ -142,6 +142,7 @@ import {
   accountSettingsParse,
   createActionExecutor,
   AutomationRunCauseSchema,
+  AutomationSourceSelectorIdV1Schema,
   AutomationTriggerIdSchema,
   deriveAutomationOccurrenceKeyV1,
   deriveWorkflowDestinationsV1,
@@ -2597,6 +2598,112 @@ it.each([
   expect(opened.content.inputs).toEqual(resolveWorkflowRunStartInputsV1(definition, inputs, 'trigger'));
   expect(opened.content.inputs).not.toHaveProperty('measurement');
   expect(readSavedExperimentCommandsV1(opened.content.authoredDefinition)).toMatchObject({ measurement: fixtureCommand });
+});
+
+it.each(['plain', 'e2ee'] as const)('reserves the same Event reading separately for each admitted subject (%s)', async mode => {
+  const automationId = 'event-observation';
+  const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+  const machineKey = new Uint8Array(32).fill(7);
+  const contentRoot = new Uint8Array(32).fill(9);
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+  const credentials = { token, encryption: mode === 'e2ee' ? {
+    type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
+  } : null };
+  const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
+  if (mode === 'e2ee' && !material?.contentPublicKeyFingerprint) throw new Error('Missing Account key');
+  const encryption = material?.contentPublicKeyFingerprint
+    ? { kind: 'available' as const, material, witness: {
+      mode: 'e2ee' as const, version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint,
+    } }
+    : { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } };
+  const accountCurrentness = encryption.witness;
+  const publicKey = material ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+  const seal = (kind: 'automation_template_payload' | 'automation_trigger_evidence', payload: unknown) =>
+    JSON.stringify(material
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind, material: material.material, payload, randomBytes: getRandomBytes,
+      }) }
+      : { t: 'plain', v: payload });
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, defaults: {},
+    inputs: [{ name: 'reading', valueType: 'string', required: true }],
+    observationFingerprint: { kind: 'input', name: 'reading' },
+    blocks: [{ kind: 'if', id: 'check', when: { kind: 'compare', operator: 'eq',
+      left: { kind: 'literal', value: true }, right: { kind: 'literal', value: false } },
+    then: [{ kind: 'finish', id: 'empty', outcome: 'no_work' }], otherwise: [] }],
+  };
+  const reservations = new Map<string, string>();
+  const eventRef = { pluginId: 'fixture.events', localId: 'changed' };
+  const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+  const sourceInstanceId = randomUUID();
+  const run = async (subjectKey?: string) => {
+    const id = randomUUID();
+    const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, occurredAt: 1, occurrenceId: id,
+      eventRef, sourceSelectorId, payload: {} };
+    const evidence = { ...occurrence, sourceInstanceId, sourceContractVersion: 1,
+      observationReceivedAt: 1, filter: { version: null, result: 'matched' } };
+    const automationCause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1, occurredAt: 1,
+      evidence: { eventRef, sourceSelectorId },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+    });
+    const home = createWorkflowRunStorageTestkit({ accountId, runId: id, machineId,
+      origin: { kind: 'automation', automationId, cause: automationCause },
+      ...(publicKey ? { keyCensus: { runId: id, ownerAccountId: accountId, access: 'owner', visibleTeamId: null,
+        ownerAccountCurrentness: accountCurrentness, encryptionMode: accountCurrentness.mode, dataEncryptionKey: null,
+        callerDataEncryptionKey: null, recipients: [], ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey),
+          bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } } } : {}),
+    });
+    const result = await createProductionWorkflowRunCoordinator({
+      token: credentials.token, accountId, machineId,
+      storage: { ...home, async execute(operation, options) {
+        if (operation.operation !== 'observation.reserve') return home.execute(operation, options);
+        if (typeof operation.key !== 'string' || typeof operation.runId !== 'string') {
+          throw new Error('Invalid observation reservation fixture input');
+        }
+        const incumbent = reservations.get(operation.key);
+        if (incumbent) return { reserved: false, runId: incumbent };
+        reservations.set(operation.key, operation.runId);
+        return { reserved: true, runId: operation.runId };
+      } },
+      execution: { ...productionExecution(), credentials },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => encryption,
+      isAcceptedAuthorizationCurrent: async () => true,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId, directory: '/repo', checkoutRootPath: '/repo' },
+      } }),
+      resolveMaterializationHost: productionMaterializationHost,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    })({
+      runId: id, attempt: 0, expectedRevision: 0, automationId, automationCause, accountCurrentness, causeWorkDepth: 0,
+      ...(subjectKey === undefined ? {} : { eventSubject: { subjectKind: 'plugin' as const, subjectKey } }),
+      automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        ...(material ? { mode: 'e2ee' as const, material: material.material, randomBytes: getRandomBytes,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) } : { mode: 'plain' as const }),
+        binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, displayLabel: 'Changed', filter: null,
+          maximumObservationAgeMs: null, sourceConfig: {} },
+      })),
+      definitionEnvelope: seal('automation_template_payload', {
+        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inputs: { reading: 'same reading' },
+      }),
+    });
+    return result;
+  };
+
+  const a = Buffer.alloc(32, 1).toString('base64url');
+  const b = Buffer.alloc(32, 2).toString('base64url');
+  const first = await run(a);
+  expect(first, JSON.stringify(first)).toMatchObject({ state: 'succeeded' });
+  expect.soft(await run(b)).toMatchObject({ state: 'succeeded' });
+  expect.soft(await run(a)).toMatchObject({ state: 'skipped', reason: 'unchanged' });
+  expect.soft(await run()).toMatchObject({ state: 'succeeded' });
+  expect(await run()).toMatchObject({ state: 'skipped', reason: 'unchanged' });
+  expect(reservations.size).toBe(3);
 });
 
 it('continues a chosen counter reading only from the same trigger and operands', async () => {

@@ -179,7 +179,8 @@ import {
     AutomationEventAdmissionError,
     admitAutomationEventV1 as admitAutomationEventV1Impl,
 } from "./automationEventAdmissionService";
-import { claimAutomationRun } from "./automationClaimService";
+import { claimAutomationRun, toAutomationV3WorkerClaimResponse } from "./automationClaimService";
+import { AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER, AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
 import { createAutomation, getAutomation, setAutomationEnabled } from "./automationCrudService";
@@ -2938,6 +2939,56 @@ describe("Automation Event admission", () => {
         expect(starts).toEqual([1, 0, 1, 0]);
     });
 
+    it.each(["active", "completed"] as const)("keeps confirmed observations per Event subject when the first Run is %s", async firstState => {
+        await seed();
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
+        const accountCurrentness = { mode: "plain" as const, version: seq, contentKeyFingerprint: null };
+        const digestFixture = (byte: number) => Buffer.alloc(32, byte).toString("base64url");
+        const subjectA = digestFixture(1);
+        const subjectB = digestFixture(2);
+        const readingA = digestFixture(3);
+        const readingB = digestFixture(4);
+        const subjectlessReading = digestFixture(5);
+        const epoch = Date.now();
+        let ordinal = 0;
+        async function createClaimedRun(subjectKey: string | null) {
+            const id = randomUUID();
+            const time = new Date(epoch + ordinal++);
+            await db.automationRun.create({ data: {
+                ...pluginEventCapacityRunSeed({ id, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID,
+                    sourceSelectorId: SOURCE_SELECTOR_ID,
+                    occurrenceId: id, scheduledAt: time, dueAt: time }),
+                createdAt: time, state: "claimed", attempt: 1, claimedByMachineId: MACHINE_ID,
+                workflowCustodyState: "pending", subjectKind: subjectKey === null ? null : "plugin", subjectKey,
+                assignments: { create: { machineId: MACHINE_ID, priority: 0 } },
+            } });
+            return id;
+        }
+        const reserve = (runId: string, key: string) => reserveWorkflowRunObservation({
+            accountId: ACCOUNT_ID, runId, machineId: MACHINE_ID, parentAttempt: 1, accountCurrentness, key,
+        });
+        const finish = (id: string) => db.automationRun.update({ where: { id }, data: {
+            state: "succeeded", workflowCustodyState: "settled", finishedAt: new Date(),
+        } });
+        const a = await createClaimedRun(subjectA);
+        expect(await reserve(a, readingA)).toEqual({ reserved: true, runId: a });
+        if (firstState === "completed") await finish(a);
+        const b = await createClaimedRun(subjectB);
+        expect(await reserve(b, readingB)).toEqual({ reserved: true, runId: b });
+        if (firstState === "active") {
+            expect(await reserve(await createClaimedRun(subjectA), readingA)).toEqual({ reserved: false, runId: a });
+            await finish(a);
+        }
+        await finish(b);
+
+        const subjectless = await createClaimedRun(null);
+        expect(await reserve(subjectless, subjectlessReading)).toEqual({ reserved: true, runId: subjectless });
+        await finish(subjectless);
+        expect.soft(await reserve(await createClaimedRun(subjectA), readingA)).toEqual({ reserved: false, runId: a });
+        expect.soft(await reserve(await createClaimedRun(subjectB), readingB)).toEqual({ reserved: false, runId: b });
+        expect(await reserve(await createClaimedRun(null), subjectlessReading)).toEqual({ reserved: false, runId: subjectless });
+    });
+
     it("only projects a new Event occurrence once its Run has settled", async () => {
         await seed();
         const request = { accountId: ACCOUNT_ID, caller, input: input() };
@@ -3572,9 +3623,32 @@ describe("Automation Event admission", () => {
             const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
             const retained = await db.automationRun.findUniqueOrThrow({ where: { id: first.runId },
                 select: { triggerEvidenceEnvelope: true } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+                data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const app = createAuthenticatedTestApp();
             registerAutomationV3Routes(app);
             try {
+                const claimPath = "/v3/automations/runs/claim";
+                const payload = { machineId: MACHINE_ID, scope: "workflow", leaseDurationMs: 30_000 };
+                const proof = createSignedPublisherHeader({ body: payload, keyPair, path: claimPath });
+                const claim = async (supportsSubject: boolean) => {
+                    const response = await app.inject({ method: "POST", url: claimPath, payload, headers: {
+                        "x-test-user-id": ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof,
+                        ...(supportsSubject ? { [AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER]: "1" } : {}),
+                    } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AutomationV3WorkerClaimResponseSchema.parse(response.json());
+                };
+                const claimed = await claim(true);
+                expect(claimed).toMatchObject({
+                    run: { id: first.runId }, eventSubject: { subjectKind: "plugin", subjectKey: "A".repeat(43) },
+                });
+                await expect(claim(true)).resolves.toMatchObject({ run: claimed.run, eventSubject: claimed.eventSubject });
+                const previousClient = await claim(false);
+                expect(previousClient.run?.id).toBe(first.runId);
+                expect(previousClient).not.toHaveProperty("eventSubject");
+
                 const url = `/v3/automations/${AUTOMATION_ID}/runs`;
                 const headers = { "x-test-user-id": ACCOUNT_ID };
                 const detail = await app.inject({ method: "GET", url: `${url}/${first.runId}`, headers });
@@ -4818,8 +4892,13 @@ describe("Automation Event admission", () => {
         if (first?.kind !== "admitted") throw new Error("Expected the assignment to start after a computer was enabled");
         const claim = () => claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
             leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
-        const { run } = await claim();
+        const claimed = await claim();
+        const { run } = claimed;
         if (!run) throw new Error("Expected claimed assignment Workflow");
+        expect(run).toMatchObject({ subjectKind: "plugin", subjectKey: expect.any(String) });
+        const response = toAutomationV3WorkerClaimResponse(claimed, ACCOUNT_ID, { includeEventSubject: true });
+        expect(AutomationV3WorkerClaimResponseSchema.parse(response).eventSubject)
+            .toEqual({ subjectKind: "plugin", subjectKey: run.subjectKey });
         expect(run.id).toBe(first.runId);
         const evidence = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerEvidenceEnvelope ?? "null"));
         if (evidence.t !== "plain") throw new Error("Expected plain assignment evidence");

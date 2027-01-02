@@ -7,7 +7,7 @@ import type {
   AutomationV3WorkerAssignmentsResponse,
 } from '@happier-dev/protocol';
 import type { AutomationKeptStartClaimV1, AutomationV3WorkerWorkflowAdmission, AutomationV3WorkerWorkflowSnapshot, HostedRestrictedRunDeliveryV2 } from '@happier-dev/protocol/automations/automationApiV3';
-import type { WorkflowRunMetricCheckSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import type { WorkflowRunMetricCheckSubjectV1, WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -23,6 +23,7 @@ export type AutomationV3ClaimedRun = Readonly<{
   triggerId: AutomationTriggerId | null;
   /** Server-owned metric Check now semantics, absent for ordinary Runs. */
   subject?: WorkflowRunMetricCheckSubjectV1;
+  eventSubject?: WorkflowRunTriageSubjectIndexV1;
   /** Null is a retained pre-recipe Run and must fail closed in the worker. */
   executionInputEnvelope: string | null;
   automationEvidenceEnvelope?: string | null;

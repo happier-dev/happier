@@ -133,11 +133,13 @@ type AutomationClaimResult = Readonly<{
     keptStart?: AutomationV3WorkerClaimResponse["keptStart"];
     workflowRunProviderSignIns?: AutomationV3WorkerClaimResponse["workflowRunProviderSignIns"];
     claimRefusal?: "automation_rearm_required" | PressedWorkflowSignInsRefusal;
-    /** Signed receipt result, with private material and admitted schedule zone from the same Run. */
+    /** Signed receipt result, with private material and admitted facts from the same Run. */
     receiptReplay?: Readonly<{
         run: AutomationV3WorkerClaimedRun;
         automation: AutomationV3WorkerClaimedAutomation | null;
         admittedScheduleTimezone: string | null;
+        subjectKind: string | null;
+        subjectKey: string | null;
     }>;
     [PROJECTED_V3_CLAIM_RESULT]?: ProjectedAutomationV3ClaimReceiptResult;
 }>;
@@ -395,16 +397,23 @@ function parseAutomationClaimReceiptResultV2(
 export function toAutomationV3WorkerClaimResponse(
     result: AutomationClaimResult,
     accountId?: string,
-    includeAdmittedScheduleTimezone = false,
+    options: Readonly<{ includeAdmittedScheduleTimezone?: boolean; includeEventSubject?: boolean }> = {},
 ): AutomationV3WorkerClaimResponse {
     const projected = projectAutomationV3ClaimReceiptResult(result, accountId);
     const cause = projected.run && projected.run.automationId !== null ? projected.run.cause : undefined;
     const hasCalendarInputTime = readAutomationCalendarInputTime(cause) !== undefined
         && (cause?.kind !== 'manual' || projected.run?.recipeKind === 'workflow-v2');
     const admittedScheduleTimezone = result.receiptReplay ? result.receiptReplay.admittedScheduleTimezone : result.run?.causeScheduleTimezone;
+    const subject = result.receiptReplay ?? result.run;
+    const eventSubject = options.includeEventSubject && projected.run?.recipeKind === 'workflow-v2'
+        && cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+        && subject?.subjectKind === 'plugin' && subject.subjectKey !== null
+        ? { subjectKind: subject.subjectKind, subjectKey: subject.subjectKey }
+        : undefined;
     return {
         run: projected.run,
-        ...(includeAdmittedScheduleTimezone && hasCalendarInputTime
+        ...(eventSubject ? { eventSubject } : {}),
+        ...(options.includeAdmittedScheduleTimezone && hasCalendarInputTime
             ? { admittedScheduleTimezone: admittedScheduleTimezone ?? null }
             : {}),
         automation: projected.automation,
@@ -1209,6 +1218,8 @@ async function resolveClaimReceiptTx(params: Readonly<{
         select: {
             attempt: true,
             causeScheduleTimezone: true,
+            subjectKind: true,
+            subjectKey: true,
             executionInputEnvelope: true,
             admittedPresetPlacement: true,
             triggerEvidenceEnvelope: true,
@@ -1289,6 +1300,8 @@ async function resolveClaimReceiptTx(params: Readonly<{
                 }),
             automation,
             admittedScheduleTimezone: currentAttempt.causeScheduleTimezone,
+            subjectKind: currentAttempt.subjectKind,
+            subjectKey: currentAttempt.subjectKey,
         },
     };
 }

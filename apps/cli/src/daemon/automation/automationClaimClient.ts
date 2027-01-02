@@ -11,7 +11,7 @@ import type {
   AutomationRunLifecycleOccurrenceEvidenceV1,
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
-import { AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER, AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
   AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
   automationSharedChartCheckNoticeHttpPath,
@@ -147,6 +147,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
       triggerId: response.run.triggerId,
       ...(response.run.subject === undefined ? {} : { subject: response.run.subject }),
+      ...(response.eventSubject === undefined ? {} : { eventSubject: response.eventSubject }),
       cause: response.run.cause,
       ...(response.run.invokedByOwner ? { invokedByOwner: true } : {}),
       ...(response.run.causeWorkDepth !== undefined ? { causeWorkDepth: response.run.causeWorkDepth } : {}),
@@ -292,7 +293,7 @@ export function createAutomationClaimClient(params: {
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
       const request = { headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'claim-run',
         callSite: 'daemon/automation/automationClaimClient.ts#claimRun' }), [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1', [AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER]: '1',
-        [AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER]: '1' }, timeout: 15_000 };
+        [AUTOMATION_V3_CLAIM_EVENT_SUBJECT_HEADER]: '1', [AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER]: '1' }, timeout: 15_000 };
       const postClaim = () => axios.post<AutomationV3WorkerClaimResponse>(
         `${baseUrl}/v3/automations/runs/claim`, body, request,
       );

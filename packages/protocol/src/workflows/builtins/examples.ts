@@ -581,6 +581,19 @@ const checkFirstDeploymentHealth: WorkflowDefinitionV1 = {
   blocks: [deploymentReadiness, deploymentBackupSchedules, ...deploymentHealthCheck.blocks],
 };
 
+const fallbackRecordFingerprintCode = `
+const orderRecordKeys = (_key, value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+    : value;
+const recordIdentity = (identity, record) => {
+  const value = identity ?? record;
+  return value !== null && typeof value === "object"
+    ? JSON.stringify(value, identity == null ? orderRecordKeys : undefined)
+    : JSON.stringify(String(value));
+};
+`;
+
 const checkFirstDependencyAdvisory = createCheckFirstStarterWorkflowV1({
   inputs: [{ name: 'advisories', valueType: 'json', required: true }],
   checkName: 'Check dependency advisories',
@@ -590,10 +603,8 @@ const source = trigger?.advisories ?? input ?? null;
 if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.items))) throw Object.assign(new Error("Dependency advisories payload is required"), { code: "source_unavailable" });
 const advisories = Array.isArray(source) ? source : source.items;
 if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };
-const ids = advisories.map((a) => {
-  const identity = a?.id ?? a?.ghsaId ?? a;
-  return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
-}).sort();
+${fallbackRecordFingerprintCode}
+const ids = advisories.map(a => recordIdentity(a?.id ?? a?.ghsaId, a)).sort();
 return { outcome: "continue", fingerprint: \`advisories:[\${ids.join(",")}]\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
 `,
   dataField: 'advisories',
@@ -611,10 +622,8 @@ const source = trigger?.flakes ?? trigger?.testRuns ?? input ?? null;
 if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.flakes))) throw Object.assign(new Error("Flaky test runs payload is required"), { code: "source_unavailable" });
 const flakes = Array.isArray(source) ? source : source.flakes;
 if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };
-const ids = flakes.map((f) => {
-  const identity = f?.testId ?? f?.name ?? f;
-  return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
-}).sort();
+${fallbackRecordFingerprintCode}
+const ids = flakes.map(f => recordIdentity(f?.testId ?? f?.name, f)).sort();
 return { outcome: "continue", fingerprint: \`flakes:[\${ids.join(",")}]\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
 `,
   dataField: 'flakes',

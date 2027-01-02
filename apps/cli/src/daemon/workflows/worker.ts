@@ -7,7 +7,7 @@ import type {
   AutomationRunCause,
 } from '@happier-dev/protocol';
 import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowAdmission, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
-import type { WorkflowRunMetricCheckSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import type { WorkflowRunMetricCheckSubjectV1, WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -45,6 +45,7 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
     ...(claim.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
     ...(claim.run.subject === undefined ? {} : { subject: claim.run.subject }),
+    ...(claim.run.eventSubject === undefined ? {} : { eventSubject: claim.run.eventSubject }),
     ...(claim.run.workflowAdmission === undefined ? {} : { workflowAdmission: claim.run.workflowAdmission }),
     automationCause: claim.run.cause,
     ...(claim.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: claim.run.sharedChartCheckArtifactId } : {}),
@@ -136,6 +137,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   sharedChartCheckArtifactId?: string;
   /** Automation origin only: server-owned metric Check now semantics. */
   subject?: WorkflowRunMetricCheckSubjectV1;
+  eventSubject?: WorkflowRunTriageSubjectIndexV1;
   /** Omitted by older Homes. Present null means the admission had no recorded zone. */
   admittedScheduleTimezone?: string | null;
   /** Manual cause only: the Run's owner pressed Run now. The accepted snapshot keeps it. */

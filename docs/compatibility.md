@@ -3173,7 +3173,9 @@ original JSON type, and object key order does not affect the comparison.
 Existing text observations remain readable and keep their reservation keys.
 
 For observation reservations, Home uses the trigger's most recently created Run
-that reserved a reading and succeeded or finished with `no_work`. An older Run
+that reserved a reading and succeeded or finished with `no_work`. Event Runs
+with an admitted subject compare within that subject. Subjectless Event Runs
+compare with each other. An already reserved Run keeps its key on retry. An older Run
 can finish later. A failed or unavailable check leaves the last confirmed
 reading in place. If a Run continues after a failed step, the daemon tells
 Home to release its reservation in the terminal write. Later scheduled and
