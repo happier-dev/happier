@@ -83,29 +83,32 @@ describe('iOS material without blur', () => {
   });
 
   // Owner 2026-11-10 18:35: the dark tab bar and menus wore a light grey sheet over the blur. The web's fixed-point
-  // coat stands on a backdrop tone native glass doesn't have: a dark menu's glass stays clear, as in 0.2.
-  it('lays no coat over a dark native menu or bar: the glass stays clear', async () => {
+  // coat stands on a backdrop tone native glass doesn't have: a dark bar's glass stays clear, as in 0.2. Menus carry the
+  // page colour at 85% since the owner's 2027-01-02, so a white page behind them never swallows their words.
+  it.each([
+    { role: 'bar', coats: [] },
+    { role: 'menu', coats: [0.85] },
+  ] as const)('coats a dark native $role with $coats', async ({ role, coats }) => {
     liquid.available = true;
     const screen = await renderScreen(
       <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
-        <GlassSurface surfaceGroup="floating"><></></GlassSurface>
+        <GlassSurface surfaceGroup="floating" floatingRole={role}><></></GlassSurface>
       </GlassMaterialSettingsProvider>,
     );
     expect(screen.findAllByType('GlassView')).toHaveLength(1);
     const fills = screen.findAll((node) => node.props.pointerEvents === 'none')
       .map((node) => flattenTestStyle(node.props.style).backgroundColor)
       .filter((fill) => typeof fill === 'string' && fill !== 'transparent');
-    expect(fills).toEqual([]);
+    expect(fills.map((fill) => Math.round(Color(fill as string).alpha() * 100) / 100)).toEqual(coats);
   });
 
   // NATIVE-STABILITY-1110 M1 (16:43): a dark sheet's coat came out rgba(239,239,239,.586), the ink hair, so white
   // text stood on near-white. Owner 2026-12-06 (amending 12-03 for panels only): a dark panel's coat is its role's own
-  // floating paint, one step above the card; only its alpha comes from the tint.
+  // floating paint, one step above the card.
   it('coats a dark native panel with its own floating paint at the panel coat, never with the page or the ink', async () => {
     liquid.available = true;
     const { darkTheme } = await import('@/theme');
     const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
-    const { resolveGlassTintValues } = await import('@happier-dev/protocol/actions/settings/glassPreferenceMutations');
     const screen = await renderScreen(
       <GlassRuntimeEnvironmentProvider value={{ nativeRenderer: true }}>
         <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
@@ -120,7 +123,7 @@ describe('iOS material without blur', () => {
       .map((fill) => Color(fill));
     expect(coats).toHaveLength(1);
     expect(coats[0]!.rgb().round().array().slice(0, 3)).toEqual(Color(darkTheme.colors.edge.floatingFill).rgb().round().array().slice(0, 3));
-    expect(coats[0]!.alpha()).toBeCloseTo(resolveGlassTintValues(undefined).panelCoat, 2);
+    expect(coats[0]!.alpha()).toBeCloseTo(0.85, 2);
   });
 
   it('keeps an authored translucent coat with Blur Off as a tint, while accessibility, an inactive window and Solid stay opaque', async () => {

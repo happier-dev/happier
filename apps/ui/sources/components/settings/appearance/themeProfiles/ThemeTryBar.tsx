@@ -52,7 +52,7 @@ export function ThemeTryBar(current: ThemeTryPresentationProps) {
       >
         <GlassSurface
           surfaceGroup="floating"
-          floatingRole="menu"
+          floatingRole="bar"
           style={[styles.bar, phone ? styles.barPhone : null]}
           testID={props.testID}
         >

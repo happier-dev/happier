@@ -434,23 +434,20 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   page. Panels are centred dialogs (`ModalCardFrame`: alerts, prompts, the command palette), phone
   sheets and large anchored panels (`FloatingOverlay role="panel"`: Add widget, About this widget and
   the other widget flows, Workflow run inputs, Board settings, the workflow examples gallery, the
-  session role panel). **Menus**, tooltips and small popovers keep the hair (owner, 2026-10-16),
-  except over a live picture (a shared screen or browser page): there every floating surface carries
-  Strong's panel coat (85%) at any tint, because arbitrary pixels are content, not atmosphere
-  (recommended exception; owner ruling pending). **Light floating glass carries a white veil** (owner
-  2026-11-22, light glass veil, amending OWNER-1330-COAT/03): under the default glass every light floating
-  surface (menus, popovers, tooltips, toasts, dialogs and sheets, web and native) carries Strong's panel
-  coat (85%), so the backdrop passes at most 15%. Through the hair, a dark terminal or code block under a
-  light menu read as a mid-grey wash (about #7f7f7f over black); behind the veil it reads near white (about
-  #d9d9d9) while the plain page still lands exactly on the floating paint, and what lies under the menu
-  shows only as a faint soft shape. The veil is the coat itself, never a separate backing layer. A
-  customized preset, blur or tint applies as set. Dark floating glass keeps its hair and coats: a dark menu or
-  popover coats with the page colour itself (owner 2026-12-03), and a dark panel keeps the coat that lands it on the
-  floating paint, one step above the card (owner 2026-12-06, amending 12-03 for panels only). This light
-  recipe is our own: the references we compared keep light surfaces opaque and draw glass only in dark.
+  session role panel). **Menus**, tooltips and small popovers keep the hair (owner, 2026-10-16). That is the
+  glass a person chose. **The default glass is readable over anything**: under it menus, popovers,
+  tooltips, toasts, windows, dialogs and phone sheets (web and native, light and dark) carry Strong's panel
+  coat (85%), so the backdrop passes at most 15% (light, bars included: owner 2026-11-22; dark windows,
+  menus and sheets: owner 2027-01-02). Through thinner coats a dark terminal under a light menu read as a mid-grey wash, and a white
+  page, slide or PDF under a dark menu or window swallowed its words. Over the plain page nothing changes, and
+  what lies under the surface shows only as a faint soft shape. The coat is never a separate backing layer. A
+  customized preset, blur or tint applies as set. A dark menu or popover coats with the page colour itself (owner
+  2026-12-03); a dark panel lands on the floating paint, one step above the card (owner 2026-12-06). **Dark bars**
+  (`FloatingSurfaceRole` `bar`, the `GlassPanel` capsules: tab bar, toolbars, jump to bottom) keep the hair
+  over a page and take the 85% coat only over a live picture or document.
   A native panel coat is the role's own surface paint, never the ink. Native Liquid Glass stays untinted,
   as in 0.2 (a tint darkens it, an opaque one makes it a flat disc), and native glass has no backdrop tone,
-  so a dark menu or bar paints no hair coat over it: clear glass with its rim (owner, 2026-11-10).
+  so a dark bar paints no hair coat over it: clear glass with its rim (owner, 2026-11-10).
   Custom glass values, Solid and Reduce Transparency apply to both roles unchanged. On glass with a picture or the live desktop behind it, faint (secondary) ink takes a
   stronger step, primary ink at 70%, so it holds about 3:1 over a bright sky; ordinary pages and
   unbacked glass keep the theme's secondary ink.

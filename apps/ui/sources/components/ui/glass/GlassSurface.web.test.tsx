@@ -819,7 +819,7 @@ describe('web glass material', () => {
     });
     // Owner 2026-12-06 amends 12-03 for panels only: a dark flow sheet or dialog lands on its floating paint over the plain
     // page (deploy-flow-final: 41 on a 22 page), while menus and popovers keep the page coat.
-    it('lands dark core and plugin panels on the floating paint at Subtle while menus keep the page at their hair of tint', async () => {
+    it('lands dark core and plugin panels on the floating paint at Subtle while menus keep the page, and both stay readable over white', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
         const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
@@ -844,18 +844,19 @@ describe('web glass material', () => {
             // A plugin's panel reaches the same owner through the public material request.
             await paint(<HappierSurface materialRole="floating" floatingRole="panel" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
         ]) {
-            expect(panel.opacity).toBeGreaterThanOrEqual(0.5);
+            expect(panel.opacity).toBeGreaterThanOrEqual(0.85 - 1e-9);
             renderGlassOver({ filter: panel.filter, coat: panel.coat!, opacity: panel.opacity!, backdrop: page })
                 .forEach((value, channel) => expect(Math.abs(value - rgb(darkTheme.colors.edge.floatingFill)[channel]!)).toBeLessThanOrEqual(1));
         }
-        // Menus and popovers keep Subtle's hair, raised only as far as the fixed point needs; never a heavy mix.
+        // Menus and popovers carry the page colour itself, as thick as a panel under the default glass (owner 2027-01-02).
         for (const menu of [
             await paint(<GlassSurface surfaceGroup="floating"><DraftInput /></GlassSurface>),
             await paint(<FloatingOverlay scrollEnabled={false}><DraftInput /></FloatingOverlay>),
             await paint(<HappierSurface materialRole="floating" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
         ]) {
-            expect(menu.opacity === null || menu.opacity <= 0.07).toBe(true);
-            if (menu.coat) expect(menu.coat).toEqual(page);
+            expect(menu.coat).toEqual(page);
+            const over = renderGlassOver({ filter: menu.filter, coat: menu.coat!, opacity: menu.opacity!, backdrop: [255, 255, 255] });
+            expect(Color.rgb(over).contrast(Color(darkTheme.colors.text.primary))).toBeGreaterThanOrEqual(4.5);
         }
     });
     it('keeps a light sheet hairline at least as distinct on a glass dialog as on its page, with the same dark sheet paint', async () => {
@@ -924,7 +925,7 @@ describe('web glass material', () => {
             }
         }
     });
-    it('gives a menu opened over a live picture the panel coat (the glass owner decides it for every floating surface there), so its ink stays legible over arbitrary pixels', async () => {
+    it('keeps a menu opened over a live picture legible over arbitrary pixels', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
         const { GlassLivePictureBackdropContext } = await import('./livePictureBackdrop');

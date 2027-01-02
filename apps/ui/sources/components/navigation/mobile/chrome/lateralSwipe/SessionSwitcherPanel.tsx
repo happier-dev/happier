@@ -353,7 +353,7 @@ export const SessionSwitcherPanel = React.memo(function SessionSwitcherPanel(pro
             {props.selected && (props.selected.excerpt || props.selected.draft) ? (
                 <SwitcherPeek row={props.selected} />
             ) : null}
-            <GlassPanel radius={PANEL_RADIUS} style={styles.panel} surfaceColor={theme.colors.background.canvas}>
+            <GlassPanel floatingRole="menu" radius={PANEL_RADIUS} style={styles.panel} surfaceColor={theme.colors.background.canvas}>
                 {props.docked ? (
                     <View style={styles.dockedHeader}>
                         <Text style={styles.dockedTitle} accessibilityRole="header">{t('phoneNav.switcher.title')}</Text>
@@ -425,7 +425,7 @@ const SwitcherPeek = React.memo(function SwitcherPeek(props: Readonly<{ row: Ses
     const where = [row.status?.text, row.timeLabel].filter(Boolean).join(' · ');
     return (
         <View style={[styles.peek, { bottom: '100%', marginBottom: theme.space.s10 }]} pointerEvents="none">
-            <GlassPanel radius={20} surfaceColor={theme.colors.surface.base} style={{ paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10, gap: theme.space.s4 }}>
+            <GlassPanel floatingRole="menu" radius={20} surfaceColor={theme.colors.surface.base} style={{ paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10, gap: theme.space.s4 }}>
                 <View style={styles.peekWhere}>
                     <RowMark row={row} size={13} />
                     <Text style={styles.peekWhereText} numberOfLines={1}>{where || row.title}</Text>

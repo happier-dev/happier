@@ -49,8 +49,7 @@ function resolveGlassTintPaint(input: Readonly<{ solid: ThemePaint; ink: ThemePa
         const page = parseThemeColor(input.page.color);
         if (color === null || page === null) return input.solid;
     }
-    const panel = input.panel === true || input.panel === 'livePicturePanel';
-    if (input.dark && input.group === 'floating' && !panel && readGlassPreset(input.settings) !== 'custom'
+    if (input.dark && input.group === 'floating' && input.panel !== true && readGlassPreset(input.settings) !== 'custom'
         && resolveGlassSurfaceMaterial(input.settings, input.group, input.environment).material.opacity < 1) {
         return input.page ?? input.solid;
     }
@@ -158,7 +157,7 @@ export function resolveGlassSurfacePaintLayers(input: Readonly<{
     if (!c.web) {
         const coatOpacity = !c.hasNativeBackdrop ? undefined
             : c.atmosphereCoat === 'reading' ? c.material.opacity
-            : c.group === 'floating' ? resolveGlassPanelCoatOpacity(c.settings, input.dark, c.panel) : undefined;
+            : c.group === 'floating' ? resolveGlassPanelCoatOpacity(c.settings, c.panel) : undefined;
         const background = (c.plane && c.material.opacity === 0 && c.enabled) || c.hasNativeBackdrop || c.inheritsTranslucentMaterial
             ? fixedThemePaint('transparent') : c.tintsWithoutBlur && c.enabled ? materialOpacityPaint(tint, c.material.opacity) : solid;
         return { background, ...(coatOpacity === undefined ? {} : { coat: materialOpacityPaint(tint, coatOpacity) }) };

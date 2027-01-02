@@ -29,7 +29,7 @@ describe('live document material boundary', () => {
             hasNativeBackdrop: false, tintsWithoutBlur: false, panel: false,
         } }).background).toEqual(solid);
     });
-    it('coats dark menus with the page and dark panels with their floating paint, each at its existing opacity', () => {
+    it('coats dark menus with the page and dark panels with their floating paint, both at 85% under the default glass', () => {
         // Owner 2026-12-03: dark menu and popover coats match the page, without the fixed-point lift. Owner 2026-12-06
         // amends it for panels only (flow sheets, dialogs): they stand one step above the card on the floating paint
         // (deploy-flow-final: 41 on a 22 page), its fixed point on the web, the paint itself natively.
@@ -47,8 +47,8 @@ describe('live document material boundary', () => {
                 if (!panel) expect(result.tint).toEqual(input.page);
                 else if (web) expect(result.tint.color).not.toBe(input.page.color);
                 else expect(result.tint).toEqual(input.solid);
-                if (web && panel) expect(Number(/ ([\d.]+)%/.exec(result.background.color)?.[1])).toBeCloseTo(58.6);
-                if (!web && panel) expect(Color(result.coat!.color).alpha()).toBeCloseTo(0.586);
+                if (web) expect(Number(/ ([\d.]+)%/.exec(result.background.color)?.[1])).toBeCloseTo(85);
+                if (!web) expect(Color(result.coat!.color).alpha()).toBeCloseTo(0.85);
             }
         }
     });

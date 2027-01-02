@@ -70,6 +70,7 @@ export function TranscriptNavigationRailPreview(props: TranscriptNavigationRailP
             ]}
         >
             <GlassPanel
+                floatingRole="menu"
                 innerShadow={false}
                 radius={14}
                 shadowLevel={1}

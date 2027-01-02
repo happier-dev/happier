@@ -104,18 +104,17 @@ export type GlassBackdropMap = Readonly<{ tone: string; coat: string | null; opa
  * panels such as Add widget, About this widget or Workflow run inputs) carry the page at a heavy coat
  * behind their blur (the page colour at 55% at Subtle, a frosted modal); menus, tooltips and small
  * popovers keep the tint's hair (owner, 2026-10-16). Over the plain page a panel still lands on its
- * floating paint. Coats interpolate with the global tint.
+ * floating paint. Coats interpolate with the global tint. Bars are the glass capsules (`GlassPanel`: tab bar, toolbars,
+ * jump to bottom).
  */
-export type FloatingSurfaceRole = 'menu' | 'panel';
+export type FloatingSurfaceRole = 'menu' | 'panel' | 'bar';
 /**
- * The coat a floating surface carries: the tint's hair (`false`), the tint's panel coat (`true`), or,
- * over a live picture (a shared screen or browser page: arbitrary pixels, not atmosphere), Strong's
- * panel coat, so a black terminal never turns a light menu into a grey wash of itself. Only the shipped
- * default glass takes it: a customized preset, blur or tint applies as set there too (owner, 2026-10-04), so
- * there a panel over a picture (`livePicturePanel`) keeps its own panel coat and a menu its hair.
+ * The coat a floating surface carries: the one every menu, popover, tooltip and toast takes (`false`), the tint's panel
+ * coat (`true`), or a dark bar over the plain page (`'bar'`), which stays clear glass with its rim (owner 2026-11-10).
  */
-export type GlassFloatingCoat = boolean | 'livePicture' | 'livePicturePanel';
-const GLASS_LIVE_PICTURE_PANEL_COAT = resolveGlassTintValues(100).panelCoat;
+export type GlassFloatingCoat = boolean | 'bar';
+/** Strong's panel coat: what floating surfaces carry under the default glass, whatever lies behind them. */
+const GLASS_DEFAULT_FLOATING_COAT = resolveGlassTintValues(100).panelCoat;
 
 /** A sheet standing on light floating glass takes the stronger ink edge and the section tint. */
 export function resolveGlassDialogSheetPaint(colors: Theme['colors']) {
@@ -130,20 +129,16 @@ function isDefaultGlassAppearance(settings: GlassMaterialSettings): boolean {
 
 /**
  * The heavy coat a named-preset floating surface carries over its glass, or undefined for the tint's hair.
- * Panels take the tint's panel coat; over a live picture every floating surface takes Strong's. Under the default
- * glass, every light floating surface (menus, popovers, tooltips, toasts, dialogs, sheets) carries Strong's coat too,
- * a white veil (owner 2026-11-22, light glass veil, amending OWNER-1330-COAT/03): through the hair a dark terminal or
- * code block under a light menu read as a mid-grey wash; at 0.85 the backdrop passes at most 15%. Dark menus keep the
- * hair, and a customized glass applies as set. Native glass paints exactly this coat (it has no backdrop tone to solve
- * against).
+ * Under the default glass menus, popovers, tooltips, toasts, dialogs and sheets carry Strong's coat in both themes, as
+ * light bars and bars over a live picture do, so the backdrop passes at most 15%: through the hair a dark terminal under a light menu
+ * read as a mid-grey wash (owner 2026-11-22), and a white page under a dark menu or window swallowed its words (owner
+ * 2027-01-02). Over the plain page the coat changes nothing. A customized glass applies as set (owner 2026-10-04):
+ * panels take the tint's panel coat, menus its hair. Native glass paints exactly this coat (it has no backdrop tone to
+ * solve against).
  */
-export function resolveGlassPanelCoatOpacity(settings: GlassMaterialSettings, dark: boolean, panel: GlassFloatingCoat = false): number | undefined {
-    const overPicture = panel === 'livePicture' || panel === 'livePicturePanel';
-    const readable = isDefaultGlassAppearance(settings) && (overPicture || !dark);
-    const coat: GlassFloatingCoat = readable ? 'livePicture' : panel === 'livePicture' ? false : panel === 'livePicturePanel' ? true : panel;
-    if (!coat || readGlassPreset(settings) === 'custom') return undefined;
-    const tint = resolveGlassTintValues(settings.glassTintIntensity);
-    return coat === 'livePicture' ? Math.max(tint.panelCoat, GLASS_LIVE_PICTURE_PANEL_COAT) : tint.panelCoat;
+export function resolveGlassPanelCoatOpacity(settings: GlassMaterialSettings, panel: GlassFloatingCoat = false): number | undefined {
+    if (panel !== 'bar' && isDefaultGlassAppearance(settings)) return GLASS_DEFAULT_FLOATING_COAT;
+    return panel === true && readGlassPreset(settings) !== 'custom' ? resolveGlassTintValues(settings.glassTintIntensity).panelCoat : undefined;
 }
 
 /**
@@ -341,10 +336,9 @@ export function resolveGlassBackdropMapPaint(settings: GlassMaterialSettings, gr
     if (group === 'floating' || group === 'card') {
         const picture = environment.atmosphereBehind === 'band' || environment.atmosphereBehind === 'wallpaper';
         const tint = resolveGlassTintValues(settings.glassTintIntensity);
-        // Panels, live pictures and light floating glass under the default glass carry a heavy coat
-        // (`resolveGlassPanelCoatOpacity`); other menus and popovers are the tint's hair solved below, as Elements are
-        // (owner, 2026-11-11). A customized appearance is the plain floating surface it would be anywhere else.
-        const alpha = group === 'floating' ? resolveGlassPanelCoatOpacity(settings, dark, panel) : undefined;
+        // Panels, and under the default glass all but a dark bar, carry a heavy coat (`resolveGlassPanelCoatOpacity`);
+        // that bar, and menus of a customized glass, are the tint's hair solved below, as Elements are (owner, 2026-11-11).
+        const alpha = group === 'floating' ? resolveGlassPanelCoatOpacity(settings, panel) : undefined;
         // A light floating surface over the plain page hangs over that page's content: it solves against the page's ink.
         const contentTone = group === 'floating' && !picture && !dark ? pageInkTone(ground) : undefined;
         if (alpha !== undefined) {

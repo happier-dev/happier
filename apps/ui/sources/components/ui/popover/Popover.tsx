@@ -822,7 +822,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const maxHeightCap = maxHeightCapProp ?? windowHeight;
     const preferredRoom = maxHeightCapProp ?? DEFAULT_PREFERRED_ROOM_PX;
     const overlayPortal = useOverlayPortal();
-    // The native portal host renders outside this tree; a live picture under the anchor still sets the coat there.
+    // The native portal host renders outside this tree; a live picture under the anchor still sets the ink there.
     const overLivePicture = React.useContext(GlassLivePictureBackdropContext);
     const modalPortalTarget = useModalPortalTarget();
     const modalLayerZIndex = useModalLayerZIndex();

@@ -246,11 +246,9 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
     const intensity = props.blurIntensity ?? GLASS_BLUR_INTENSITY[material.blur as keyof typeof GLASS_BLUR_INTENSITY];
     const toneReduceTransparency = reduceTransparency || environment.reduceTransparency === true;
     // Resolving the fixed point reads live theme variables from the document; do it once per input change.
-    // Over a live picture (arbitrary pixels) every floating surface takes Strong's panel coat; over the plain
-    // page that coat still lands on the floating paint, so only the picture case changes.
     const overLivePicture = React.useContext(GlassLivePictureBackdropContext);
     const panel: GlassFloatingCoat = group !== 'floating' ? false
-        : overLivePicture ? props.floatingRole === 'panel' ? 'livePicturePanel' : 'livePicture'
+        : props.floatingRole === 'bar' ? theme.dark && !overLivePicture ? 'bar' : false
         : props.floatingRole === 'panel';
 
     // A floating surface opened from inside another (Inputs over the Run now panel, a select in a dialog)

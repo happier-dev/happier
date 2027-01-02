@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { buildGlassCastShadowStyle, resolveGlassRimStyle, type ShadowLevel } from '@/shadowElevation';
 
 import { GlassSurface } from './GlassSurface';
-import type { GlassSurfaceGroup } from './glassMaterial';
+import type { FloatingSurfaceRole, GlassSurfaceGroup } from './glassMaterial';
 
 /** Full-capsule radius — the default iOS-26 floating-chrome shape. */
 const CAPSULE_RADIUS = 999;
@@ -54,6 +54,8 @@ export type GlassPanelProps = Readonly<{
     frameStyle?: StyleProp<ViewStyle>;
     testID?: string;
     surfaceGroup?: GlassSurfaceGroup;
+    /** A capsule is a bar; a list or preview that opens in this shape is a menu. */
+    floatingRole?: FloatingSurfaceRole;
 }>;
 
 /**
@@ -86,6 +88,7 @@ export const GlassPanel = React.memo(function GlassPanel(props: GlassPanelProps)
             <GlassSurface
                 testID={props.testID}
                 surfaceGroup={props.surfaceGroup}
+                floatingRole={props.floatingRole ?? 'bar'}
                 glassEffectStyle={props.glassEffectStyle}
                 solidColor={props.surfaceColor}
                 style={[
