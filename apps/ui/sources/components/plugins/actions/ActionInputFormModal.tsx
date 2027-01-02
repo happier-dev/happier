@@ -179,8 +179,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     // A required account choice with no account cannot succeed: connect one before filling the form.
     const missingAccountField = fields.find((field) => field.resolvedEmptyConnectedAccountOptions === true && field.required === true);
     const needsNewAccount = missingAccountField !== undefined;
-    const missingAccountService = missingAccountField
-        ? props.form.presentation.connectedAccountServices?.[missingAccountField.path] : undefined;
+    const missingAccountSetup = missingAccountField
+        ? props.form.presentation.connectedAccountSetup?.[missingAccountField.path] : undefined;
     const requestedFields = missingAccountField ? NO_FIELDS : fields;
     const issue = missingAccountField ? undefined : props.validateInput?.(input);
     // Authored copy is said as it comes; a schema refusal waits until the person asks to send.
@@ -309,8 +309,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         close();
         const connecting = presentConnectSheet({
             intent: needsNewAccount ? 'add' : 'link',
-            // The host scoped the empty field to one service: connect that one, not the whole catalog.
-            ...(missingAccountService ? { service: missingAccountService } : {}),
+            service: missingAccountSetup?.service,
+            actionFormPurpose: missingAccountSetup?.purpose,
             ...(props.pickerContext?.machineId && props.pickerContext.serverId ? {
                 initialMachineTarget: {
                     serverIdentityId: captureServerProfileScopeResolver()(props.pickerContext.serverId),
@@ -319,7 +319,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
             } : {}),
         });
         props.onConnectAccount?.(connecting);
-    }, [close, missingAccountService, needsNewAccount, props.onConnectAccount, props.pickerContext?.machineId, props.pickerContext?.serverId]);
+    }, [close, missingAccountSetup, needsNewAccount, props.onConnectAccount, props.pickerContext?.machineId, props.pickerContext?.serverId]);
 
     const footer = React.useMemo(() => (
         <ModalCardFooterActions cancel={{ onPress: close, testID: 'plugin-contributed-action-form-cancel' }}>

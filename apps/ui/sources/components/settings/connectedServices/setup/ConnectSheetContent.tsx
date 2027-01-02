@@ -476,6 +476,7 @@ function ConnectAccountSheetLeaf(
           targetLocked={Boolean(purposeRequest)}
           methodOrder={props.request.methodOrder}
           credentialKinds={props.request.credentialKinds}
+          actionFormPurpose={props.request.actionFormPurpose}
         />
         </ConnectedServiceSetupFooterSlot.Provider>
       ) : null}

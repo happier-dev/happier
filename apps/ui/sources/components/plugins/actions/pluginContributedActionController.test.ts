@@ -3316,11 +3316,12 @@ describe('plugin contributed Action controller', () => {
         expect(field).not.toHaveProperty('connectedAccountOptions');
     });
 
-    it('carries the service the host resolved for an empty Connected Account field onto the form', async () => {
+    it('carries the host setup scope for an empty Connected Account field onto the form', async () => {
         const service = { pluginId: 'acme.channels', localId: 'telegram' };
+        const purpose = { consumer: { pluginId: service.pluginId, localId: 'configure-account' }, purpose: 'select-account' };
         const resolveConnectedAccountOptions = vi.fn().mockResolvedValue({
             supported: true,
-            result: { ok: true, options: [], service },
+            result: { ok: true, options: [], service, purpose },
         });
         const controller = createPluginContributedActionController({
             resolveCurrent: () => snapshot([action({
@@ -3336,7 +3337,7 @@ describe('plugin contributed Action controller', () => {
         const opened = await controller.open(entry);
         if (opened.kind !== 'form') throw new Error('expected an openable empty Action form');
 
-        expect(opened.form.presentation.connectedAccountServices).toEqual({ credentialRef: service });
+        expect(opened.form.presentation.connectedAccountSetup).toEqual({ credentialRef: { service, purpose } });
     });
 
     it('keeps a successful empty Connected Account result open through the exact-bound form path', async () => {

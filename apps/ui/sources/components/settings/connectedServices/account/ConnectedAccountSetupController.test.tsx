@@ -3495,6 +3495,42 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(screen.findHostByTestId(`connected-service-setup:method:${modeId}`)?.props.accessibilityState?.checked).toBe(true);
     });
 
+    it('offers only methods the empty Action field can use', async () => {
+        const { service: github } = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github;
+        const modeId = 'fine-grained-pat';
+        const appMode = GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID;
+        const purpose = { consumer: { pluginId: github.pluginId, localId: 'watch-repository' }, purpose: 'github-connected-account' };
+        const channel = { ...purpose, consumer: { ...purpose.consumer, localId: 'start-channel' } };
+        const pat = { ...authentication.modes[0], id: modeId };
+        installDescription({ ...described, service: github,
+            descriptor: { id: github.localId, title: 'GitHub', authentication: { defaultModeId: modeId, modes: [pat, {
+                ...pat, id: appMode, title: 'GitHub App installation',
+                purposeUse: { purpose: channel.purpose, actions: [channel.consumer.localId],
+                    refusal: { code: 'github_account_access_required', message: 'Connect an eligible account.' } },
+            }] } },
+            operationTransport: { kind: 'legacy', peerClass: 'revisioned_v2_v3', serviceId: 'github' },
+        }, 'github');
+        await installNativeConfigurationAttemptBoundary();
+        const featureResponse = (enabled: boolean) => createRootLayoutFeaturesResponse({ features: {
+            connectedServices: { enabled: true }, teams: { enabled: true }, plugins: {
+                enabled: true, webhooks: { enabled: true }, githubChannelsApp: { enabled },
+            },
+        }, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } } });
+        primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features: featureResponse(true) } });
+        const setup = (actionFormPurpose?: typeof purpose) => <InjectedAuthProvider credentials={null}>
+            <ConnectedAccountSetupController service={github} targetSelection={selection} panel={{
+                intent: { kind: 'add' }, onConnected, onCancel, actionFormPurpose,
+            }} />
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(setup(purpose));
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+        expect(screen.findHostByTestId(`connected-service-setup:method:${appMode}`)).toBeNull();
+        await screen.update(setup(channel));
+        await vi.waitFor(() => expect(screen.findHostByTestId(`connected-service-setup:method:${appMode}`)).not.toBeNull());
+        await screen.update(setup());
+        expect(screen.findHostByTestId(`connected-service-setup:method:${appMode}`)).not.toBeNull();
+    });
+
     it('cancels locally without waiting and ignores a late submission reply after its host closes', async () => {
         const submitted = deferredReply();
         const cancelled = deferredReply();

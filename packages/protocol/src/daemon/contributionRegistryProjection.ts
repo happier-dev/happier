@@ -79,6 +79,7 @@ import { ActionReturnsContentV1Schema, ActionToolExposureSchema } from '../actio
 import { ActionSessionTargetDeclarationV1Schema } from '../actions/sessionTargetV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema as CanonicalQualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServiceIdSchema } from '../connect/connectedServiceBindings.js';
 import { ConnectedAccountPurposeDeclarationV1Schema } from '../connect/connectedAccountPurposes.js';
 import {
@@ -781,6 +782,8 @@ export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema 
      * derives it; a caller that offers connecting an account uses it instead of re-deriving the scope.
      */
     service: z.optional(PluginContributionIdentityV1Schema),
+    /** The admitted field's purpose for offering setup methods that the Action can use. */
+    purpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
   }),
   z.strictObject({
     ok: z.literal(false),

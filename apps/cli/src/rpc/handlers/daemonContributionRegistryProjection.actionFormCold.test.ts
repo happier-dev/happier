@@ -138,13 +138,17 @@ describe('cold installed plugin Action form admission', () => {
                 expectedOccurrenceId: fixture.registry.readPluginOccurrenceId?.(pluginId),
                 qualifiedActionId: `${pluginId}/${localId}`, fieldPath: 'credentialRef',
             });
-            const options = (profiles: QualifiedConnectedAccountProfileV4[]) => ({
-                ok: true, service, options: profiles.map(row => ({ value: row.ref, label: row.displayName })),
+            const options = (localId: string, profiles: QualifiedConnectedAccountProfileV4[]) => ({
+                ok: true, service,
+                purpose: { consumer: { pluginId, localId }, purpose: 'github-connected-account' },
+                options: profiles.map(row => ({ value: row.ref, label: row.displayName })),
             });
-            expect(await request(GITHUB_CHANNEL_ACTION_IDS.setup)).toEqual(options([app, profile]));
-            expect.soft(await request(GITHUB_EVENT_SETUP_ACTIONS_V1.repository)).toEqual(options([profile]));
+            const channel = GITHUB_CHANNEL_ACTION_IDS.setup;
+            const trigger = GITHUB_EVENT_SETUP_ACTIONS_V1.repository;
+            expect(await request(channel)).toEqual(options(channel, [app, profile]));
+            expect.soft(await request(trigger)).toEqual(options(trigger, [profile]));
             accounts = [app];
-            expect.soft(await request(GITHUB_EVENT_SETUP_ACTIONS_V1.repository)).toEqual(options([]));
+            expect.soft(await request(trigger)).toEqual(options(trigger, []));
 
             const submit = (localId: string, credentialRef: QualifiedConnectedAccountProfileV4['ref']) =>
                 resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
@@ -247,7 +251,7 @@ describe('cold installed plugin Action form admission', () => {
                 ? [{ label: 'gh', value: service, nativeServicePath: 'nativeService' }]
                 : [{ label: 'Setup account', value: profile.ref }, ...(retained ? [{
                     label: 'Team account', value: { teamId: team.teamId, selection: team.connectedServiceSelections[0] },
-                }] : [])], service });
+                }] : [])], service, purpose: { consumer: { pluginId, localId: 'setup' }, purpose: 'select-account' } });
             expect(fixture.registry.targetActionInvocations?.has(pluginId, 'setup')).toBe(false);
             fixture.registry.fencePluginConsumers?.([pluginId]);
             expect(await handler(request)).toMatchObject({ ok: false });

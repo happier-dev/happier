@@ -3,6 +3,7 @@ import type { InputHints as ActionInputHints } from '@happier-dev/protocol/input
 import type { PluginUiHostApiErrorPayloadV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -18,8 +19,11 @@ export type ActionInputFormPresentation = Readonly<{
      * adding one beside it. Resolution removes the field's own marker, so the host states it here.
      */
     choosesConnectedAccount?: true;
-    /** The service the host scoped a Connected Account field to, by field path: where connecting an account for it starts. */
-    connectedAccountServices?: Readonly<Record<string, PluginContributionIdentityV1>>;
+    /** The host's setup scope for a Connected Account field, keyed by field path. */
+    connectedAccountSetup?: Readonly<Record<string, Readonly<{
+        service?: PluginContributionIdentityV1;
+        purpose?: QualifiedConnectedAccountPurposeV1;
+    }>>>;
     /** The Action's typed execution realm, so a refusal says where it could not run (an Account Action names no Machine). */
     executionTarget?: PluginActionExecutionV2['target'];
 }>;

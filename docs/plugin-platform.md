@@ -13370,8 +13370,11 @@ than inventing an account id. See [Triage source ownership](triage-sources.md).
 
 The GitHub plugin's authentication mode declares the Actions that can use an
 App installation for its Connected Account purpose. The shared purpose
-inventory and admission use this declaration. The Channel credential broker
-still authorizes the caller and repository at credential acquisition.
+inventory and admission use this declaration. When an Action field has no
+eligible Connected Account, its daemon reply supplies the admitted purpose so
+the Connect sheet can use the same declaration to offer sign-in methods. The
+Channel credential broker authorizes the caller and repository at credential
+acquisition.
 
 `plugins.githubChannelsApp` defaults to off. A GitHub App Connected Account
 stores the Home installation record ID and the GitHub repository ID. The

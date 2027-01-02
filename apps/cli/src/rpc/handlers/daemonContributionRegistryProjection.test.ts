@@ -766,8 +766,9 @@ describe('daemon contribution registry projection rpc handler', () => {
                 },
                 label: 'Account one',
             }],
-            // The scope the daemon derived is carried so a caller can offer connecting that service.
+            // Connecting an account for the field uses the same admitted scope as inventory.
             service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' },
         });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledWith({
             purpose: {
@@ -811,7 +812,8 @@ describe('daemon contribution registry projection rpc handler', () => {
         })).resolves.toEqual({ ok: true, options: [personal, ...(acceptsTeamResource ? [team] : []),
             ...(acceptsTeamResource && !eventSource ? [direct] : []),
             ...(declaration === 'finite Action' ? [accountShare, directAccountShare] : [])],
-            service: { pluginId: 'acme.action-form', localId: 'account' } });
+            service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' } });
     });
 
     it('uses the target Action occurrence rather than the aggregate projection generation for Action-form Connected Account options', async () => {
@@ -831,7 +833,10 @@ describe('daemon contribution registry projection rpc handler', () => {
             fieldPath: 'credentialRef',
         };
 
-        await expect(handler(request)).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
+        await expect(handler(request)).resolves.toEqual({
+            ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' },
+        });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledOnce();
 
         await expect(handler({ ...request, expectedOccurrenceId: 'retired-occurrence' })).resolves.toEqual({
@@ -856,7 +861,10 @@ describe('daemon contribution registry projection rpc handler', () => {
             expectedOccurrenceId: ACTION_FORM_OCCURRENCE_ID,
             qualifiedActionId: 'acme.action-form/run',
             fieldPath: 'credentialRef',
-        })).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
+        })).resolves.toEqual({
+            ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' },
+        });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledWith({
             purpose: {
                 consumer: { pluginId: 'acme.action-form', localId: 'run' },
@@ -884,7 +892,10 @@ describe('daemon contribution registry projection rpc handler', () => {
             targetActionInvocations: createActionFormTargetInvocationRuntime(),
             listActionFormConnectedAccountOptions: staleList,
         });
-        await expect(stale(request)).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
+        await expect(stale(request)).resolves.toEqual({
+            ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' },
+        });
         expect(staleList).toHaveBeenCalledOnce();
 
         const unmaterializedList = vi.fn<ActionFormOptionsResolve>(async () => []);
@@ -920,7 +931,10 @@ describe('daemon contribution registry projection rpc handler', () => {
             targetActionInvocations: createActionFormTargetInvocationRuntime(),
             listActionFormConnectedAccountOptions: multipleSelectList,
         });
-        await expect(multipleSelect(request)).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
+        await expect(multipleSelect(request)).resolves.toEqual({
+            ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' },
+        });
         expect(multipleSelectList).toHaveBeenCalledOnce();
 
         const zeroSelectList = vi.fn<ActionFormOptionsResolve>(async () => []);
@@ -955,7 +969,10 @@ describe('daemon contribution registry projection rpc handler', () => {
             expectedOccurrenceId: ACTION_FORM_OCCURRENCE_ID,
             qualifiedActionId: 'acme.action-form/run',
             fieldPath: 'credentialRef',
-        })).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
+        })).resolves.toEqual({
+            ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' },
+            purpose: { consumer: { pluginId: 'acme.action-form', localId: 'run' }, purpose: 'select-account' },
+        });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledOnce();
     });
 

@@ -20,6 +20,7 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { useMachineAdministrationTargetSelection, type MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { ConnectedServiceId} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
@@ -88,6 +89,7 @@ export type ConnectedServiceSetupPanelProps = Readonly<{
     methodOrder?: 'declaredDefault';
     /** The credentials the caller's use accepts (see the controller's panel intent). */
     credentialKinds?: readonly ConnectedServiceCredentialKind[];
+    actionFormPurpose?: QualifiedConnectedAccountPurposeV1;
     /**
      * `sheet`: the Connect sheet (`presentConnectSheet`, the one presentation for adding an account) owns the frame,
      * its head (named by `presentConnectedServiceSetupHeading`) and footer; the panel draws only the body, a service's
@@ -333,13 +335,14 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         resumeAttemptId,
         ...(props.methodOrder ? { methodOrder: props.methodOrder } : {}),
         ...(props.credentialKinds ? { credentialKinds: props.credentialKinds } : {}),
+        actionFormPurpose: props.actionFormPurpose,
         onModeChange: selectMode,
         onMachineRequirementChange: reportMachineRequirement,
         // Cancel leaves the sign-in where it stands: back to the services, or closed.
         onCancel: back,
         // A sheet names the sign-in's Machine as a field under the steps; a page keeps it in its header.
         ...(onPageChrome ? {} : { machineField: { disabled: targetLocked } }),
-    }), [back, handleConnected, onPageChrome, props.credentialKinds, props.methodOrder, reconnectAccountId, reconnectRepair, reportMachineRequirement, resumeAttemptId, selectMode, selectedModeId, targetLocked]);
+    }), [back, handleConnected, onPageChrome, props.actionFormPurpose, props.credentialKinds, props.methodOrder, reconnectAccountId, reconnectRepair, reportMachineRequirement, resumeAttemptId, selectMode, selectedModeId, targetLocked]);
 
     const renderFlow = (entry: ConnectedServiceSetupCatalogEntry) => (
         <View style={styles.flow} testID="connected-service-setup:service-flow">

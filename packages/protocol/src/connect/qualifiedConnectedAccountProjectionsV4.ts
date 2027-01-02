@@ -9,6 +9,7 @@ import { ConnectedAccountAccessModeV1Schema } from './connectedAccountAccessMode
 
 import {
   PluginContributionLocalIdSchema,
+  type PluginContributionIdentityV1,
 } from '../plugins/contributionIdentity.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
@@ -33,7 +34,7 @@ import {
   sameQualifiedConnectedAccountRef,
 } from './qualifiedConnectedAccountPersistence.js';
 import { ConnectedAccountDirectExportProjectionV1Schema, requiresConnectedAccountConfigurationRevisionV1 } from './pluginConnectedAccountAuthenticationV2.js';
-import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import type { PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { QualifiedConnectedAccountPurposeV1 } from './connectedAccountPurposeIdentity.js';
 import { readQuotaRefusal } from './connectedServiceComparableQuota.js';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from './qualifiedConnectedAccountsV4.js';
@@ -530,9 +531,20 @@ export function readQualifiedConnectedAccountPurposeModeRefusal(input: Readonly<
   purpose: QualifiedConnectedAccountPurposeV1 | null;
 }>) {
   const mode = input.authentication.modes.find(candidate => candidate.id === input.profile.authenticationModeId);
-  if (mode?.kind !== 'manual' || !mode.purposeUse) return null;
-  const { purpose, actions, refusal } = mode.purposeUse;
-  return input.purpose?.purpose === purpose && input.purpose.consumer.pluginId === input.profile.ref.service.pluginId
+  return mode ? readConnectedAccountAuthenticationModePurposeRefusal({
+    mode, service: input.profile.ref.service, purpose: input.purpose,
+  }) : null;
+}
+
+/** Credential setup and existing-account admission use the same mode rule. */
+export function readConnectedAccountAuthenticationModePurposeRefusal(input: Readonly<{
+  mode: PluginConnectedAccountAuthenticationModeV2;
+  service: PluginContributionIdentityV1;
+  purpose: QualifiedConnectedAccountPurposeV1 | null;
+}>) {
+  if (input.mode.kind !== 'manual' || !input.mode.purposeUse) return null;
+  const { purpose, actions, refusal } = input.mode.purposeUse;
+  return input.purpose?.purpose === purpose && input.purpose.consumer.pluginId === input.service.pluginId
     && actions.includes(input.purpose.consumer.localId) ? null : refusal;
 }
 

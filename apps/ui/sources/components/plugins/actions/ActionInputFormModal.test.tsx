@@ -569,8 +569,9 @@ describe('ActionInputFormModal', () => {
         const show = vi.spyOn(Modal, 'show').mockReturnValue('repair-connect');
         const setChrome = vi.fn();
         const service = { pluginId: 'happier.channel-telegram', localId: 'telegram' };
+        const purpose = { consumer: { pluginId: service.pluginId, localId: 'setup' }, purpose: 'select-account' };
         const form = createActionInputForm({
-            presentation: { title: 'Connect Telegram', description: null, connectedAccountServices: { credentialRef: service },
+            presentation: { title: 'Connect Telegram', description: null, connectedAccountSetup: { credentialRef: { service, purpose } },
                 inputHints: { fields: [{
                     path: 'credentialRef', title: 'Telegram bot account', widget: 'select', options: [], required: true,
                     resolvedEmptyConnectedAccountOptions: true,
@@ -586,7 +587,7 @@ describe('ActionInputFormModal', () => {
                     && child.props.testID === 'plugin-contributed-action-form-repair-connected-accounts'
                 ));
             await act(async () => { repair?.props.onPress?.(); });
-            expect(show.mock.calls[0]![0].props?.request).toMatchObject({ intent: 'add', service });
+            expect(show.mock.calls[0]![0].props?.request).toMatchObject({ intent: 'add', service, actionFormPurpose: purpose });
             show.mock.calls[0]![0].onRequestClose?.();
         } finally { show.mockRestore(); }
     });

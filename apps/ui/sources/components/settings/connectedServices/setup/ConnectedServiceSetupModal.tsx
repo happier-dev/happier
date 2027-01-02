@@ -34,6 +34,8 @@ export type ConnectSheetAccountRequest = Readonly<{
     scope?: AccountSettingsScope | null;
     service?: PluginContributionIdentityV1;
     purpose?: QualifiedConnectedAccountPurposeV1;
+    /** An empty Action field can recover only by adding a method its admitted purpose uses. */
+    actionFormPurpose?: QualifiedConnectedAccountPurposeV1;
     account?: QualifiedConnectedAccountRef;
     /** Account inventory supplied by a host that owns its own presentation data. */
     accountInventory?: Readonly<AccountProfile['connectedAccountsV4']>;

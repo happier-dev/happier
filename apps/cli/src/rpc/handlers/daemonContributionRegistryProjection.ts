@@ -4009,6 +4009,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             return DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
                 ok: true,
                 options,
+                purpose: currentAuthorization.purpose,
                 ...(currentAuthorization.serviceRefs.length === 1 ? { service: currentAuthorization.serviceRefs[0] } : {}),
             });
         } catch (error) {
