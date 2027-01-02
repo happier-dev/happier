@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "source": "Vitest file summaries from CI runs 52677529320 and 52732203566. Average when both runs measured a file, otherwise use the available sample.",
+  "source": "Vitest file summaries from CI runs 52677529320 and 52732203566. Average when both runs measured a file, otherwise use the available sample. The GitHub pull request suite uses its small-worker Vitest file summary.",
   "seconds": {
     "suites/core-e2e/accountDirectory.enrollmentOutage.slow.e2e.test.ts": 50.317,
     "suites/core-e2e/accountDirectory.homeEnrollment.composedCaller.slow.e2e.test.ts": 65.976,
@@ -358,6 +358,7 @@
     "suites/core-e2e/workflow.activity.slow.e2e.test.ts": 132.551,
     "suites/core-e2e/workflow.apiTokenReads.slow.e2e.test.ts": 164.3395,
     "suites/core-e2e/workflow.artifactTraffic.slow.e2e.test.ts": 68.236,
+    "suites/core-e2e/workflow.browserPullRequestSuite.slow.e2e.test.ts": 385.706,
     "suites/core-e2e/workflow.channels.journey.slow.e2e.test.ts": 75.2505,
     "suites/core-e2e/workflow.emptySessionTranscriptCost.slow.e2e.test.ts": 90.7115,
     "suites/core-e2e/workflow.fin.goal.journey.slow.e2e.test.ts": 111.941,
