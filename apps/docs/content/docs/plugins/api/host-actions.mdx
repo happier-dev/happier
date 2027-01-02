@@ -25259,7 +25259,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.list`
 
-**List Sessions** — List recent sessions the user can target.
+**List Sessions** — List recent Sessions, or find the lead, peers and helpers around your Session or Run.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -25270,6 +25270,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Input guidance**
 
 - `view` (select): View — Summary rows, or the marked operational awareness projection.
+- `around` (json): Around your Session or Run — Optional includeFinished, includeDeeper and includeRuns switches.
 - `underSessionId` (text): Session led subtree
 - `project` (json): Project — Exact Home and accepted Project key.
 - `limit` (text): Limit
