@@ -6,13 +6,12 @@ import { useDeploymentPlatformTargetTitles } from '@/components/projects/deploym
 import { targetLinkDisplayName } from '@/components/projects/deployments/deploymentTargetLinkName';
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentCollection } from '@/components/projects/deployments/useDeploymentReads';
-import { useEnvironmentRecord } from '@/components/projects/deployments/useEnvironmentName';
 import { useProjectSourceNameReading } from '@/components/projects/sources/useProjectSources';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { useWorkflowAppReading } from '../presentation/useWorkflowAppReading';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 /** The inputs that together name one app: its Home, the app itself and where on it the step works. */
@@ -46,10 +45,10 @@ export type WorkflowDeploymentApp = Readonly<{
 export function useWorkflowDeploymentApp(block: WorkflowActionLeafV1, enabled: boolean): WorkflowDeploymentApp | null {
     const environmentId = enabled ? fixedText(block.input.environmentId) : null;
     const serverId = enabled ? fixedText(block.input.serverId) : null;
-    const { value, settled, missing, refresh } = useEnvironmentRecord(serverId, environmentId);
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(environmentId === null ? null : serverId);
-    const gone = missing || value?.environment.deletedAtMs !== undefined;
-    const loading = !gone && value === null && !settled && (resolution.kind === 'bound' || resolution.kind === 'resolving');
+    const app = useWorkflowAppReading(serverId, environmentId);
+    const value = app?.record ?? null;
+    const binding = app?.binding ?? null;
+    const gone = app?.gone === true;
     const project = useProjectSourceNameReading(binding, gone ? null : value?.environment.projectSourceId ?? null).name;
     // Unlinking also takes an app's databases off it; every other step works where the app itself runs.
     const anyRole = block.actionId === DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1;
@@ -60,11 +59,9 @@ export function useWorkflowDeploymentApp(block: WorkflowActionLeafV1, enabled: b
     const machineNames = useMachineDisplayNamesById(several ? links.flatMap(({ targetLink }) => targetLink.machines) : NO_MACHINES,
         serverId === null ? {} : { serverId });
     const platformTitle = useDeploymentPlatformTargetTitles(binding, several && links.some(({ targetLink }) => targetLink.source.kind === 'plugin'));
-    if (environmentId === null) return null;
-    const unreadable = !gone && !loading && value === null;
-    const title = gone || unreadable ? t('common.unavailable') : loading ? t('common.loading')
-        : value?.content?.name ?? t('workflows.triggers.card.subjectKinds.app.this');
-    return { environmentId, title, project, loading, gone, unreadable, readAgain: () => { void refresh(); }, targets: links.map(row => ({ id: row.targetLink.id,
+    if (environmentId === null || app === null) return null;
+    const { title, loading, unreadable } = app;
+    return { environmentId, title, project, loading, gone, unreadable, readAgain: () => { void app.refresh(); }, targets: links.map(row => ({ id: row.targetLink.id,
         title: targetLinkDisplayName(row, row.content, row.targetLink.source.kind === 'plugin' ? platformTitle(row.targetLink.source) : null,
             value?.content?.name ?? '', machineId => machineNames[machineId] ?? machineId) })) };
 }

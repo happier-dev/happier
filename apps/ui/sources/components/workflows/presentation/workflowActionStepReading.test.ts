@@ -62,6 +62,14 @@ describe('what a built-in Action step was given and what came of it', () => {
     expect(read()?.technicalLines.some(line => line.value === 'machine')).toBe(true);
   });
 
+  it('names the app a step deployed, and keeps its id technical; without a name the id stays there alone', () => {
+    const read = (appName?: string) => readWorkflowActionStep({ execution: { kind: 'action', actionId: 'deployments.deploy', localInputId: 'deploy-input',
+      actionRequestId: 'request-6', input: { serverId: 'home', environmentId: 'env-shop', targetLinkId: 'link-shop', expectedRevision: 1 } }, result: undefined, appName });
+    expect(read('Shop')?.inputRows).toEqual([{ key: 'environmentId', label: t('workflows.triggers.card.subjectKinds.app.label'), text: 'Shop' }]);
+    expect(read()?.inputRows).toEqual([]);
+    for (const reading of [read('Shop'), read()]) expect(reading?.technicalLines.find(line => line.key === 'input:environmentId')?.value).toBe('env-shop');
+  });
+
   it.each([
     ['waits after a person’s Stop', 'none', { status: 'held', localId: 'sent-1', code: 'session_input_target_unavailable',
       failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } }, () => t('errors.sessionHeldByPerson')],

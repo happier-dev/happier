@@ -50,6 +50,7 @@ import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureIt
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 import { useCheckoutName } from '@/components/projects/useAccountCheckouts';
+import { useWorkflowAppReading } from '../presentation/useWorkflowAppReading';
 import { readWorkflowActionStep, type WorkflowCheckReading } from '../presentation/workflowActionStepReading';
 import { describeExperimentReadingProblem } from '@/components/experiments/experimentReadingProblem';
 import { createExperimentNumberFormat } from '@/components/experiments/experimentUnits';
@@ -68,6 +69,7 @@ import { projectWorkflowInvocationRequests } from './workflowPermissionRequests'
 import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
 
 const NO_PENDING_REQUESTS: ReadonlySet<string> = new Set();
+const NO_ACTION_INPUT: Readonly<Record<string, unknown>> = Object.freeze({});
 
 /**
  * One exact selected invocation.
@@ -293,10 +295,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     const recordedResult = props.finalResult != null ? props.finalResult.value : props.progress?.result;
     const namesCheckout = execution?.kind === 'action' && isRecord(execution.input) && Object.values(execution.input).some(value => WorkspaceAddressV1Schema.safeParse(value).success);
     const nameCheckout = useCheckoutName(namesCheckout);
+    const { serverId, environmentId } = execution?.kind === 'action' && isRecord(execution.input) ? execution.input : NO_ACTION_INPUT;
+    const appName = useWorkflowAppReading(typeof serverId === 'string' ? serverId : null,
+        typeof serverId === 'string' && typeof environmentId === 'string' ? environmentId : null)?.title ?? null;
     // A Machine setup step shows its own software instead; a result shown above stays out of the pane altogether.
     const actionStep = React.useMemo(() => props.machineSetupStep === true || props.progress === null || props.progress.input !== undefined ? null
-        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result, nameCheckout }),
-    [nameCheckout, props.machineSetupStep, props.progress, props.resultShownAbove]);
+        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result, nameCheckout, appName }),
+    [appName, nameCheckout, props.machineSetupStep, props.progress, props.resultShownAbove]);
     const visibleResult = actionStep !== null && recordedResult !== undefined && props.progress?.result !== undefined
         && sameStrictJsonValue(recordedResult, props.progress.result) ? actionStep.result : recordedResult;
     const reportText = readWorkflowReturnedResultTextV1(visibleResult);

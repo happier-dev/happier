@@ -116,6 +116,8 @@ export function readWorkflowActionStep(params: Readonly<{
   result: JsonValue | undefined;
   /** What the Account calls a checkout; without it, one reads as its folder. */
   nameCheckout?: (address: WorkspaceAddressV1) => string;
+  /** What the app this step works on is called, or the word for why it has no name to show. */
+  appName?: string | null;
 }>): WorkflowActionStepReading | null {
   const { execution, result } = params;
   if (execution?.kind !== 'action' || findActionSpec(execution.actionId) === undefined) return null;
@@ -143,11 +145,13 @@ export function readWorkflowActionStep(params: Readonly<{
     const script = actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.path === 'selection' && isRecord(input)
       ? readProjectScriptName(input.selection) : null;
     const checkout = isRecord(input) ? WorkspaceAddressV1Schema.safeParse(input[row.path]).data : undefined;
-    const text = script ?? (checkout ? params.nameCheckout?.(checkout) ?? checkout.rootPath : readRowText(row));
-    // A checkout's exact address stays beside its name.
-    if (text === null || checkout) technicalLines.push(...rowLines('input', row, input));
+    const app = row.path === 'environmentId';
+    const text = app ? params.appName ?? null : script ?? (checkout ? params.nameCheckout?.(checkout) ?? checkout.rootPath : readRowText(row));
+    // A checkout's exact address and an app's id stay beside the name.
+    if (text === null || checkout || app) technicalLines.push(...rowLines('input', row, input));
     // The check's own words already say what the step was given.
-    if (text !== null && check === null) inputRows.push({ key: row.path, label: row.title, text });
+    if (text !== null && check === null) inputRows.push({ key: row.path, text,
+      label: app ? t('workflows.triggers.card.subjectKinds.app.label') : row.title });
   }
   return { check, result: readable, inputRows, technicalLines };
 }

@@ -174,7 +174,8 @@ function activityContent(
     ),
     body:
       lead || detail ? (
-        <Text variant="meta" style={styles.detail} numberOfLines={2}>
+        // A failure's reason and what to do about it are never cut.
+        <Text variant="meta" style={styles.detail} numberOfLines={lead?.tone ? undefined : 2}>
           {lead ? (
             <Text
               variant="meta"

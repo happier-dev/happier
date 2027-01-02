@@ -481,13 +481,15 @@ export const DeploymentServingReceipt = React.memo(
 function RunTitle(props: Readonly<{ run: DeploymentCardRun; variant: 'heading' | 'label' }>) {
   const { run } = props;
   const failed = run.kind === 'failed';
+  // What went wrong and what to do about it are never cut; what a running deploy builds stays short.
+  const running = run.kind === 'running';
   return (
     <View style={styles.runTitle}>
-      <Text variant={props.variant} emphasis={props.variant === 'label' ? 'semiBold' : undefined} numberOfLines={1}
+      <Text variant={props.variant} emphasis={props.variant === 'label' ? 'semiBold' : undefined} numberOfLines={running ? 1 : undefined}
         style={failed ? styles.failed : styles.primary} testID="project-deployments.environment.run.title">
         {run.title}
       </Text>
-      {run.lead ? <Text variant="meta" numberOfLines={2} style={styles.secondary}>{run.lead}</Text> : null}
+      {run.lead ? <Text variant="meta" numberOfLines={running ? 2 : undefined} style={styles.secondary}>{run.lead}</Text> : null}
     </View>
   );
 }
