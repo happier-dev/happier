@@ -403,7 +403,10 @@ else process.exit(23);
             expect(result).toMatchObject({ ok: true, result: { kind: 'adopted', environmentId: 'adopted-environment', projectSourceId: 'source', targetLinkId: 'native-target' } });
             expect(await executor.execute('machines.services.adopt', apply, context)).toEqual(result);
             phase = 'new request existing native link';
-            expect(await executor.execute('machines.services.adopt', { ...apply, requestKey: 'adopt-existing' }, context)).toEqual(result);
+            if (!result.ok) throw new Error('Expected successful adoption');
+            const adopted = MachineServiceAdoptResultV1Schema.parse(result.result);
+            expect(await executor.execute('machines.services.adopt', { ...apply, requestKey: 'adopt-existing' }, context))
+                .toEqual({ ...result, result: { ...adopted, changed: false } });
             phase = 'protected stored content';
             const store = createCredentialedAccountArtifactStore(credentials);
             const environmentArtifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(environment.environment.contentArtifactId,
