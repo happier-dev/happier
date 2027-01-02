@@ -1,3 +1,5 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionMemberStartConfirmationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { isNativePlanExit, mayCarryPermissionModeAfterPlan } from './nativePlanExit';
 import { readStoredHappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
@@ -152,6 +154,7 @@ export interface PermissionResponse {
     handoverLocalId?: string;
     approved?: boolean;
     nativeChoice?: NativePermissionChoiceAnswerV1;
+    memberStartResult?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionMemberStartResultV1;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
     decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
     answeringClientCategory?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAnsweringClientCategoryV1;
@@ -640,6 +643,12 @@ function isPermissionResponseAuthorityValid(params: Readonly<{
     )) return false;
 
     if (context.source === HAPPIER_ACTION_REQUEST_SOURCE) {
+        const input = readRecord(context.toolInput);
+        if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            && SessionMemberStartConfirmationV1Schema.safeParse(input.preview).success) {
+            // The Session confirmation owner settles the App's start result on the current response path.
+            return false;
+        }
         return !hasAllowedTools && !hasUpdatedPermissions && !hasExecPolicyAmendment && !hasAnswers
             && (response.decision === undefined || response.decision === 'approved'
                 || response.decision === 'denied' || response.decision === 'abort');
@@ -2225,6 +2234,10 @@ export abstract class BasePermissionHandler {
                         requestId: requestIdFor(response),
                     } as const;
                 }
+            }
+            if (response.memberStartResult) {
+                return { ok: false, errorCode: isNonPerson ? 'present_user_required' : 'permission_response_invalid',
+                    requestId: requestIdFor(response) } as const;
             }
             const effectiveDecisionActor: PresentUserDecisionActor =
                 isNonPerson
@@ -4226,7 +4239,7 @@ export abstract class BasePermissionHandler {
             const confirmation = await (this.session as AgentStateRequestStoreBindableSession)
                 .respondToSessionActionConfirmation?.(parsed.data, actor);
             if (confirmation === 'resolved') return 'applied';
-            if (confirmation === 'invalid') return 'permission_response_invalid';
+            if (confirmation === 'invalid' || ('memberStartResult' in parsed.data && parsed.data.memberStartResult)) return 'permission_response_invalid';
         }
         const give = () => this.handleIncomingPermissionResponse(parsed.data, {
             expectedRequestKind: isQuestionAnswer ? 'user_action' : 'permission',

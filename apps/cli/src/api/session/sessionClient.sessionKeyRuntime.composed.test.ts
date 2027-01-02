@@ -132,7 +132,7 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         vi.restoreAllMocks();
     });
 
-    function createGuestClient(guest: GuestCase, answers: ReadonlyArray<unknown | (() => unknown)>) {
+    function createGuestClient(guest: GuestCase, answers: ReadonlyArray<unknown | (() => unknown)>, signed = false) {
         const pending = [...answers];
         const emitWithAck = vi.fn((event: string, _payload: unknown) => {
             if (event !== 'update-state') return { result: 'success' };
@@ -145,6 +145,11 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         const client = createTestApiSessionClient(ApiSessionClient, MACHINE_BEARER, guest.session(), {
             transport: { ...createAccountSessionClientTransport(MACHINE_BEARER), sessionDetailProof: DETAIL_PROOF },
             metadataAuthority: { kind: 'shared_editor' },
+            ...(signed ? { runtimePrincipalAccountId: 'guest-account', signedSession: {
+                sessionId: SESSION_ID, accountId: 'guest-account',
+                encryptionMode: guest === cases[0] ? 'e2ee' as const : 'plain' as const,
+                readDiscussionKey: async () => null,
+            } } : {}),
             getAccountEncryptionCurrentness,
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } }) }),
         });
@@ -154,7 +159,9 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             .map(([, payload]) => {
                 const request = payload as { sid: unknown; patch: unknown };
                 expect(request.sid).toBe(SESSION_ID);
-                return SessionMetadataTuplePatchV1Schema.parse(request.patch);
+                const patch = SessionMetadataTuplePatchV1Schema.parse(request.patch);
+                if (patch.mode !== 'owner') throw new Error('Expected a Session-key owner tuple');
+                return patch;
             });
         return { client, tuplePatches, getAccountEncryptionCurrentness };
     }
@@ -398,6 +405,99 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
     }
     const savedByOwnProcess = { ok: false as const, errorCode: 'session_field_saved_by_own_process', error: 'session_field_saved_by_own_process' };
     const withoutSignIn = refuseAgentActionWithoutRequesterSignInV1();
+
+    it.each(cases)('returns the member start result from the owner through the Session request for $name', async guest => {
+        let version = 2;
+        let stored = guest.raw({ metadataVersion: 4, agentStateVersion: version });
+        fetchSessionByIdCompatMock.mockImplementation(async () => stored);
+        const acceptWrite = () => {
+            const patch = tuplePatches().at(-1)!;
+            if (patch.mode !== 'owner' || !patch.agentState.ciphertext) throw new Error('Expected the Session Agent state');
+            version += 1;
+            stored = { ...stored, agentState: patch.agentState.ciphertext, agentStateVersion: version };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version } };
+        };
+        const { client, tuplePatches } = createGuestClient(guest,
+            [acceptWrite, acceptWrite, acceptWrite, acceptWrite], true);
+        class QuestionHandler extends BasePermissionHandler {
+            protected getLogPrefix() { return '[member question]'; }
+        }
+        new QuestionHandler(client);
+        const lifetime = new AbortController();
+        onTestFinished(() => lifetime.abort());
+        const input = { directory: { kind: 'path', path: '/guest/project' } };
+        const answer = client.confirmSessionAction({
+            actionId: 'session.spawn_new', sessionId: SESSION_ID, input,
+            preview: { kind: 'member_start', input, workDepth: 2 },
+            context: { surface: 'agent', authority: 'account_automation', defaultSessionId: SESSION_ID,
+                actionCaller: { kind: 'session', sessionId: SESSION_ID, starterDepth: 1, turnDepth: 1 },
+                sessionInputSource: { sourceSessionId: SESSION_ID, sourceTurnId: 'member-turn', via: 'mcp' },
+            },
+        }, { turnId: 'member-turn', lifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted });
+        const readRequests = () => AgentStateSchema.parse(guest.openAgentState(String(stored.agentState))).requests ?? {};
+        await vi.waitFor(() => expect(Object.keys(readRequests())).toHaveLength(1));
+        const [id, request] = Object.entries(readRequests())[0]!;
+        if (typeof request.createdAt !== 'number') throw new Error('Expected the member request occurrence');
+        const response = { id, turnId: 'member-turn', requestCreatedAt: request.createdAt, approved: true,
+            memberStartResult: { status: 'started' as const, sessionId: 'new-member' } };
+        const owner = { kind: 'accountUser', accountId: 'guest-account', relationship: 'owner' } as const;
+        await expect(client.respondToSessionActionConfirmation(response, {
+            kind: 'accountUser', accountId: 'another-account', relationship: 'sharedApprover',
+        })).resolves.toBe('invalid');
+        await expect(client.respondToSessionActionConfirmation({
+            ...response, requestCreatedAt: response.requestCreatedAt + 1,
+        }, owner)).resolves.toBe('not_found');
+        await expect(client.respondToSessionActionConfirmation(response, owner)).resolves.toBe('resolved');
+        await expect(answer).resolves.toMatchObject({
+            decision: 'approve', memberStartResult: { status: 'started', sessionId: 'new-member' },
+        });
+        expect(readRequests()).toEqual({});
+        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+    });
+
+    it('gives a turnless ordinary confirmation answer to the existing signed Session handler', async () => {
+        const guest = cases[1]!;
+        let stored = guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
+        fetchSessionByIdCompatMock.mockImplementation(async () => stored);
+        let version = 2;
+        const acceptWrite = () => {
+            const patch = tuplePatches().at(-1)!;
+            if (patch.mode !== 'owner' || !patch.agentState.ciphertext) throw new Error('Expected the Session Agent state');
+            stored = { ...stored, agentState: patch.agentState.ciphertext, agentStateVersion: ++version };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version } };
+        };
+        const { client, tuplePatches } = createGuestClient(guest,
+            Array.from({ length: 5 }, () => acceptWrite), true);
+        class QuestionHandler extends BasePermissionHandler {
+            protected getLogPrefix() { return '[ordinary confirmation]'; }
+        }
+        new QuestionHandler(client);
+        const lifetime = new AbortController();
+        onTestFinished(() => lifetime.abort());
+        const turnId = 'ordinary-turn';
+        const decision = client.confirmSessionAction({
+            actionId: 'session.terminalComposer.clear', sessionId: SESSION_ID, input: {}, preview: {},
+            context: { surface: 'agent', authority: 'account_automation', defaultSessionId: SESSION_ID,
+                actionCaller: { kind: 'session', sessionId: SESSION_ID, starterDepth: 1, turnDepth: 1 },
+                sessionInputSource: { sourceSessionId: SESSION_ID, sourceTurnId: turnId, via: 'mcp' },
+            },
+        }, { turnId, lifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted });
+        const readRequests = () => AgentStateSchema.parse(guest.openAgentState(String(stored.agentState))).requests ?? {};
+        await vi.waitFor(() => expect(Object.keys(readRequests())).toHaveLength(1));
+        const [id] = Object.keys(readRequests());
+        const answer = (turnId?: string) => client.rpcHandlerManager.handleRequest({
+            method: `${SESSION_ID}:session.permission.respond`,
+            params: { id, approved: true, ...(turnId === undefined ? {} : { turnId }) },
+            callerAuthority: 'present_user',
+            authorization: { kind: 'session.permission.respond', sessionId: SESSION_ID,
+                actor: { kind: 'accountUser', accountId: 'guest-account', relationship: 'owner' } },
+        }, undefined, 'authenticated_home_socket');
+        await expect(answer()).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found', requestId: id });
+        expect(Object.keys(readRequests())).toEqual([id]);
+        await expect(answer(turnId)).resolves.toBeUndefined();
+        await expect(decision).resolves.toMatchObject({ decision: 'approve' });
+        expect(readRequests()).toEqual({});
+    });
 
     it.each(cases)('reopens the visual question raised by the Action for $name', async guest => {
         let version = 2;

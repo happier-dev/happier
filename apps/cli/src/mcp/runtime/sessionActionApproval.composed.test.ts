@@ -785,6 +785,89 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny', 'dialog_open', 
   }
 });
 
+it.each([
+  ['plain', 'stop'], ['e2ee', 'stop'], ['plain', 'started'], ['e2ee', 'started'],
+  ['plain', 'off'], ['e2ee', 'typed-refusal'], ['e2ee', 'reject'],
+] as const)('waits for the Restricted %s member start: %s', async (encryptionMode, answer) => {
+  const sessionId = 'guest-lead';
+  let state: AgentState = { requests: {}, completedRequests: {} };
+  const session = { sessionId, getAgentStateSnapshot: () => state,
+    updateAgentState: (update: (current: AgentState) => AgentState) => { state = update(state); },
+    updateAgentStateRequestSettlement: async (update: (current: AgentState) => AgentState) => {
+      session.updateAgentState(update);
+    } };
+  const store = new AgentStateRequestStore({ session, logPrefix: '[guest-member]' });
+  const lifetime = new AbortController();
+  const adapter = createSessionActionConfirmationAdapter({ sessionId, store, sessionSignal: lifetime.signal,
+    getAuthenticatedAccountId: async () => 'guest-account' });
+  const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+    execute: async () => { throw new Error('The Restricted computer cannot start the guest’s member'); },
+  });
+  const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager: rpc, updateMetadata() {},
+    getMetadataSnapshot: () => createTestMetadata(),
+    getServerBinding: () => ({ serverId: 'guest-home', serverUrl: 'https://guest-home.test' }),
+    hasOwnerMetadataAuthority: () => false,
+    getSignedSession: () => ({ sessionId, accountId: 'guest-account', encryptionMode, token: 'guest-session-token' }),
+    getWorkDepth: () => 1, getHostTurnWorkDepth: () => 1,
+    getRuntimeLifetimeSignal: () => lifetime.signal,
+    getActiveTurnPermissionWitness: () => ({ turnId: 'guest-turn', inputId: 'guest-input',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } }),
+    confirmSessionAction: (request, binding) => adapter.confirm(request, binding),
+  }, { authorityScope: 'session', sessionCredentials: { token: 'guest-session-token', encryption: null },
+    actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(
+      createWithheldRequesterAccountSettings({ token: 'guest-session-token', encryption: null }, 1).settings.actionsSettingsV1),
+  });
+  const client = new Client({ name: 'guest-member', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let execution: Promise<unknown> | undefined;
+  let settled: unknown;
+  try {
+    await runtime.mcp.connect(serverTransport);
+    await client.connect(clientTransport);
+    execution = client.callTool({ name: 'action_execute', arguments: {
+      actionId: 'session.spawn_new', input: { directory: { kind: 'path', path: '/fixture' }, title: 'Review the test' },
+    } }).then(result => { settled = result; return result; });
+    await vi.waitFor(() => expect(store.listOutstandingRequests(), JSON.stringify(settled)).toHaveLength(1));
+    expect(settled).toBeUndefined();
+    expect(store.listOutstandingRequests()[0]).toMatchObject({
+      kind: 'user_action', source: 'happier_action', turnId: 'guest-turn',
+      responseTarget: { sessionId, actionId: 'session.spawn_new', runtimeAccountId: 'guest-account' },
+    });
+    const pending = store.listOutstandingRequests()[0]!;
+    expect(pending.toolInput).toMatchObject({
+      preview: { kind: 'member_start', workDepth: 2, input: { directory: { kind: 'path', path: '/fixture' } } },
+    });
+    if (answer === 'stop') {
+      lifetime.abort();
+    } else {
+      const approved = answer === 'started' || answer === 'typed-refusal';
+      await store.completeRequest({ requestId: pending.requestId,
+        status: approved ? 'approved' : 'denied', decision: approved ? 'approved' : 'denied',
+        extraCompletedFields: answer === 'started' ? { memberStartResult: { status: 'started', sessionId: 'new-member' } }
+          : answer === 'off' || answer === 'typed-refusal' ? {
+            memberStartResult: { status: 'refused', errorCode: answer === 'off' ? 'action_disabled' : 'target_unavailable' },
+          } : {},
+      });
+    }
+    const expected = answer === 'started' ? 'new-member' : answer === 'stop' ? 'approval_canceled'
+      : answer === 'off' ? 'action_disabled' : answer === 'typed-refusal' ? 'target_unavailable' : 'approval_rejected';
+    await expect(execution).resolves.toMatchObject({
+      ...(answer === 'started' ? {} : { isError: true }),
+      content: [expect.objectContaining({ type: 'text', text: expect.stringContaining(expected) })],
+    });
+    expect(store.listOutstandingRequests()).toHaveLength(0);
+    expect(daemon.actionRequestCount).toBe(0);
+  } finally {
+    lifetime.abort();
+    await adapter.dispose();
+    await client.close();
+    await runtime.mcp.close();
+    await execution?.catch(() => undefined);
+    await daemon.close();
+  }
+});
+
 it('never delivers another Session target to the host-bound terminal transport', async () => {
   let composer = 'own terminal draft';
   const rpc = new RpcHandlerManager({ scopePrefix: 'actionwait-session', encryptionMode: 'plain' });

@@ -1,3 +1,7 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionMemberStartConfirmationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionMemberStartResultV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnHelpersOutV1 } from '@happier-dev/protocol';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
@@ -1328,10 +1332,13 @@ export class ApiSessionClient extends EventEmitter {
 
     async respondToSessionActionConfirmation(
         response: Readonly<{ id: string; turnId?: string; requestCreatedAt?: number; approved: boolean; decision?: string;
+            memberStartResult?: SessionMemberStartResultV1;
             answeringClientCategory?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAnsweringClientCategoryV1 }>,
         actor: import('@happier-dev/protocol').SessionPermissionAccountUserDecisionActorV1,
     ): Promise<'resolved' | 'not_found' | 'invalid'> {
-        const store = this.getOrCreateScopedSessionActionConfirmationRequestStore();
+        const signedStore = this.signedSession && this.writesAgentState() ? this.agentStateRequestStore : undefined;
+        const store = signedStore ?? this.getOrCreateScopedSessionActionConfirmationRequestStore();
+        if (response.memberStartResult && !signedStore) return 'invalid';
         if (!store) return 'not_found';
         const responseRecord = response as unknown as Readonly<Record<string, unknown>>;
         const hasForbiddenNativeFields = ['allowedTools', 'allowTools', 'updatedPermissions', 'answers'].some(
@@ -1346,6 +1353,12 @@ export class ApiSessionClient extends EventEmitter {
             const completedTarget = store.readCompletedResponseTarget(response.id);
             if (!completedTarget || (response.requestCreatedAt !== undefined
                 && completedTarget.completedRequest.createdAt !== response.requestCreatedAt)) return 'not_found';
+            if (signedStore) {
+                const target = SessionActionConfirmationResponseTargetV1Schema.safeParse(completedTarget.responseTarget).data;
+                if (target?.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return 'not_found';
+                if (actor.relationship !== 'owner' || actor.accountId !== target.runtimeAccountId
+                    || response.requestCreatedAt === undefined || response.turnId !== target.turnId) return 'invalid';
+            }
             if (!decision || hasForbiddenNativeFields) return 'invalid';
             const completed = store.readCompletedPermissionResponseClaim({
                 requestId: response.id,
@@ -1361,9 +1374,17 @@ export class ApiSessionClient extends EventEmitter {
             return completed.status === 'rejoined' ? 'resolved' : 'not_found';
         }
         if (response.requestCreatedAt !== undefined && outstanding.createdAt !== response.requestCreatedAt) return 'not_found';
-        if (hasForbiddenNativeFields) return 'invalid';
         const target = SessionActionConfirmationResponseTargetV1Schema.safeParse(outstanding.responseTarget);
-        if (!target.success || !decision || response.turnId !== target.data.turnId) return 'invalid';
+        const memberStart = signedStore && target.success && target.data.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            && SessionMemberStartConfirmationV1Schema.safeParse(readRecord(outstanding.toolInput).preview).success;
+        if (signedStore && !memberStart) return 'not_found';
+        if (hasForbiddenNativeFields || !target.success || !decision || response.turnId !== target.data.turnId) return 'invalid';
+        if (memberStart) {
+            if (actor.relationship !== 'owner' || actor.accountId !== target.data.runtimeAccountId
+                || response.requestCreatedAt === undefined
+                || (decision === 'approved' && !response.memberStartResult)
+                || (decision !== 'approved' && response.memberStartResult?.status === 'started')) return 'invalid';
+        }
         if (await this.getAuthenticatedAccountId() !== target.data.runtimeAccountId) return 'not_found';
         const claim = {
             version: 1 as const,
@@ -1386,6 +1407,7 @@ export class ApiSessionClient extends EventEmitter {
             status: decision === 'approved' ? 'approved' : 'denied',
             decision,
             extraCompletedFields: { permissionDecisionActorV1: actor,
+                ...(response.memberStartResult ? { memberStartResult: response.memberStartResult } : {}),
                 ...(response.answeringClientCategory ? { answeringClientCategory: response.answeringClientCategory } : {}) },
             isCurrent: () => runtimeStillCurrent,
         });

@@ -41,6 +41,10 @@ export type SessionRequestReadOutcome = 'pending' | 'settled';
 export type SessionTranscriptActions = Readonly<{
     /** 'waiting': the Home keeps the answer until the computer is back; `useWaitingAnswer` shows it. */
     respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void | 'waiting'>;
+    respondToMemberStart?(params: Readonly<{
+        requestId: string; turnId: string; requestCreatedAt: number;
+        decision: 'approve' | 'reject' | 'settings';
+    }>): Promise<'open' | 'answered'>;
     answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt' | 'handoverLocalId'> & (
         | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never; liveQuestionAnswer?: true })
         | { decision: 'reject'; answers?: never }

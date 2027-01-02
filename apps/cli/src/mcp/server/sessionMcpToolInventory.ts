@@ -1,3 +1,4 @@
+import { canAskForRestrictedMember, withRestrictedMemberQuestion } from './restrictedMemberQuestion';
 import { isDeepStrictEqual } from 'node:util';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { ActionId } from '@happier-dev/protocol';
@@ -204,8 +205,9 @@ export function createSessionMcpToolInventory(params: Readonly<{
         await readRawPluginToolCatalog(signal),
         params.client.getActiveAgentCompositionToolSelection?.(),
     );
-    const sessionActionSettings = createSessionActionSettingsView(params.actionSettingsProvider,
-        () => params.client.getMetadataSnapshot?.(), surface, params.client.readCodingPromptBehavior);
+    const sessionActionSettings = withRestrictedMemberQuestion(createSessionActionSettingsView(params.actionSettingsProvider,
+        () => params.client.getMetadataSnapshot?.(), surface, params.client.readCodingPromptBehavior),
+        () => canAskForRestrictedMember(params.client, surface, params.authorityScope));
     const readInputs = (pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[]) => {
         const location = params.client.getCurrentSessionLocation?.();
         const metadata = params.client.getMetadataSnapshot?.();

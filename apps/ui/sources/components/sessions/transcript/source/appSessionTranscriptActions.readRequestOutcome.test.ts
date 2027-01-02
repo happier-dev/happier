@@ -20,6 +20,12 @@ afterEach(async () => {
     homes = undefined;
 });
 
+const memberRequest = {
+    tool: 'Happier Action confirmation', kind: 'user_action', source: 'happier_action',
+    createdAt: 1, turnId: 'turn-1',
+    arguments: { actionId: 'session.spawn_new', sessionId: 's1', turnId: 'turn-1',
+        preview: { kind: 'member_start', input: { directory: { kind: 'path', path: '/fixture' } }, workDepth: 2 } },
+};
 const request = { tool: 'Bash', arguments: {}, createdAt: 1 };
 function agentStateFor(state: RequestState): string {
     return JSON.stringify(state === 'pending' ? { requests: { r1: request } }
@@ -28,7 +34,7 @@ function agentStateFor(state: RequestState): string {
 }
 
 /** Home A serves the request in `state`; Home B (focused) always has it settled, so a read on B would be visible. */
-async function serve(state: RequestState, options?: Readonly<{ hold?: { entered: () => void; released: Promise<void> }; failRead?: boolean; shared?: boolean }>) {
+async function serve(state: RequestState, options?: Readonly<{ hold?: { entered: () => void; released: Promise<void> }; failRead?: boolean; shared?: boolean; member?: 'open' | 'stopped' }>) {
     sessionBoundary = createSessionReadBatchHttpBoundary(async (incoming) => {
         if (incoming.path === '/v2/sessions/s1') {
             if (options?.failRead && incoming.home === 'a') return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -44,6 +50,14 @@ async function serve(state: RequestState, options?: Readonly<{ hold?: { entered:
                     share: { accessLevel: 'view', canApprovePermissions: true },
                     effectiveAccess: { v: 1, level: 'view', sources: [],
                         capabilities: createSessionAccessFixture('view', { approveRuntimePermissions: true }).capabilities },
+                } });
+            }
+            if (options?.member && incoming.home === 'a') {
+                const session = createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: options.member === 'open' });
+                return Response.json({ session: { ...session,
+                    agentState: JSON.stringify({ requests: { r1: memberRequest } }),
+                    effectiveAccess: { v: 1, level: 'owner', sources: [],
+                        capabilities: createSessionAccessFixture('owner').capabilities },
                 } });
             }
             return Response.json({ session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: 's1' }),
@@ -118,5 +132,30 @@ describe('createAppSessionTranscriptActions.readRequestOutcome', () => {
         await createAppSessionTranscriptActions('s1', null).readRequestOutcome!('r1');
         expect(sessionReads('b').length).toBeGreaterThan(0);
         expect(sessionReads('a')).toHaveLength(0);
+    });
+});
+
+describe('answering a Restricted member start in the App', () => {
+    const occurrence = { requestId: 'r1', turnId: 'turn-1', requestCreatedAt: 1 };
+
+    it('does not start an open member request just because the owner has opened the App', async () => {
+        const { actions } = await serve('pending', { member: 'open' });
+        await expect(actions.respondToMemberStart!({ ...occurrence, decision: 'settings' })).resolves.toBe('open');
+        expect(sessionReads('b')).toHaveLength(0);
+    });
+
+    it.each(['stopped', 'other-turn', 'other-occurrence'] as const)('starts nothing after the request is %s', async (reason) => {
+        const { actions } = await serve('pending', { member: reason === 'stopped' ? 'stopped' : 'open' });
+        await expect(actions.respondToMemberStart!({
+            ...occurrence, decision: 'approve',
+            ...(reason === 'other-turn' ? { turnId: 'another-turn' } : {}),
+            ...(reason === 'other-occurrence' ? { requestCreatedAt: 2 } : {}),
+        })).rejects.toMatchObject({ code: 'permission_request_not_found' });
+        expect(sessionReads('b')).toHaveLength(0);
+    });
+
+    it('refuses a shared viewer even if they can approve native permissions', async () => {
+        const { actions } = await serve('pending', { shared: true });
+        await expect(actions.respondToMemberStart!({ ...occurrence, decision: 'approve' })).rejects.toMatchObject({ code: 'permission_denied' });
     });
 });

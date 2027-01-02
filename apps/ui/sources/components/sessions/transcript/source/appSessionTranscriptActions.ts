@@ -1,3 +1,14 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { SessionMemberStartConfirmationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
+import type { SessionMemberStartResultV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
+import { sessionRespondToPermissionWithServerAccountScope } from '@/sync/ops/sessions';
 import { sync } from '@/sync/sync';
 import { serverFetch } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -67,6 +78,32 @@ async function readSessionRequestOutcome(
     );
 }
 
+async function readOpenMemberRequest(
+    sessionId: string, scope: ServerAccountScope,
+    facts: Readonly<{ requestId: string; turnId: string; requestCreatedAt: number }>,
+) {
+    return await runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch }, authority =>
+        runWithServerAccountScopeRequestGuard({ scope, staleError: () => Object.assign(new Error('action_account_scope_changed'),
+            { code: 'action_account_scope_changed' }) }, async guard => {
+            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false, isCurrent: guard.isCurrent });
+            guard.check();
+            if (session.access?.level !== 'owner') {
+                throw Object.assign(new Error('permission_denied'), { code: 'permission_denied' });
+            }
+            const request = session.agentState?.requests?.[facts.requestId];
+            const args = readRecord(request?.arguments);
+            const preview = SessionMemberStartConfirmationV1Schema.safeParse(args.preview);
+            if (!session.active || !request || !isSessionActionConfirmationRequest(request) || !preview.success
+                || args.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || args.sessionId !== sessionId || args.turnId !== facts.turnId
+                || !matchesPendingRequestOccurrence({ sessionId, ...facts }, {
+                    sessionId, requestId: facts.requestId, ...pendingRequestOccurrenceFacts(request),
+                })) {
+                throw Object.assign(new Error('permission_request_not_found'), { code: 'permission_request_not_found' });
+            }
+            return { preview: preview.data, machineId: session.metadata?.machineId };
+        }));
+}
+
 /** The app's Session actions, shared by transcript, Companion and linked plugin approvals. */
 export function createAppSessionTranscriptActions(
     sessionId: string,
@@ -84,6 +121,61 @@ export function createAppSessionTranscriptActions(
             }, context);
             requireActionSuccess(result);
             if (readRetainedSessionAnswer(result.result)) return 'waiting';
+        },
+        respondToMemberStart: async ({ decision, ...facts }) => {
+            const homeId = serverId ?? getActiveServerSnapshot().serverId;
+            const scope = options ? { serverId: homeId, accountId: options.expectedAccountId }
+                : await runWithServerRequestAuthorityForServerAccountScope({ serverId: homeId, activeRequest: serverFetch },
+                    async authority => authority.scope);
+            const open = await readOpenMemberRequest(sessionId, scope, facts);
+            const account = await captureLazyActionAccountContext(homeId, undefined, undefined, scope);
+            let off: boolean;
+            try {
+                const settings = resolveExecutorActionsSettingsV1(await account.readSettings());
+                account.assertCurrent();
+                off = !isActionEnabledByActionsSettings(SESSION_SPAWN_NEW_ACTION_ID_V1, settings, { surface: 'agent' });
+            } finally {
+                account.dispose();
+            }
+            if (decision === 'settings' && !off) return 'open';
+            let result: SessionMemberStartResultV1 | undefined;
+            if (off) {
+                result = { status: 'refused', errorCode: 'action_disabled' };
+            } else if (decision === 'approve') {
+                const { input, workDepth } = open.preview;
+                const executionTarget = input.executionTarget ?? (open.machineId ? { serverId: homeId, machineId: open.machineId } : undefined);
+                if (!executionTarget) {
+                    result = { status: 'refused', errorCode: 'target_unavailable' };
+                } else {
+                    const startContext: UiActionExecutorContext = {
+                        ...context, serverId: homeId, expectedAccountId: scope.accountId, actionRequestId: facts.requestId,
+                        memberStartConfirmation: { workDepth, assertOpen: async () => { await readOpenMemberRequest(sessionId, scope, facts); } },
+                    };
+                    const start = await execute.confirmed(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                        ...input, executionTarget, manager: { sessionId }, observeSessionCommit: true,
+                    }, startContext);
+                    if (!start.ok) {
+                        if (start.errorCode === 'permission_request_not_found') requireActionSuccess(start);
+                        result = { status: 'refused', errorCode: start.errorCode };
+                    } else {
+                        const outcome = SessionSpawnNewActionResultV1Schema.safeParse(start.result).data;
+                        if (!outcome) {
+                            result = { status: 'refused', errorCode: 'invalid_action_output' };
+                        } else if (outcome.type === 'error') {
+                            result = { status: 'refused', errorCode: projectSessionSpawnNewRefusalFailureV1(outcome).errorCode };
+                        } else {
+                            result = outcome.sessionId ? { status: 'started', sessionId: outcome.sessionId }
+                                : { status: 'refused', errorCode: 'outcome_unknown' };
+                        }
+                    }
+                }
+            }
+            await sessionRespondToPermissionWithServerAccountScope(sessionId, {
+                id: facts.requestId, turnId: facts.turnId, requestCreatedAt: facts.requestCreatedAt,
+                ...(decision === 'approve' && !off ? { approved: true as const } : { approved: false as const }),
+                ...(result ? { memberStartResult: result } : {}),
+            }, { scope });
+            return 'answered';
         },
         answerUserAction: async (params) => {
             const given = params.answers === undefined || params.decision === 'reject' ? null : readOwnGivenQuestion(serverId ?? getActiveServerSnapshot().serverId, {

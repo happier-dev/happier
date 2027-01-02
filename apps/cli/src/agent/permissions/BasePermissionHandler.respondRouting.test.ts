@@ -853,6 +853,25 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     expect(session.agentState.completedRequests['action-confirmation']).toBeUndefined();
   });
 
+  it('keeps a member start open after a terminal or legacy permission answer', async () => {
+    const session = new FakeSession();
+    const id = 'member-start';
+    session.agentState.requests[id] = {
+      tool: 'Happier Action confirmation', kind: 'user_action', source: 'happier_action',
+      arguments: { actionId: 'session.spawn_new', sessionId: session.sessionId,
+        preview: { kind: 'member_start', input: {}, workDepth: 1 } },
+      turnId: 'turn-action', createdAt: 1,
+    };
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Test]' });
+    const answer = { id, turnId: 'turn-action', requestCreatedAt: 1, approved: true };
+    const handler = session.rpcHandlerManager.handlers;
+    await expect(handler.get('session.permission.respond')!(answer, keyContext(session.sessionId)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    await expect(handler.get('permission')!(answer)).resolves.toMatchObject({ ok: false });
+    expect(session.agentState.requests[id]).toBeDefined();
+    expect(session.agentState.completedRequests[id]).toBeUndefined();
+  });
+
   it('accepts one authenticated request-scoped Action decision with exact turn custody', async () => {
     const session = new FakeSession();
     session.agentState.requests['action-confirmation'] = {

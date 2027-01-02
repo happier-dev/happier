@@ -1413,6 +1413,17 @@ function deferActionPort<T>(create: () => T): () => T {
     const { movesSession, copiesSession } = from;
     const { confirmInFlow, reviewDigest } = press ?? {};
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
+    const memberConfirmation = (context as UiActionExecutorContext).memberStartConfirmation;
+    const readWithdrawal = async (): Promise<ActionExecuteFailure | undefined> => {
+      try {
+        await memberConfirmation?.assertOpen();
+        return undefined;
+      } catch (error) {
+        const code = readRecord(error).code;
+        if (code !== 'permission_request_not_found' && code !== 'permission_denied' && code !== 'action_account_scope_changed') throw error;
+        return { ok: false, errorCode: code, error: code, effectAttempted: false };
+      }
+    };
     const heldLaunch = context.reservedDiscussionParticipantLaunch;
     const reservedDiscussionParticipantLaunch = heldLaunch && 'reserved' in heldLaunch ? heldLaunch : undefined;
     const { executionTarget, agentTarget, placementOrigin, startSettings, ...exactInput } = input;
@@ -1495,7 +1506,7 @@ function deferActionPort<T>(create: () => T): () => T {
       // An encrypted person's sign-in would open all their Discussions there. This Session gets the one it answers in.
       const answersInDiscussion = Boolean(reservedDiscussionParticipantLaunch) && disposition?.kind === 'requester'
         && await accountContext.resolveAccountMode(signal) === 'e2ee';
-      if (sealApprovedAgentStart || answersInDiscussion) {
+      if (sealApprovedAgentStart || answersInDiscussion || (memberConfirmation && disposition?.kind === 'requester')) {
         startsWithoutSignIn = true;
         startsScoped = true;
       }
@@ -1585,6 +1596,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? await readRestrictedSpawnBeforeActionSelectionV1(confirmedContext) : undefined;
         if (signsBeforeRules && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
+          ...(memberConfirmation ? { checkMemberStartOpen: readWithdrawal } : {}),
           actionId: 'session.spawn_new', requestId: actionRequestId ?? confirmedContext?.actionRequestId ?? randomUUID(),
           machineId: executionTarget.machineId,
           ...(confirmedContext.externalActionTarget?.kind === 'machine' ? { machineTarget: confirmedContext.externalActionTarget } : {}),
@@ -1598,8 +1610,9 @@ function deferActionPort<T>(create: () => T): () => T {
             ? { recoverScopedSessionStart: (context as UiActionExecutorContext).recoverScopedSessionStart } : {}),
           ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
           ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
-          ...(sealApprovedAgentStart && context.agentStartWorkDepth !== undefined
-            ? { restrictedStartWorkDepth: context.agentStartWorkDepth } : {}),
+          ...(memberConfirmation ? { restrictedStartWorkDepth: memberConfirmation.workDepth }
+            : sealApprovedAgentStart && context.agentStartWorkDepth !== undefined
+              ? { restrictedStartWorkDepth: context.agentStartWorkDepth } : {}),
           ...from,
           ...(confirmedContext.readCrewLeadMemory ? { readCrewLeadMemory: confirmedContext.readCrewLeadMemory } : {}),
           mountedAgentAccountSettings: (context as UiActionExecutorContext).mountedAgentAccountSettings,
@@ -1640,6 +1653,11 @@ function deferActionPort<T>(create: () => T): () => T {
     const rpcInput = SessionSpawnNewMachineActionInputV2Schema.parse(materializeSessionCreationActionInput(
       'session.spawn_new', wireInput, context,
     ));
+    if (memberConfirmation) {
+      const withdrawal = await readWithdrawal();
+      if (withdrawal) return withdrawal;
+      accountContext?.assertCurrent();
+    }
     const result = await dispatchSessionSpawnNewWithManagerPreparation({
       payload: admitSessionSpawnNewActionInputV2(rpcInput),
       ...(reservedDiscussionParticipantLaunch && context.runtimeAccountId
@@ -7805,7 +7823,7 @@ function deferActionPort<T>(create: () => T): () => T {
   // path's existing binding site) to the review that executor carried back. It is a new invocation unless the
   // Action's review binds a proof to the reviewed request, which the confirm must then replay.
   const confirmationRequest = (actionId: ActionId, context: UiActionExecutorContext): UiActionExecutorContext => {
-    return keepsReviewedRequestOnConfirmV1(actionId) ? context : reissueConfirmedActionRequest(context);
+    return context.memberStartConfirmation || keepsReviewedRequestOnConfirmV1(actionId) ? context : reissueConfirmedActionRequest(context);
   };
   /** The daemon holds a prepared plugin change until its review is answered; a "no" answers it too. */
   const declinePluginInstallReview = async (input: unknown, context: ActionExecutorContext, preview: unknown): Promise<void> => {
@@ -8242,6 +8260,8 @@ export type WorkflowStartFormDisclosure = Readonly<{
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & NativeAnswerDeliveryContext & Readonly<{
   expectedAccountId?: string;
   mountedAgentAccountSettings?: import('@/agents/registry/agentScopedPluginSettingsDeclarations').MountedAgentAccountSettingsSource;
+  /** The pressed Session request owns the start's depth and can be withdrawn before transport. */
+  memberStartConfirmation?: Readonly<{ workDepth: number; assertOpen: () => Promise<void> }>;
   /** Composer Delete operands stay with this native invocation and never enter its Action input. */
   newSessionDraftDeletion?: Readonly<{
     scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;

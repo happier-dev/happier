@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { describeApprovalConnectedServices } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { APPROVAL_INVOLVEMENT_SETTING_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { MachineAccessClassV1Schema, MachineCustodianV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -9,12 +11,14 @@ import { resolveNewSessionProjectFilesRequirement } from '@/components/sessions/
 import { describeProjectFilesCopy, useSessionProjectFilesSource } from '@/components/sessions/new/hooks/screenModel/useSessionProjectFilesSource';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 import type { ApprovalFieldRow, ApprovalFieldsPresentation, ApprovalFieldsRequest } from './approvalFieldRows';
 
 /**
  * What a new Session may use, beside where and what it starts: the computer's access to the person's Account, and the
- * connected accounts the request chose. A public read of the request leaves the accounts out; its own person sees them.
+ * connected accounts, saved secrets and Team credentials the request chose, each by its name. A public read of the
+ * request leaves the accounts out; its own person sees them.
  */
 export function SessionStartApprovalFields(props: Readonly<{
     request: ApprovalFieldsRequest;
@@ -55,14 +59,37 @@ export function SessionStartApprovalFields(props: Readonly<{
         accounts.forEach(({ value, reference }, index) => {
             if (value) rows.push({ kind: 'value', path: `connectedServices.${index}`, title: t('teams.credentials.source.connectedAccount'), value, reference, lead: true });
         });
+        const shared = getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).approvalPresentation?.teamCredentialSources?.(start).resources ?? [];
+        shared.forEach(({ resourceId, teamId }, index) => {
+            rows.push({ kind: 'value', path: `teamCredentials.${index}`, title: t('artifacts.teamReferences.kinds.teamCredential'), value: resourceId, lead: true,
+                reference: { kind: 'teamCredentialResource', id: resourceId, unavailableWithoutName: true } });
+            // The Session's own Team already has its row.
+            if (teamId && teamId !== start.primaryTeamId) rows.push({ kind: 'value', path: `teamCredentials.${index}.teamId`,
+                title: localizeBuiltinInputFieldTitle('Team id'), value: teamId, reference: { kind: 'team', id: teamId }, lead: true });
+        });
+        if (start.teamCredentialBindings?.length && shared.length === 0) rows.push({ kind: 'value', path: 'teamCredentials',
+            title: t('artifacts.teamReferences.kinds.teamCredential'), value: t('common.none'), lead: true });
         // A request that leaves the choice open is not a request without accounts, so it says nothing here.
-        if (start.connectedServices !== undefined && accounts.length === 0) rows.push({ kind: 'value', path: 'connectedServices',
+        if (start.connectedServices !== undefined && accounts.length === 0 && shared.length === 0) rows.push({ kind: 'value', path: 'connectedServices',
             title: t('actionFamilies.connected_services_configuration'), value: t('approvals.connectedAccountsNone'), lead: true });
         // The message can run long, so it stays last and nothing waits unseen beneath it.
         const isMessage = (row: ApprovalFieldRow) => row.path === 'initialInput.text';
         // How much its Agent asks is in the request's own start settings; a start can ask less than the Session that wants it, so they aren't folded away.
         const saysHowMuch = start.startSettings !== undefined && Object.hasOwn(start.startSettings, APPROVAL_INVOLVEMENT_SETTING_ID);
-        const asked = props.presentation.rows.map(row => saysHowMuch && row.path === 'startSettings' ? { ...row, lead: true as const } : row);
+        const asked = props.presentation.rows.flatMap((row): ApprovalFieldRow[] => {
+            if (row.kind !== 'value') return [row];
+            switch (row.path) {
+                case 'startSettings': return [saysHowMuch ? { ...row, lead: true } : row];
+                case 'roleId': return [{ ...row, title: t('artifacts.teamReferences.kinds.role'), reference: { kind: 'role', id: row.value } }];
+                case 'profileId': return [{ ...row, reference: { kind: 'launchProfile', id: row.value } }];
+                // Each variable beside the saved secret that fills it.
+                case 'secretReferenceOverlay': return [{ ...row, title: t('artifacts.teamReferences.kinds.savedSecret'), lead: true,
+                    entries: Object.entries(start.secretReferenceOverlay?.bindings ?? {}).map(([variable, { ref }]) => ({
+                        label: variable, value: ref, depth: 0, reference: { kind: 'savedSecret', id: ref } })) }];
+                case 'teamCredentialBindings': return [];
+                default: return [row];
+            }
+        });
         return { ...props.presentation, rows: [...asked.filter(row => !isMessage(row)), ...rows, ...asked.filter(isMessage)] };
     }, [access, copiesTo, machine, props.presentation, start]);
     return props.children(presentation);

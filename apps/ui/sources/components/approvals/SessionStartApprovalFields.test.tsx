@@ -52,6 +52,30 @@ describe('a Session start waiting for its answer', () => {
         expect(text).not.toContain('made-from');
     });
 
+    it('shows the saved secret, Team credentials, role and preset a start names, and never a bare id for what has no name here', async () => {
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({
+            executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            roleId: 'role-raw', profileId: 'preset-raw', primaryTeamId: 'team-raw',
+            secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: 'secret-raw' } } },
+            teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'model-raw', expectedResourceRevision: 1, deliveryMode: 'direct' }],
+            connectedServices: { v: 2, bindingsByServiceId: { 'happier.service.github/github': {
+                source: 'team_resource', deliveryMode: 'brokered', resourceId: 'service-raw' } } },
+        });
+        const request = { actionId, actionArgs, preview: null, status: 'open' as const };
+        const screen = await renderScreen(<ActionApprovalFieldsCard serverId="home" request={request} presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        for (const kind of ['role', 'preset', 'savedSecret'] as const) expect(text).toContain(t(`artifacts.teamReferences.kinds.${kind}`));
+        expect(text.split(t('artifacts.teamReferences.kinds.teamCredential'))).toHaveLength(3);
+        expect(text).toContain('OPENAI_API_KEY');
+        expect(text).not.toMatch(/-raw/);
+        // Nothing says "no accounts" beside a credential the Team shares.
+        expect(text).not.toContain(t('approvals.connectedAccountsNone'));
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+        for (const id of ['role-raw', 'preset-raw', 'secret-raw', 'model-raw', 'service-raw']) expect(screen.getTextContent()).toContain(id);
+        await screen.unmount();
+    });
+
     it('says once how much the new Session asks, and nothing when the request left that open', async () => {
         const title = t('leveledSettings.involvement.title');
         const text = await readStart(undefined, null, { approvalInvolvement: 'own' });

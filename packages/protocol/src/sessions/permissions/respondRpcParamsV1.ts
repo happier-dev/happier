@@ -38,10 +38,18 @@ export const SessionQuestionHandoverChangeV1Schema = lazyZodSchema(() => z.stric
 }));
 export type SessionQuestionHandoverChangeV1 = z.infer<typeof SessionQuestionHandoverChangeV1Schema>;
 
+/** The result of the App's ordinary creation call, returned on the open Session request. */
+export const SessionMemberStartResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('started'), sessionId: NonemptyAttributionId }),
+  z.strictObject({ status: z.literal('refused'), errorCode: NonemptyAttributionId }),
+]));
+export type SessionMemberStartResultV1 = z.infer<typeof SessionMemberStartResultV1Schema>;
+
 const common = {
   ...SessionPermissionRespondPayloadV1Schema.shape,
   id: z.string(), turnId: z.optional(z.string()), requestCreatedAt: z.optional(requestCreatedAt),
   handoverLocalId: z.optional(handoverLocalId),
+  memberStartResult: z.optional(SessionMemberStartResultV1Schema),
   answers: z.optional(StructuredQuestionAnswersV1Schema),
   answerDetails: z.optional(StructuredQuestionAnswerDetailsV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
@@ -51,7 +59,7 @@ const common = {
 export const SessionPermissionRespondRpcParamsV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...common, approved: z.literal(true) }),
   z.strictObject({ ...common, approved: z.literal(false) }),
-  z.strictObject({ ...common, approved: z.optional(z.never()), nativeChoice: NativePermissionChoiceAnswerV1Schema }),
+  z.strictObject({ ...common, approved: z.optional(z.never()), memberStartResult: z.optional(z.never()), nativeChoice: NativePermissionChoiceAnswerV1Schema }),
 ]));
 export type SessionPermissionRespondRpcParamsV1 = z.infer<typeof SessionPermissionRespondRpcParamsV1Schema>;
 

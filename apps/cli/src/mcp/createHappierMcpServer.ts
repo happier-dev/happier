@@ -1,3 +1,5 @@
+import { canAskForRestrictedMember, withRestrictedMemberQuestion } from './server/restrictedMemberQuestion';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { hasWaitingSessionPlanOffer } from '@/agent/permissions/sessionPlanOfferState';
 import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { startMcpToolProgress } from '@/mcp/server/mcpToolProgress';
@@ -12,7 +14,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTIO
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { isSessionSpawnNewHomeActionInputV2, SessionMemberStartConfirmationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -78,7 +80,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import { resolveReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
-import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { AgentStartSessionCallerV1Schema, readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -330,8 +332,9 @@ function createHappierMcpToolRuntime(
     getAccountSettings: opts?.getAccountSettings ?? null,
     credentials,
   });
-  const sessionActionSettings = createSessionActionSettingsView(actionSettingsProvider,
-    () => client.getMetadataSnapshot?.(), toolSurface, client.readCodingPromptBehavior);
+  const restrictedMemberQuestion = () => canAskForRestrictedMember(client, toolSurface, opts?.authorityScope);
+  const sessionActionSettings = withRestrictedMemberQuestion(createSessionActionSettingsView(actionSettingsProvider,
+    () => client.getMetadataSnapshot?.(), toolSurface, client.readCodingPromptBehavior), restrictedMemberQuestion);
   const readActionsSettings = sessionActionSettings.getActionsSettings;
   const readPlanModeId = () => readSessionPlanModeId(client);
   const readAgentStartPolicy = async (signal?: AbortSignal) => {
@@ -363,6 +366,20 @@ function createHappierMcpToolRuntime(
     (actionId: Parameters<typeof isToolActionEnabled>[0]) => readActionEnablement(actionId).enabled,
     { readDecision: readActionEnablement },
   );
+  const confirmSessionAction: NonNullable<ActionExecutorDeps['sessionActionConfirmation']> = async (request) => {
+    if (!client.confirmSessionAction) return null;
+    if (client.getSessionActionConfirmationBinding) {
+      return await client.confirmSessionAction(request, client.getSessionActionConfirmationBinding());
+    }
+    const witness = client.getActiveTurnPermissionWitness?.();
+    const lifetimeSignal = client.getRuntimeLifetimeSignal?.();
+    return await client.confirmSessionAction(request, witness && lifetimeSignal ? {
+      turnId: witness.turnId,
+      lifetimeSignal,
+      isCurrent: () => client.getRuntimeLifetimeSignal?.() === lifetimeSignal
+        && client.getActiveTurnPermissionWitness?.()?.turnId === witness.turnId,
+    } : null);
+  };
   /** The Session's own process writes its shared record and Agent state with the Session key. */
   const sessionStateFieldSet: NonNullable<ActionExecutorDeps['sessionStateFieldSet']> = async (write) => {
     const { sessionId, value, fieldId } = write;
@@ -812,20 +829,7 @@ function createHappierMcpToolRuntime(
             }),
           }
         : {}),
-      sessionActionConfirmation: async (request) => {
-        if (!client.confirmSessionAction) return null;
-        if (client.getSessionActionConfirmationBinding) {
-          return await client.confirmSessionAction(request, client.getSessionActionConfirmationBinding());
-        }
-        const witness = client.getActiveTurnPermissionWitness?.();
-        const lifetimeSignal = client.getRuntimeLifetimeSignal?.();
-        return await client.confirmSessionAction(request, witness && lifetimeSignal ? {
-          turnId: witness.turnId,
-          lifetimeSignal,
-          isCurrent: () => client.getRuntimeLifetimeSignal?.() === lifetimeSignal
-            && client.getActiveTurnPermissionWitness?.()?.turnId === witness.turnId,
-        } : null);
-      },
+      sessionActionConfirmation: confirmSessionAction,
       ...(client.sessionWakeControl ? { sessionWakeControl: client.sessionWakeControl } : {}),
       ...(publishHappierSessionTasks ? {
         sessionTasksSet: async (input, options) => {
@@ -1120,6 +1124,33 @@ function createHappierMcpToolRuntime(
       const signals = [readExecutionSignal(), context?.signal, witness?.signal]
         .filter((signal): signal is AbortSignal => signal != null);
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+      if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && restrictedMemberQuestion()) {
+        const admission = resolveInitiatingActionCaller(witness);
+        if (!admission.ok) return admission.result;
+        const turnId = witness?.turnId ?? client.getActiveTurnPermissionWitness?.()?.turnId;
+        if (admission.caller.kind !== 'session' || !turnId || signal?.aborted) {
+          return { ok: false as const, errorCode: 'approval_canceled', error: 'approval_canceled' };
+        }
+        const requested = SessionMemberStartConfirmationV1Schema.safeParse({
+          kind: 'member_start', input, workDepth: readAgentStartCallerWorkDepthV1(admission.caller) + 1,
+        });
+        if (!requested.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        const preview = projectNativeJsonValueForTransport(requested.data);
+        const decision = await confirmSessionAction({
+          actionId, input: projectNativeJsonValueForTransport(requested.data.input), preview, sessionId: client.sessionId,
+          context: { ...context, signal, defaultSessionId: client.sessionId, surface: 'agent', authority: 'account_automation',
+            actionCaller: admission.caller, sessionInputSource: { sourceSessionId: client.sessionId, sourceTurnId: turnId, via: 'mcp' } },
+        });
+        if (!decision || decision.decision === 'canceled' || !(await decision.isCurrent())) {
+          return { ok: false as const, errorCode: 'approval_canceled', error: 'approval_canceled' };
+        }
+        const outcome = decision.memberStartResult;
+        if (outcome?.status === 'refused') return { ok: false as const, errorCode: outcome.errorCode, error: outcome.errorCode };
+        if (decision.decision === 'approve' && outcome?.status === 'started') {
+          return { ok: true as const, result: { type: 'success', sessionId: outcome.sessionId } };
+        }
+        return { ok: false as const, errorCode: 'approval_rejected', error: 'approval_rejected' };
+      }
       // Read the daemon policy only after the ingress has admitted the Action.
       const policy = requiresActionAgentWorkPolicyV1(actionId)
         || isAgentStartActionInvocationV1(actionId, readRecord(input))

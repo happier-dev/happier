@@ -1,3 +1,4 @@
+import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
 import { ReviewTaskHandoverBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchSettings } from '../../connect/multiProviderPoolV1.js';
 import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
@@ -582,3 +583,20 @@ export type SessionServerStartSpawnDraftV1 = Omit<
   SessionSpawnNewInputV2,
   'creationKey' | 'observeSessionCommit' | 'initialInput' | 'environmentVariables' | 'agentArgs' | 'attestedContext' | 'authoringOrigin' | 'sideChatUiRouteV1' | 'startSettings'
 >;
+
+/** Agent selections that the owner can review and pass to ordinary App creation. */
+const MemberStartSelections = lazyZodSchema(() => z.safeExtend(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
+  executionTarget: true, directory: true, agentTarget: true, roleId: true, title: true,
+  modelSelection: true, modelSelectionInput: true, profileId: true, approvalProfileId: true,
+  permissionMode: true, agentModeId: true, connectedServices: true, teamCredentialBindings: true,
+  secretReferenceOverlay: true, primaryTeamId: true,
+}), {
+  initialInput: z.optional(z.strictObject({ text: z.string().check(z.minLength(1)) })),
+}));
+export const SessionMemberStartConfirmationV1Schema: z.ZodMiniType<Readonly<{
+  kind: 'member_start'; input: z.infer<typeof MemberStartSelections>; workDepth: number;
+}>> = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('member_start'),
+  input: MemberStartSelections,
+  workDepth: SessionWorkDepthV1Schema,
+}));

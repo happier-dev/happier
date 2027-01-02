@@ -1,3 +1,6 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionMemberStartConfirmationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionMemberStartResultV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomUUID } from 'node:crypto';
 import { SessionActionConfirmationResponseTargetV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -17,7 +20,7 @@ const SessionActionResponseTargetSchema = lazyZodSchema(() => SessionActionConfi
 
 type Confirmation = NonNullable<ActionExecutorDeps['sessionActionConfirmation']>;
 type ConfirmationRequest = Parameters<Confirmation>[0];
-type Decision = 'approve' | 'reject' | 'canceled';
+type Decision = Omit<NonNullable<Awaited<ReturnType<Confirmation>>>, 'isCurrent'>;
 
 export type SessionActionConfirmationRuntimeBinding = Readonly<{
     turnId: string;
@@ -77,7 +80,7 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
             || !deepEqual(context.responseTarget, target.data)
         ) return false;
         const completed = dispatch.completedRequest;
-        const decision: Decision | null = completed.status === 'approved' && completed.decision === 'approved'
+        const decision: Decision['decision'] | null = completed.status === 'approved' && completed.decision === 'approved'
             ? 'approve'
             : completed.status === 'denied' && (completed.decision === 'denied' || completed.decision === 'abort')
                 ? 'reject'
@@ -85,11 +88,14 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
                     ? 'canceled'
                     : null;
         if (!decision) return false;
+        const result = target.data.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            ? SessionMemberStartResultV1Schema.safeParse(completed.memberStartResult).data : undefined;
         return await coordinator.handleResponse({
             requestId: dispatch.requestId,
             buildCompletion: () => ({
-                result: decision,
+                result: { decision, ...(result ? { memberStartResult: result } : {}) },
                 completedRequest: {
+                    ...(result ? { memberStartResult: result } : {}),
                     status: String(completed.status),
                     ...(typeof completed.decision === 'string' ? { decision: completed.decision } : {}),
                 },
@@ -105,6 +111,8 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
             await recover();
             const unavailable = { decision: 'canceled' as const, isCurrent: () => false };
             const source = SessionInputSourceSessionV1Schema.safeParse(request.context.sessionInputSource);
+            const memberStart = request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !binding?.run
+                && SessionMemberStartConfirmationV1Schema.safeParse(request.preview).success;
             if (
                 disposed || !binding || !binding.isCurrent() || binding.lifetimeSignal.aborted || params.sessionSignal.aborted
                 || !source.success || source.data.sourceSessionId !== params.sessionId
@@ -113,7 +121,8 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
                 || request.context.defaultSessionId !== params.sessionId
                 || request.context.surface !== 'agent'
                 || request.context.authority !== 'account_automation'
-                || resolveActionExecutionPlacementForInput(getActionSpec(request.actionId), request.input, request.context.actionCaller, request.context.surface) !== 'session'
+                || (!memberStart && resolveActionExecutionPlacementForInput(getActionSpec(request.actionId), request.input,
+                    request.context.actionCaller, request.context.surface) !== 'session')
             ) return unavailable;
             const runtimeAccountId = await params.getAuthenticatedAccountId();
             if (!runtimeAccountId) return unavailable;
@@ -146,7 +155,7 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
                     ...(target.run ? { sidechainId: target.run.sidechainId } : {}),
                     responseTarget: target,
                 }, { signal });
-                return { decision, isCurrent };
+                return { ...decision, isCurrent };
             } catch (error) {
                 if (signal.aborted || disposed) return unavailable;
                 throw error;

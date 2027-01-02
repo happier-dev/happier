@@ -1180,6 +1180,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
     restrictedStartWorkDepth?: number;
+    checkMemberStartOpen?: () => Promise<ActionExecuteFailure | undefined>;
     mountedAgentAccountSettings?: MountedAgentAccountSettingsSource;
     agentAccountSettingsNearerLayers?: Parameters<typeof prepareBorrowedAgentAccountSettings>[0]['nearer'];
     movesSession?: MovedSessionStart;
@@ -4349,6 +4350,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const path = `/v1/actions/${binding.actionId}`;
     const body = JSON.stringify(request);
     const ownerWrap = restrictedSessionBirth?.dataEncryptionKey;
+    if (params.checkMemberStartOpen) {
+        const withdrawal = await params.checkMemberStartOpen();
+        if (withdrawal) return withdrawal;
+        account.assertCurrent();
+    }
     // The issuing credential owns recovery even if its reply arrives after retirement.
     const scopedStartLifetime = scopedStartRecovery && ownerWrap ? captureServerCredentialAccountScopeLifetime({
         kind: 'bound',
@@ -4729,6 +4735,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
     restrictedStartWorkDepth?: number;
+    checkMemberStartOpen?: () => Promise<ActionExecuteFailure | undefined>;
     mountedAgentAccountSettings?: MountedAgentAccountSettingsSource;
     agentAccountSettingsNearerLayers?: Parameters<typeof prepareBorrowedAgentAccountSettings>[0]['nearer'];
     movesSession?: MovedSessionStart;
@@ -5213,6 +5220,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
         ...(params.startsWithoutSignIn ? { startsWithoutSignIn: params.startsWithoutSignIn } : {}),
         ...(params.restrictedStartWorkDepth === undefined ? {} : { restrictedStartWorkDepth: params.restrictedStartWorkDepth }),
+        ...(params.checkMemberStartOpen ? { checkMemberStartOpen: params.checkMemberStartOpen } : {}),
         ...(params.movesSession ? { movesSession: params.movesSession } : {}),
         ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),

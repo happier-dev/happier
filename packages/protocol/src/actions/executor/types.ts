@@ -4148,6 +4148,7 @@ export type ActionExecutorDeps = Readonly<{
     sessionId: string;
   }>) => Promise<Readonly<{
     decision: 'approve' | 'reject' | 'canceled';
+    memberStartResult?: import('../../sessions/permissions/respondRpcParamsV1.js').SessionMemberStartResultV1;
     /** Revalidate the captured runtime/operation binding immediately before effects. */
     isCurrent: () => boolean | Promise<boolean>;
   }> | null>;
