@@ -804,7 +804,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     };
     const planBilling = {
         interval: billedInterval,
-        hasPendingPlan: data.plan?.renews === true && data.plan.nextPlan !== undefined,
+        ...(data.plan?.renews && data.plan.nextPlan ? { nextPlan: {
+            ...data.plan.nextPlan,
+            ...(data.plan.endsAt !== null ? { date: formatPlanDate(data.plan.endsAt) } : {}),
+        } } : {}),
         ...(data.plan?.renews && data.plan.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
             ? { next: { interval: data.plan.nextInterval, date: formatPlanDate(data.plan.endsAt) } } : {}),
     };

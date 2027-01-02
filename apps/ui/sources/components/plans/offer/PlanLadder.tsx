@@ -50,7 +50,7 @@ export type PlanLadderProps = Readonly<{
   /** The preferred period. Columns with one offer keep that period. */
   interval?: PlanInterval;
   /** How the person's own plan bills, and the change already waiting for its next date ("12 Dec 2027"). */
-  billing?: Readonly<{ interval: PlanInterval; hasPendingPlan?: boolean; next?: Readonly<{ interval: PlanInterval; date: string }> }>;
+  billing?: Readonly<{ interval: PlanInterval; nextPlan?: Readonly<{ planId: string; interval: PlanInterval; date?: string }>; next?: Readonly<{ interval: PlanInterval; date: string }> }>;
   /** Bills the person's own plan the other way, or keeps it as it is while a change waits; null where it can't be changed here. */
   onSwitchInterval?: ((interval: PlanInterval) => void) | null;
   /** False where plans cannot be bought on this platform; the comparison still shows. */
@@ -104,6 +104,14 @@ export const PlanLadder = React.memo(function PlanLadder(
   const yearlyOffered = props.columns.some((column) => column.yearlyPrice);
   const currentTint = deriveChoiceSelectionInk(theme.colors.surface.selected);
 
+  /** A change already waiting says when it starts, where its button would be. */
+  const startsOn = (date: string, testID: string) => (
+    <View style={styles.currentAction} testID={testID}>
+      <Icon name="calendar" size={14} color={theme.colors.text.secondary} />
+      <Text style={styles.currentText}>{t('planInterval.startsOn', { date })}</Text>
+    </View>
+  );
+
   const actionFor = (
     column: PlanLadderColumn,
     index: number,
@@ -127,17 +135,12 @@ export const PlanLadder = React.memo(function PlanLadder(
       );
     }
     if (column.current && price && props.billing && props.onSwitchInterval) {
-      const { interval: billed, hasPendingPlan, next } = props.billing;
+      const { interval: billed, nextPlan, next } = props.billing;
       const onSwitchInterval = props.onSwitchInterval;
       if (shown !== billed && next?.interval === shown) {
-        return (
-          <View style={styles.currentAction} testID="plan-ladder-interval-starts">
-            <Icon name="calendar" size={14} color={theme.colors.text.secondary} />
-            <Text style={styles.currentText}>{t('planInterval.startsOn', { date: next.date })}</Text>
-          </View>
-        );
+        return startsOn(next.date, 'plan-ladder-interval-starts');
       }
-      const keepsPlan = shown === billed && hasPendingPlan;
+      const keepsPlan = shown === billed && nextPlan !== undefined;
       if (shown !== billed || next || keepsPlan) {
         return (
           <RoundButton
@@ -169,6 +172,10 @@ export const PlanLadder = React.memo(function PlanLadder(
     if (!props.purchasable) return null;
     if (currentIndex >= 0 && index < currentIndex) {
       const { onMovePlan } = props;
+      const waiting = props.billing?.nextPlan;
+      if (waiting?.date && waiting.planId === column.id && waiting.interval === shown) {
+        return startsOn(waiting.date, `plan-ladder-starts-${column.id}`);
+      }
       return current && (current.price || current.yearlyPrice) && onMovePlan ? (
         <View style={styles.centerAction}>
           <TextLinkButton

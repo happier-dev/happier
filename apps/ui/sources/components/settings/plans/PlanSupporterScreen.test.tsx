@@ -2341,9 +2341,17 @@ describe('PlanSupporterScreen', () => {
             const status = texts(screen.findHostByTestId('plan-status-line')!);
             expect(status).toContain(interval === 'year' ? '$69' : '$6.99');
             expect(status).toContain(date);
+            // The waiting move says when it starts; the same plan billed the other way is still a change to choose.
+            const starts = screen.findHostByTestId('plan-ladder-starts-plus');
+            expect(starts && texts(starts)).toContain(t('planInterval.startsOn', { date }));
+            expect(screen.findHostByTestId('plan-ladder-move-plus')).toBeNull();
+            await screen.pressByTestIdAsync(`plan-interval:${interval === 'year' ? 'month' : 'year'}`);
+            expect(screen.findHostByTestId('plan-ladder-move-plus')).not.toBeNull();
+            await screen.pressByTestIdAsync(`plan-interval:${interval}`);
             await screen.pressByTestIdAsync('plan-ladder-keep-plan');
             expect(requests[1]).toMatchObject({ offerId: 'pro', intervalChange: 'keep' });
             await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-keep-plan')).toBeNull());
+            expect(screen.findHostByTestId('plan-ladder-move-plus')).not.toBeNull();
         } finally {
             await review?.unmount();
             await screen.unmount();
