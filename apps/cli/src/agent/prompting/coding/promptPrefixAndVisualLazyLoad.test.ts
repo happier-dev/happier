@@ -80,12 +80,12 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     expect({ firstTurn: bytes(plan.text), toolSchemas: bytes(JSON.stringify(toolSchemas)) }).toMatchInlineSnapshot(`
       {
         "firstTurn": {
-          "length": 4523,
-          "sha256": "730071921b6ad0774544f0a82ef354b6c9a11b18bc54b579d9e2f4085ffa07ad",
+          "length": 5159,
+          "sha256": "03490af35d9c13f03884515e66ebea3f848c99b5f646ab468b3ea8448561d4ce",
         },
         "toolSchemas": {
-          "length": 2368,
-          "sha256": "cd94d67b1aec24e0d96f047c0c65731836aeb14b6476a81c7c803c4c0a30e3e0",
+          "length": 3505,
+          "sha256": "f2954282ea1d9d780201d7cccf38dadd557fd421d9149253e97dc20a293c7a8d",
         },
       }
     `);
