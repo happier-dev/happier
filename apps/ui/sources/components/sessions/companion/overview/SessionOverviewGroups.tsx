@@ -195,7 +195,11 @@ function CameBackGroup({ address, results, reviews, testID }: Readonly<{
 
 const styles = StyleSheet.create(theme => ({
     // Headings and rows start where the page's own text starts; a sheet reaches past it, as on every page.
-    groups: { marginHorizontal: HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx },
+    // The person's own items follow at the distance the groups keep from each other.
+    groups: {
+        marginHorizontal: HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx,
+        paddingBottom: theme.space.s10,
+    },
     // A pane's row on its own card keeps the card's edge from its words.
     row: { padding: theme.space.s4 },
 }));
