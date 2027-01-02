@@ -2131,7 +2131,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   if (chrome === 'touch' && filling && !mainPageOpen) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} style={headerEndInset}>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_BUILT_CSS} />
         <DesignFill work={work} title={props.title} controls={props.fill!} copyText={props.copyText} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} {...(shareNow ? { onShare: () => shareNow() } : {})} />

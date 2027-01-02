@@ -2325,6 +2325,22 @@ describe('Design Fill', () => {
     }
   });
 
+  it('Fill (phone): Back, the surface switch and More stand in one row, and the whole Bulk form can be scrolled', async () => {
+    const kit = await mountKit('touch');
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    // jsdom loads no linked stylesheet: give it the ones this page asks for.
+    for (const link of kit.host.querySelectorAll<HTMLLinkElement>('link[rel=stylesheet]')) {
+      const style = document.createElement('style');
+      style.textContent = decodeURIComponent(link.href.slice(link.href.indexOf(',') + 1));
+      kit.host.append(style);
+    }
+    const bar = kit.host.querySelector('.dce-ttop')!;
+    expect([...bar.children].map(child => getComputedStyle(child).position)).toEqual(['relative', 'relative', 'relative']);
+    const form = kit.host.querySelector('.dce-sheet[aria-label="Rows"] .dcf-body')!;
+    expect(getComputedStyle(form).overflowY).toBe('auto');
+  });
+
   it('phone: each format has a named pager control above the Fill form', async () => {
     const kit = await mountKit('touch');
     await kit.press('Fill');

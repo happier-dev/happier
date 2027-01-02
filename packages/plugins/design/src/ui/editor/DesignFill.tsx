@@ -2138,7 +2138,7 @@ export function DesignFill(props: {
                   <span className="dce-none">{bulk.bulk.source.name}</span>
                 ) : null}
               </div>
-              <div className="dcf-body fixed">
+              <div className="dcf-body">
                 {kindSwitch}
                 {bulkError}
                 {bulk.bulk ? (
@@ -2439,7 +2439,6 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-strip.phone .win{margin:12px 20px}
 .dcf-strip.phone .cap{display:none}
 .dcf-phone .dce-sheet .dcf-body{padding:0 0 12px;gap:12px}
-.dcf-phone .dce-sheet .dcf-body.fixed{overflow:hidden}
 .dcf-phone .dce-sheethead span{font-size:var(--dce-meta-size)}
 .dcf-phone .dce-sheet .dcf-foot{margin:0 -16px;padding:12px 16px calc(env(safe-area-inset-bottom,0px) + 12px)}
 .dcf-phone .dcf-in{font-size:16px}

@@ -599,10 +599,12 @@ export const DESIGN_BUILT_CSS = `
 .dce-builtlist .dce-mi2>svg:first-child{margin:0 1px 0 0}
 .dce-sheet .dce-builtlist .dce-mi2>svg:first-child{margin-inline-end:3px}
 .dce-builtlist .dce-mit+svg{color:var(--dce-text)}
-.dce-ttop>.dce-tcenter:has(>.dce-builtswitch){position:relative;left:auto;top:auto;flex:1;min-width:0;transform:none}
+.dce-ttop>.dce-tcenter:has(>.dce-builtswitch){flex:1;margin-inline:0}
 .dce-tcenter .dce-builtswitch{width:100%;gap:0;padding-inline:var(--dce-seg-pad);background:none}
-.dce-tcenter .dce-builtswitch>:is(button,.dce-crumbw){flex:1 1 0;height:36px;border-radius:18px;font-size:var(--dce-body-size)}
+.dce-tcenter .dce-builtswitch>:is(button,.dce-crumbw){flex:1 1 0;height:36px;padding-inline:2px;border-radius:18px;font-size:var(--dce-body-size)}
 .dce-tcenter .dce-builtswitch>:first-child{flex-grow:1.21}
+/* The longest translated names still stand clear of Back and More on the narrowest phones. */
+@media (max-width:374px){.dce-ttop:has(.dce-builtswitch){gap:4px}}
 .dce-touch[data-built] .dce-ttop{padding:12px calc(12px + var(--dce-ttop-end,0px)) 12px 12px;border:0}
 .dce-touch[data-built] .dce-ttop>.dce-flt{box-shadow:0 0 0 1px var(--dce-builtedge),0 1px 2px rgba(0,0,0,.05)}
 .dce-band.built .dce-band-secondary{display:none}

@@ -1456,7 +1456,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-ttop{position:absolute;left:12px;right:calc(12px + var(--dce-ttop-end,0px));top:12px;display:flex;align-items:center;gap:8px;z-index:25;pointer-events:none}
 .dce-ttop > *{pointer-events:auto;position:relative}
 .dce-tcirc{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--dce-text);flex:none}
-.dce-ttop > .dce-tcenter{position:absolute;left:50%;top:0;transform:translateX(-50%);height:44px;padding:0 4px;border-radius:22px;display:flex;align-items:center}
+.dce-ttop > .dce-tcenter{min-width:0;margin-inline:auto;height:44px;padding:0 4px;border-radius:22px;display:flex;align-items:center}
 .dce-tcenter .dce-seg{background:none;padding:0}
 .dce-ttitle{flex:1;min-width:0;height:44px;border-radius:22px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 14px}
 .dce-ttitle b{font-size:var(--dce-label-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
