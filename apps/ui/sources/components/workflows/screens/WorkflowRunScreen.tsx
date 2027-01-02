@@ -167,6 +167,7 @@ import { useRefusedRepositoryRunReview } from '../run/useRefusedRepositoryRunRev
 import { describeScheduledRepositoryRunRefusal, isPullRequestStartedWorkflowRun } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { findWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowExperimentCandidateBlocks } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { useWorkflowStepEmptyPoolName } from '@/components/sessions/runs/useExecutionRunEmptyPoolName';
@@ -1322,6 +1323,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const shownDefinition = useWorkflowRunShownDefinition(runDefinition,
         visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null);
     const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
+    const experimentCandidates = shownDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        ? findWorkflowBlock(shownDefinition, workflowExperimentCandidateBlocks.loop) : null;
+    const experimentCheckpoint = contentBelongsToActiveScope ? detail?.checkpoint : null;
+    const experimentOpeningConcurrency = experimentCandidates?.kind === 'loop' && experimentCandidates.repetition.kind === 'items'
+        && experimentCandidates.repetition.execution === 'parallel' && experimentCheckpoint != null
+        ? Math.min(experimentCandidates.repetition.maxConcurrent ?? Infinity, experimentCheckpoint.workCapacityShareV1 ?? Infinity) : 0;
     const visibleAuthoredDefinition = contentBelongsToActiveScope ? detail?.authoredDefinition : undefined;
     // Only once its provider confirmed it: this Run's own computer is gone, so nothing in it can be tried again there.
     const runMachineEnded = runManagedMachine?.allocation === 'confirmed-absent';
@@ -3642,6 +3649,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                         onOpen={() => { showApprovalReview({ ...request, onDismissed: () => {} }); }} />
                 ))}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
+                openingConcurrency={experimentOpeningConcurrency}
                 spending={visibleUsageLabel ?? undefined}
                 inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus} canAnswer={canStop}
                 onRunAgain={(canRunAgain || stepsChanged) && runAgainModalProps !== null ? requestRunAgain : undefined}

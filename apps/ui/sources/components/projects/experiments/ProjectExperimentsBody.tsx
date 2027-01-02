@@ -173,5 +173,5 @@ function RunEntry(props: Readonly<{
     const { sentence, tally } = describeExperimentHeadline(view);
     const now = view.end !== null ? undefined : view.asksAfterId ? t('experiments.rounds.waits') : view.paused ? t('experiments.paused')
         : describeExperimentVisitorRound(view) ?? (view.current ? t('experiments.nowTry', { order: view.current.order, of: view.maxTries, stage: describeExperimentStage(view.current) }) : view.collectsIdeas ? t('experiments.sideBySide.collecting') : undefined);
-    return draw({ ...entry, title: view.title, line: sentence === null ? tally : `${sentence} ${tally}`, view, ...(withVisitors === undefined ? {} : { withVisitors }), ...(now ? { now } : {}) });
+    return draw({ ...entry, title: view.title, line: [sentence, tally].filter(Boolean).join(' ') || undefined, view, ...(withVisitors === undefined ? {} : { withVisitors }), ...(now ? { now } : {}) });
 }

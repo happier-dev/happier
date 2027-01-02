@@ -49,6 +49,7 @@ const ROOMY_PX = 820;
  */
 export function ExperimentPage(props: Readonly<{
     view: ExperimentView;
+    openingConcurrency?: number;
     tryEvidence?: ExperimentTryEvidenceContext | undefined;
     /** The Run's own steps page. On a phone it scrolls under what stands above every view of this page, with the question asked there. */
     steps: (lead?: React.ReactNode, asks?: Readonly<{ title?: string }>) => React.ReactNode;
@@ -217,7 +218,7 @@ export function ExperimentPage(props: Readonly<{
             );
         }
         const lead = <>
-            <Headline view={view} phone />
+            <Headline view={view} openingConcurrency={props.openingConcurrency} phone />
             {props.note}
             {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} openChat={props.openChat} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
             <View style={[styles.phoneTools, tabs ? null : styles.toolsAtEnd]}>{tabs}{controls}</View>
@@ -250,7 +251,7 @@ export function ExperimentPage(props: Readonly<{
             {props.note ? <View style={styles.note}>{props.note}</View> : null}
             <View style={styles.body}>
                 {pageView === 'steps' ? props.steps() : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : ideas ? (
-                    <ScrollView style={styles.ideasScroll} contentContainerStyle={styles.ideas}><Headline view={view} /><ExperimentIdeaBoard ideas={ideas.found} columns={roomy ? 4 : 2} /></ScrollView>
+                    <ScrollView style={styles.ideasScroll} contentContainerStyle={styles.ideas}><Headline view={view} openingConcurrency={props.openingConcurrency} /><ExperimentIdeaBoard ideas={ideas.found} columns={roomy ? 4 : 2} /></ScrollView>
                 ) : (
                     <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} pictureLifetime={props.tryEvidence?.accountLifetime} header={<Headline view={view} />} />
                 )}
@@ -276,14 +277,14 @@ export function ExperimentPage(props: Readonly<{
 }
 
 /** One sentence with the numbers: where it stands, and what it took. */
-function Headline(props: Readonly<{ view: ExperimentView; phone?: boolean }>) {
+function Headline(props: Readonly<{ view: ExperimentView; phone?: boolean; openingConcurrency?: number }>) {
     const { view } = props;
     const ideas = readExperimentIdeaBoard(view);
-    const { sentence, tally } = ideas ? describeExperimentIdeas(view, ideas) : describeExperimentHeadline(view);
+    const { sentence, tally } = ideas ? describeExperimentIdeas(view, ideas, props.openingConcurrency) : describeExperimentHeadline(view);
     return (
         <View accessibilityRole="header">
             {sentence === null ? null : <Text variant={props.phone ? 'title' : 'display'}>{sentence}</Text>}
-            <Text variant={props.phone ? 'title' : 'display'} style={sentence === null ? undefined : styles.quiet}>{tally}</Text>
+            {tally === null ? null : <Text variant={props.phone ? 'title' : 'display'} style={sentence === null ? undefined : styles.quiet}>{tally}</Text>}
         </View>
     );
 }

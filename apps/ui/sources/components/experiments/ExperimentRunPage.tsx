@@ -50,6 +50,7 @@ export function ExperimentRunPage(props: Readonly<{
     definition: WorkflowDefinitionV1 | null;
     maxTries: number | null;
     spending?: string;
+    openingConcurrency?: number;
     originalCommittedRevision?: string | undefined;
     /** The Run's own page, which stands alone when the tries can't be read. */
     steps: React.ReactNode;

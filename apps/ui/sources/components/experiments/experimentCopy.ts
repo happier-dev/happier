@@ -1,7 +1,6 @@
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { t } from '@/text';
-import { WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
@@ -140,15 +139,17 @@ export function describeExperimentConfirmation(confirmed: 'held' | 'did_not_hold
 }
 
 /** Over the ideas: how many there are so far, and what comes of them. */
-export function describeExperimentIdeas(view: ExperimentView, ideas: NonNullable<ExperimentView['ideas']>): Readonly<{ sentence: string | null; tally: string }> {
-    const { sentence, tally } = describeExperimentHeadline(view);
+export function describeExperimentIdeas(view: ExperimentView, ideas: NonNullable<ExperimentView['ideas']>, openingConcurrency = 0): Readonly<{ sentence: string | null; tally: string | null }> {
+    const { sentence } = describeExperimentHeadline(view);
     const count = ideas.found.length;
-    return view.end === null ? { sentence: t('experiments.ideas.found', { count }), tally }
+    const opening = ideas.found.filter(({ goesFirst }) => goesFirst).length;
+    return view.end === null ? { sentence: t('experiments.ideas.found', { count }),
+        tally: opening > 1 && opening <= openingConcurrency ? t('experiments.sideBySide.soon', { count: opening }) : null }
         : { sentence, tally: t(ideas.unfinished ? 'experiments.ideas.unfinished' : 'experiments.ideas.noneTried', { count }) };
 }
 
 /** Where it stands in one sentence, and what it took. The sentence is missing while nothing was measured and nothing is. */
-export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sentence: string | null; tally: string }> {
+export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sentence: string | null; tally: string | null }> {
     const { measure } = view;
     const bestTry = view.tries.find((item) => item.id === view.bestId);
     const best = view.visitors && bestTry ? bestTry.value : readExperimentBestValue(view);
@@ -187,7 +188,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved' && item.verdict === undefined) ? t('experiments.rounds.tallyUnresolved')
-            : view.collectsIdeas && view.tries.length === 0 ? view.end !== null ? t('experiments.tallyUnmeasured', { count: 0 }) : t('experiments.sideBySide.soon', { count: Math.min(WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, view.maxTries ?? Infinity) })
+            : view.collectsIdeas && view.tries.length === 0 ? view.end !== null ? t('experiments.tallyUnmeasured', { count: 0 }) : null
             : t('experiments.tally', { count: view.tries.length, helped }),
     };
 }

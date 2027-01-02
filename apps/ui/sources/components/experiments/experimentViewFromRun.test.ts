@@ -296,7 +296,7 @@ describe('experiment Run page evidence', () => {
         const collecting = run.view('running');
         expect(collecting).toMatchObject({ collectsIdeas: true, current: null, tries: [] });
         expect(describeExperimentSideBySide(collecting)).toEqual({ title: 'Collecting ideas', line: 'Really different ones first' });
-        expect(describeExperimentHeadline(collecting).tally).toBe('The first three are made at the same time.');
+        expect(describeExperimentHeadline(collecting).tally).toBeNull();
 
         run.row('rank-ideas', scope, { blockKind: 'step', result: { ideas: ['Prices', 'Pictures', 'Code'] } });
         run.row('plan-versions', scope, { result: json(await run.execute({ phase: 'plan_versions', count: 3, rankedIdeas: ['Prices', 'Pictures', 'Code'] })) });
@@ -388,6 +388,25 @@ describe('experiment Run page evidence', () => {
     const idea = (name: string, group = 'Send less') => ({ name, group, reason: `Why ${name}` });
     const five = [idea('Pictures'), idea('Reviews later', 'Do it later'), idea('Code'), idea('Memory', 'Ask less often'), idea('Fonts')];
 
+    it('makes no parallel-build promise from two ideas and two tries', async () => {
+        const run = await collecting(2);
+        const two = five.slice(0, 2);
+        run.row('rank-ideas', run.scope, { blockKind: 'step', provisionalResult: { ideas: two } }, 'running');
+        const provisional = { ...run.view('running'), maxTries: 2 };
+        expect.soft(describeExperimentIdeas(provisional, provisional.ideas!, 2).tally).toBeNull();
+
+        run.row('rank-ideas', run.scope, { blockKind: 'step', result: { ideas: two } });
+        const settled = { ...run.view('running'), maxTries: 2 };
+        expect(readExperimentIdeaBoard(settled)?.found.filter(({ goesFirst }) => goesFirst)).toEqual([]);
+        expect(describeExperimentIdeas(settled, settled.ideas!, 2).tally).toBeNull();
+
+        run.row('rank-ideas', run.scope, { blockKind: 'step', result: { ideas: five.slice(0, 3) } });
+        const usable = { ...run.view('running'), maxTries: 2 };
+        expect(usable.ideas?.found.filter(({ goesFirst }) => goesFirst)).toHaveLength(2);
+        expect(describeExperimentIdeas(usable, usable.ideas!, 1).tally).toBeNull();
+        expect(describeExperimentIdeas(usable, usable.ideas!, 2).tally).toBe('The first two are made at the same time.');
+    });
+
     it('shows each published idea at once, marks the first three only on the final list, and leaves the rest for the list of tries', async () => {
         const run = await collecting();
         run.row('rank-ideas', run.scope, { blockKind: 'step', provisionalResult: { ideas: five.slice(0, 1) } }, 'running');
@@ -398,7 +417,7 @@ describe('experiment Run page evidence', () => {
         run.row('rank-ideas', run.scope, { blockKind: 'step', provisionalResult: { ideas: five.slice(0, 1) }, result: { ideas: five } });
         const all = run.view('running');
         expect(readExperimentIdeaBoard(all)?.found.filter((item) => item.goesFirst).map((item) => item.name)).toEqual(['Pictures', 'Reviews later', 'Code']);
-        expect(describeExperimentIdeas(all, all.ideas!)).toEqual({ sentence: 'Five ideas, as different as I can.', tally: 'The first three are made at the same time.' });
+        expect(describeExperimentIdeas(all, all.ideas!, 3)).toEqual({ sentence: 'Five ideas, as different as I can.', tally: 'The first three are made at the same time.' });
 
         // The first versions are being made: the page shows them, and the rest stays on the list.
         run.row('plan-versions', run.scope, { result: json(await run.execute({ phase: 'plan_versions', count: 3, rankedIdeas: five })) });
