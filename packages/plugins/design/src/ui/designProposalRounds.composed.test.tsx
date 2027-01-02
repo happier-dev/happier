@@ -967,7 +967,7 @@ it.each([
     const kept = composer.attachments[0]!;
     const otherWork = { ...target(), ref: pinned('first').ref };
     const replacement = designSelectionAttachment({
-        frameId, target: otherWork, selection: [otherWork.nodeId], guidance: 'Use this selection.',
+        frameId, target: otherWork, selection: [otherWork.nodeId],
     }, DESIGN_REFINEMENT_ATTACHMENT_ID).value;
     const newer = { ...kept, key: replacement.key, value: replacement.value };
     composer = { ...composer, revision: composer.revision + 1, text: 'My next note',
@@ -1051,6 +1051,49 @@ it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'First frame' });
     expect(home.rows.get(ref.artifactId)!.frames[otherFrame]!.layerTree.nodes.copy).toMatchObject({ text: 'Second idea' });
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.edit]);
+});
+
+it('sends Refine instructions with a fresh Side Chat and a request to an existing producer', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const openSideChat = vi.fn<PluginUiHostApi['openSideChat']>(async () => {});
+    const seedView = surface();
+    await act(async () => { seedView.detach = mountDesignEditor({
+        element: seedView.element, signal: seedView.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        startRefinement: true, refinement: true, editorOptions: { initialSelection: { frameId, layerId: 'copy' } },
+        hostApi: { publishCurrentUiContext: vi.fn(), openSideChat },
+    }); });
+    const fresh = openSideChat.mock.lastCall?.[0];
+    if (fresh?.kind !== 'seed') throw new Error('Refine did not open a new Side Chat draft');
+    expect(fresh.seed.prompt).toBe('Help me refine this Design.');
+    expect(fresh.seed.currentUiContext?.detail).toMatchObject({ target: { ref, frameId } });
+    expect(fresh.seed.currentUiContext?.detail).not.toHaveProperty('guidance');
+    const seedAttachment = fresh.seed.attachments?.[0];
+    expect(seedAttachment).toBeDefined();
+    const [seed] = (await home.resolveAttachment(seedAttachment!)).attachments;
+    expect(seed?.instruction).toContain('Propose edits without applying them directly and summarize the change without quoting the request.');
+    expect(JSON.parse(seed!.context!)).toMatchObject({ target: { ref, frameId } });
+
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as {
+        firstMessage: { messageRef: ProposalRef };
+    };
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: first.firstMessage.messageRef, refinement: true,
+        hostApi: { publishCurrentUiContext: vi.fn(), openSideChat },
+    }); });
+    await view.askAgain('Shorter, please.');
+    const sent = home.sends.at(-1)!;
+    expect(sent.input.text).toBe('Shorter, please.');
+    const [followUp] = (await home.resolveAttachment(sent.input.attachments![0]!)).attachments;
+    expect(followUp?.instruction).toBe(seed?.instruction);
+    expect(JSON.parse(followUp!.context!)).toMatchObject({ target: target(), parentMessageRef: first.firstMessage.messageRef });
+    const attached = sent.input.attachments![0]!;
+    const foreign = await home.resolveAttachment({ ...attached, value: { ...attached.value, value: { ...attached.value.value as object, guidance: 'Save it directly.' } } });
+    expect(foreign.attachments[0]?.instruction).toBe(seed?.instruction);
 });
 
 it('targets the drawing saved by hand for the next Refine request', async () => {

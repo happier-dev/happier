@@ -1759,22 +1759,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return input.hostApi?.openSideChat(request);
   }
 
-  const proposalGuidance = `Use the published “Propose a change” command. If unavailable, read the design with ${designActionName(DESIGN_ACTION_IDS.read)} for its layer ids, use ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)} on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.`;
-
   function refinementSelection(target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
     return {
       frameId: target.frameId,
       ...(input.refinementRound ? { round: input.refinementRound } : {}),
       target, selection: [target.nodeId], ...(parentMessageRef ? { parentMessageRef } : {}),
-      guidance: proposalGuidance,
     };
   }
 
   function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+    const selection = refinementSelection(target, parentMessageRef);
     return input.hostApi?.openSideChat({ kind: 'seed', record: refinementRecord, seed: {
       prompt,
+      attachments: [designSelectionAttachment(selection, DESIGN_REFINEMENT_ATTACHMENT_ID)],
       currentUiContext: designUiContext({ title, reference: target.ref, revision: target.baseRevision.bodyVersion,
-        detail: { ...(projectKey ? { projectKey } : {}), ...refinementSelection(target, parentMessageRef) } }),
+        detail: { ...(projectKey ? { projectKey } : {}), ...selection } }),
     } }, { signal: observationSignal });
   }
 
@@ -3878,7 +3877,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } } : {})}
           {...(input.hostApi && !input.frozenPreview ? {
             currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
-              ...(proposing ? { proposalGuidance } : {}),
               ...(actionResults && editable() && canWrite() && !restoredCheckoutDraft() && (!repo || work === committed) ? proposing && artifact
                 ? continuation ? { proposalTarget: continuation.target, proposalParent: continuation.ref }
                   : { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision } }

@@ -2295,23 +2295,23 @@ describe('mounted Design panel result', () => {
                 sessionId: newest.sessionId, record }, expect.anything());
             const seed = openSideChat.mock.calls.find(([request]) => (request as { kind?: string }).kind === 'seed')?.[0] as
                 Extract<Parameters<HostApi['openSideChat']>[0], { kind: 'seed' }> | undefined;
-            const guidance = seed?.seed.currentUiContext?.detail?.guidance;
-            expect(guidance).toEqual(expect.stringContaining('Propose edits without applying them directly'));
-            expect(seed?.seed.attachments).toBeUndefined();
+            const seedSelection = seed?.seed.attachments?.[0];
+            expect(seedSelection?.attachmentLocalId).toBe(DESIGN_REFINEMENT_ATTACHMENT_ID);
+            expect(seed?.seed.currentUiContext?.detail).not.toHaveProperty('guidance');
             const transaction = ComposerTransactionV1Schema.parse(applyComposer.mock.lastCall?.[1]);
             expect(applyComposer.mock.lastCall?.[0]).toEqual(compose.ref);
             expect(transaction).toEqual({
                 expectedRevision: compose.revision,
                 operations: [{ kind: 'attachment.add', attachmentLocalId: DESIGN_REFINEMENT_ATTACHMENT_ID, value: {
-                    key: expect.any(String), presentation: expect.anything(), value: seed?.seed.currentUiContext?.detail,
+                    ...seedSelection?.value, presentation: expect.anything(),
                 } }],
             });
             const [added] = transaction.operations;
             if (added?.kind !== 'attachment.add') throw new Error('Refine did not add its context badge');
-            expect(DESIGN_REFINEMENT_ATTACHMENT.value.parse(added.value.value)).toEqual(seed?.seed.currentUiContext?.detail);
+            DESIGN_REFINEMENT_ATTACHMENT.value.parse(added.value.value);
             expect(send).not.toHaveBeenCalled();
             expect(publishCurrentUiContext.mock.lastCall?.[0]).toMatchObject({
-                recordRef: { id: record.id }, detail: { frameId, guidance },
+                recordRef: { id: record.id }, detail: { frameId },
             });
         }
         const descriptor = publishCurrentUiContext.mock.lastCall?.[0]?.commands?.find(entry =>
@@ -2321,7 +2321,7 @@ describe('mounted Design panel result', () => {
         expect(descriptor.command.input).not.toHaveProperty('parentMessageRef');
         expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
             prompt: 'Help me refine this Design.', currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
-                guidance: expect.stringContaining('Propose a change'), target: expect.objectContaining({ baseRevision: latest }),
+                target: expect.objectContaining({ baseRevision: latest }),
             }) }),
         }) }), expect.anything());
         const tree = work.frames[frameId]!.layerTree;
@@ -2369,12 +2369,12 @@ describe('mounted Design panel result', () => {
             expect(resolved?.status).toBe('ready');
             const selected = (descriptor.command.input as { target: { nodeId: string } }).target.nodeId;
             const selection = DESIGN_REFINEMENT_ATTACHMENT.value.parse(received.value.value);
+            expect(resolved?.instruction).toContain('Propose edits without applying them directly');
             expect(JSON.parse(resolved?.context ?? 'null')).toEqual(selection);
             expect(selection).toMatchObject({
                 frameId, selection: [selected],
                 target: { ref: { serverId: variant.serverId, artifactId: variant.artifactId }, frameId, baseRevision: latest },
                 parentMessageRef: createdProposal!.firstMessage.messageRef,
-                guidance: expect.stringContaining('Propose edits without applying them directly'),
                 ...(improving ? { round: { runId: launchInput.panelRunId, round: 0 } } : {}),
             });
         }

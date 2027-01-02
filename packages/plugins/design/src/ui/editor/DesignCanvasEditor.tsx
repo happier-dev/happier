@@ -236,7 +236,6 @@ export type DesignCanvasEditorProps = Readonly<{
     proposalBasis?: Pick<CanvasNodeRefV1, 'ref' | 'baseRevision'>;
     proposalTarget?: CanvasNodeRefV1;
     proposalParent?: DesignProposalReviewItem['ref'];
-    proposalGuidance?: string;
   }>;
   onEditWithAgent?: (context: Readonly<{
     frameId: string | null;
@@ -987,7 +986,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const proposalFrameId = proposalTarget?.frameId;
   const proposalPageId = useMemo(() => proposalFrameId ? pageForFrame(proposalFrameId) ?? null : null, [pageForFrame, proposalFrameId]);
   const proposalParent = currentUiContext?.proposalParent;
-  const proposalGuidance = currentUiContext?.proposalGuidance;
   const contextFrame = navFrameId ? work.frames[navFrameId] : undefined;
   const frameRevision = contextFrame?.frameRevision;
   const contextViewport = selectedViewport?.id ?? contextFrame?.viewportId ?? null;
@@ -1036,11 +1034,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return {
       recordRef: { kind: DESIGN_WORK_CONTEXT_KIND, id: contextRecordId },
       entity: { kind: DESIGN_WORK_CONTEXT_KIND, label: props.title.trim() || say('plugin.design.name', 'Design'), reference: contextWorkRef },
-      detail: proposalGuidance ? { ...detail, guidance: proposalGuidance } : detail,
+      detail,
       ...(commands.length ? { commands } : {}),
       ...(agentEdit ? { agentEdit } : {}),
     };
-  }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, contextRound, editBasis, proposalBasis, proposalTarget, proposalParent, proposalGuidance, frameRevision,
+  }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, contextRound, editBasis, proposalBasis, proposalTarget, proposalParent, frameRevision,
     navFrameId, proposalPageId, props.title, selection]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const editWithAgent = props.onEditWithAgent ? () => props.onEditWithAgent?.(contextDetail) : undefined;

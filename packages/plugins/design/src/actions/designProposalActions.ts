@@ -6,7 +6,7 @@ import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { z } from 'zod';
 
-import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
 import { groupDesignProposalOperations, startsDesignDiscussion } from './designCommentActions.js';
 import { settleDesignBuildChange } from './designBuildActions.js';
@@ -23,8 +23,9 @@ const refinementSelection = z.strictObject({
     selection: z.array(designId).min(1),
     parentMessageRef: CanvasEditProposeInputV1Schema.shape.parentMessageRef,
     round: DesignImprovementRoundIdentitySchema.optional(),
-    guidance: z.string().min(1),
 });
+
+const refinementInstruction = `Use the published “Propose a change” command. If unavailable, read the design with ${designActionName(ids.read)} for its layer ids, use ${designActionName(ids.proposalsCreate)} on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.`;
 
 export const DESIGN_REFINEMENT_ATTACHMENT = defineComposerAttachment({
     title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' },
@@ -40,7 +41,7 @@ export const DESIGN_REFINEMENT_ATTACHMENT = defineComposerAttachment({
         async resolveForDispatch({ attachments }) {
             return {
                 attachments: attachments.map(({ instanceId, value }) => ({
-                    instanceId, status: 'ready' as const, context: JSON.stringify(value),
+                    instanceId, status: 'ready' as const, instruction: refinementInstruction, context: JSON.stringify(value),
                 })),
             };
         },
