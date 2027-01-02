@@ -78,13 +78,13 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
       },
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const auth = await createTestAuth(server.baseUrl, { allowPlain: true });
 
     const seeded = await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: server.baseUrl,
       auth,
-      mode: 'dataKey',
+      mode: 'tokenOnly',
     });
 
     daemon = await startTestDaemon({
@@ -105,156 +105,154 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
+    const machineRpc = createTestAccountMachineRpcClient({ token: seeded.token, serverUrl: server.baseUrl });
 
-    try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for direct sessions e2e' });
+    let candidatesResult: any = null;
+    await waitFor(
+      async () => {
+        const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
+          machineId: seeded.machineId,
+          providerId: 'claude',
+          source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+          limit: 20,
+        });
+        if (!res.ok) return false;
+        candidatesResult = res.result;
+        if ((candidatesResult as { ok?: unknown })?.ok === false) {
+          throw new Error(`direct candidates rpc returned ${JSON.stringify(candidatesResult)}`);
+        }
+        return Array.isArray((candidatesResult as any)?.candidates) && (candidatesResult as any).candidates.length > 0;
+      },
+      { timeoutMs: 30_000, context: 'direct Claude candidates available' },
+    );
 
-      const machineRpc = createMachineRpcClient(ui, { mode: 'plain' });
+    expect(candidatesResult).toEqual(expect.objectContaining({
+      ok: true,
+      candidates: expect.arrayContaining([
+        expect.objectContaining({
+          remoteSessionId: 'sess-direct-core',
+        }),
+      ]),
+    }));
 
-      let candidatesResult: any = null;
-      await waitFor(
-        async () => {
-          const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
-            machineId: seeded.machineId,
-            providerId: 'claude',
-            source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-            limit: 20,
-          });
-          if (!res.ok) return false;
-          candidatesResult = res.result;
-          if ((candidatesResult as { ok?: unknown })?.ok === false) {
-            throw new Error(`direct candidates rpc returned ${JSON.stringify(candidatesResult)}`);
-          }
-          return Array.isArray((candidatesResult as any)?.candidates) && (candidatesResult as any).candidates.length > 0;
-        },
-        { timeoutMs: 30_000, context: 'direct Claude candidates available' },
-      );
+    const status = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`, {
+      machineId: seeded.machineId,
+      sessionId: 'sess_placeholder',
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-core',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+    });
+    const statusResult = unwrapDataKeyRpcResult(status, 'direct Claude session status');
+    expect(statusResult).toEqual(expect.objectContaining({
+      ok: true,
+      machineOnline: true,
+      runnerActive: false,
+      canTakeOverDirect: false,
+      canTakeOverPersist: false,
+    }));
 
-      expect(candidatesResult).toEqual(expect.objectContaining({
-        ok: true,
-        candidates: expect.arrayContaining([
-          expect.objectContaining({
-            remoteSessionId: 'sess-direct-core',
+    const firstLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-core',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+    });
+    const firstLinkResult = unwrapDataKeyRpcResult(firstLink, 'direct Claude first link');
+    expect(firstLinkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: true,
+    }));
+
+    const secondLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-core',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+    });
+    const secondLinkResult = unwrapDataKeyRpcResult(secondLink, 'direct Claude second link');
+    expect((secondLinkResult as any)?.sessionId).toBe((firstLinkResult as any)?.sessionId);
+    expect(secondLinkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: false,
+    }));
+
+    const page = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-core',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+      direction: 'older',
+      maxItems: 2,
+    });
+    const pageResult = unwrapDataKeyRpcResult(page, 'direct Claude transcript page');
+    expect(pageResult).toEqual(expect.objectContaining({
+      ok: true,
+      hasMore: true,
+      nextCursor: expect.any(String),
+      tailCursor: expect.any(String),
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          raw: expect.objectContaining({
+            role: 'user',
           }),
-        ]),
-      }));
+        }),
+      ]),
+    }));
+    expect(((pageResult as any).items as any[]).some((item) => item?.raw?.content?.text === 'latest direct core message')).toBe(true);
 
-      const status = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`, {
-        machineId: seeded.machineId,
-        sessionId: 'sess_placeholder',
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-core',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-      });
-      const statusResult = unwrapDataKeyRpcResult(status, 'direct Claude session status');
-      expect(statusResult).toEqual(expect.objectContaining({
-        ok: true,
-        machineOnline: true,
-        runnerActive: false,
-        canTakeOverDirect: true,
-        canTakeOverPersist: false,
-      }));
+    if (!isRecord(pageResult) || typeof pageResult.tailCursor !== 'string') throw new Error('Missing Claude transcript tail cursor');
+    const tailCursor = pageResult.tailCursor;
+    const tailStart = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-core',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+      cursor: tailCursor,
+    });
+    const tailStartResult = unwrapDataKeyRpcResult(tailStart, 'direct Claude transcript tail start');
+    expect(tailStartResult).toEqual(expect.objectContaining({
+      ok: true,
+      items: [],
+      nextCursor: tailCursor,
+      truncated: false,
+    }));
 
-      const firstLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-core',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-      });
-      const firstLinkResult = unwrapDataKeyRpcResult(firstLink, 'direct Claude first link');
-      expect(firstLinkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: true,
-      }));
+    await appendFile(
+      claudeSessionFile,
+      jsonlLine({ type: 'user', uuid: 'core-u3', cwd: '/tmp/direct-core-project', message: { content: 'appended direct core message' } }),
+      'utf8',
+    );
 
-      const secondLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-core',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-      });
-      const secondLinkResult = unwrapDataKeyRpcResult(secondLink, 'direct Claude second link');
-      expect((secondLinkResult as any)?.sessionId).toBe((firstLinkResult as any)?.sessionId);
-      expect(secondLinkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: false,
-      }));
+    let tailResult: any = null;
+    await waitFor(
+      async () => {
+        const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
+          machineId: seeded.machineId,
+          providerId: 'claude',
+          remoteSessionId: 'sess-direct-core',
+          source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
+          cursor: tailCursor,
+        });
+        if (!res.ok) return false;
+        tailResult = unwrapDataKeyRpcResult(res, 'direct Claude transcript tail read_after');
+        return Array.isArray((tailResult as any)?.items) && (tailResult as any).items.some((item: any) => item?.raw?.content?.text === 'appended direct core message');
+      },
+      { timeoutMs: 20_000, context: 'direct Claude tail catches appended line' },
+    );
 
-      const page = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-core',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-        direction: 'older',
-      });
-      const pageResult = unwrapDataKeyRpcResult(page, 'direct Claude transcript page');
-      expect(pageResult).toEqual(expect.objectContaining({
-        ok: true,
-        hasMore: true,
-        items: expect.arrayContaining([
-          expect.objectContaining({
-            raw: expect.objectContaining({
-              role: 'user',
+    expect(tailResult).toEqual(expect.objectContaining({
+      ok: true,
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          raw: expect.objectContaining({
+            role: 'user',
+            content: expect.objectContaining({
+              text: 'appended direct core message',
             }),
           }),
-        ]),
-      }));
-      expect(((pageResult as any).items as any[]).some((item) => item?.raw?.content?.text === 'latest direct core message')).toBe(true);
-
-      const tailStart = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-core',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-        cursor: 'tail',
-      });
-      const tailStartResult = unwrapDataKeyRpcResult(tailStart, 'direct Claude transcript tail start');
-      expect(tailStartResult).toEqual(expect.objectContaining({
-        ok: true,
-        items: [],
-      }));
-
-      await appendFile(
-        claudeSessionFile,
-        jsonlLine({ type: 'user', uuid: 'core-u3', cwd: '/tmp/direct-core-project', message: { content: 'appended direct core message' } }),
-        'utf8',
-      );
-
-      let tailResult: any = null;
-      await waitFor(
-        async () => {
-          const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
-            machineId: seeded.machineId,
-            providerId: 'claude',
-            remoteSessionId: 'sess-direct-core',
-            source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-core' },
-            cursor: (tailStartResult as any)?.nextCursor ?? 'tail',
-          });
-          if (!res.ok) return false;
-          tailResult = unwrapDataKeyRpcResult(res, 'direct Claude transcript tail read_after');
-          return Array.isArray((tailResult as any)?.items) && (tailResult as any).items.some((item: any) => item?.raw?.content?.text === 'appended direct core message');
-        },
-        { timeoutMs: 20_000, context: 'direct Claude tail catches appended line' },
-      );
-
-      expect(tailResult).toEqual(expect.objectContaining({
-        ok: true,
-        items: expect.arrayContaining([
-          expect.objectContaining({
-            raw: expect.objectContaining({
-              role: 'user',
-              content: expect.objectContaining({
-                text: 'appended direct core message',
-              }),
-            }),
-          }),
-        ]),
-      }));
-    } finally {
-      ui.close();
-    }
+        }),
+      ]),
+    }));
   }, 240_000);
 
   it('keeps detached background-follow metadata fresh without importing direct transcript rows', async () => {
