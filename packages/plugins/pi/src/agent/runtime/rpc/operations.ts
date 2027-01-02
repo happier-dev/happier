@@ -1912,10 +1912,12 @@ function createPiConversationRuntime(params: Readonly<{
         return { status: 'rejected', diagnostic: diagnostic('pi_compaction_in_progress', 'Pi compaction is already running'), retryable: true };
       }
       activeCompaction = request;
-      options?.signal?.addEventListener('abort', () => {
-        if (activeCompaction === request) void params.operations.abortCompaction();
-      }, { once: true });
       try {
+        await params.prepareRemoteInput?.();
+        options?.signal?.throwIfAborted();
+        options?.signal?.addEventListener('abort', () => {
+          if (activeCompaction === request) void params.operations.abortCompaction();
+        }, { once: true });
         await params.operations.compactContext(request);
         return { status: 'admitted' };
       } catch (error) {

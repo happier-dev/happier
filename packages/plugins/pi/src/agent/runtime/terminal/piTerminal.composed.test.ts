@@ -585,6 +585,15 @@ it.skipIf(process.platform === 'win32').each([
         expect(third.output()).not.toContain(routeCredential);
       }
       await third.quit({ clearComposer: folder === 'default' });
+      if (bound) {
+        releaseCompaction();
+        await expect(runtime.compact!({ compactionId: 'app-compaction-after-terminal', trigger: 'manual' }))
+          .resolves.toMatchObject({ status: 'admitted' });
+        expect(snapshots).toContainEqual(expect.objectContaining({
+          kind: 'context-compaction', compactionId: 'app-compaction-after-terminal', phase: 'completed',
+        }));
+        expect(observedCredentials.at(-1)).toBe(routeCredential);
+      }
     } finally {
       releaseFourthAnswer();
       releaseSixthAnswer();
