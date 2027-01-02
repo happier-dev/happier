@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 
 /** The exact target of an existing recovery surface. */
-export type DeploymentRecoveryTarget = Readonly<{ machineId?: string; deploymentId?: string; statefulService?: string; section?: DeploymentEnvironmentDestinationV1['section']; storedDefinition?: boolean }>;
+export type DeploymentRecoveryTarget = Readonly<{ machineId?: string; deploymentId?: string; statefulService?: string; section?: DeploymentEnvironmentDestinationV1['section']; storedDefinition?: boolean; resumeRestore?: (revision: number) => void }>;
 
 type DeploymentPressReview = Readonly<{
   request: (artifactId: string) => void;

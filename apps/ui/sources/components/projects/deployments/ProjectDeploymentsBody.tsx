@@ -72,6 +72,8 @@ import { buildDeploymentInsightsHref, isDeploymentProjectInsightsLocation, readD
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { useOpenDeploymentRecoveryDestination } from './deploymentRecoveryNavigation';
+import type { DeploymentRecoveryTarget } from './deploymentActionOutcome';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { deploymentReadIssue } from './deploymentPresentation';
 import { useProjectSource } from '../sources/useProjectSources';
 
@@ -455,6 +457,41 @@ const ProjectDeploymentsPage = React.memo(
     const openRecoveryDestination = useOpenDeploymentRecoveryDestination({
       serverId: props.serverId, sourceId: props.sourceId, openEnvironmentTab, openReceipt: openRecoveryReceipt,
     });
+    // The Database page unmounts while its Environment's backup settings are open.
+    const [restoreAfterBackupSetup, setRestoreAfterBackupSetup] = React.useState<{
+      environmentId: string;
+      lifetime: ServerAccountScopeLifetime;
+      resume: NonNullable<DeploymentRecoveryTarget['resumeRestore']> | null;
+    } | null>(null);
+    const backupSettingsOpen = destination.tab === 'settings' && destination.section === 'backups'
+      && !selection.database && !selection.deploymentId;
+    React.useLayoutEffect(() => {
+      if (!restoreAfterBackupSetup) return;
+      if (!backupSettingsOpen || restoreAfterBackupSetup.environmentId !== environmentId
+        || restoreAfterBackupSetup.lifetime !== props.lifetime) {
+        setRestoreAfterBackupSetup(null);
+        return;
+      }
+      return () => { restoreAfterBackupSetup.resume = null; };
+    }, [backupSettingsOpen, environmentId, props.lifetime, restoreAfterBackupSetup]);
+    const openRecovery: typeof openRecoveryDestination = React.useCallback((next, at) => {
+      if (next === 'backupSetup' && at?.resumeRestore) {
+        const { lifetime } = props;
+        if (!environmentId || selectionRef.current.environmentId !== environmentId || !lifetime?.isCurrent()) return;
+        openRecoveryDestination(next, at);
+        setRestoreAfterBackupSetup({ environmentId, lifetime, resume: at.resumeRestore });
+        return;
+      }
+      openRecoveryDestination(next, at);
+    }, [environmentId, openRecoveryDestination, props.lifetime]);
+    const onBackupSetupConfigured = useEventCallback((revision: number) => {
+      const pending = restoreAfterBackupSetup;
+      if (!pending || !backupSettingsOpen || pending.environmentId !== environmentId || pending.lifetime !== props.lifetime) return;
+      const resume = pending.resume;
+      pending.resume = null;
+      setRestoreAfterBackupSetup(null);
+      if (pending.lifetime.isCurrent()) resume?.(revision);
+    });
     const hostedBack = useProjectPageBack(phone && (environmentId !== null || selection.drafting === true || selection.defaults === true), back);
     // Without a Project bar to host it (the standalone deployments route), the open Environment draws the
     // receipt's same page Back so a phone can return to the list.
@@ -471,7 +508,7 @@ const ProjectDeploymentsPage = React.memo(
     const approvalId = approval.approvalId;
     const review = React.useMemo<DeploymentReviewHandle>(() => ({
       pendingId: approval.approvalPending ? approvalId : null,
-      openRecovery: openRecoveryDestination,
+      openRecovery,
       request: id => {
         approval.requestApproval(id);
         router.pushRetainingCurrent(buildApprovalHref(id, props.serverId));
@@ -483,7 +520,7 @@ const ProjectDeploymentsPage = React.memo(
       open: () => {
         if (approvalId) router.pushRetainingCurrent(buildApprovalHref(approvalId, props.serverId));
       },
-    }), [approval.approvalPending, approval.requestApproval, approvalId, props.serverId, router, openRecoveryDestination]);
+    }), [approval.approvalPending, approval.requestApproval, approvalId, props.serverId, router, openRecovery]);
     const startDraft = React.useCallback((source: DeploymentEnvironmentDetailV1 | null, promoteAfterCreate?: (environmentId: string) => void) => {
       setLocalDraft({ scope: draftScope, source, promoteAfterCreate });
       setSelection(DRAFTING);
@@ -763,6 +800,7 @@ const ProjectDeploymentsPage = React.memo(
           cancel={props.actions?.cancel ?? null}
           restore={props.actions?.restore ?? null}
           restart={props.actions?.restart ?? null}
+          onBackupSetupConfigured={onBackupSetupConfigured}
           onOpenRecoveryDestination={openRecoveryDestination}
           readLogs={props.actions?.readLogs ?? null}
           domainActions={props.actions ?? null}

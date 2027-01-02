@@ -243,17 +243,18 @@ describe('Backup destination setup fields', () => {
             const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
             const onSchedule = vi.fn<NonNullable<ConfigureProps['onSchedule']>>(async () => {});
             const onClose = vi.fn();
+            const onConfigured = vi.fn(() => expect(onClose).toHaveBeenCalledOnce());
             const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination} current={current}
                 destinations={[offsite, destination]} sourceChoices={[database, uploads]} machine="Controller"
                 defaults={{ values: { retainPreviousDeployments: 1, backupRetention: { kind: 'keep', daily: 14 },
                     backupSchedule: { kind: 'cron', scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } },
                     sources: { backupSchedule: 'project', backupRetention: 'project' } }}
                 review={{ pendingId: null, request() {}, open() {} }} configure={configure} onSchedule={onSchedule}
-                onChanged={() => {}} onClose={onClose} testID="setup" />);
+                onChanged={() => {}} onClose={onClose} onConfigured={onConfigured} testID="setup" />);
             const layout = () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!;
             const choose = (id: string) => act(async () => screen.findAllByType(ValueFieldSelect)
                 .find(entry => entry.props.testID === 'setup.destination')!.props.onSelect(id));
-            return { screen, current, configure, onSchedule, onClose, layout, choose };
+            return { screen, current, configure, onSchedule, onClose, onConfigured, layout, choose };
         }
 
         it('opens on what is saved, not on the defaults, and leaves the nightly schedule to the one that exists', async () => {
@@ -287,7 +288,7 @@ describe('Backup destination setup fields', () => {
         });
 
         it('says where earlier backups stay only while the place is another one', async () => {
-            const { screen, configure, layout, choose } = await open();
+            const { screen, configure, onConfigured, layout, choose } = await open();
             await choose(offsite.id);
             expect(screen.findByTestId('setup.moved')).not.toBeNull();
             await choose(destination.id);
@@ -299,6 +300,7 @@ describe('Backup destination setup fields', () => {
             await screen.pressByTestIdAsync('setup.save');
             expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save', configuration: expect.objectContaining({
                 config: { layout: 'modern' }, retention: { kind: 'keep', daily: 7 }, sources: [database] }) }));
+            expect(onConfigured).toHaveBeenCalledExactlyOnceWith(2);
         });
     });
 
@@ -308,21 +310,24 @@ describe('Backup destination setup fields', () => {
         const onSchedule = vi.fn<NonNullable<ConfigureProps['onSchedule']>>()
             .mockRejectedValueOnce(new HappyError('approval_stale', false, { code: 'approval_stale' })).mockResolvedValueOnce(undefined);
         const onClose = vi.fn();
+        const onConfigured = vi.fn(() => expect(onClose).toHaveBeenCalledOnce());
         const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
             defaults={{ values: { retainPreviousDeployments: 1, backupSchedule: { kind: 'interval', everyMs: 86_400_000,
                 scheduleExpr: null, timezone: null } }, sources: { backupSchedule: 'account' } }}
             sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
             machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
-            onSchedule={onSchedule} onChanged={() => {}} onClose={onClose} testID="setup" />);
+            onSchedule={onSchedule} onChanged={() => {}} onClose={onClose} onConfigured={onConfigured} testID="setup" />);
         await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
         await screen.pressByTestIdAsync('setup.save');
         expect(onClose).not.toHaveBeenCalled();
+        expect(onConfigured).not.toHaveBeenCalled();
         const banner = screen.findAllByType(DeployOutcomeBanner).find(entry => entry.props.controller.outcome.kind === 'refused');
         expect(banner).toBeDefined();
         await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
         expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(['save']);
         expect(onSchedule).toHaveBeenCalledTimes(2);
         expect(onClose).toHaveBeenCalledOnce();
+        expect(onConfigured).toHaveBeenCalledExactlyOnceWith(2);
     });
 
     it('turns Test, not Save, while it tests, and says what it found beside the buttons', async () => {

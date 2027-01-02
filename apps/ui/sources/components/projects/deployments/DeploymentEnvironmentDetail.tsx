@@ -346,6 +346,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       onDeleted?: () => void;
       /** Opens where a refused press's typed recovery leads (the Source, Variables, Machines…), as the receipt does. */
       onOpenRecoveryDestination?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
+      onBackupSetupConfigured?: (revision: number) => void;
       /** The Action owner's masked stage-log reader for the Logs companion's Build view; absent where it cannot read. */
       readLogs?: DeploymentReadLogs | null;
       /** The Action owner's `deployments.restart` for a service row's ⋯; absent where the page cannot write. */
@@ -1529,8 +1530,12 @@ export const DeploymentEnvironmentDetail = React.memo(
           return manage && copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, { service, snapshotId }) : null;
         },
         onOpenServiceLogs: logsOffered ? openLogs : undefined,
-        onOpenRecovery: (destination) => destination === 'logs' || destination === 'deploy' ? openTab('overview')
-          : openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),
+        onOpenRecovery: (destination, at) => {
+          if (destination === 'backupSetup' && at?.resumeRestore && review.openRecovery) {
+            review.openRecovery(destination, at);
+          } else if (destination === 'logs' || destination === 'deploy') openTab('overview');
+          else openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry');
+        },
       });
     } : null;
     const moveEligibility = readDeploymentMoveEligibility(detail, runtime, activeReceipt, lifetime);
@@ -2591,6 +2596,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               lifetime={props.lifetime ?? null}
               editing={environmentEditing}
               onAddDatabase={openAddDatabase}
+              onBackupSetupConfigured={props.onBackupSetupConfigured}
               onOpenDatabase={props.onOpenDatabase ?? null}
               onCopyLatestBackup={manage && props.onCopyLatestBackup ? () => props.onCopyLatestBackup?.(detail) : null}
               deployedServices={deployedServices}

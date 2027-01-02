@@ -41,7 +41,7 @@ import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments
 import { backupSourceTitle, managedDatabaseTitle } from './databasePresentation';
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
-import { readDeploymentActionError, readDeploymentInventoryFailure } from './deploymentActionOutcome';
+import { readDeploymentActionError, readDeploymentInventoryFailure, type DeploymentRecoveryTarget } from './deploymentActionOutcome';
 import { deploymentActionRefusalRemedy, formatDeploymentBackupExcludedSchemas, presentDeploymentRestoreReceiptGuidance, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import {
   isDeploymentRestoreCheckStale,
@@ -78,7 +78,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
   /** Existing destinations for registry and backup settings, the logs and Deploy. */
-  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup' | 'logs' | 'deploy') => void;
+  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup' | 'logs' | 'deploy', at?: DeploymentRecoveryTarget) => void;
   onRestoreInCopy?: (service: string, snapshotId?: string) => (() => void) | null;
   onOpenServiceLogs?: (service: string) => void;
   /**
@@ -179,16 +179,25 @@ function backupLabel(
     : t('projects.deployments.restoreBackupRetained');
 }
 
+type RestoreTarget = Readonly<{
+  backup: DeploymentRetainedBackup;
+  operands: DeploymentRestoreOperands;
+  source?: DeploymentBackupSourceV1;
+  keptByRestore?: boolean;
+}>;
+
 /**
  * Check the exact selected backup, then confirm its prepared restore through the same Action.
  */
 function DeploymentRestoreSheet(
-  props: DeploymentRestoreSheetInput & CustomModalInjectedProps,
+  props: DeploymentRestoreSheetInput & CustomModalInjectedProps & Readonly<{
+    selected?: RestoreTarget;
+    reopen: (target: RestoreTarget) => void;
+  }>,
 ) {
   const [step, setStep] = React.useState<Step>({ kind: props.loadChoices ? 'choose' : 'check' });
-  const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup; operands: DeploymentRestoreOperands;
-    source?: DeploymentBackupSourceV1; keptByRestore?: boolean }> | null>(
-    props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null);
+  const [target, setTarget] = React.useState<RestoreTarget | null>(
+    props.selected ?? (props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null));
   const freshRestore = target?.operands.destination?.kind === 'freshDatabase';
   const uploadTarget = props.uploadTarget ?? null;
   const [uploadDestinationIndex, setUploadDestinationIndex] = React.useState(0);
@@ -476,7 +485,13 @@ function DeploymentRestoreSheet(
     const { onOpenRecovery, onOpenServiceLogs } = props;
     const open = destination === 'restoreInCopy' ? restoreInCopy
       : (destination === 'registryCredentials' || destination === 'backupSetup' || destination === 'deploy') && onOpenRecovery
-        ? () => onOpenRecovery(destination)
+        ? () => {
+          if (destination === 'backupSetup' && target && !backupVaultRead) {
+            onOpenRecovery(destination, { resumeRestore: expectedRevision => props.reopen({
+              ...target, operands: { ...target.operands, expectedRevision },
+            }) });
+          } else onOpenRecovery(destination);
+        }
         : destination === 'logs' && service && onOpenServiceLogs
           ? () => onOpenServiceLogs(service) : null;
     if (destination !== 'registryCredentials' && destination !== 'backupSetup' && destination !== 'deploy'
@@ -714,11 +729,14 @@ function DeploymentRestoreSheet(
 export function showDeploymentRestoreSheet(
   input: DeploymentRestoreSheetInput,
 ): void {
-  showDeploymentSheet({
-    component: DeploymentRestoreSheet,
-    props: input,
-    title: t('projects.deployments.restoreTitle'),
-    testID: 'project-deployments.restore.modal',
-    closeOnBackdrop: false,
-  });
+  const open = (selected?: RestoreTarget) => {
+    showDeploymentSheet({
+      component: DeploymentRestoreSheet,
+      props: { ...input, ...(selected ? { selected, loadChoices: undefined } : {}), reopen: open },
+      title: t('projects.deployments.restoreTitle'),
+      testID: 'project-deployments.restore.modal',
+      closeOnBackdrop: false,
+    });
+  };
+  open();
 }

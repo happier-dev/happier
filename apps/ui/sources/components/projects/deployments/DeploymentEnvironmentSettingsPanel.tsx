@@ -216,6 +216,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       onOpenMachineServices?: ((machineId: string) => void) | null;
       /** Opens Add a database for an Environment with nothing to back up yet. */
       onAddDatabase?: (() => void) | null;
+      onBackupSetupConfigured?: (revision: number) => void;
       /** Pushes one database's page (P9), where its backup operations live; absent where no page can open. */
       onOpenDatabase?: ((database: string) => void) | null;
       /** Opens Create copy with this Environment's latest backup chosen; absent where the page cannot create. */
@@ -748,6 +749,7 @@ type SectionProps = Readonly<{
   editing?: DeploymentEnvironmentEditing | null;
   /** Opens Add a database for an Environment with nothing to back up yet. */
   onAddDatabase?: (() => void) | null;
+  onBackupSetupConfigured?: (revision: number) => void;
   onOpenDatabase?: ((database: string) => void) | null;
   onCopyLatestBackup?: (() => void) | null;
   deployedServices?: readonly string[];
@@ -1030,7 +1032,8 @@ function BackupRows(props: SectionProps) {
     } : null, [actions, configured, editing, retentionChange.press, props.detail.environment]);
   const setupProps = editing && actions && lifetime ? {
     detail, serverId: editing.serverId, testID: props.testID, review: editing.review,
-    onChanged: editing.onChanged, machineName: props.machineName, onAddDatabase: props.onAddDatabase,
+    onChanged: editing.onChanged, onConfigured: props.onBackupSetupConfigured,
+    machineName: props.machineName, onAddDatabase: props.onAddDatabase,
     lifetime, actions: { configureBackup: actions.configureBackup,
       addBackupSchedule: actions.addBackupSchedule,
       prepareConfigurationDefaults: editing.actions.prepareConfigurationDefaults ?? actions.prepareConfigurationDefaults } } : null;

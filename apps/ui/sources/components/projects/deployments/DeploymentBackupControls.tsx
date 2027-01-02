@@ -633,7 +633,7 @@ export function preferredBackupDestination<T extends Readonly<{ pluginId: string
 export type DeploymentBackupSetupProps = Readonly<{
   detail: DeploymentEnvironmentReadDetailV1; serverId: string; review: DeploymentReviewHandle;
   actions: Pick<ActionsFactory, 'configureBackup' | 'prepareConfigurationDefaults' | 'addBackupSchedule'>;
-  lifetime: ServerAccountScopeLifetime; onChanged: () => void;
+  lifetime: ServerAccountScopeLifetime; onChanged: () => void; onConfigured?: (revision: number) => void;
   machineName: (machineId: string) => string; onAddDatabase?: (() => void) | null; testID: string;
 }>;
 type BackupDestinationProjection = ReturnType<typeof usePluginUiProjectionCurrentness>;
@@ -683,7 +683,7 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
           onSchedule: async (schedule: BackupSchedule) => {
             await props.actions.addBackupSchedule({ environment, controllerMachineId, schedule });
           },
-          onChanged: props.onChanged, machine: props.machineName(controllerMachineId),
+          onChanged: props.onChanged, onConfigured: props.onConfigured, machine: props.machineName(controllerMachineId),
           machineName: props.machineName },
         // The sheet keeps its height while fields fill and rows below it change (R14-D6).
         title: t('projects.deployments.settingsSections.setupSheetTitle'), testID: `${id}.modal`, scrollHost: 'body' });
@@ -785,6 +785,7 @@ type BackupSetupMode = Readonly<{
   /** After the first Save: the schedule to add. One that exists uses what is saved now by itself. */
   onSchedule?: (schedule: BackupSchedule) => Promise<void>;
   onChanged: () => void;
+  onConfigured?: (revision: number) => void;
   /** Names the Machine that runs this setup, which the chosen sources decide. */
   machineName?: (machineId: string) => string;
 }> | Readonly<{ mode: 'intent'; initialIntent?: PreviewDestinationIntent; onIntent: (intent: PreviewDestinationIntent) => void }>;
@@ -798,6 +799,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const intent = props.mode === 'intent' ? props : null;
   const configure = props.mode === 'intent' ? null : props.configure;
   const onChanged = props.mode === 'intent' ? noop : props.onChanged;
+  const onConfigured = props.mode === 'intent' ? undefined : props.onConfigured;
   const onSchedule = props.mode === 'intent' ? undefined : props.onSchedule;
   const current = props.mode === 'intent' ? undefined : props.current;
   const saved = intent?.initialIntent?.configuration ?? current;
@@ -954,17 +956,21 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       setResult(next);
       if (next.kind === 'configured') {
         onChanged();
+        const finish = () => {
+          onClose();
+          onConfigured?.(next.revision);
+        };
         if (onSchedule && backupSchedule) {
           await scheduleChange.press(async () => {
             await onSchedule(backupSchedule);
-            onClose();
+            finish();
             return { ok: true };
           });
-        } else onClose();
+        } else finish();
       }
       return { ok: true };
     }, intent);
-  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, backupSchedule, onChanged, onSchedule,
+  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, backupSchedule, onChanged, onConfigured, onSchedule,
     destination, bindings, destinationSetup, onClose, serverId]);
   const saveIntent = React.useCallback(() => {
     if (!intent || !complete || !configuration) return;

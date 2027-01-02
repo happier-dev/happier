@@ -25,6 +25,7 @@ import {
 } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import type { DeploymentRecoveryTarget } from './deploymentActionOutcome';
 import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 
 vi.mock('react-native', async () =>
@@ -98,7 +99,9 @@ type Answer = (
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
 async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sqlite' = 'postgres',
-  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void, keptByRestore?: true, movedFromVault?: true, inventoryErrorCode?: string) {
+  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => void,
+  copyLatestBackup?: () => void, keptByRestore?: true, movedFromVault?: true, inventoryErrorCode?: string,
+  scheduled?: () => { snapshots: readonly { id: string; time: string; operation: string }[]; repository: string }) {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
     name: 'Restore',
@@ -210,7 +213,7 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sql
     transport: createDeploymentReadTransport(account.accountLifetime),
   });
   const observed: RestoreInput[] = [];
-  if (engine === 'mysql' || keptByRestore || movedFromVault || inventoryErrorCode) {
+  if (engine === 'mysql' || keptByRestore || movedFromVault || inventoryErrorCode || scheduled) {
     await answerExternalActionAccountForHome(homes, serverId, {
       actionId: DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1,
       machineId: targetLink.members[0]!.machineId,
@@ -223,7 +226,15 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sql
       }) : keptByRestore ? () => ({ kind: 'inventory', environmentId, configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [{
         snapshot: manifest(environmentId, '9'.repeat(64), '2026-11-02T12:00:00Z').snapshot, source: { sourceId: 'database', kind: 'dump' },
         verification: { kind: 'verified', backupOperationId: 'earlier-restore', configRevision: 1, fromRestore: true } }] })
-        : createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
+        : scheduled ? () => {
+          const inventory = scheduled();
+          return { kind: 'inventory', environmentId, configRevision: 1, repositoryId: inventory.repository,
+            snapshots: inventory.snapshots.map(point => ({
+              snapshot: { ...manifest(environmentId, point.id, point.time).snapshot, treeId: point.id },
+              source: { sourceId: 'database', kind: 'dump' },
+              verification: { kind: 'verified', configRevision: 1, backupOperationId: point.operation },
+            })) };
+        } : createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
     });
   }
   await answerExternalActionAccountForHome(homes, serverId, {
@@ -1214,7 +1225,62 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(view.screen.getTextContent()).toContain(remedy);
       await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
       expect(nextAction.destination).toBe('backupSetup');
-      expect(recovery).toHaveBeenCalledWith('backupSetup');
+      expect(recovery).toHaveBeenCalledWith('backupSetup', { resumeRestore: expect.any(Function) });
+    } finally { view.dispose(); }
+  });
+
+  it('checks and confirms the selected scheduled restore point after replacing its safety backup destination', async () => {
+    const source = { id: '1'.repeat(64), time: '2026-11-02T12:00:00Z', operation: 'scheduled-source' };
+    const recent = { id: '2'.repeat(64), time: '2026-11-03T12:00:00Z', operation: 'scheduled-recent' };
+    const safety = { id: '3'.repeat(64), time: '2026-11-04T12:00:00Z', operation: 'safety-backup' };
+    const exactSource = { kind: 'repository', snapshotId: source.id, backupOperationId: source.operation };
+    let setup: { destination: DeploymentFailureRecoveryDestinationV1; at?: DeploymentRecoveryTarget } | undefined;
+    const configuredRevision = 8;
+    let configured = false;
+    const view = await renderRestore(input => {
+      if (!configured) return { ok: false, errorCode: 'vault_quota_exceeded' };
+      if (input.expectedRevision !== configuredRevision) return { ok: false, errorCode: 'stale_input' };
+      if (input.mode === 'confirm') return { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } };
+      const result = prepared(input.environmentId, true);
+      const native = result.evidence.native;
+      return { ok: true, result: { ...result, evidence: { ...result.evidence, native: {
+        configuration: { ...native.configuration, configRevision: 2 },
+        prepared: { ...native.prepared, source: manifest(input.environmentId, source.id, source.time),
+          destination: { ...native.prepared.destination, revision: configuredRevision } },
+      } } } };
+    }, 'postgres', (destination, at) => { setup = { destination, at }; }, undefined, undefined, undefined, undefined, () => configured
+      ? { repository: 'b'.repeat(64), snapshots: [safety] }
+      : { repository: 'a'.repeat(64), snapshots: [recent, source] });
+    try {
+      const prefix = 'project-deployments.restore';
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`${prefix}.choice.${source.id}`);
+      expect(view.screen.findByTestId(`${prefix}.choice.${recent.id}`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${prefix}.choice.${source.id}`);
+      await view.screen.pressByTestIdAsync(`${prefix}.check`);
+      await view.until(`${prefix}.refused-action`);
+      expect(view.observed[0]).toMatchObject({ mode: 'prepare', source: exactSource });
+      await view.screen.pressByTestIdAsync(`${prefix}.refused-action`);
+      expect(setup?.destination).toBe('backupSetup');
+      expect(view.screen.findByTestId(`${prefix}.check`)).toBeNull();
+
+      // The settings route closes after saving the different repository.
+      configured = true;
+      const resume = setup?.at?.resumeRestore;
+      if (typeof resume === 'function') await act(async () => resume(configuredRevision));
+      else await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`${prefix}.check`);
+      expect(view.screen.findByTestId(`${prefix}.check`), 'The selected restore point survives backup setup').not.toBeNull();
+      expect(view.observed).toHaveLength(1);
+      await view.screen.pressByTestIdAsync(`${prefix}.check`);
+      await view.until(`${prefix}.confirm`);
+      await view.screen.pressByTestIdAsync(`${prefix}.confirm`);
+      await view.until(`${prefix}.result.restored`);
+      expect(view.observed.slice(1)).toMatchObject([
+        { mode: 'prepare', source: exactSource, expectedRevision: configuredRevision },
+        { mode: 'confirm', source: exactSource, expectedRevision: configuredRevision, prepareOperationId: 'prepare-op-1' },
+      ]);
     } finally { view.dispose(); }
   });
 
