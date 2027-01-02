@@ -181,7 +181,7 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
         }
         if (platform !== 'vercel') {
             expect(result, JSON.stringify(result)).toMatchObject(platform === 'cloudflare-denied'
-                ? { ok: false, errorCode: 'deployment_access_denied' }
+                ? { ok: false, errorCode: 'deployment_platform_key_refused' }
                 : { ok: true, result: { options: [{ value: 'account-selected', label: 'Selected Account' }] } });
             expect(requests).toEqual(['/client/v4/accounts']);
             expect(acquisitions).toBe(1);
@@ -211,7 +211,7 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
         });
         expect(requests.map(path => path.split('?')[0]), JSON.stringify(inspected)).toEqual(['/v10/projects']);
         expect(inspected, JSON.stringify(inspected)).toMatchObject({
-            status: 'unavailable', code: 'deployment_access_denied', message: 'deployment_access_denied',
+            status: 'unavailable', code: 'deployment_platform_key_refused', message: 'deployment_platform_key_refused',
             actionHandlerInvocation: 'notStarted',
             data: { failureCause: { phase: 'deployment.provider', errorClass: 'Error', errorCode: null, httpStatus: 403 } },
         });
