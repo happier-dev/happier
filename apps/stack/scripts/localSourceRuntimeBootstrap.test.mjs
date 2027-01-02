@@ -54,7 +54,7 @@ test('ordinary source tools retain source runtime registration', () => {
 test('a remote Stack preload consumes the admitted revision install for its own root', async t => {
   const fixture = await mkdtemp(join(tmpdir(), 'happier-placed-preload-'));
   t.after(() => rm(fixture, { recursive: true, force: true }));
-  const root = join(fixture, 'retained');
+  const root = join(fixture, 'retained#preload%41');
   for (const relative of ['apps/stack/bin', 'apps/stack/scripts/utils', 'packages/cli-common', 'scripts/workspaces']) {
     await mkdir(dirname(join(root, relative)), { recursive: true });
     await cp(join(sourceBootstrapRepoDir, relative), join(root, relative), { recursive: true,
@@ -69,7 +69,15 @@ test('a remote Stack preload consumes the admitted revision install for its own 
   await symlink(join(sourceBootstrapRepoDir, 'node_modules', 'tsx'), join(modules, 'tsx'), linkType);
   await symlink(modules, join(root, 'node_modules'), linkType);
   const entry = join(root, 'apps/stack/scripts/probe.mjs');
-  await writeFile(entry, 'import { answer } from "./probe.ts"; console.log(answer);\n');
+  await writeFile(entry, `
+    import { spawnSync } from 'node:child_process';
+    import { answer } from './probe.ts';
+    if (process.argv.includes('--child')) {
+      const child = spawnSync(process.execPath, ['-p', '"child started"'], { encoding: 'utf8' });
+      if (child.status !== 0) throw new Error(child.stderr);
+      console.log(child.stdout.trim());
+    } else console.log(answer);
+  `);
   await writeFile(join(root, 'apps/stack/scripts/probe.ts'), 'export const answer: string = "source loaded";\n');
   const run = (toolingRepoDir, ...args) => spawnSync(process.execPath, ['--conditions=happier-source',
     '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', ...(args.length ? args : [entry])], {
@@ -87,6 +95,9 @@ test('a remote Stack preload consumes the admitted revision install for its own 
   const admitted = run(root);
   assert.equal(admitted.status, 0, admitted.stderr);
   assert.equal(admitted.stdout.trim(), 'source loaded');
+  const child = run(root, entry, '--child');
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), 'child started');
 
   // Follow the three entry points spawned by relay shutdown. Only exercise
   // the preload here, never the host relay or its runtime state.

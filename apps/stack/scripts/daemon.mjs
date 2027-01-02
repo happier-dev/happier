@@ -1782,7 +1782,8 @@ export async function getDaemonEnv({
   // environment to every successor and would still name that folder after it is cleaned up.
   if (scopedEnv.NODE_OPTIONS) {
     scopedEnv.NODE_OPTIONS = scopedEnv.NODE_OPTIONS
-      .replace(/--import="[^"]*localSourceRuntimeBootstrap\.mjs"\s*/gu, '').trim();
+      .replace(/(?<!\S)--import=(?:file:\S*\/localSourceRuntimeBootstrap\.mjs|"[^"]*[\\/]localSourceRuntimeBootstrap\.mjs")(?=\s|$)\s*/gu, '')
+      .trim();
   }
   if (!String(scopedEnv.HAPPIER_DAEMON_RESTART_VERIFY_TIMEOUT_MS ?? '').trim()) {
     scopedEnv.HAPPIER_DAEMON_RESTART_VERIFY_TIMEOUT_MS = String(

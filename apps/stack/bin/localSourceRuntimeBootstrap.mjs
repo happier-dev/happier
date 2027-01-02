@@ -41,7 +41,7 @@ export async function bootstrapLocalStackSourceRuntime() {
     await withDependencyConsumption({ installDir: repoDir, refresh: !stopRelay }, () => import(source.href));
   }
   // Source-tool children inherit this registration and re-evaluate entry ownership.
-  const option = `--import=${JSON.stringify(fileURLToPath(import.meta.url))}`;
+  const option = `--import=${import.meta.url}`;
   if (!String(process.env.NODE_OPTIONS ?? '').includes(option)) {
     process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, option].filter(Boolean).join(' ');
   }

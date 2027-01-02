@@ -104,13 +104,18 @@ test('the launch record every daemon of a Stack reads holds no single daemon\'s 
 
 test('a daemon and its successors start without the start file of the tooling that launched them', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-daemon-tooling-preload-' });
-  const removed = fixture.path('removed tree', 'apps/stack/bin/localSourceRuntimeBootstrap.mjs');
-  const env = await getDaemonEnv({ cliHomeDir: fixture.path('cli'), internalServerUrl: 'http://127.0.0.1:1',
-    publicServerUrl: 'http://127.0.0.1:1',
-    baseEnv: { ...process.env, NODE_OPTIONS: `--import=${JSON.stringify(removed)} --max-old-space-size=512` } });
-  const child = spawnSync(process.execPath, ['-p', 'process.env.NODE_OPTIONS'], { env, encoding: 'utf8' });
-  assert.equal(child.status, 0, child.stderr);
-  assert.equal(child.stdout.trim(), '--max-old-space-size=512');
+  const removed = fixture.path('removed #tree%41', 'apps/stack/bin/localSourceRuntimeBootstrap.mjs');
+  const unrelated = pathToFileURL(fixture.path('other-preload.mjs')).href;
+  await writeFile(fileURLToPath(unrelated), '');
+  const survivingOptions = `--import=${unrelated} --max-old-space-size=512`;
+  for (const preload of [pathToFileURL(removed).href, JSON.stringify(removed)]) {
+    const env = await getDaemonEnv({ cliHomeDir: fixture.path('cli'), internalServerUrl: 'http://127.0.0.1:1',
+      publicServerUrl: 'http://127.0.0.1:1',
+      baseEnv: { ...process.env, NODE_OPTIONS: `--import=${preload} ${survivingOptions}` } });
+    const child = spawnSync(process.execPath, ['-p', 'process.env.NODE_OPTIONS'], { env, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout.trim(), survivingOptions);
+  }
 });
 
 test('getDaemonEnv leaves installed launch PATH and command publication unchanged', async t => {
