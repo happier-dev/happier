@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 
 import { CONTINUATION_LOCAL_ID_PREFIX, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+
+/** The runner's report and the chooser both refer to the same diagnostic Turn. */
+export function buildTurnSignInReportId(turnId: string): `runtime-auth-report:sign-in:${string}` {
+  return buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(turnId));
+}
 
 export function usageLimitContinuationAttemptId(recovery: Pick<SessionUsageLimitRecoveryV1,
   'runtimeAuthRecoveryAttemptId' | 'issueFingerprint' | 'armedAtMs'>): string {

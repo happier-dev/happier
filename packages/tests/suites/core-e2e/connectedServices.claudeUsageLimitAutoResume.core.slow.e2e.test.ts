@@ -37,6 +37,9 @@ import {
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
 import { fakeClaudeFixturePath, readFakeClaudeLogEvents as providerEvents } from '../../src/testkit/fakeClaude';
+import { withEnvOverrides } from '../../src/testkit/env';
+import { reloadConfiguration } from '../../../../apps/cli/src/configuration';
+import { readRetainedExecutionRunRecord } from '../../../../apps/cli/src/daemon/executionRunRegistry.testkit';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import {
   decryptStoredSessionPayload,
@@ -1234,11 +1237,18 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         const steps = await readSteps();
         const execution = steps.invocationDetails?.find(step => step.progress.execution?.kind === 'detached_run')?.progress.execution;
         const limit = (await providerEvents(fakeClaudeLogPath)).find(event => event.type === 'sdk_usage_limit');
-        observed = { states: steps.invocations.map(step => step.lifecycle), execution: execution?.kind, providerLimit: !!limit };
+        const progress = { states: steps.invocations.map(step => step.lifecycle), execution: execution?.kind, providerLimit: !!limit };
+        observed = progress;
         if (execution?.kind !== 'detached_run' || !limit || typeof limit.resetAtMs !== 'number') return false;
-        const run = ExecutionRunGetResponseSchema.parse(await act(EXECUTION_RUN_GET_ACTION_ID_V1,
-          { sessionId: null, runId: execution.runId })).run;
-        if (!run?.usageLimitRecovery) return false;
+        // The live Run can report a wait before the interrupted input is retained for restart.
+        const retained = await withEnvOverrides({ HAPPIER_HOME_DIR: enrolled.homeDir, HAPPIER_VARIANT: 'dev' }, async () => {
+          reloadConfiguration();
+          return await readRetainedExecutionRunRecord(execution.runId);
+        }).finally(reloadConfiguration);
+        const checkpointReady = retained?.state.originWorkflowRunId === runId
+          && Boolean(retained.state.interruptedInput && retained.state.usageLimitRecovery);
+        observed = { ...progress, checkpointReady };
+        if (!checkpointReady) return false;
         witness = { stepRunId: execution.runId, resetAtMs: limit.resetAtMs, nativeInvocationId: limit.invocationId };
         return true;
       }, { timeoutMs: 95_000, context: 'detached Workflow step Run offers durable usage-limit recovery' }).catch(cause => {

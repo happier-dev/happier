@@ -1252,7 +1252,18 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     expect(answerToRefused).toBeLessThan(answerToNewer);
   }, 420_000);
 
-  it('moves an Anthropic API-key pool after one native refusal', async () => {
+  it.each([
+    'pool switch', 'person chooses while automatic Continue is unread',
+    'a second refusal needs a new Continue',
+  ] as const)('moves an Anthropic API-key pool after one native refusal (%s)', async mode => {
+    const chooses = mode !== 'pool switch';
+    const refusesAgain = mode === 'a second refusal needs a new Continue';
+    const finalProfileId = 'final-account';
+    const finalKey = 'sk-ant' + '-synthetic-final';
+    const chosenProfileId = 'chosen-account';
+    const chosenKey = 'sk-ant' + '-synthetic-chosen';
+    const chosenSessionId = randomUUID();
+    let holdUnread = false;
     const refusedLocalId = randomUUID();
     const refusedText = `API_KEY_401_REFUSED_${refusedLocalId}`;
     const serviceId = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId;
@@ -1265,7 +1276,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       respond: async ({ path, body }) => {
         if (path === '/v1/messages') {
           const { apiKey, userText } = JSON.parse(body);
-          const status = apiKey === replacementKey ? 200 : 401;
+          const status = apiKey === replacementKey || apiKey === finalKey || (apiKey === chosenKey && !refusesAgain)
+            ? 200 : 401;
+          if (chooses && apiKey === refusedKey) holdUnread = true;
           submissions.push({ apiKey, userText, status });
           return { status, body: status === 401 ? { error: { type: 'authentication_error', message: 'Invalid API key.' } } : {} };
         }
@@ -1285,9 +1298,16 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       accountSettings: { claudeUnifiedTerminalEnabled: false },
       serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
       extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', tokenServer.tokenUrl).href },
+      ...(chooses ? { homeRequestProxy: {
+        disconnectBeforeWebSocketMessage: (direction, message) => holdUnread && direction === 'fromGuest'
+          && message.includes('"pending-materialize-next"') && message.includes(`"sid":"${chosenSessionId}"`),
+      } } : {}),
     });
     const current = claudeFixture;
-    for (const [id, apiKey] of [[profileId, refusedKey], [replacementProfileId, replacementKey]]) {
+    const profiles = [[profileId, refusedKey], [replacementProfileId, replacementKey]];
+    if (chooses) profiles.push([chosenProfileId, chosenKey]);
+    if (refusesAgain) profiles.push([finalProfileId, finalKey]);
+    for (const [id, apiKey] of profiles) {
       await createConnectedServiceProfile({
         fixture: { ...current, machineKey: current.auth.accountMachineKey },
         serviceId,
@@ -1305,7 +1325,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       preTurnProbeMode: 'never',
     });
     const sessionId = await spawnConnectedClaudeGroupSessionWhenEligible({
-      fixture: current, sessionId: randomUUID(), groupId: group.groupId, profileId, serviceId, modelId: 'claude-sonnet-4-6',
+      fixture: current, sessionId: chosenSessionId, groupId: group.groupId, profileId, serviceId, modelId: 'claude-sonnet-4-6',
     });
     const events = () => readFakeClaudeLogEvents(current.fakeClaudeLogPath);
     await sendUserMessage({ fixture: current, sessionId, localId: refusedLocalId, text: refusedText });
@@ -1319,6 +1339,74 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       { apiKey: refusedKey, userText: expect.stringContaining(refusedText), status: 401 },
     ]);
     expect(tokenServer.requests().filter(request => request.path === '/oauth/token')).toEqual([]);
+    if (!chooses) return;
+
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
+    let automaticLocalId: string | undefined;
+    await waitFor(async () => {
+      automaticLocalId = (await pending()).find(row => row.status === 'queued' && isContinuationLocalId(row.localId))?.localId;
+      return automaticLocalId !== undefined;
+    }, { timeoutMs: 90_000, context: 'the automatic Continue is unread in Home Pending' });
+    expect(submissions.filter(submission => submission.status === 200)).toEqual([]);
+    const readSession = () => fetchSessionV2(query.baseUrl, query.token, sessionId);
+    const firstRefusedTurn = (await readSession()).latestTurnId;
+    expect(firstRefusedTurn).toBeTruthy();
+    const switchTo = async (profileId: string) => {
+      const switched = await daemonControlPostJson({
+        port: current.daemonPort, controlToken: current.controlToken,
+        path: '/connected-service-auth/session/switch', timeoutMs: 90_000,
+        body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({
+          sessionId, agentId: 'claude', bindings: { v: 2, bindingsByServiceId: {
+            [buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE)]: {
+              source: 'connected', selection: 'profile', profileId,
+            },
+          } },
+        }),
+      });
+      expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+      expect(switched.data, JSON.stringify(switched.data)).toMatchObject({ ok: true, result: { ok: true } });
+    };
+    await switchTo(chosenProfileId);
+
+    if (refusesAgain) {
+      expect((await pending()).filter(row => row.status === 'queued' && isContinuationLocalId(row.localId))
+        .map(row => row.localId)).toEqual([automaticLocalId]);
+      holdUnread = false;
+      await waitFor(async () => {
+        const session = await readSession();
+        return session.latestTurnStatus === 'failed' && session.latestTurnId !== firstRefusedTurn
+          && submissions.some(submission => submission.apiKey === chosenKey && submission.status === 401);
+      }, { timeoutMs: 90_000, context: 'the chosen account refuses the resumed Turn' });
+      await switchTo(finalProfileId);
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'completed'
+        && submissions.some(submission => submission.apiKey === finalKey),
+      { timeoutMs: 90_000, context: 'a new Continue reaches the final account' });
+      expect(submissions.filter(submission => submission.status === 200).map(submission => submission.apiKey))
+        .toEqual([finalKey]);
+      const ids = (await fetchMessagesSince({ ...query, afterSeq: 0 }))
+        .filter(row => isContinuationLocalId(row.localId)).map(row => row.localId);
+      expect(ids).toEqual([automaticLocalId, expect.any(String)]);
+      expect(ids[1]).not.toBe(automaticLocalId);
+      return;
+    }
+
+    // A later message must reach the chosen vendor after the automatic Continue.
+    const firstWaiting = `AFTER_CHOICE_FIRST_${randomUUID()}`;
+    const secondWaiting = `AFTER_CHOICE_SECOND_${randomUUID()}`;
+    await sendUserMessage({ fixture: current, sessionId, text: firstWaiting, requestedAction: { v: 1, kind: 'enqueue' } });
+    await sendUserMessage({ fixture: current, sessionId, text: secondWaiting, requestedAction: { v: 1, kind: 'enqueue' } });
+    const stillUnread = (await pending()).filter(row => row.status === 'queued' && isContinuationLocalId(row.localId));
+    holdUnread = false;
+    await waitFor(() => submissions.some(submission => submission.userText.includes(secondWaiting)),
+      { timeoutMs: 90_000, context: 'the chosen account reads both waiting messages' });
+    expect(submissions.filter(submission => submission.status === 200).map(({ apiKey, userText }) => ({
+      apiKey, message: [refusedText, firstWaiting, secondWaiting].find(text => userText.includes(text)),
+    }))).toEqual([refusedText, firstWaiting, secondWaiting].map(message => ({ apiKey: chosenKey, message })));
+    const expectedLocalIds = [automaticLocalId];
+    expect(stillUnread.map(row => row.localId)).toEqual(expectedLocalIds);
+    const delivered = await fetchMessagesSince({ ...query, afterSeq: 0 });
+    expect(delivered.filter(row => isContinuationLocalId(row.localId)).map(row => row.localId)).toEqual(expectedLocalIds);
   }, 420_000);
 
   it('continues a Claude subscription turn after the person changes the refused sign-in', async () => {

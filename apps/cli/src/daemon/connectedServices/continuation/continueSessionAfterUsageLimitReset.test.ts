@@ -1066,6 +1066,31 @@ describe('continueSessionAfterUsageLimitReset', () => {
       ]);
     });
 
+    it.runIf(active).each(['queued', 'discarded'] as const)(
+      'keeps the first Continue with different prompt text only while it is unread (%s)', async status => {
+      const afterMove = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
+      const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: signedOut('pool-1', 'A') });
+      rawSession.metadata = JSON.stringify({ ...metadata, sessionUsageLimitRecoveryV1: undefined });
+      const read = http.get.getMockImplementation()!;
+      let offeredLocalId: string | undefined;
+      http.post.mockImplementation(async (_url: string, body: { localId: string }) => {
+        offeredLocalId = body.localId;
+        throw Object.assign(new Error('Different Continue text'), {
+          isAxiosError: true, response: { status: 400, data: { code: 'session_input_idempotency_conflict' } },
+        });
+      });
+      http.get.mockImplementation(async (url: string) => url.includes('/pending') && offeredLocalId
+        ? { status: 200, data: { pending: [{ localId: offeredLocalId, status, createdAt: 150 }] } } : read(url));
+      const choice = createConnectedServiceContinuationHandler({
+        credentials, resumePromptMode: 'custom', customResumePrompt: 'Finish the previous request.',
+        resolveInterruption: () => 'provider_failed_turn',
+      })({ sessionId, attemptId: 'manual-E', action: 'hot_applied', switchReason: 'manual',
+        serviceIds: new Set([serviceId]), previousBindings: afterMove });
+      if (status === 'queued') await expect(choice).resolves.toMatchObject({ status: 'enqueued', localId: expect.any(String) });
+      else await expect(choice).rejects.toThrow('continuation_prompt_send_failed');
+      expect(http.post).toHaveBeenCalledTimes(1);
+    });
+
     it('shows the recovery prompt while queued and after the Session records it', async () => {
       const [sent] = await signInAgain();
       const { localId, content: { v: record } } = sent;

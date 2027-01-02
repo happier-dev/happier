@@ -18,7 +18,8 @@ import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessi
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { releaseRefusedSessionInput } from './releaseRefusedSessionInput';
-import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
+import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildTurnSignInReportId, resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
@@ -206,10 +207,16 @@ export function createConnectedServiceContinuationHandler(
     const signInTurnId = afterSignIn && interruptedSession && !isAfterRefusal(interruptedSession)
       ? readTurnEndedBySignIn(interruptedSession, afterSignIn) : null;
     if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
+    const reportedOriginId = params.interruptedOriginId?.trim();
+    // Pending can receive both switches while this Turn still projects failed.
+    // Key a sign-in continuation by the report's Turn, independent of the replacement account.
+    const signInAttemptId = signInTurnId ? buildRuntimeAuthRecoveryAttemptId(buildTurnSignInReportId(signInTurnId))
+      : input.switchReason === 'automatic_runtime_failure' && (params.recoveryKind === 'auth_expired'
+        || params.recoveryKind === 'refresh_failed') ? reportedOriginId : undefined;
     const interruptedOriginId = endedWait && interruptedSession
       ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
         readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)
-      : signInTurnId ?? params.interruptedOriginId?.trim();
+      : signInAttemptId ?? reportedOriginId;
     if (!interruptedOriginId) return;
     const automaticBindings = input.switchReason === 'automatic_runtime_failure'
       ? input.normalizedBindings?.bindingsByServiceId : undefined;
@@ -245,14 +252,17 @@ export function createConnectedServiceContinuationHandler(
         const sent = await sendSessionContinuationMessage(repair ? {
           ...message, resumeInactiveSession: true, signal: repair.signal,
         } : message);
-        // The old reset can have admitted this same turn with different prompt text.
-        if (endedWait && !sent.ok && sent.admissionResult?.status === 'rejected'
+        // A reset or automatic switch can already have admitted different prompt text for this Turn.
+        if ((endedWait || signInTurnId) && !sent.ok && sent.admissionResult?.status === 'rejected'
           && sent.admissionResult.code === 'session_input_idempotency_conflict') {
           const { localId } = message;
           // Read Pending before the transcript, following the direction in which Home moves input.
           const pending = await readPendingQueueV2DeliveryEntryByLocalIdFromServer({ token, sessionId, localId });
-          if ((pending && pending.status !== 'discarded')
-            || (await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId })).type === 'found') {
+          if (signInTurnId && pending?.status === 'queued') {
+            return { ok: true, sessionId, localId, waited: false };
+          }
+          if (endedWait && ((pending && pending.status !== 'discarded')
+            || (await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId })).type === 'found')) {
             return { ok: true, sessionId, localId, waited: false };
           }
         }
@@ -261,7 +271,7 @@ export function createConnectedServiceContinuationHandler(
     });
     return await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId,
-      attemptId: endedWait ? usageLimitContinuationAttemptId(endedWait) : signInTurnId ?? input.attemptId,
+      attemptId: endedWait ? usageLimitContinuationAttemptId(endedWait) : signInAttemptId ?? input.attemptId,
       interruptedOriginId,
       interruption: endedWait || signInTurnId ? 'provider_failed_turn' : params.resolveInterruption({
         sessionId: input.sessionId,

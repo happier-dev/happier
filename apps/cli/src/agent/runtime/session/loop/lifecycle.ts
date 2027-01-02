@@ -12,8 +12,9 @@ import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishS
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { attributeConnectedAccountSignInFailure, withConnectedAccountSignInFailure } from '@/daemon/connectedServices/runtimeAuth/attributeConnectedAccountSignInFailure';
-import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildRuntimeAuthRecoveryAttemptTransitionLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildTurnSignInReportId } from '@/daemon/connectedServices/continuation/continuationLocalId';
 import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1126,8 +1127,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           ...(classification.kind === 'usage_limit' && account ? {
             modelSourceFailure: { runtimeIssueFingerprint, turnId: event.turnId },
           } : {}),
-          ...(readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
-            createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
+          ...(isSessionRuntimeIssueSignInFailure(issue) || readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
+            createReportId: () => buildTurnSignInReportId(event.turnId),
           } : {}),
           ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
           ...(classification.kind === 'usage_limit' && usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
