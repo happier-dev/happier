@@ -489,8 +489,13 @@ describe('ComputerScreenViewer', () => {
       expect(await apply(first, { operations: [arrow('stale-add', 250)] })).toMatchObject({
         result: { status: 'unavailable', reason: 'annotation.targetUnavailable' },
       });
-      expect(await apply(first, change === 'reset' ? { reset: true } : { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] }))
-        .toMatchObject({ ok: true, result: { status: change === 'reset' ? 'reverted' : 'replaced' } });
+      const edit = change === 'reset' ? { reset: true } : { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] };
+      const expected = { ok: true, result: { status: change === 'reset' ? 'reverted' : 'replaced' } };
+      expect(await apply(first, edit)).toMatchObject(expected);
+      expect(canvas().guidance?.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 90, y: 40 } }]);
+      expect(annotator.store.getState().document.marks).toEqual([personMark]);
+
+      expect(await apply(second, edit)).toMatchObject(expected);
       expect(canvas().guidance?.marks).toEqual([]);
       expect(annotator.store.getState().document.marks).toEqual([personMark]);
 
