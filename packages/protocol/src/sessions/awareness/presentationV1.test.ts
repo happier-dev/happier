@@ -101,6 +101,16 @@ describe('readSessionAwarenessWorkStatusV1', () => {
     expect(awareness.operational.primary).toBe('failed');
     expect(readSessionAwarenessPresentationV1({ ...awareness, viewer: { attention: { reasons: [] } } })).toBe('failed');
   });
+  it('keeps an interrupted answer failed after it is read while the runtime is offline', () => {
+    const awareness = projectSessionAwarenessV1({
+      sessionId: 'interrupted', nowMs: 2000, content: { mode: 'e2ee', keyState: 'opened' }, pending: {},
+      lifecycle: { latestTurnStatus: 'failed' },
+      runtime: { active: false, presence: 'unknown' },
+      currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed', work: 'observed' },
+    });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, viewer: { attention: { reasons: [] } } } }))
+      .toMatchObject({ state: 'failed', bucket: 'idle', tone: 'danger' });
+  });
   it('admits stopped only from the process lifecycle fact and composes personal news quietly', () => {
     const awareness = { runtime: 'offline', encryption: 'plain', operational: { primary: 'none' } } as const;
     expect(readSessionAwarenessPresentationV1({ ...awareness, processTerminalState: 'stopped' })).toBe('stopped');

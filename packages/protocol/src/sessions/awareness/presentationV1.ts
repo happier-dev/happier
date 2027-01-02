@@ -99,7 +99,9 @@ function classifySessionAwarenessPresentationV1(
     if (awareness.processTerminalState === 'stopped' && primary !== 'working') {
       return primary === 'failed' ? 'failed' : 'stopped';
     }
-    if (awareness.runtime === 'offline') return 'disconnected';
+    if (awareness.runtime === 'offline') {
+      return primary === 'failed' && personal !== undefined ? 'failed' : 'disconnected';
+    }
     // Observation age does not settle reported background work. Keep its shared Work bucket,
     // filter and rank; localized presenters use freshness separately to state uncertainty.
     if (awareness.freshness === 'stale' && awareness.runtime !== 'background_active') return 'stale';
