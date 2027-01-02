@@ -16,6 +16,17 @@ describe('resolveContainerProjectFolderChoice', () => {
 });
 
 describe('resolveNewSessionFolderChipState', () => {
+    it('names the folder that is copied to the chosen Machine, which starts without a folder of its own', () => {
+        const input = { directoryKind: 'managed' as const, selectedPath: '', machineHomeDir: '/home/destination',
+            copiedFolder: '/home/source/tomato', machineUnavailableReason: null };
+        const copied = { kind: 'folder', path: '/home/source/tomato', copied: true };
+        expect(resolveNewSessionFolderChipState(input)).toEqual(copied);
+        expect(resolveNewSessionFolderChipState({ ...input, machineUnavailableReason: 'Offline' }))
+            .toEqual({ kind: 'machine_unavailable', label: copied, reason: 'Offline' });
+        expect(resolveNewSessionFolderChipState({ ...input, directoryKind: 'path', selectedPath: '/srv/own' }))
+            .toEqual({ kind: 'folder', path: '/srv/own' });
+    });
+
     it('recognizes the reported container folder by its path, with a path-free label before enrollment', () => {
         const input = { directoryKind: 'path' as const, selectedPath: '/workspaces/project',
             devcontainerWorkspaceFolder: '/workspaces/project', machineUnavailableReason: null };

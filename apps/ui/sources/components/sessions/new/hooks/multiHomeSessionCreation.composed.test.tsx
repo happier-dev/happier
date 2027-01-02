@@ -1336,12 +1336,19 @@ describe('multi-Home Session creation composition', () => {
                     // The row's ARIA owner may be an inner gridcell rather than its layout row.
                     const noFolderChosen = (list: Awaited<ReturnType<typeof renderFolders>>) => list.tree.root.findAll(node =>
                         typeof node.type === 'string' && node.props.id === noFolder && typeof node.props['aria-selected'] === 'boolean')[0]?.props['aria-selected'];
+                    const readFolderChip = () => {
+                        const now = hook.getCurrent();
+                        return now.variant === 'simple' ? now.simpleProps.folderChipState : undefined;
+                    };
+                    expect(readFolderChip()).toEqual({ kind: 'folder', copied: true,
+                        path: current.simpleProps.sessionIsolation?.remoteWorkspace?.rootPath });
                     const folders = await renderFolders();
                     expect(noFolderChosen(folders)).toBe(false);
                     await folders.pressByTestIdAsync(noFolder);
                     await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.sessionPlacement ?? {})
                         .not.toHaveProperty('projectFilesSource'));
                     await folders.unmount();
+                    expect(readFolderChip()).toEqual({ kind: 'none' });
                     const withoutFolder = await renderFolders();
                     expect(noFolderChosen(withoutFolder)).toBe(true);
                     await withoutFolder.unmount();

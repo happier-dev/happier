@@ -16,7 +16,9 @@ installAgentInputCommonModuleMocks({
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
+        return createTextModuleMock({ translate: (key, params) => key === 'machineDetailPage.projectFiles.copies'
+            ? `copies(${params?.folder})`
+            : key === 'newSession.folder.a11y.folder' ? `${key}(${params?.path})` : key });
     },
 });
 
@@ -66,6 +68,18 @@ describe('AgentInputFolderChip', () => {
     it('labels a Project folder with the canonical path chip text', () => {
         expect(formatProjectFolderChipLabel({ kind: 'project_folder', path: '/work/.devcontainer' }))
             .toBe('newSession.folder.containerProjectFolder · /work/.devcontainer');
+    });
+
+    it('says by name which folder is copied, and by path to assistive tech', async () => {
+        const { screen, onRemove } = await renderChip({ state: { kind: 'folder', path: '/home/source/tomato', copied: true } });
+        expect(screen.getTextContent()).toContain('copies(tomato)');
+        expect(screen.getTextContent()).not.toContain('/home/source');
+        expect(screen.findByTestId('agent-input-path-chip')?.props.accessibilityLabel).toContain('copies(/home/source/tomato)');
+        await act(async () => {
+            screen.findByTestId('agent-input-path-chip')?.props.onAccessibilityAction({ nativeEvent: { actionName: 'remove' } });
+        });
+        expect(onRemove).toHaveBeenCalledOnce();
+        await screen.unmount();
     });
 
     it('shows a cloud repository as Code and keeps the picker accessible', async () => {

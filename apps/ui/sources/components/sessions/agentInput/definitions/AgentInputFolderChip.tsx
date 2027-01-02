@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/text/webStartEllipsisTextStyles';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
-import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { formatPathRelativeToHome, readSessionPathName } from '@/utils/sessions/formatPathRelativeToHome';
 import { useAgentInputChipRowReach } from './agentInputChipRowReach';
 import { useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
@@ -55,8 +55,8 @@ export type AgentInputFolderChipState =
     | ProjectFolderChipLabel
     | Readonly<{ kind: 'code'; repository: string }>
     | Readonly<{ kind: 'environment'; id: string | null }>
-    /** With a `name` the chip shows that, and its path on hover or hold. */
-    | Readonly<{ kind: 'folder'; path: string; name?: string }>
+    /** With a `name` the chip shows that, and its path on hover or hold. `copied`: the start brings a copy of it along. */
+    | Readonly<{ kind: 'folder'; path: string; name?: string; copied?: true }>
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'resolving'; lastKnownPath: string | null }>
     | Readonly<{ kind: 'failed'; reason: string }>
@@ -65,7 +65,7 @@ export type AgentInputFolderChipState =
     | Readonly<{ kind: 'machine_required' }>
     | Readonly<{
         kind: 'machine_unavailable';
-        label: ProjectFolderChipLabel | Readonly<{ kind: 'folder'; path: string; name?: string }> | Readonly<{ kind: 'none' }>;
+        label: ProjectFolderChipLabel | Readonly<{ kind: 'folder'; path: string; name?: string; copied?: true }> | Readonly<{ kind: 'none' }>;
         /** The machine's own unavailable reason, read to assistive tech as the hint. */
         reason: string;
     }>;
@@ -116,6 +116,11 @@ export function formatProjectFolderChipLabel(state: ProjectFolderChipLabel): str
     return state.path ? `${label} · ${state.path}` : label;
 }
 
+/** A copied folder by its name: the computer beside it is another one, where its path says nothing. */
+export function formatCopiedFolderChipLabel(path: string): string {
+    return t('machineDetailPage.projectFiles.copies', { folder: readSessionPathName(path) ?? path });
+}
+
 function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string {
     switch (state.kind) {
         case 'code':
@@ -123,6 +128,7 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
         case 'environment':
             return state.id ? `${t('newSession.cloudWhere.environment')} · ${state.id}` : t('newSession.cloudWhere.environment');
         case 'folder':
+            if (state.copied) return t('newSession.folder.a11y.folder', { path: t('machineDetailPage.projectFiles.copies', { folder: state.path }) });
             return t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.path, undefined, {
                 homeLabel: t('workspacePresentation.homeFolder'),
             }) });
@@ -139,7 +145,7 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
         case 'project_folder':
             return t('newSession.folder.a11y.folder', { path: formatProjectFolderChipLabel(state) });
         case 'machine_unavailable':
-            if (state.label.kind === 'project_folder') return resolveChipAccessibilityLabel(state.label);
+            if (state.label.kind === 'project_folder' || state.label.kind === 'folder' && state.label.copied) return resolveChipAccessibilityLabel(state.label);
             return state.label.kind === 'folder'
                 ? t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.label.path, undefined, {
                     homeLabel: t('workspacePresentation.homeFolder'),
@@ -237,7 +243,8 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
     ), [reducedMotion]);
 
     const labelState = state.kind === 'machine_unavailable' ? state.label : state;
-    const folderName = labelState.kind === 'folder' ? labelState.name : undefined;
+    const folderName = labelState.kind !== 'folder' ? undefined
+        : labelState.copied ? formatCopiedFolderChipLabel(labelState.path) : labelState.name;
     const isPathLabel = folderName === undefined && (labelState.kind === 'folder' || labelState.kind === 'resolving');
     const webStartEllipsis = Platform.OS === 'web' && isPathLabel;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;

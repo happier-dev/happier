@@ -1,5 +1,5 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import { formatProjectFolderChipLabel, type AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
+import { formatCopiedFolderChipLabel, formatProjectFolderChipLabel, type AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
 import * as React from 'react';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
@@ -165,7 +165,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
             ? labelState.id ? `${t('newSession.cloudWhere.environment')} · ${labelState.id}` : t('newSession.cloudWhere.environment')
             : labelState.kind === 'code' ? labelState.repository
             : labelState.kind === 'folder'
-            ? labelState.path
+            ? labelState.copied ? formatCopiedFolderChipLabel(labelState.path) : labelState.path
             : labelState.kind === 'none' || labelState.kind === 'failed'
                 ? t('newSession.folder.addFolder')
                 : labelState.kind === 'launch_preparable'

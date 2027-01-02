@@ -6016,6 +6016,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             folder: cloudCode.selectedFolder ? 'directory' in cloudCode.selectedFolder
                 ? cloudCode.selectedFolder.directory : cloudCode.selectedFolder.workspace.rootPath : undefined,
         } : undefined,
+        copiedFolder: broughtFolder && ('directory' in broughtFolder ? broughtFolder.directory : broughtFolder.workspace.rootPath),
         directoryKind: launchDirectoryKind,
         devcontainerWorkspaceFolder,
         selectedPath,
@@ -6026,7 +6027,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         missingFolderReason: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed')
             : folderChoiceRequired && selectedMachineId ? t('newSession.noPathSelected') : null,
         launchPreparable: ownIsolation.launchPreparable && !folderChoiceRequired,
-    }), [cloudCode, cloudUsesCheckout, cloudUsesManagedDirectory, devcontainerWorkspaceFolder, launchDirectoryKind,
+    }), [broughtFolder, cloudCode, cloudUsesCheckout, cloudUsesManagedDirectory, devcontainerWorkspaceFolder, launchDirectoryKind,
         displayedMachineHomeDir, folderChoiceRequired, machineUnavailableReason, managedWake,
         ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, resolvedCloudEnvironmentId, selectedMachineId, selectedPath]);
     const removeFolder = offersNoFolder && !cloudSelected ? selectNoFolder : undefined;

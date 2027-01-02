@@ -46,6 +46,8 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     missingFolderReason?: string | null;
     /** The directory owner says deliberate launch will prepare this requester. */
     launchPreparable?: boolean;
+    /** The folder on another Machine whose copy this start brings along; the start itself then has no folder. */
+    copiedFolder?: string;
     /** What a computer that is created for this session brings along: a repository, a folder, or nothing yet. */
     broughtCode?: Readonly<{ repository?: string; folder?: string }>;
 }>): AgentInputFolderChipState {
@@ -59,6 +61,8 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     const matchesReportedFolder = isReportedProjectFolder({ ...params, selectedPath });
     const projectFolderPath = matchesReportedFolder ? path
         : params.directoryKind === 'devcontainerWorkspace' && reported ? formatSessionPath(reported, homeDir) : '';
+    const copiedFolder = params.copiedFolder && params.directoryKind === 'managed'
+        ? { kind: 'folder' as const, path: params.copiedFolder, copied: true as const } : null;
     const projectFolder = params.directoryKind === 'devcontainerWorkspace' || matchesReportedFolder
         ? { kind: 'project_folder' as const, ...(projectFolderPath ? { path: projectFolderPath } : {}) }
         : null;
@@ -68,11 +72,11 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
         const displayedPath = path || lastKnownPath;
         return {
             kind: 'machine_unavailable',
-            label: projectFolder ?? (params.directoryKind === 'managed' || !displayedPath ? { kind: 'none' } : { kind: 'folder', path: displayedPath }),
+            label: projectFolder ?? copiedFolder ?? (params.directoryKind === 'managed' || !displayedPath ? { kind: 'none' } : { kind: 'folder', path: displayedPath }),
             reason: params.machineUnavailableReason,
         };
     }
-    if (params.directoryKind === 'managed') return { kind: 'none' };
+    if (params.directoryKind === 'managed') return copiedFolder ?? { kind: 'none' };
     if (projectFolder) return projectFolder;
     if (params.launchPreparable) return { kind: 'launch_preparable' };
     if (!path && params.missingFolderReason) return { kind: 'failed', reason: params.missingFolderReason };
