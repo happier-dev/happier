@@ -340,7 +340,10 @@ describe('managed browser live Session execution', () => {
                         document.querySelector('input[type=password]').value = 'fixture-password';
                         observer.disconnect();
                     }).observe(document.querySelector('#sentinel'))`, agentView.viewId);
-                    await expect(captureImage(true)).resolves.toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+                    await expect(captureImage(true)).rejects.toMatchObject({
+                        rpcErrorCode: 'runtime_action_disabled',
+                        failureCause: { errorCode: 'browser_context_sensitive_fields_present' },
+                    });
                     expect(await evaluate(view.browserSessionId, geometry, agentView.viewId)).toMatchObject({
                         result: { value: { y: 120 } },
                     });
@@ -401,7 +404,10 @@ describe('managed browser live Session execution', () => {
                 }
             }
             await evaluate('live_session_a', 'document.body.insertAdjacentHTML("beforeend", \'<input type="password" value="private">\')');
-            expect(await screenshot('live_session_a')).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+            await expect(screenshot('live_session_a')).rejects.toMatchObject({
+                rpcErrorCode: 'runtime_action_disabled',
+                failureCause: { errorCode: 'browser_context_sensitive_fields_present' },
+            });
             const profile = profiles.listProfiles().find(candidate => candidate.owner.id === 'live_session_a');
             if (!profile) throw new Error('Live Session profile not registered');
             const profileDirectory = profiles.resolveProfileDirectory(profile.profileId);
