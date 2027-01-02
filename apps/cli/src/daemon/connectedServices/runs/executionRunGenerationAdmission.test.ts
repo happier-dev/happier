@@ -63,7 +63,7 @@ describe('isExecutionRunConnectedServiceGenerationCurrent', () => {
         activeBindings: [{ serviceId: 'acme.project-launch/upstream', groupId: 'pool', groupGeneration: 7,
           profileId: 'previous', credentialRevision: revision }] };
       const input = { runId: 'guest-run', target, api: createSpawnBindingAccountApi({ token: 'guest-token' }) };
-      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toEqual({ ok: true, current: false });
+      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toEqual({ ok: true, current: false, personalPoolChanged: true });
       currentGroup = { ...group, activeConnectedAccountId: null, generation: 9, members: [] };
       expect(await readExecutionRunConnectedServiceGenerationCurrent(input))
         .toEqual({ ok: true, current: false, refusal: 'no_eligible_member' });

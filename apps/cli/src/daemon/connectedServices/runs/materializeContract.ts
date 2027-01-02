@@ -193,7 +193,12 @@ export type ConnectedServiceRunGenerationCurrentRequest = z.infer<
 >;
 
 export const ConnectedServiceRunGenerationCurrentResultSchema = z.discriminatedUnion('ok', [
-    z.object({ ok: z.literal(true), current: z.boolean(), refusal: z.optional(z.literal(POOL_WITHOUT_ACCOUNT)) }),
+    z.object({
+      ok: z.literal(true),
+      current: z.boolean(),
+      refusal: z.optional(z.literal(POOL_WITHOUT_ACCOUNT)),
+      personalPoolChanged: z.optional(z.literal(true)),
+    }),
     z.object({ ok: z.literal(false), failureCause: ActionFailureCauseV1Schema }),
 ]);
 export type ConnectedServiceRunGenerationCurrentResult = z.infer<typeof ConnectedServiceRunGenerationCurrentResultSchema>;

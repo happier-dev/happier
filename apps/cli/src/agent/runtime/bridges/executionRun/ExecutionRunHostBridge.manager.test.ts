@@ -6313,8 +6313,8 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
     await harness.manager.dispose();
   });
 
-  it.each(['replacement', 'exit', 'finalization'] as const)(
-    'fails connected-services authorization when the exact run has a deferred %s',
+  it.each(['answer publication', 'replacement', 'exit', 'finalization'] as const)(
+    'determines connected-services authorization after deferred %s',
     async (transition) => {
       let checkerEntered!: () => void;
       const entered = new Promise<void>((resolve) => {
@@ -6359,8 +6359,12 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
       const finalization = Promise.withResolvers<void>();
       const authorization = internals.authorizeRunProviderEffect(harness.runId);
       await entered;
-      if (transition === 'replacement') {
-        internals.runs.set(harness.runId, { ...runWithRegistration });
+      if (transition === 'answer publication') {
+        internals.runs.set(harness.runId, { ...runWithRegistration, latestToolResult: 'Previous answer' });
+      } else if (transition === 'replacement') {
+        internals.runs.set(harness.runId, { ...runWithRegistration, launch: {
+          ...runWithRegistration.launch, connectedServicesRegistration: { ...registration },
+        } });
       } else if (transition === 'exit') {
         internals.runs.delete(harness.runId);
       } else {
@@ -6369,12 +6373,11 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
       releaseChecker();
 
       try {
-        await expect(authorization).resolves.toMatchObject({
-          ok: false,
-          errorCode: transition === 'finalization'
-            ? 'execution_run_not_allowed'
-            : 'execution_run_connected_service_generation_refresh_required',
-        });
+        await expect(authorization).resolves.toMatchObject(transition === 'answer publication'
+          ? { ok: true }
+          : { ok: false, errorCode: transition === 'replacement'
+              ? 'execution_run_connected_service_generation_refresh_required'
+              : 'execution_run_not_allowed' });
       } finally {
         finalization.resolve();
         await harness.manager.dispose();

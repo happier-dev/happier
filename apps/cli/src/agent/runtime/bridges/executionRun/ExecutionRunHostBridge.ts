@@ -190,7 +190,7 @@ import {
   readVoiceAgentTurnStream,
   startVoiceAgentTurnStream,
 } from './voiceAgentTurnStreams';
-import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
+import { sendBackendLongLivedRun, type ExecutionRunSendAdmission } from './send/backendLongLivedPrompt';
 import { joinFinishedTurnPublication, stopExecutionRun } from './executionRunStop';
 import { applyExecutionRunAction } from './executionRunApplyAction';
 import { getExecutionRunAvailableActionIds } from './availableActionIds';
@@ -619,7 +619,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     runId: string;
     registration: ExecutionRunConnectedServicesLaunchV1;
     signal?: AbortSignal;
-  }>) => Promise<Readonly<{ current: boolean; refusal?: typeof POOL_WITHOUT_ACCOUNT }>>;
+  }>) => Promise<Readonly<{ current: boolean; refusal?: typeof POOL_WITHOUT_ACCOUNT; personalPoolChanged?: true }>>;
   /** Whose sharing of this directly lent model was withdrawn; null while it stands or when nobody could be asked. */
   readModelWithdrawal?: (input: Readonly<{
     model: Readonly<{ resourceId: string; teamId: string | null }>;
@@ -5994,9 +5994,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return this.boundedTimeoutMs;
   }
 
-  private async authorizeRunProviderEffect(runId: string, options?: { retainedSessionInput: boolean }): Promise<
-    { ok: true } | { ok: false; errorCode: string; error: string }
-  > {
+  private async authorizeRunProviderEffect(runId: string, options?: Readonly<{
+    retainedSessionInput?: boolean;
+    reopenForInput?: (run: ExecutionRunState) => Promise<ExecutionRunEnsureResult>;
+    signal?: AbortSignal;
+  }>): Promise<ExecutionRunSendAdmission> {
     const run = this.runs.get(runId);
     const controller = this.controllers.get(runId) ?? null;
     const canAcceptInput = (candidate: ExecutionRunState | undefined): boolean => Boolean(candidate
@@ -6017,31 +6019,69 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const registration = run.launch?.connectedServicesRegistration;
     if (!registration) return { ok: true };
-    const checker = this.checkConnectedServicesGenerationCurrent;
-    if (checker) {
-      let generation: Awaited<ReturnType<typeof checker>> = { current: true };
-      try {
-        generation = await checker({ runId, registration,
-          ...(controller?.kind === 'backend' ? { signal: controller.backend.getRuntimeLifetimeSignal() } : {}),
-        });
-      } catch {
-        // Only a known change refuses: a message is not lost because nobody could be asked.
-      }
-      const current = this.runs.get(runId);
-      if (current === run && current.launch?.connectedServicesRegistration === registration
-        && this.controllers.get(runId) === controller) {
-        if (!canAcceptInput(current)) return unavailable();
-        if (generation.current) return { ok: true };
-        if (run.sessionId === null && generation.refusal === POOL_WITHOUT_ACCOUNT) {
-          return { ok: false, errorCode: generation.refusal, error: describePoolWithoutAccountV1() };
-        }
-      }
-    }
-    return {
-      ok: false,
+    const changed = {
+      ok: false as const,
       errorCode: EXECUTION_RUN_ACCOUNTS_CHANGED,
       error: 'Connected-service credentials changed. Restart or resume this execution run before sending.',
     };
+    const checker = this.checkConnectedServicesGenerationCurrent;
+    if (!checker) return changed;
+    let generation: Awaited<ReturnType<typeof checker>> | undefined;
+    try {
+      generation = await checker({ runId, registration,
+        ...(controller?.kind === 'backend' ? { signal: controller.backend.getRuntimeLifetimeSignal() } : {}),
+      });
+    } catch {
+      // Only a known change refuses: a message is not lost because nobody could be asked.
+    }
+    const readCurrentRun = () => {
+      const current = this.runs.get(runId);
+      return current && canAcceptInput(current) && this.controllers.get(runId) === controller ? current : undefined;
+    };
+    const current = readCurrentRun();
+    if (!current) return unavailable();
+    // Publishing the preceding answer replaces the Run row, but preserves the applied registration.
+    if (current.launch?.connectedServicesRegistration !== registration) return changed;
+    if (generation?.current !== false) return { ok: true };
+
+    if (current.sessionId === null && generation.refusal === POOL_WITHOUT_ACCOUNT) {
+      return { ok: false, errorCode: generation.refusal, error: describePoolWithoutAccountV1() };
+    }
+
+    const reopenForInput = options?.reopenForInput;
+    if (!generation.personalPoolChanged || !reopenForInput || controller?.kind !== 'backend'
+      || current.sessionId !== null || controller.turnCount === 0 || controller.initialInputPending
+      || resolveExecutionRunLifecycle(current, null, 'input').projection.state !== 'recoverable') return changed;
+
+    return { ...changed, reopen: async () => {
+      // The sender has waited for the preceding turn. Retire only that exact occurrence after its host writes.
+      const turnEpoch = controller.turnEpoch;
+      const barrier = controller.pendingHostBarrier;
+      const signal = options?.signal;
+      try {
+        if (barrier) await awaitExecutionRunObservation(Promise.race([barrier, controller.terminalPromise]), signal);
+      } catch {
+        if (!signal?.aborted) return unavailable();
+      }
+      if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+      const retained = readCurrentRun();
+      if (!retained || retained.launch?.connectedServicesRegistration !== registration) return unavailable();
+      if (controller.turnEpoch !== turnEpoch || controller.turnInFlight || controller.detachedReport
+        || controller.directTurnAdmission || controller.delegatedTurn || controller.pendingHostBarrier !== barrier) {
+        return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
+      }
+      const admitted = { ...retained, inputTurns: this.projectInputTurns(retained, controller) };
+      this.runs.set(runId, admitted);
+      cancelExecutionRunController(controller);
+      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+      if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+      if (this.runs.get(runId) !== admitted || this.controllers.has(runId)) return unavailable();
+      const reopened = await reopenForInput(admitted);
+      if (!reopened.ok) return reopened;
+      const replacement = this.controllers.get(runId);
+      if (replacement?.kind !== 'backend' || replacement === controller) return unavailable();
+      return { ok: true, controller: replacement };
+    } };
   }
 
   /**
@@ -6558,6 +6598,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return result;
     }
 
+    const ensureForInput = (admittedRun: ExecutionRunState, resume: true | 'if_running') => this.ensureInRunSecretScope(runId, {
+      resume,
+      inputFollowsResume: true,
+      continuationAfterRestart,
+      admittedRun,
+      signal: params.signal,
+      resolveAccountSettingsSnapshot: accountSnapshotResolver,
+      ...(startEnvironment ? { startEnvironment } : {}),
+      ...(params.projectLaunchContext ? { projectLaunchContext: params.projectLaunchContext } : {}),
+      ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
+      ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
+    });
     result = await sendBackendLongLivedRun({
       runId,
       reviewComments: this.reviewComments,
@@ -6567,18 +6619,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runs: this.runs,
       controllers: this.controllers,
       ...(params.resume === true || (!incumbent && run.status === 'running') ? {
-        ensureForInput: () => this.ensureInRunSecretScope(runId, {
-          resume: params.resume === true ? true : 'if_running',
-          inputFollowsResume: true,
-          continuationAfterRestart,
-          admittedRun: run,
-          signal: params.signal,
-          resolveAccountSettingsSnapshot: accountSnapshotResolver,
-          ...(startEnvironment ? { startEnvironment } : {}),
-          ...(params.projectLaunchContext ? { projectLaunchContext: params.projectLaunchContext } : {}),
-          ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
-          ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
-        }),
+        ensureForInput: () => ensureForInput(run, params.resume === true ? true : 'if_running'),
       } : {}),
       maxTurns: this.maxTurns,
       getNowMs: this.getNowMs,
@@ -6597,7 +6638,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } : {}),
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
       profileCatalog: this.executionRunProfileCatalog,
-      authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
+      authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId, {
+        reopenForInput: retained => ensureForInput(retained, 'if_running'),
+        signal: params.signal,
+      }),
       readRetainedInputRefusal,
       ...(run.launch?.teamCredentialModel?.deliveryMode === 'direct'
         ? { readAccessWithdrawal: () => this.readRunAccessWithdrawal(runId) } : {}),

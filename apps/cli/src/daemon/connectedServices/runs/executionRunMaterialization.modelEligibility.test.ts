@@ -125,8 +125,7 @@ import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedService
 import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { createExecutionRunConnectedServicesBridge } from './executionRunMaterialization';
-import { isExecutionRunConnectedServiceGenerationCurrent } from './executionRunGenerationAdmission';
-import { parseConnectedServiceProjectionSnapshot } from '../accountGroups/generation/connectedServiceProjectionSnapshot';
+import { readExecutionRunConnectedServiceGenerationCurrent } from './executionRunGenerationAdmission';
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES, EXECUTION_RUN_ACCOUNTS_CHANGED,
   type ConnectedServiceRunMaterializationHandlerResult } from './materializeContract';
 import type { ConnectedServiceDaemonAuthBridgeRegistration } from '../daemonAuthBridgeTypes';
@@ -212,6 +211,7 @@ async function createCodexProcessBoundary(
   prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation,
   rejectStart: boolean,
   onRequest?: (method: string) => void,
+  beforeReply?: (method: string) => Promise<void>,
 ) {
   const rpcRequests: Array<{ method: string; params: unknown }> = [];
   const controller = new AbortController();
@@ -253,14 +253,18 @@ async function createCodexProcessBoundary(
   };
   const server = createNetServer((connection) => {
     socket = connection;
-    createInterface({ input: connection }).on('line', (line) => {
+    createInterface({ input: connection }).on('line', async (line) => {
       const request: unknown = JSON.parse(line);
       if (!request || typeof request !== 'object' || !('id' in request)
         || !('method' in request) || typeof request.method !== 'string') return;
       try {
-        write({ id: request.id, result: answer(request.method, 'params' in request ? request.params : undefined) });
+        const result = answer(request.method, 'params' in request ? request.params : undefined);
+        if (beforeReply) await beforeReply(request.method);
+        if (!connection.destroyed) write({ id: request.id, result });
       } catch (error) {
-        write({ id: request.id, error: { code: -32000, message: error instanceof Error ? error.message : 'Fixture request failed' } });
+        if (!connection.destroyed) {
+          write({ id: request.id, error: { code: -32000, message: error instanceof Error ? error.message : 'Fixture request failed' } });
+        }
       }
     });
   });
@@ -1430,6 +1434,10 @@ describe('composed finite Run model recovery', () => {
     parentProvider: 'claude' | 'codex' = 'codex',
     parentHost = createParentSessionInteractionHost(leadSessionId, scenario.root),
     beforeMaterialize?: (completedOpenings: number) => void,
+    processHooks?: Readonly<{
+      beforeNativeLaunch?: (opening: number) => Promise<void>;
+      beforeReply?: (opening: number, method: string) => Promise<void>;
+    }>,
   ) {
     scenario.setRunnerParentSessionId(parentProvider === 'claude' ? leadSessionId : null);
     const processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[] = [];
@@ -1459,9 +1467,14 @@ describe('composed finite Run model recovery', () => {
             scenario.runtimeRegistry,
             input,
           );
-          const process = await createCodexProcessBoundary(scenario.prepareAgentNativeLaunch, false, (method) => {
+          const opening = processes.length;
+          const { beforeNativeLaunch, beforeReply } = processHooks ?? {};
+          const process = await createCodexProcessBoundary(beforeNativeLaunch ? async (...args) => {
+            await beforeNativeLaunch(opening);
+            return await scenario.prepareAgentNativeLaunch(...args);
+          } : scenario.prepareAgentNativeLaunch, false, (method) => {
             if (method === 'turn/start') inputStarted();
-          });
+          }, beforeReply && (method => beforeReply(opening, method)));
           processes.push(process);
           return { ...services, exec: process.exec };
         },
@@ -1508,44 +1521,7 @@ describe('composed finite Run model recovery', () => {
         if (!target || target.pid !== runnerPid)
           return { ok: true, current: false };
         beforeGenerationCheck?.(materializations.length - 1);
-        const group = scenario.group();
-        const projection = parseConnectedServiceProjectionSnapshot({
-          connectedServicesV2: [
-            {
-              serviceId: 'openai-codex',
-              profiles: memberIds.map((profileId) => ({
-                profileId,
-                status: 'connected',
-              })),
-              groups: [
-                {
-                  groupId: group.ref.groupId,
-                  activeProfileId: group.activeConnectedAccountId,
-                  generation: group.generation,
-                  displayName: group.displayName,
-                  memberProfileIds: group.members
-                    .filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
-                    .map((member) => member.connectedAccountId),
-                },
-              ],
-            },
-          ],
-          connectedServiceCredentialRevisionsV1: [
-            ...scenario.credentialRevisions,
-          ].map(([profileId, credentialRevision]) => ({
-            serviceId: 'openai-codex',
-            profileId,
-            credentialRevision,
-          })),
-        });
-        return {
-          ok: true,
-          current: isExecutionRunConnectedServiceGenerationCurrent({
-            runId,
-            target,
-            projection,
-          }),
-        };
+        return await readExecutionRunConnectedServiceGenerationCurrent({ runId, target, api: scenario.qualifiedConnectedAccountApi });
       },
       releaseConnectedServicesForExecutionRun: daemon.bridge.release,
     });
@@ -1585,15 +1561,12 @@ describe('composed finite Run model recovery', () => {
         runId,
         registration,
         signal,
-      }) => ({
-        current:
-          (
-            await checkExecutionRunConnectedServicesGenerationCurrent(
-              { runId, runnerPid: process.pid, registration },
-              { signal },
-            )
-          ).current === true,
-      }),
+      }) => {
+        const generation = await checkExecutionRunConnectedServicesGenerationCurrent(
+          { runId, runnerPid: process.pid, registration }, { signal },
+        );
+        return generation.ok ? generation : { current: false };
+      },
       resolveExecutionRunProfileCatalog: async () => ({
         profileCatalog,
         engineRegistry: registry,
@@ -1950,6 +1923,141 @@ describe('composed finite Run model recovery', () => {
     }, (materializationIndex) => {
       if (materializationIndex === 0) scenario.advanceGroupGeneration('second');
       if (materializationIndex === 1 && movesAgain) scenario.advanceGroupGeneration('third');
+    });
+  });
+
+  it('sends a waiting detached input once on the pool account selected during the preceding turn', async () => {
+    await withCodexRunOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
+      const { runId } = await startDetachedCodex(owner);
+      await waitForHelperInput(owner, runId, firstInput);
+      await recordInitialRollout();
+
+      const signal = new AbortController().signal;
+      const waiting = Promise.withResolvers<void>();
+      const listen = signal.addEventListener.bind(signal);
+      const observeWait = vi.spyOn(signal, 'addEventListener').mockImplementation((...args) => {
+        listen(...args);
+        if (args[0] === 'abort') waiting.resolve();
+      });
+      const sent = owner.send(runId, { message: 'Send after the answer', delivery: 'prompt', signal });
+      try {
+        expect(await Promise.race([waiting.promise.then(() => 'waiting'), sent])).toBe('waiting');
+        scenario.advanceGroupGeneration('second');
+        processes[0].answer('Answer on the first account');
+        expect(await sent).toMatchObject({ ok: true });
+        expect(processes).toHaveLength(2);
+        expect(processes[0].rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+        expect(processes[1].rpcRequests.filter(({ method }) => method === 'thread/resume'))
+          .toMatchObject([{ params: { threadId: codexProcessThreadId } }]);
+        expect(processes[1].rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+          .toMatchObject({ chatgptAccountId: 'test-account-second' });
+        expect(processes[1].rpcRequests.filter(({ method }) => method === 'turn/start'))
+          .toMatchObject([{ params: { input: [expect.objectContaining({ text: 'Send after the answer' })] } }]);
+        processes[1].answer('Answer on the second account');
+      } finally {
+        observeWait.mockRestore();
+      }
+    });
+  });
+
+  it('sends two detached inputs once and in order when the first is starting on a reopened pool account', async () => {
+    const starting = Promise.withResolvers<void>();
+    const releaseStart = Promise.withResolvers<void>();
+    await withCodexRunOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
+      const { runId } = await startDetachedCodex(owner);
+      await waitForHelperInput(owner, runId, firstInput);
+      await recordInitialRollout();
+      processes[0].answer('Answer on the first account');
+      await vi.waitFor(() => expect(owner.getPublic(runId)).toMatchObject({ turnInFlight: false,
+        inputTurns: { last: { state: 'completed' } },
+      }));
+
+      scenario.advanceGroupGeneration('second');
+      const first = owner.send(runId, { message: 'First after reopen', delivery: 'prompt' });
+      const secondRequest = new AbortController();
+      try {
+        expect(await Promise.race([starting.promise.then(() => 'starting'), first])).toBe('starting');
+
+        const waiting = Promise.withResolvers<void>();
+        const signal = secondRequest.signal;
+        const listen = signal.addEventListener.bind(signal);
+        let reservationWaits = 0;
+        const observeWait = vi.spyOn(signal, 'addEventListener').mockImplementation((...args) => {
+          listen(...args);
+          if (args[0] !== 'abort') return;
+          reservationWaits += 1;
+          waiting.resolve();
+          // A settled reservation re-enters this wait before the event loop can advance.
+          if (reservationWaits === 2) queueMicrotask(() => secondRequest.abort());
+        });
+        const second = owner.send(runId, { message: 'Second after reopen', delivery: 'prompt', signal });
+        try {
+          expect(await Promise.race([waiting.promise.then(() => 'waiting'), second])).toBe('waiting');
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(reservationWaits, 'reservation waits while the first turn/start reply is held').toBe(1);
+        } finally {
+          observeWait.mockRestore();
+        }
+
+        releaseStart.resolve();
+        expect(await first).toMatchObject({ ok: true });
+        processes[1].answer('Answer to the first input');
+        expect(await second).toMatchObject({ ok: true });
+        expect(processes).toHaveLength(2);
+        expect(processes[0].rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+        expect(processes[1].rpcRequests.filter(({ method }) => method === 'turn/start'))
+          .toMatchObject([
+            { params: { input: [expect.objectContaining({ text: 'First after reopen' })] } },
+            { params: { input: [expect.objectContaining({ text: 'Second after reopen' })] } },
+          ]);
+        processes[1].answer('Answer to the second input');
+      } finally {
+        secondRequest.abort();
+        releaseStart.resolve();
+        await first.catch(() => undefined);
+      }
+    }, undefined, 'codex', undefined, undefined, {
+      async beforeReply(opening, method) {
+        if (opening !== 1 || method !== 'turn/start') return;
+        starting.resolve();
+        await releaseStart.promise;
+      },
+    });
+  });
+
+  it('stops a detached Run while the replacement conversation is opening without sending the input', async () => {
+    const opening = Promise.withResolvers<void>();
+    const finishOpening = Promise.withResolvers<void>();
+    await withCodexRunOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
+      const { runId } = await startDetachedCodex(owner);
+      await waitForHelperInput(owner, runId, firstInput);
+      await recordInitialRollout();
+      processes[0].answer('Answer before Stop');
+      await vi.waitFor(() => expect(owner.getPublic(runId)).toMatchObject({ turnInFlight: false,
+        inputTurns: { last: { state: 'completed' } },
+      }));
+
+      scenario.advanceGroupGeneration('second');
+      const sent = owner.send(runId, { message: 'Do not send this', delivery: 'prompt' });
+      try {
+        expect(await Promise.race([opening.promise.then(() => 'opening'), sent])).toBe('opening');
+        const stopped = owner.stop(runId, undefined, { stoppedByPerson: true });
+        await owner.waitForTerminal(runId);
+        finishOpening.resolve();
+        expect(await stopped).toMatchObject({ ok: true, status: 'cancelled' });
+        expect(await sent).toMatchObject({ ok: false });
+        expect(owner.getPublic(runId)).toMatchObject({ status: 'cancelled' });
+        expect(processes.map(({ rpcRequests }) => rpcRequests.filter(({ method }) => method === 'turn/start').length))
+          .toEqual([1, 0]);
+      } finally {
+        finishOpening.resolve();
+      }
+    }, undefined, 'codex', undefined, undefined, {
+      async beforeNativeLaunch(openingIndex) {
+        if (openingIndex !== 1) return;
+        opening.resolve();
+        await finishOpening.promise;
+      },
     });
   });
 

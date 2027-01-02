@@ -45,12 +45,15 @@ import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from
 import { logger } from '@/ui/logger';
 import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 
-type ExecutionRunSendAdmission = { ok: true } | { ok: false; errorCode: string; error: string };
-type ExecutionRunSendResult = ExecutionRunSendAdmission
+type ExecutionRunSendRefusal = { ok: false; errorCode: string; error: string }
   & { details?: ExecutionRunEnsureFailureDetails }
   & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>;
+type ExecutionRunSendResult = { ok: true } | ExecutionRunSendRefusal;
+export type ExecutionRunSendAdmission = { ok: true } | (ExecutionRunSendRefusal & {
+  reopen?: () => Promise<{ ok: true; controller: ExecutionRunBackendController } | ExecutionRunSendRefusal>;
+});
 
-export async function sendBackendLongLivedRun(args: Readonly<{
+type SendBackendLongLivedRunArgs = Readonly<{
   runId: string;
   reviewComments?: ReviewRunCommentService;
   params: Readonly<{
@@ -93,7 +96,21 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   authorizeProviderEffect?: () => Promise<ExecutionRunSendAdmission>;
   /** Only for a Run on a directly shared model: the refusal of its next turn once that sharing was withdrawn. */
   readAccessWithdrawal?: () => Promise<ReturnType<typeof createDirectCredentialWithdrawalError> | null>;
-}>): Promise<ExecutionRunSendResult> {
+}>;
+
+export async function sendBackendLongLivedRun(args: SendBackendLongLivedRunArgs): Promise<ExecutionRunSendResult> {
+  let settleAdmission: (() => void) | undefined;
+  try {
+    return await sendBackendLongLivedRunInput(args, settle => { settleAdmission = settle; });
+  } finally {
+    settleAdmission?.();
+  }
+}
+
+async function sendBackendLongLivedRunInput(
+  args: SendBackendLongLivedRunArgs,
+  registerAdmissionCleanup: (settle: () => void) => void,
+): Promise<ExecutionRunSendResult> {
   const failureContext = { runId: args.runId,
     requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };
   const admittedController = args.controllers.get(args.runId) ?? null;
@@ -133,9 +150,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
     }
   }
-  const profileCatalog = liveController.profileCatalog ?? args.profileCatalog;
-  const run = admittedRun;
-  const ctrl2 = liveController;
+  let ctrl2 = liveController;
   if (ctrl2.cancelled) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
   if (ctrl2.initialPendingInputAdmission) {
@@ -171,13 +186,6 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     args.onPublicStateUpdated?.(args.runId);
   };
 
-  if (args.authorizeProviderEffect) {
-    const admission = await args.authorizeProviderEffect();
-    if (!admission.ok) return admission;
-  }
-
-  if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
-
   const readRetiredRefusal = (): Extract<ExecutionRunSendResult, { ok: false }> | null => {
     const currentRun = args.runs.get(args.runId);
     if (!ctrl2.cancelled && args.controllers.get(args.runId) === ctrl2 && currentRun?.status === 'running') return null;
@@ -194,23 +202,27 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ...(senderLimits ? { senderLimits } : {}),
         ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
     : undefined;
-  const dispatchTarget = { runs: args.runs, runId: args.runId, backend: ctrl2.backend };
+  const dispatchTarget = { runs: args.runs, runId: args.runId };
   const arrivedDuringTurn = ctrl2.turnInFlight || ctrl2.detachedReport !== undefined;
-  const inputAdmission = Promise.withResolvers<void>();
+  let inputAdmission = Promise.withResolvers<void>();
   const settleInputAdmission = () => {
     if (ctrl2.directTurnAdmission?.settled === inputAdmission.promise) ctrl2.directTurnAdmission = undefined;
     inputAdmission.resolve();
   };
+  registerAdmissionCleanup(settleInputAdmission);
   let transportSignal = args.params.signal;
   const waitUntilReady = (settled: Promise<void>) =>
     raceWithAbort(Promise.race([settled, ctrl2.terminalPromise]), transportSignal);
   const busy = { ok: false as const, errorCode: 'execution_run_busy', error: 'Run is busy' };
   const cancelled = { ok: false as const, errorCode: 'cancelled', error: 'Execution run send cancelled' };
   let readAccessWithdrawal = args.readAccessWithdrawal;
-  while (ctrl2.turnInFlight || ctrl2.detachedReport || ctrl2.directTurnAdmission || readAccessWithdrawal) {
+  let providerAdmission: ExecutionRunSendAdmission | undefined;
+  while (true) {
+    const active = ctrl2.turnInFlight || ctrl2.detachedReport !== undefined;
+    const admission = ctrl2.directTurnAdmission;
+    const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
     // Right before this message gets its own turn, and before it stops the one that runs. A steer joins that one.
-    if (readAccessWithdrawal && !ctrl2.directTurnAdmission && ((!ctrl2.turnInFlight && !ctrl2.detachedReport)
-      || resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' }) === 'cancel_and_send')) {
+    if (readAccessWithdrawal && !admission && (!active || action === 'cancel_and_send')) {
       const withdrawn = await readAccessWithdrawal();
       readAccessWithdrawal = undefined;
       if (withdrawn) return { ok: false, errorCode: withdrawn.code, error: withdrawn.message, failureCause: withdrawn.failureCause.actionCause };
@@ -218,21 +230,31 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (retired) return retired;
       continue;
     }
+    const waitingOnAdmission = admission?.settled === inputAdmission.promise ? undefined : admission;
+    if (!waitingOnAdmission && (!active || action !== 'wait') && !providerAdmission && args.authorizeProviderEffect) {
+      // Only ask when this input can act. After an await, the turn may have changed.
+      providerAdmission = await args.authorizeProviderEffect();
+      if (providerAdmission.ok === false && !providerAdmission.reopen) return providerAdmission;
+      const retired = readRetiredRefusal();
+      if (retired || ctrl2.delegatedTurn) return retired ?? busy;
+      continue;
+    }
+    if (!active && !waitingOnAdmission) break;
     if (args.params.delivery !== 'prompt') {
       const exactRefusal = readExactInFlightRunInputRefusal(args.params);
       if (exactRefusal) return exactRefusal;
     }
     if (ctrl2.turnCancelReason === 'outcome_unknown') return busy;
     const activeEpoch = ctrl2.turnEpoch;
-    const admission = ctrl2.directTurnAdmission;
-    if (admission) {
+    if (waitingOnAdmission) {
       try {
-        await waitUntilReady(admission.settled);
+        await waitUntilReady(waitingOnAdmission.settled);
       } catch {
         return cancelled;
       }
       const retired = readRetiredRefusal();
       if (retired) return retired;
+      providerAdmission = undefined;
       continue;
     }
     const directCompletion = ctrl2.directTurnCompletion;
@@ -240,8 +262,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const activeTurn = report?.turn ?? ctrl2.currentInputTurn;
     const completion = report?.publication ?? (directCompletion?.epoch === activeEpoch ? directCompletion.settled : undefined);
     const publishInput = args.publishInput;
-    const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
     if (transportSignal?.aborted) return cancelled;
+    if (providerAdmission?.ok === false && action !== 'wait') {
+      return { ok: false, errorCode: providerAdmission.errorCode, error: providerAdmission.error };
+    }
     if (action === 'steer_unavailable') {
       const { code, message } = projectExecutionRunError(createRunSteerUnavailable(), failureContext);
       return { ok: false, errorCode: code, error: message };
@@ -250,6 +274,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       try {
         const result = await dispatchExecutionRunInput({
           ...dispatchTarget,
+          backend: ctrl2.backend,
           operation: 'steerInput',
           ...(publishInput ? { publishInput: () => publishInput() } : {}),
           runtimeId: ctrl2.runtimeId!,
@@ -266,7 +291,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         // The Agent can refuse a steer for this turn. Host preparation would refuse the same input again.
         if (delivery === 'steer' || result.inputResolutionFailed || !completion) {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
-            result.diagnostic, args.getNowMs(), run.backendId,
+            result.diagnostic, args.getNowMs(), admittedRun.backendId,
           ), { ...failureContext, inputRejected: true });
           return { ok: false, errorCode: error.code, error: error.message,
             ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
@@ -302,7 +327,6 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       }
       await waitUntilReady(completion);
     } catch (cause) {
-      settleInputAdmission();
       if (transportSignal?.aborted) return cancelled;
       const error = projectExecutionRunError(cause, failureContext);
       return { ok: false, errorCode: error.code, error: error.message,
@@ -315,16 +339,31 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     const retired = readRetiredRefusal();
     if (retired || (!report && ctrl2.turnInFlight && ctrl2.turnEpoch === activeEpoch) || (interrupt && ctrl2.turnEpoch !== activeEpoch)) {
-      settleInputAdmission();
       return retired ?? busy;
     }
-    if (interrupt) break;
+    providerAdmission = undefined;
   }
 
   if (transportSignal?.aborted || (typeof args.maxTurns === 'number' && ctrl2.turnCount >= args.maxTurns)) {
-    settleInputAdmission();
     if (transportSignal?.aborted) return cancelled;
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Turn limit exceeded' };
+  }
+
+  const retiredBeforeDispatch = readRetiredRefusal();
+  if (retiredBeforeDispatch) return retiredBeforeDispatch;
+  if (providerAdmission?.ok === false && providerAdmission.reopen) {
+    settleInputAdmission();
+    const reopened = await providerAdmission.reopen();
+    if (!reopened.ok) return reopened;
+    ctrl2 = reopened.controller;
+    inputAdmission = Promise.withResolvers<void>();
+    const retired = readRetiredRefusal();
+    if (retired) return retired;
+    if (transportSignal?.aborted) return cancelled;
+    if (!ctrl2.runtimeId || ctrl2.turnInFlight || ctrl2.detachedReport || ctrl2.directTurnAdmission || ctrl2.delegatedTurn) return busy;
+    const resumedRun = args.runs.get(args.runId);
+    if (!resumedRun) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+    admittedRun = resumedRun;
   }
 
   if (args.params.delivery === 'prompt') {
@@ -332,6 +371,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (retained) return retained;
   }
 
+  const run = admittedRun;
+  const profileCatalog = ctrl2.profileCatalog ?? args.profileCatalog;
   const thisEpoch = ctrl2.turnEpoch + 1;
   const submittedInputId = args.params.localInputId?.trim();
   const turnId = `${args.runId}-turn-${thisEpoch}`;
@@ -449,6 +490,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     providerSendInvoked = true;
     return await dispatchExecutionRunInput({
       ...dispatchTarget,
+      backend: ctrl2.backend,
       operation: 'deliverInput',
       ...(publishInput ? {
         publishInput: () => publishInput(nativeInputId ?? `${ctrl2.controllerOccurrenceId}:${turnId}`),
@@ -812,8 +854,6 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     return { ok: false, errorCode: error.code, error: error.message,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
-  } finally {
-    settleInputAdmission();
   }
 
   return { ok: true };
