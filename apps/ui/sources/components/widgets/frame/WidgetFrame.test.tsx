@@ -308,6 +308,20 @@ describe('WidgetFrame', () => {
         expect(tight.findByTestId('tight.refreshing')?.props.accessibilityLabel).toBe('widgetDefinition.refreshing');
         expect(tight.getTextContent()).not.toContain('widgetDefinition.refreshing');
     });
+    it('says Refreshing in words while its body still shows the answer to an earlier question, and goes quiet once it is answered', async () => {
+        const { useWidgetFrameResourceActivity } = await import('./widgetFrameResourceActivity');
+        function Body(props: Readonly<{ answered: boolean }>) { useWidgetFrameResourceActivity(true, props.answered); return <>last week</>; }
+        const frame = (answered: boolean) => <WidgetFrame testID="period" frameStyle="card" placement="home" title="Period summary" source="Last 7 days"
+            widgetPresentation={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' } }}
+            body={{ kind: 'content', children: <Body answered={answered} /> }} />;
+        const screen = await renderScreen(frame(false));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.getTextContent()).toContain('widgetDefinition.refreshing');
+        await screen.update(frame(true));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.findByTestId('period.refreshing')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('widgetDefinition.refreshing');
+    });
     it('hugs its content on Home when ungrouped: no fixed footprint viewport, the body still told its declared room (owner 2026-11-18)', async () => {
         const { HappierScrollArea } = await import('@happier-dev/plugin-ui/presentation');
         let observed: ReturnType<typeof useWidgetPresentation>;

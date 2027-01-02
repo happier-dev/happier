@@ -3380,6 +3380,76 @@ describe('mounted Usage page scope commands', () => {
         ]);
     });
 
+    it.each(['answered', 'failed'] as const)('says on each card that the earlier period is shown while a changed period is read (%s)', async outcome => {
+        const nowMs = 1_710_000_000_000;
+        vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+        const releaseYear = createDeferred<void>();
+        let yearRequested = false;
+        let reread: ReturnType<typeof createDeferred<void>> | null = null;
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-held-year.test', accountId: 'account-a' }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') {
+                    const { dateRange } = UsageAnalyticsQueryRequestSchema.parse(request.body);
+                    if (dateRange?.startMs !== undefined && dateRange.endMs !== undefined && dateRange.endMs - dateRange.startMs > 300 * 86_400_000) {
+                        yearRequested = true;
+                        await releaseYear.promise;
+                        if (outcome === 'failed') return Response.json({ error: 'internal' }, { status: 500 });
+                        await reread?.promise;
+                    }
+                    return Response.json(accounting);
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentContextPort />
+                <RoutedUsagePage initialParams={{ layoutId: 'overview', period: '7days', metric: 'tokens' }} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        const word = t('widgetDefinition.refreshing');
+        const words = (node: { children: readonly unknown[] }): string => node.children.map(child =>
+            typeof child === 'string' ? child : words(child as never)).filter(Boolean).join(' | ');
+        const cards = () => screen.findAllByType(WidgetFrame);
+        // The cards that still show the earlier period's figures while the chosen one is read.
+        const held = () => cards().filter(frame => frame.findAll(node => node.props.accessibilityState?.busy === true).length > 0);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(UsagePeriodSummaryWidget)).toHaveLength(1));
+            await flushHookEffects({ cycles: 20 });
+            for (const card of cards()) expect.soft(words(card)).not.toContain(word);
+            const earlier = screen.findByType(UsagePeriodSummaryWidget).props.query.period;
+            await act(async () => { screen.findByType(UsageFilterBar).props.onPeriodChange('year'); });
+            await waitForHomeGovernance(() => expect(yearRequested).toBe(true));
+            await flushHookEffects({ cycles: 20 });
+            expect(screen.findByType(UsagePeriodSummaryWidget).props.query.period).toEqual(earlier);
+            expect(held().some(card => card.findAllByType(UsagePeriodSummaryWidget).length > 0)).toBe(true);
+            for (const card of held()) {
+                expect.soft(words(card), String(card.props.testID)).toContain(word);
+            }
+        } finally { releaseYear.resolve(); }
+        await flushHookEffects({ cycles: 40 });
+        // Answered or failed, nothing is being read any more, so no card says it is.
+        await waitForHomeGovernance(() => { for (const card of cards()) expect(words(card)).not.toContain(word); });
+        if (outcome === 'failed') return;
+        // Reading the same period again keeps its figures quietly: the glyph, never the word.
+        reread = createDeferred<void>();
+        let refreshed: Promise<unknown> | undefined;
+        await act(async () => { refreshed = Promise.resolve(screen.findByType(UsagePeriodSummaryWidget).props.model.refresh()); });
+        const summary = () => cards().find(card => card.findAllByType(UsagePeriodSummaryWidget).length > 0
+            && String(card.props.testID).includes('.widget.'))!;
+        await waitForHomeGovernance(() => expect(summary().findAll(node =>
+            node.props.testID === `${summary().props.testID}.refreshing`).length).toBeGreaterThan(0));
+        expect(words(summary())).not.toContain(word);
+        await act(async () => { reread!.resolve(); await refreshed; });
+    });
+
     it.each(['summary', 'transcript'] as const)('projects each opaque Usage %s record before the remaining cohort arrives without publishing an incomplete cohort', async phase => {
         const [{ Encryption }, { encodeBase64 }, { sealEncryptedDataKeyEnvelopeV1 }, { createSessionFixture },
             { createPlainSessionWithDisplayRecordFixture }, { createAccountEncryptionCurrentnessFixtureForCredentials },

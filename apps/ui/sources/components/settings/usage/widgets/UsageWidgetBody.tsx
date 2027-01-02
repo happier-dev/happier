@@ -253,11 +253,11 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
   const { model, query } = props;
   const slice = model.slice;
   const agentColor = useUsageAgentColor(slice);
-  // Dim only facts that are being replaced: a previous period held while the new one arrives. A
-  // re-read of the shown facts keeps them at full strength and says "Refreshing" in the frame's meta
-  // slot; a source that is still outstanding is said by the body's own coverage line.
+  // Dim only facts that are being replaced: a previous period held while the new one arrives. Their caption names
+  // that earlier period and the frame says "Refreshing" in words for as long as the new one is being read. A
+  // re-read of the shown facts keeps them at full strength behind the frame's quiet glyph; a source that is still outstanding is said by the body's own coverage line.
   const replacing = slice !== null && model.updatingPreviousPeriod;
-  useWidgetFrameResourceActivity(replacing || model.refreshing);
+  useWidgetFrameResourceActivity(replacing ? model.pending : model.refreshing, !replacing);
   const readState = readUsageQueryBodyReadState(query, model);
   useReportUsageBodySettled(readState.settled, readState.facts);
   const Body = USAGE_QUERY_BODIES[props.id];

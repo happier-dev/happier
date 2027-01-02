@@ -409,12 +409,12 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         bodyFades.onContentSizeChange(event.nativeEvent.layout.width, event.nativeEvent.layout.height);
     }, [bodyFades.onContentSizeChange]);
     const bodyFadeMask = Platform.OS === 'web' ? resolveVerticalScrollEdgeMaskStyle(bodyFades.visibility) : null;
-    const [refreshingResources, setRefreshingResources] = React.useState<ReadonlySet<symbol>>(() => new Set());
-    const reportResourceActivity = React.useCallback((key: symbol, refreshing: boolean) => {
+    const [refreshingResources, setRefreshingResources] = React.useState<ReadonlyMap<symbol, boolean>>(() => new Map());
+    const reportResourceActivity = React.useCallback((key: symbol, refreshing: boolean, hasResult = true) => {
         setRefreshingResources(previous => {
-            if (previous.has(key) === refreshing) return previous;
-            const next = new Set(previous);
-            if (refreshing) next.add(key); else next.delete(key);
+            if (previous.get(key) === (refreshing ? hasResult : undefined)) return previous;
+            const next = new Map(previous);
+            if (refreshing) next.set(key, hasResult); else next.delete(key);
             return next;
         });
     }, []);
@@ -422,9 +422,10 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // shared activity glyph and the word, then the time returns. The content below never moves.
     const refreshing = refreshingResources.size > 0;
     // A refresh nobody asked for is quiet work however long it runs: the glyph alone. The frame owns the one
-    // refresh button the person presses (the footer's Retry), so only a refresh that button started says the word.
+    // refresh button the person presses (the footer's Retry), so only a refresh that button started says the word,
+    // and a read for a question the shown facts do not answer yet (a changed period), which the person asked for too.
     const [retrying, setRetrying] = React.useState(false);
-    const refreshingWords = refreshing && !isWidgetResourceQuietRefresh(true, retrying);
+    const refreshingWords = refreshing && !isWidgetResourceQuietRefresh([...refreshingResources.values()].every(Boolean), retrying);
     const retryFooter = footer?.kind === 'refreshFailed' ? footer.onRetry : undefined;
     const onRetry = React.useMemo(() => retryFooter ? () => {
         setRetrying(true);
