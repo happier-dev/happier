@@ -553,7 +553,7 @@ function createHappierMcpToolRuntime(
     const preferences = actionOptions?.runtimeAccountContext?.workStartPreferencesV1;
     const trackRun = preferences?.saveAsTasks === 'always';
     const executionRunLaunchOrigin = actionOptions?.executionRunLaunchOrigin;
-    return await runForBoundSession(
+    const started = await runForBoundSession(
       sessionId,
       async () => await executionRuns.start(
         withoutInheritedProfile(request, actionOptions),
@@ -590,6 +590,10 @@ function createHappierMcpToolRuntime(
           : undefined,
       ),
     );
+    // The Run works on this Session's computer. Who started it, such as a Review, links it by that.
+    const machineId = (resolveLiveClientLocation(client) ?? sessionLocation)?.machineId;
+    if (started.ok && machineId) actionOptions?.onStartMachine?.(machineId);
+    return started;
   };
 
   /** This Session's Run takes its next turn for the person whose work asks for it. */
