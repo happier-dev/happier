@@ -112,6 +112,7 @@ const drawnImages = (element: HTMLElement) => [...element.querySelectorAll('*')]
 async function mountImprovement(listed: readonly Readonly<{ value: string; label: string }>[], options: Readonly<{
     home?: Awaited<ReturnType<typeof createDesignMixFixture>>;
     rounds?: number;
+    themePreview?: true;
     admittedSaveRevision?: ReturnType<typeof pinned>['revision'];
     presentFailure?: (error: unknown) => Promise<string | undefined>;
     /** Round 1 is rejected with a photo on the as-drawn revision, which opens with its media and a Personal width; round 2 is saved as a later best. */
@@ -144,13 +145,20 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const { ref, revision } = pinned('destination');
     const improve = { ref, revision, frameId, rounds: 3 };
     const scene = home.rows.get(ref.artifactId)!;
+    if (options.themePreview) scene.themeModes = [
+        { id: 'light', name: 'Light', kind: 'light', tokens: {} },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} },
+    ];
     const headlines = (options.captureFailed || options.capturePaused) ? [] : ['Team, the obvious choice', 'Team, plainly the better plan', 'Team, and why'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
     const later = { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion + 2 };
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
     const breakpointProjection = { breakpoints: [1440, 390], personalBreakpoints: [768] };
     const rejected = async (round: number, headline: string, last: boolean) => {
-        const rows = rejectedRound(round, headline, scene, revision, last);
+        const draftWork = { ...work(headline, pinned('destination')), themeModes: scene.themeModes, viewports: [...scene.viewports] };
+        const basisFrame = scene.frames[frameId]!;
+        if (basisFrame.viewportId) draftWork.frames[frameId]!.viewportId = basisFrame.viewportId;
+        const rows = rejectedRound(round, headline, scene, revision, last, draftWork);
         if (!options.admittedSaveRevision) return rows;
         const draft = work(headline, pinned('destination'));
         const value = await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
@@ -516,6 +524,56 @@ it('only a committed action saves a rejected round: Details shows its draft and 
     expect(saves).toHaveLength(1);
     expect(starts[0]!.engineLabels).toEqual({ improve: 'Codex · GPT-5.5', judge: 'Codex · GPT-5.5' });
     expect(starts[0]!.improve).toMatchObject({ ref, revision: home.revisions.get(ref.artifactId), frameId });
+});
+
+it.each(['Light', 'Dark'] as const)('keeps only the review that belongs to a promoted %s draft', async theme => {
+    const { displayedRound } = improvementDeviceState();
+    const { home, ref, element, tabs, button, onRefine, saves } = await mountImprovement([], {
+        themePreview: true, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    });
+    await act(async () => tabs()[1]!.click());
+    const review = () => element.querySelector('[aria-label="Design review"]');
+    expect(review()?.textContent).toContain('The first version still reads more clearly.');
+    const mode = element.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${theme}"]`)!;
+    expect(mode).toBeDefined();
+    await act(async () => mode.click());
+    expect(mode.getAttribute('aria-checked')).toBe('true');
+    await act(async () => button('Refine')!.click());
+    expect(onRefine).toHaveBeenCalledOnce();
+    expect(saves).toHaveLength(1);
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+    if (theme === 'Light') {
+        expect(review()?.textContent).toContain('The first version still reads more clearly.');
+        expect(review()?.textContent).toContain('The new headline wraps to three lines.');
+    } else {
+        expect(review()).toBeNull();
+    }
+});
+
+it('keeps the promoted drawing at 412 pixels and removes its 390-pixel review and pins', async () => {
+    const home = await createDesignMixFixture({ targetSession: session });
+    onTestFinished(home.dispose);
+    const { ref, revision } = pinned('destination');
+    const original = home.rows.get(ref.artifactId)!;
+    original.viewports = [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
+    original.frames[frameId]!.viewportId = 'phone';
+    const openedWorks = new Map([[revision.bodyVersion, original]]);
+    const { displayedRound } = improvementDeviceState();
+    const card = await mountImprovement([], { home, openedWorks, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    });
+    await act(async () => card.tabs()[1]!.click());
+    const review = () => card.element.querySelector('[aria-label="Design review"]');
+    expect(review()?.textContent).toContain('The new headline wraps to three lines.');
+
+    // Promotion saves the layers onto the latest Work and keeps the Work's viewport.
+    original.viewports = [{ id: 'phone', name: 'Phone', width: 412, height: 844 }];
+    await act(async () => card.button('Refine')!.click());
+    expect(card.onRefine).toHaveBeenCalledOnce();
+    expect(home.rows.get(ref.artifactId)!.viewports[0]?.width).toBe(412);
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+    expect(review()).toBeNull();
 });
 
 it('saves a second rejected round on the revision the first save returned', async () => {

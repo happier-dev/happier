@@ -5,6 +5,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { z } from 'zod';
 
+import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { designImprovementMediaSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
@@ -148,8 +149,12 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         ? round.review?.notes.slice(unpublished?.firstNote ?? round.publishedNoteCount ?? 0)
         : round.status === 'rejected' ? round.review.notes : undefined;
     const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
+    const draftFrame = round.status === 'rejected' ? round.draft.frames[base.frameId] : undefined;
+    const judged = draftFrame && round.status === 'rejected' && resolveDesignRenderScene(round.draft,
+        { frameId: base.frameId, frameRevision: draftFrame.frameRevision, ...round.scene?.renderTarget }, round.scene?.breakpointProjection);
     const review = showReview && 'review' in round && round.review ? {
-        review: { basis: round.review.basis, verdict: round.review.reason, notes },
+        review: { basis: round.review.basis, verdict: round.review.reason, notes,
+            ...(judged && judged.ok ? { scene: { modeId: judged.modeId, viewport: judged.viewport } } : {}) },
     } : {};
     switch (round.status) {
         case 'running': {

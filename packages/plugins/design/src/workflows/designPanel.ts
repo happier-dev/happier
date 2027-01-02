@@ -6,7 +6,7 @@ import { document, input, literal, result } from '@happier-dev/plugin-sdk/automa
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DESIGN_PANEL_CARD_ID, DESIGN_PANEL_CARD_TITLE } from '../ui/designPage.js';
-import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID,
+import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_IMPROVE_SEED_ID, DESIGN_PANEL_KEEP_BEST_ID,
     DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelJudgeNotesSchema, DesignPanelImproveReviewSchema, DesignPanelVariantDraftSchema,
     designPanelJsonSchema, designPanelPublishJudgeNoteBlockId, type DesignExplorationMode } from './designPanelResults.js';
 
@@ -268,12 +268,12 @@ const previousEvaluation = (path: string[]) => ({
 });
 const outer = { kind: 'outer', levels: 1 } as const;
 const captureFields = (scope?: typeof outer) => ({
-    ref: result('seed', ['renderTarget', 'ref'], scope),
-    revision: result('seed', ['renderTarget', 'revision'], scope),
-    frameId: result('seed', ['renderTarget', 'frameId'], scope),
-    frameRevision: result('seed', ['renderTarget', 'frameRevision'], scope),
-    viewportId: result('seed', ['renderTarget', 'viewportId'], scope),
-    modeId: result('seed', ['renderTarget', 'modeId'], scope),
+    ref: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'ref'], scope),
+    revision: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'revision'], scope),
+    frameId: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'frameId'], scope),
+    frameRevision: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'frameRevision'], scope),
+    viewportId: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'viewportId'], scope),
+    modeId: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'modeId'], scope),
     destination: literal('artifact'),
     preferManaged: literal(true),
     reportUnavailable: literal(true),
@@ -299,7 +299,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
         blocks: [
             publishPanel,
             {
-                kind: 'action', id: 'seed', name: 'Open the selected Design Work',
+                kind: 'action', id: DESIGN_PANEL_IMPROVE_SEED_ID, name: 'Open the selected Design Work',
                 actionId: DESIGN_ACTION_IDS.read,
                 input: { ref: input('improve', ['ref']), revision: input('improve', ['revision']),
                     renderTarget: { kind: 'object', fields: { frameId: input('improve', ['frameId']) } } },
@@ -319,7 +319,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                     {
                         kind: 'action', id: 'improveBest', name: 'Select the current best frame',
                         actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
-                        input: { source: input('improve'), seed: result('seed', ['work'], outer), best: previousEvaluation(['best']),
+                        input: { source: input('improve'), seed: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['work'], outer), best: previousEvaluation(['best']),
                             baseImage: { ...result('captureBase', ['artifactRef'], outer), optional: true } },
                     },
                     {
@@ -380,9 +380,9 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             bestRevision: result('improveBest', ['best', 'revision']),
                             saveRevision: result('improveBest', ['saveRevision']),
                             reviewScene: { kind: 'object', fields: {
-                                viewportId: result('seed', ['renderTarget', 'viewportId'], outer),
-                                modeId: result('seed', ['renderTarget', 'modeId'], outer),
-                                breakpoints: result('seed', ['breakpointProjection'], outer),
+                                viewportId: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'viewportId'], outer),
+                                modeId: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['renderTarget', 'modeId'], outer),
+                                breakpoints: result(DESIGN_PANEL_IMPROVE_SEED_ID, ['breakpointProjection'], outer),
                             } },
                             bestImage: { ...result('improveBest', ['best', 'image']), optional: true },
                             draft: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']),

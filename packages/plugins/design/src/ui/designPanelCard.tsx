@@ -38,7 +38,7 @@ import {
   type DesignMixPinned,
 } from './editor/designNavigation.js';
 import { designFrameViewports, designViewports, type DesignViewport } from './editor/designWorkProjection.js';
-import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
+import { resolveDesignFrameModeId, resolveDesignRenderScene, sameDesignRenderSceneView, type DesignRenderSceneView } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
 import type { DesignPanelVisitorReach } from '../workflows/designPanelVisitorTest.js';
@@ -87,6 +87,8 @@ export type DesignPanelReview = Readonly<{
   /** The review's choice between rounds, in its own words. */
   verdict?: string;
   notes: readonly DesignPanelReviewNote[];
+  /** The viewport and theme the Judge used for the draft. */
+  scene?: DesignRenderSceneView;
 }>;
 
 /** A Keep improving run: one design, its rounds as the tabs. */
@@ -271,7 +273,7 @@ export type DesignPreviewPick = Readonly<{
 }>;
 
 /** One frame drawn at its viewport and scaled down to the box's width, or centred at its own size in a wider box; `marks` outline and number layers (a proposal's changes). */
-export function DesignFramePreview(props: DesignPanelPreview & {
+type DesignFramePreviewProps = DesignPanelPreview & {
   frameId: string;
   modeId: string | null;
   height: number | '100%';
@@ -296,23 +298,18 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   pick?: DesignPreviewPick;
   /** One part shown with the selection ring and its name, as a review note points at it. */
   ring?: Readonly<{ layerId: string; label: string }>;
-}) {
+};
+
+function useDesignPreviewBox(measureHeight: boolean, enabled = true) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const hostRef = useRef<HTMLDivElement>(null);
-  const rendererRef = useRef<DesignFrameRenderer | null>(null);
-  const contain = props.fit === 'contain';
-  const cover = props.fit === 'cover';
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
-  const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
-  const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
-  const viewport = props.viewport ?? designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
   useLayoutEffect(() => {
     const box = boxRef.current;
-    if (!box) return;
+    if (!enabled || !box) return;
     const measure = ({ width, height }: Pick<DOMRectReadOnly, 'width' | 'height'>) => {
       setWidth(width);
-      if (contain || cover) setHeight(height);
+      if (measureHeight) setHeight(height);
     };
     measure(box.getBoundingClientRect());
     if (typeof ResizeObserver !== 'function') return;
@@ -321,7 +318,28 @@ export function DesignFramePreview(props: DesignPanelPreview & {
     });
     observer.observe(box);
     return () => observer.disconnect();
-  }, [contain, cover]);
+  }, [enabled, measureHeight]);
+  return { boxRef, width, height };
+}
+
+function reflowDesignPreview(width: number) {
+  return width > 0 && width < NARROW_PREVIEW;
+}
+
+export function DesignFramePreview(props: DesignFramePreviewProps) {
+  const box = useDesignPreviewBox(props.fit === 'contain' || props.fit === 'cover');
+  return <MeasuredDesignFramePreview {...props} box={box} />;
+}
+
+function MeasuredDesignFramePreview(props: DesignFramePreviewProps & { box: ReturnType<typeof useDesignPreviewBox> }) {
+  const { boxRef, width, height } = props.box;
+  const hostRef = useRef<HTMLDivElement>(null);
+  const rendererRef = useRef<DesignFrameRenderer | null>(null);
+  const contain = props.fit === 'contain';
+  const cover = props.fit === 'cover';
+  const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
+  const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
+  const viewport = props.viewport ?? designPreviewViewport(props.work, props.frameId, props.reflow && reflowDesignPreview(width), props.viewportId);
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -702,6 +720,10 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     work.themeModes.find(mode => mode.kind === props.appearance)?.id ?? work.themeModes[0]?.id,
   ) ?? null;
   const selectedMode = previewWork ? modeId(previewWork, previewFrameId) : null;
+  const showPreview = Boolean(focus?.frameId && focusWork && (focus.status === 'ready'
+    || (focus.status === 'history-unavailable' && focus.work)));
+  const previewBox = useDesignPreviewBox(!props.inDetails, props.density === 'B' && !props.mix && showPreview
+    && !(props.tooLarge && !props.tooLarge.mixed));
   const previewModes = light && dark ? [[light, 'sun', 'light'], [dark, 'moon', 'dark']] as const : null;
   const previewChoice = previewModes?.findIndex(([mode]) => mode.id === selectedMode) ?? -1;
   const { pickedHere, previousPicks } = useMemo(() => {
@@ -795,7 +817,6 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const round = props.round && props.round.number > 1 ? props.round : undefined;
     const ready = focus.status === 'ready';
     const historyUnavailable = focus.status === 'history-unavailable';
-    const showPreview = Boolean(focus.frameId && focusWork && (ready || (historyUnavailable && focus.work)));
     const historyNotice = historyUnavailable && !mix
       ? say('plugins.design.ui.thisVersionIsNoLongerInHistory', 'This version is no longer in History. Keep improving from a newer round.')
       : null;
@@ -869,7 +890,15 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
         ? <p className="t" id={`${baseId}-why`}>{own ? <b className="own">{own}</b> : null}{focus.hypothesis}</p> : null;
     }
 
-    const review = mix || (selecting && !historyUnavailable) ? undefined : focus.review;
+    const viewport = focusWork && focus.frameId
+      ? designPreviewViewport(focusWork, focus.frameId, reflowDesignPreview(previewBox.width)) : undefined;
+    const shownFrame = focus.frameId && focusWork?.frames[focus.frameId];
+    const scene = focus.review?.scene;
+    const shownScene = scene && focusWork && focus.frameId && shownFrame && viewport && resolveDesignRenderScene(focusWork, {
+      frameId: focus.frameId, frameRevision: shownFrame.frameRevision, viewportId: viewport.id, modeId: selectedMode ?? undefined,
+    });
+    const review = mix || (selecting && !historyUnavailable)
+      || (showPreview && scene && (!shownScene || !shownScene.ok || !sameDesignRenderSceneView(scene, shownScene))) ? undefined : focus.review;
     const notes = review ? designReviewNotes(review, focusWork, focus) : [];
     const shown = shownNote?.variantId === focus.id ? notes.find(({ note, part }) => part && note.id === shownNote.noteId)?.part : undefined;
     const keepImproving = props.onKeepImproving && !rounds?.running && ready
@@ -1227,13 +1256,14 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               </>
             ) : showPreview && focusWork && focus.frameId ? (
               <div className={arrived ? 'dpc-arrive' : undefined} onAnimationEnd={() => waited.current.delete(focus.id)}>
-                <DesignFramePreview
+                <MeasuredDesignFramePreview
+                  box={previewBox}
                   work={focusWork}
                   frameId={focus.frameId}
                   modeId={selectedMode}
                   height={previewHeight}
                   fit={props.inDetails ? 'width' : 'contain'}
-                  reflow
+                  viewport={viewport}
                   resolveAsset={focus.resolveAsset ?? props.resolveAsset}
                   fonts={focus.fonts}
                   pick={pick}

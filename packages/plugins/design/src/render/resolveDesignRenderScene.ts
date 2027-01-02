@@ -1,3 +1,4 @@
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderTargetV1 } from '@happier-dev/plugin-sdk/ui/client';
 
 import { designLayerEditUsesMode, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -5,6 +6,12 @@ import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 
 export const DEFAULT_DESIGN_RENDER_MODE = 'default';
+
+export type DesignRenderSceneView = Readonly<{ modeId: string; viewport: Readonly<{ width: number; height: number }> }>;
+
+export function sameDesignRenderSceneView(first: DesignRenderSceneView, second: DesignRenderSceneView) {
+    return first.modeId === second.modeId && pluginJsonValuesEqual(first.viewport, second.viewport);
+}
 
 export function resolveDesignFrameModeId(savedModeId?: string, overrideModeId?: string | null, fallbackModeId?: string | null) {
     return overrideModeId ?? savedModeId ?? fallbackModeId ?? undefined;

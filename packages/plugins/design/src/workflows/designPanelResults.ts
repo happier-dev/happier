@@ -7,6 +7,7 @@ import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 import { DiscussionCreateInputV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import { collectDesignFontFamilies, designFrameFontTokens } from '../artifacts/designFontClosure.js';
+import { DesignBreakpointProjectionSchema } from '../artifacts/designSystemV1.js';
 import { designId, DesignLayerTreeV1Schema } from '../artifacts/designMarkup.js';
 import { collectDesignFrameAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 
@@ -132,6 +133,7 @@ export const designPanelImproveEvaluationProjection = z.object({
     best: z.object(DesignPanelImproveBestSchema.pick({ revision: true, saveRevision: true }).shape),
 });
 
+export const DESIGN_PANEL_IMPROVE_SEED_ID = 'seed';
 export const DESIGN_PANEL_IMPROVE_LOOP_ID = 'improveRounds';
 export const DESIGN_PANEL_IMPROVE_DRAFT_ID = 'improveDraft';
 export const DESIGN_PANEL_PREPARE_DRAFT_ID = 'prepareDraft';
@@ -142,16 +144,23 @@ export const designPanelPublishJudgeNoteBlockId = 'publishJudgeNote';
 type ImprovementFailure = Readonly<{ code: string; message?: string }>;
 type NotePublicationFailure = Readonly<{ reason: ImprovementFailure; firstNote: number }>;
 
+const designImproveSeedScene = z.object({
+    renderTarget: DesignPanelRenderTargetSchema.pick({ viewportId: true, modeId: true }),
+    breakpointProjection: DesignBreakpointProjectionSchema,
+});
+type DesignImproveSeedScene = z.output<typeof designImproveSeedScene>;
+
 type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'running'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
     | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publicationPause?: NotePublicationFailure; publishedNoteCount?: number }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
-        review: z.infer<typeof designPanelImproveReviewProjection>; saveFailure?: ImprovementFailure }>
+        review: z.infer<typeof designPanelImproveReviewProjection>; saveFailure?: ImprovementFailure; scene?: DesignImproveSeedScene }>
 );
 
 type ImprovementInvocation = NonNullable<ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>['invocationDetails']>[number];
-type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure }> | Readonly<{ kind: 'runPaused'; reason: ImprovementFailure }> | (Readonly<{ round: number }> & (
+type ImprovementFact = Readonly<{ kind: 'seed'; scene: DesignImproveSeedScene }>
+    | Readonly<{ kind: 'runFailed'; reason: ImprovementFailure }> | Readonly<{ kind: 'runPaused'; reason: ImprovementFailure }> | (Readonly<{ round: number }> & (
     | Readonly<{ kind: 'started'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ kind: 'draft'; draft: z.infer<typeof DesignWorkV1Schema> }>
     /** `reviewFailed`: the round was drawn, and its Judge failed. */
@@ -176,6 +185,10 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
     const failure = index.lifecycle === 'failed' ? progress.reason : undefined;
     const pause = index.lifecycle === 'needs_attention' || index.lifecycle === 'outcome_uncertain';
     if (iteration?.kind !== 'iteration' || iteration.blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) {
+        if (!iteration && blockId === DESIGN_PANEL_IMPROVE_SEED_ID && index.lifecycle === 'completed') {
+            const scene = designImproveSeedScene.safeParse(progress.result);
+            if (scene.success) return { kind: 'seed', scene: scene.data };
+        }
         if (failure && !iteration && blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) return { kind: 'runFailed', reason: failure };
         if (pause && progress.reason && !iteration && blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) {
             return { kind: 'runPaused', reason: progress.reason };
@@ -238,10 +251,15 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
     let lastStartedRound = 0;
     let bestRevision = revision;
     let saveRevision = revision;
+    let scene: DesignImproveSeedScene | undefined;
     let failure: ImprovementFailure | undefined;
     let pause: ImprovementFailure | undefined;
     for (const fact of facts) {
         if (!fact) continue;
+        if (fact.kind === 'seed') {
+            scene = fact.scene;
+            continue;
+        }
         if (fact.kind === 'runFailed') {
             failure = fact.reason;
             continue;
@@ -297,7 +315,7 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
         } else if (review.better && !saveFailure) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
             publishedNoteCount: publishedNoteCounts.get(round) ?? 0,
             ...(publicationFailure ? { publicationFailure } : {}), ...(publicationPause ? { publicationPause } : {}) });
-        else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review, ...(saveFailure ? { saveFailure } : {}) });
+        else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review, ...(saveFailure ? { saveFailure } : {}), ...(scene ? { scene } : {}) });
     }
     return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), ...(pause ? { pause } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
         .sort((a, b) => a.round - b.round) };

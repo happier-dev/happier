@@ -10,7 +10,7 @@ import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } fro
 import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
-import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { resolveDesignRenderScene, sameDesignRenderSceneView } from '../render/resolveDesignRenderScene.js';
 import { importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import {
     DesignPanelCandidateSchema,
@@ -172,7 +172,7 @@ export const designPanelResultActions = {
                             const judged = resolveDesignRenderScene(draft, { frameId, frameRevision: _frameRevision, viewportId, modeId }, breakpoints);
                             const prospective = resolveDesignRenderScene(work,
                                 { frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId }, savedBreakpoints);
-                            if (!judged.ok || !prospective.ok || !pluginJsonValuesEqual(judged.viewport, prospective.viewport)) {
+                            if (!judged.ok || !prospective.ok || !sameDesignRenderSceneView(judged, prospective)) {
                                 conflict(bestRevision, expectedRevision);
                             }
                         }
