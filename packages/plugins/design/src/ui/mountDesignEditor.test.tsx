@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { watchDesignAppearance } from './designAppearance.js';
+import { readDesignWorkDocument } from './designArtifactReads.js';
 import { setDesignTranslations } from './designText.js';
 import { act } from 'react';
 import { readFile } from 'node:fs/promises';
@@ -52,7 +53,7 @@ import { designExportActions } from '../actions/designExportActions.js';
 import { designMediaActions } from '../actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
-import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { createDesignAssetPackArtifactInput } from '../artifacts/designAssetPack.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -5489,7 +5490,9 @@ describe('Studio tools on a brand-new Work', () => {
 
 
     async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>, template?: Uint8Array,
-        unusedImage?: ReturnType<typeof createDesignPackageAssetV1>) {
+        unusedImage?: ReturnType<typeof createDesignPackageAssetV1>,
+        unreferencedImage?: ReturnType<typeof createDesignPackageAssetV1>,
+        configure?: (work: ReturnType<typeof createPricingWork>) => void) {
         const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
@@ -5513,7 +5516,7 @@ describe('Studio tools on a brand-new Work', () => {
         const work = createPricingWork();
         work.frames[frameId]!.layerTree = importDesignHtml('<h1 data-node-id="pricing-title">Pricing</h1>');
         work.frames[siblingId]!.layerTree = importDesignHtml('<h1 data-node-id="checkout-title">Checkout</h1>');
-        const assets = [...(image ? [image] : []), ...(unusedImage ? [unusedImage] : [])];
+        const assets = [...(image ? [image] : []), ...(unusedImage ? [unusedImage] : []), ...(unreferencedImage ? [unreferencedImage] : [])];
         work.assets = assets.map(asset => asset.assetId);
         if (image && unusedImage) {
             const tree = importDesignHtml('<img data-node-id="observed-picture" alt="Observed picture">');
@@ -5522,6 +5525,7 @@ describe('Studio tools on a brand-new Work', () => {
             layer.assetId = image.assetId;
             work.frames[frameId]!.layerTree = tree;
         }
+        configure?.(work);
         await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work, ...(assets.length ? { media: { assets } } : {}) });
         const editFrameFile = async (id: string, layerTree: ReturnType<typeof importDesignHtml>) => {
             const manifest = decodeDesignRepoManifest(await readFile(resolve(directory, ref.path))).value;
@@ -5717,7 +5721,7 @@ describe('Studio tools on a brand-new Work', () => {
         if (route === 'Refresh checkout') {
             await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
             await act(async () => studio.button('Refresh checkout').click());
-            await studio.settle();
+            await vi.waitFor(() => expect(studio.button('Insert')).toMatchObject({ disabled: false }));
         }
         const panel = await openInsertPanel(studio.host, 'uploads');
         await vi.waitFor(() => expect(panel.querySelectorAll('img')).toHaveLength(2));
@@ -5759,7 +5763,7 @@ describe('Studio tools on a brand-new Work', () => {
             await writeFile(resolve(directory, ref.path, '..', unusedFile), image.bytes);
             await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
             await act(async () => studio.button('Refresh checkout').click());
-            await studio.settle();
+            await vi.waitFor(() => expect(studio.button('Insert')).toMatchObject({ disabled: false }));
         }
         await openUploads();
     });
@@ -5864,6 +5868,274 @@ describe('Studio tools on a brand-new Work', () => {
             const plan = planDesignPlacementParameterReset(copy.work, id, root, work.parameters![0]!.key);
             expect(plan.operations).toContainEqual(expect.objectContaining({ op: 'set_asset', assetId: original.assetId }));
         }
+    });
+
+    it.each(['queued', 'slow choice', 'sibling'] as const)('preserves a checkout picture during Replace (%s)', async change => {
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-replacement', revokeObjectURL() {},
+        }));
+        const [bytes, replacement] = checkoutPictures;
+        const old = createDesignPackageAssetV1('image/png', bytes!);
+        const peer = createDesignPackageAssetV1('image/png', replacement!);
+        const local = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'), char => char.charCodeAt(0));
+        const { ref, open, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture(old);
+        const tree = importDesignHtml('<img data-node-id="photo" alt="Photo">');
+        const layer = tree.nodes[tree.roots[0]!]!;
+        if (layer.kind !== 'element') throw new Error('Expected a picture.');
+        layer.assetId = old.assetId;
+        await editFrameFile(frameId, tree);
+        const opened = await open();
+        const nodeId = opened.work.frames[frameId]!.layerTree.roots[0]!;
+        const waiting = Promise.withResolvers<void>();
+        const picked = Promise.withResolvers<void>();
+        const finishPick = Promise.withResolvers<ArrayBuffer>();
+        onTestFinished(() => finishPick.resolve(local.buffer));
+        const release = Promise.withResolvers<void>();
+        onTestFinished(release.resolve);
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        let edit: Promise<unknown> | undefined;
+        const studio = await mountBlank({ opened,
+            editorOptions: { initialSelection: { frameId, layerId: nodeId } }, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read) {
+                waiting.resolve();
+                await release.promise;
+            }
+            const result = invoke(id, value);
+            if (id === DESIGN_ACTION_IDS.edit) edit = result;
+            return result;
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        await act(async () => studio.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+        const peerFrame = change === 'sibling' ? 'checkout' : frameId;
+        const siblingTitle = opened.work.frames.checkout!.layerTree.roots[0]!;
+        const peerInput = { ref, frameId: peerFrame, repoSaveBasis: opened.repoSaveBasis,
+            expectedFrameRevision: opened.work.frames[peerFrame]!.frameRevision, mutationId: 'peer-picture',
+            ...(change === 'sibling'
+                ? { operations: [{ op: 'set_attributes', nodeId: siblingTitle, attributes: { title: 'Peer' } }] }
+                : { operations: [{ op: 'set_asset', nodeId, assetId: peer.assetId }],
+                    image: { mime: peer.mime, data: btoa(String.fromCharCode(...peer.bytes)) } }),
+        };
+        const written = await invoke(DESIGN_ACTION_IDS.edit, peerInput, 'agent');
+        await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input: peerInput, result: written! }));
+        await waiting.promise;
+
+        const picker = studio.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
+        const file = new File([local], 'chosen.png', { type: 'image/png' });
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => { picked.resolve(); return finishPick.promise; } });
+        Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+        await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+        await picked.promise;
+        if (change !== 'slow choice') await act(async () => finishPick.resolve(local.buffer));
+        await act(async () => release.resolve());
+        if (change === 'slow choice') {
+            await vi.waitFor(() => expect(checkoutLayer(studio.host, frameId, 'img')?.getAttribute('src'))
+                .toBe('data:image/png;base64,' + btoa(String.fromCharCode(...peer.bytes))));
+            await act(async () => finishPick.resolve(local.buffer));
+        }
+        await vi.waitFor(() => expect(edit || studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeTruthy());
+        if (edit) await act(async () => { await edit; });
+        const added = createDesignPackageAssetV1('image/png', local);
+        const saved = await read();
+        const expected = change === 'sibling' ? added : peer;
+        expect(saved.work.frames[frameId]!.layerTree.nodes[nodeId]).toMatchObject({ assetId: expected.assetId });
+        expect(saved.media?.assets).toContainEqual(expect.objectContaining({
+            assetId: expected.assetId, base64: btoa(String.fromCharCode(...expected.bytes)),
+        }));
+        if (change === 'sibling') {
+            expect(saved.work.frames.checkout!.layerTree.nodes[siblingTitle]).toMatchObject({ attributes: { title: 'Peer' } });
+        } else {
+            expect(edit).toBeUndefined();
+            expect(studio.button('Save copy to Happier Home')).toBeDefined();
+        }
+    });
+
+    it.each(['local', 'peer', 'unplaced picture'] as const)('settles a second checkout Replace while the first saves (%s)', async change => {
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-replacement', revokeObjectURL() {},
+        }));
+        const [beforeBytes, firstBytes] = checkoutPictures;
+        const before = createDesignPackageAssetV1('image/png', beforeBytes!);
+        const first = createDesignPackageAssetV1('image/png', firstBytes!);
+        const second = createDesignPackageAssetV1('image/png', Uint8Array.from(
+            atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'), char => char.charCodeAt(0)));
+        const { ref, open, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture(before, undefined, change === 'unplaced picture' ? second : undefined);
+        const tree = importDesignHtml('<img data-node-id="photo" alt="Photo">');
+        const layer = tree.nodes[tree.roots[0]!]!;
+        if (layer.kind !== 'element') throw new Error('Expected a picture.');
+        layer.assetId = before.assetId;
+        await editFrameFile(frameId, tree);
+        const opened = await open();
+        const nodeId = opened.work.frames[frameId]!.layerTree.roots[0]!;
+        const firstSaved = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        onTestFinished(release.resolve);
+        let writes = 0;
+        const studio = await mountBlank({ opened, editorOptions: { initialSelection: { frameId, layerId: nodeId } },
+            executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                const held = id === DESIGN_ACTION_IDS.edit && ++writes === 1;
+                const result = await invoke(id, value);
+                if (held) {
+                    firstSaved.resolve();
+                    await release.promise;
+                }
+                return result;
+            },
+        });
+        await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        const replace = () => act(async () => studio.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+        const pick = (asset: DesignPackageAssetV1) => act(async () => {
+            const picker = studio.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
+            const file = new File([asset.bytes.slice()], 'chosen.png', { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => asset.bytes.slice().buffer });
+            Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+            picker.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        const savedLayer = async () => (await read()).work.frames[frameId]!.layerTree.nodes[nodeId];
+        await replace();
+        await pick(first);
+        await firstSaved.promise;
+        expect(await savedLayer()).toMatchObject({ assetId: first.assetId });
+        expect(checkoutLayer(studio.host, frameId, 'img')?.getAttribute('src'))
+            .toBe('data:image/png;base64,' + btoa(String.fromCharCode(...first.bytes)));
+        if (change === 'peer') {
+            const current = await open();
+            await invoke(DESIGN_ACTION_IDS.edit, { ref, frameId, repoSaveBasis: current.repoSaveBasis,
+                expectedFrameRevision: current.work.frames[frameId]!.frameRevision, mutationId: 'peer-between-replacements',
+                operations: [{ op: 'set_asset', nodeId, assetId: before.assetId }],
+                image: { mime: before.mime, data: btoa(String.fromCharCode(...before.bytes)) },
+            }, 'agent');
+            expect(await savedLayer()).toMatchObject({ assetId: before.assetId });
+        }
+        if (change === 'unplaced picture') {
+            const current = await read();
+            expect(current.work.assets).toContain(second.assetId);
+            expect(current.media?.assets.some(asset => asset.assetId === second.assetId)).toBe(false);
+        }
+        // A person can close the first picker and start Replace again while its save is still running.
+        await act(async () => studio.button('Cancel')!.click());
+        await replace();
+        await pick(second);
+        expect(writes).toBe(1);
+        await act(async () => release.resolve());
+        if (change === 'peer') {
+            await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).not.toBeNull());
+            expect(await savedLayer()).toMatchObject({ assetId: before.assetId });
+            return;
+        }
+        await vi.waitFor(async () => expect(await savedLayer()).toMatchObject({ assetId: second.assetId }));
+        const saved = await read();
+        expect(saved.media?.assets).toContainEqual(expect.objectContaining({
+            assetId: second.assetId, base64: btoa(String.fromCharCode(...second.bytes)),
+        }));
+        expect(studio.host.querySelector('[role=alert]')).toBeNull();
+        for (const asset of [first, before]) {
+            await act(async () => {
+                const undo = studio.button('Undo')!;
+                expect(undo.disabled).toBe(false);
+                undo.click();
+            });
+            await vi.waitFor(async () => expect(await savedLayer()).toMatchObject({ assetId: asset.assetId }));
+        }
+    });
+
+    it('can save an offline checkout draft with the Reset picture adopted by New page', async () => {
+        const original = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const active = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        const unused = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
+        const picture = (assetId: string) => {
+            const placed = placeDesignBlock({ id: 'hero', revision: 1, title: 'Hero',
+                parameters: [{ key: 'photo', kind: 'image', label: 'Photo', required: false }],
+                layerTree: { roots: ['photo'], nodes: { photo: { kind: 'element', namespace: 'html', tag: 'img', children: [],
+                    attributes: { alt: 'Template picture', 'data-design-param': 'photo' }, styles: {}, assetId } } },
+            }, 'library', id => 'placed-' + id);
+            const layer = placed.layerTree.nodes['placed-photo'];
+            if (layer?.kind !== 'element') throw new Error('Expected the placed picture.');
+            layer.assetId = active.assetId;
+            return placed;
+        };
+        const beforePlacement = picture(active.assetId);
+        const fixture = await checkoutStudioFixture(active, undefined, original, unused, work => {
+            work.frames['pricing-page']!.layerTree = beforePlacement.layerTree;
+            work.parameters = beforePlacement.parameters;
+        });
+        const opened = await fixture.open();
+        expect([...opened.media!.assets.keys()]).toEqual([active.assetId]);
+        let offline = false;
+        const reads: string[][] = [];
+        const pages: unknown[] = [];
+        const studio = await mountBlank({ opened, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [] };
+            if (offline && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.read)) {
+                throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
+            }
+            const result = await fixture.invoke(id, value);
+            if (id === DESIGN_ACTION_IDS.pages) pages.push(result);
+            if (id === DESIGN_ACTION_IDS.read) {
+                const current = DesignRepoWorkReadResultSchema.parse(result);
+                reads.push(current.media?.assets.map(asset => asset.assetId) ?? []);
+            }
+            return result;
+        } });
+        const listPages = () => [...studio.host.querySelectorAll<HTMLButtonElement>('button.dce-pg')];
+        const before = listPages().length;
+        const previousPage = listPages().findIndex(button => button.classList.contains('on'));
+        expect(previousPage).toBeGreaterThanOrEqual(0);
+        await fixture.editFrameFile(fixture.frameId, picture(original.assetId).layerTree);
+        await fixture.editFrameFile(fixture.siblingId, importDesignHtml('<h1>Checkout</h1><p>Peer footer</p>'));
+        await act(async () => studio.button('New page').click());
+        await vi.waitFor(() => expect(listPages()).toHaveLength(before + 1));
+        expect(pages).toHaveLength(1);
+        await act(async () => listPages()[previousPage]!.click());
+        offline = true;
+        expect(checkoutLayer(studio.host, fixture.siblingId, 'p')?.textContent).toBe('Peer footer');
+        await typeCheckoutHeading(checkoutLayer(studio.host, fixture.siblingId, 'h1'), 'Offline draft');
+        await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(fixture.copies.size, studio.host.dataset.status).toBe(1));
+        const copy = [...fixture.copies.values()][0]!;
+        expect(copy.media?.assets.get(original.assetId)?.bytes).toEqual(original.bytes);
+        expect(Object.values(copy.work.frames[fixture.siblingId]!.layerTree.nodes))
+            .toContainEqual({ kind: 'text', text: 'Peer footer' });
+        const home = await createDesignMixFixture({ pictures: [...copy.media!.assets.values()] });
+        onTestFinished(() => home.dispose());
+        home.advance('destination', copy.work);
+        const reopen = async () => {
+            const opened = await readDesignWorkDocument((action, input) => home.executeNative(action, input), {
+                async read({ artifactId, revision }) { return home.storedBodyAt(artifactId, revision).bytes!; },
+                async releaseRead() {},
+                async readDesignCover() { throw new Error('Unexpected cover read'); },
+                async saveDesignCover() { throw new Error('Unexpected cover write'); },
+            }, 'destination', {}, { signal: new AbortController().signal });
+            return { ...opened, artifactId: 'destination', revision: opened.artifact.revision, title: 'Saved copy', canEdit: true };
+        };
+        const frameId = fixture.frameId;
+        const layerId = copy.work.frames[frameId]!.layerTree.roots[0]!;
+        const reopened = await mountBlank({
+            opened: await reopen(), reopen, editorOptions: { initialSelection: { frameId, layerId } },
+            executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_BLOCK_ACTION_IDS.list) return { blocks: [], revision: { headerVersion: 1, bodyVersion: 1 } };
+                return home.invoke(id, value);
+            },
+        });
+        await act(async () => reopened.button('Reset Photo').click());
+        await vi.waitFor(async () => {
+            const reset = await reopen();
+            expect(reset.work.frames[frameId]!.layerTree.nodes[layerId]).toMatchObject({ assetId: original.assetId });
+            expect(reset.media?.assets.get(original.assetId)?.bytes).toEqual(original.bytes);
+        });
+        expect(checkoutLayer(studio.host, fixture.siblingId, 'h1')?.textContent).toBe('Offline draft');
+        expect(copy.media?.assets.get(active.assetId)?.bytes).toEqual(active.bytes);
+        expect(copy.media?.assets.has(unused.assetId)).toBe(false);
+        expect(reads.some(ids => ids.includes(unused.assetId))).toBe(false);
+        expect(pages).toHaveLength(1);
     });
 
     it('retries the read after a committed checkout picture Undo', async () => {

@@ -1254,7 +1254,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'the first read after a mounted agent edit fails', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'replay a picture after a new manifest', 'refuse a changed history picture after a new manifest', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'reselect an indexed Fill picture', 'refuse changed bytes of an indexed Fill picture', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'Refresh fails while Add Page is waiting to reopen', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'undo and redo consecutive picture fills', 'reselect an indexed Fill picture', 'refuse changed bytes of an indexed Fill picture', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'Refresh fails while Add Page is waiting to reopen', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const sharedParameter = recovery.startsWith('parameter ');
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
@@ -1286,7 +1286,8 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const extraLayer = conflictingOrder ? '<span data-node-id="extra" data-name="Extra">Extra</span>' : '';
   const reselectFillPhoto = recovery === 'reselect an indexed Fill picture';
   const changedFillPhoto = recovery === 'refuse changed bytes of an indexed Fill picture';
-  const fillPhoto = recovery === 'fill with a replacement photo' || reselectFillPhoto || changedFillPhoto;
+  const consecutiveFill = recovery === 'undo and redo consecutive picture fills';
+  const fillPhoto = recovery === 'fill with a replacement photo' || consecutiveFill || reselectFillPhoto || changedFillPhoto;
   const samePathPhotoRecovery = recovery === 'save text over a photo replaced at the same path' || recovery === 'edit text over a photo replaced at the same path';
   const savePhotoDraft = recovery === 'save text over a replaced photo' || recovery === 'save text over a photo replaced at the same path';
   const photoRecovery = samePathPhotoRecovery || savePhotoDraft || recovery === 'edit text over a replaced photo';
@@ -1830,6 +1831,42 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
       ?.shadowRoot?.querySelector('img[data-sc-layer]');
     await vi.waitFor(() => expect(canvasPhoto()?.getAttribute('src'), studio.root.querySelector('#work')?.textContent ?? '')
       .toBe('data:image/png;base64,' + replacementPhoto));
+    if (consecutiveFill) {
+      expect(sceneMedia.assets.has(originalAsset.assetId)).toBe(false);
+      const thirdPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII=';
+      const expectPicture = async (data: string) => {
+        const { assetId } = createDesignPackageAssetV1('image/png', decodeBase64(data));
+        const latest = await readCheckout();
+        expect(latest.work.parameters).toContainEqual(expect.objectContaining({ defaultAssetId: assetId }));
+        expect(latest.work.frames[frameId!]!.layerTree.nodes.picture).toMatchObject({ assetId });
+        await vi.waitFor(() => expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + data));
+      };
+      await expect((await fillPicture(thirdPhoto)).result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+      await act(async () => button(studio.root, 'Design').click());
+      await expectPicture(thirdPhoto);
+      await act(async () => button(studio.root, 'New page').click());
+      await vi.waitFor(async () => expect(Object.keys((await readCheckout()).work.nodes)).toHaveLength(2));
+      await act(async () => studio.root.querySelector<HTMLButtonElement>('button.dce-pg')!.click());
+      await vi.waitFor(() => expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + thirdPhoto));
+      for (const [direction, picture] of [
+        ['Undo', replacementPhoto], ['Undo', originalPhoto], ['Redo', replacementPhoto], ['Redo', thirdPhoto],
+      ] as const) {
+        const written = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+        observeLayerWrite = written.resolve;
+        await act(async () => {
+          expect(button(studio.root, direction).disabled).toBe(false);
+          button(studio.root, direction).click();
+          await expect((await written.promise).result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+        });
+        observeLayerWrite = undefined;
+        await expectPicture(picture);
+      }
+      await studio.unmount();
+      studio = await openStudio();
+      await expectPicture(thirdPhoto);
+      expect(Object.keys((await readCheckout()).work.nodes)).toHaveLength(2);
+      return;
+    }
     await studio.unmount();
     studio = await openStudio();
     expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + replacementPhoto);
@@ -5177,17 +5214,29 @@ it.each(['resize', 'phone to wide', 'scroll away', 'Escape', 'Enter', 'blur'] as
   expect(headlines).toContain('Second offer');
 });
 
-it.each(['target text', 'another field', 'another layer', 'another frame'] as const)(
+it.each(['target text', 'another field', 'another layer', 'another frame', 'unchanged answer', 'unchanged answer beside a changed one',
+  'unrelated peer edit beside an unchanged answer'] as const)(
   'settles a waiting Single Fill after a page receipt includes peer changes to %s',
   async change => {
-    const fixture = await mountCheckoutFill();
+    const unchanged = change.includes('unchanged answer');
+    const hasSecondAnswer = change.includes('beside');
+    const fixture = await mountCheckoutFill(false, work => {
+      if (!hasSecondAnswer) return;
+      const tree = work.frames[FRAME]!.layerTree;
+      tree.nodes.subtitle = { kind: 'element', namespace: 'html', tag: 'p',
+        attributes: { 'data-design-param': 'subtitle' }, styles: {}, children: ['subtitle-text'] };
+      tree.nodes['subtitle-text'] = { kind: 'text', text: 'Subtitle' };
+      tree.roots.push('subtitle');
+      work.parameters!.push({ key: 'subtitle', kind: 'text', label: 'Subtitle', required: false, defaultValue: 'Subtitle' });
+    });
     const pageSaved = Promise.withResolvers<void>();
     const releasePage = Promise.withResolvers<void>();
     onTestFinished(releasePage.resolve);
-    let fillSends = 0;
+    let fillSend: Promise<unknown> | undefined;
     const studio = await fixture.mount(REPO.path, async (id, value) => {
-      if (id === DESIGN_ACTION_IDS.templateApply) fillSends++;
-      const result = await fixture.invoke(id, value);
+      const dispatched = fixture.invoke(id, value);
+      if (id === DESIGN_ACTION_IDS.templateApply) fillSend = dispatched;
+      const result = await dispatched;
       if (id === DESIGN_ACTION_IDS.pages) {
         pageSaved.resolve();
         await releasePage.promise;
@@ -5197,9 +5246,10 @@ it.each(['target text', 'another field', 'another layer', 'another frame'] as co
     const path = (id: string) => join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames[id]!.file);
     const file = path(change === 'another frame' ? 'checkout' : FRAME);
     const original = await readFile(file, 'utf8');
-    const peer = change === 'target text' ? original.replace('Original', 'Peer')
+    const overlaps = change === 'target text' || (unchanged && !change.startsWith('unrelated'));
+    const peer = overlaps ? original.replace('Original', 'Peer')
       : change === 'another field' ? original.replace('data-node-id="headline"', 'data-node-id="headline" title="Peer"')
-      : change === 'another layer' ? original.replace('data-node-id="next"', 'data-node-id="next" title="Peer link"')
+      : (change === 'another layer' || unchanged) ? original.replace('data-node-id="next"', 'data-node-id="next" title="Peer link"')
       : original.replace('Team plan', 'Peer plan');
     expect(peer).not.toBe(original);
     await writeFile(file, peer);
@@ -5210,18 +5260,28 @@ it.each(['target text', 'another field', 'another layer', 'another frame'] as co
     expect(mountedFillHeadline(studio.root)).toBe('Original');
     await press('Fill');
     await press('Single');
-    await setFillHeadline(studio.root, 'Local');
+    await setFillHeadline(studio.root, unchanged ? 'Original' : 'Local');
+    if (hasSecondAnswer) {
+      const field = studio.root.querySelector<HTMLInputElement>('input[aria-label="Subtitle"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Edited subtitle');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
     await press('Create design');
-    expect(fillSends).toBe(0);
+    expect(fillSend).toBeUndefined();
     await act(async () => releasePage.resolve());
 
-    if (change === 'target text') {
-      await vi.waitFor(() => {
-        expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
-          .toContain('The checkout changed before this edit was saved.');
-      });
-      expect(fillSends).toBe(0);
+    if (overlaps) {
+      await vi.waitFor(() => expect(fillSend || studio.root.querySelector('#work [role="alert"]')).toBeTruthy());
+      if (fillSend) {
+        await act(async () => { await fillSend; });
+        expect(await readFile(file, 'utf8')).toBe(peer);
+      }
+      expect(fillSend, 'no Fill write may leave Studio after the overlapping receipt').toBeUndefined();
       expect(await readFile(file, 'utf8')).toBe(peer);
+      expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
+        .toContain('The checkout changed before this edit was saved.');
       await press('Refresh');
       await vi.waitFor(() => expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
         .not.toContain('The checkout changed before this edit was saved.'));
@@ -5229,12 +5289,18 @@ it.each(['target text', 'another field', 'another layer', 'another frame'] as co
       await vi.waitFor(() => expect(mountedFillHeadline(studio.root)).toBe('Peer'));
       await press('Fill');
       await press('Single');
-      expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe('Local');
+      expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe(unchanged ? 'Original' : 'Local');
     } else {
-      await vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Local'));
-      expect(fillSends).toBe(1);
+      await vi.waitFor(async () => {
+        const latest = (await fixture.open()).work;
+        expect(filledHeadline(latest)).toBe(unchanged ? 'Original' : 'Local');
+        if (hasSecondAnswer) expect(latest.frames[FRAME]!.layerTree.nodes['subtitle-text']).toMatchObject({ text: 'Edited subtitle' });
+      });
+      expect(fillSend).toBeDefined();
       expect(await readFile(file, 'utf8')).toContain({
         'another field': 'title="Peer"', 'another layer': 'Peer link', 'another frame': 'Peer plan',
+        'target text': 'Peer', 'unchanged answer': 'Peer', 'unchanged answer beside a changed one': 'Peer',
+        'unrelated peer edit beside an unchanged answer': 'Peer link',
       }[change]);
     }
   },
@@ -5633,6 +5699,50 @@ async function setFillHeadline(root: HTMLElement, text: string) {
     field!.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+it('makes a second Single Fill wait for the first checkout save', async () => {
+  const fixture = await mountCheckoutFill();
+  const firstSaved = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onTestFinished(release.resolve);
+  let fills = 0;
+  const studio = await fixture.mount(REPO.path, async (id, value) => {
+    const held = id === DESIGN_ACTION_IDS.templateApply && ++fills === 1;
+    const result = await fixture.invoke(id, value);
+    if (held) {
+      firstSaved.resolve();
+      await release.promise;
+    }
+    return result;
+  });
+  const press = (label: string) => act(async () => button(studio.root, label).click());
+  const saved = async () => filledHeadline((await fixture.open()).work);
+  await press('Fill');
+  await press('Single');
+  await setFillHeadline(studio.root, 'A');
+  await press('Create design');
+  await firstSaved.promise;
+  expect(await saved()).toBe('A');
+  expect(button(studio.root, 'Creating…').disabled).toBe(true);
+  await press('Design');
+  await press('Fill');
+  expect(button(studio.root, 'Creating…').disabled).toBe(true);
+  await press('Creating…');
+  expect(fills).toBe(1);
+  await act(async () => release.resolve());
+  await vi.waitFor(() => expect(button(studio.root, 'Create design').disabled).toBe(false));
+  await setFillHeadline(studio.root, 'B');
+  await press('Create design');
+  await vi.waitFor(async () => expect(await saved()).toBe('B'));
+  expect(fills).toBe(2);
+  expect(studio.root.querySelector('[role=alert]')).toBeNull();
+  await press('Design');
+  for (const previous of ['A', 'Original']) {
+    await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
+    await press('Undo');
+    await vi.waitFor(async () => expect(await saved()).toBe(previous));
+  }
+});
 
 it('asks for confirmation only for the checkout frame changed by Fill', async () => {
   const fixture = await mountCheckoutFill(true);

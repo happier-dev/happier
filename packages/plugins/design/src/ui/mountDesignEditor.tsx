@@ -62,6 +62,7 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
+import { collectEditableDesignSceneAssetIds } from '../artifacts/designBlocks.js';
 import { applyDesignParameters, designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
@@ -72,7 +73,6 @@ import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLa
 import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
-  collectDesignSceneAssetIds,
   deriveObservedDesignLayerUndoSteps,
   designLayerInversePassesLock,
   observeDesignParameterRenames,
@@ -2341,7 +2341,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       layerHistory.invalidate(entry => historyLost(entry, committed, before));
     }
     acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
-    if (result.includesCopiedMedia === true || [...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
+    if (result.includesCopiedMedia === true || [...collectEditableDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
       // The write landed. Keep the visible scene until its media can be read.
       const read = async () => {
         const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
@@ -2462,23 +2462,45 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function editLibraryParameter(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File | undefined) {
+    const shown = work;
     let parameterValue: DesignParameterValue | undefined;
     if (value instanceof File) {
       const mime = DESIGN_RASTER_MIME_TYPES.find(type => type === value.type);
       if (!mime) throw new Error(say('plugins.design.ui.chooseAPngJpegWebpOr', 'Choose a PNG, JPEG, WebP, or GIF image.'));
       parameterValue = { kind: 'base64', mime, data: encodeBase64(new Uint8Array(await value.arrayBuffer())) };
     } else parameterValue = value;
+    const { frameId, nodeId } = placement;
+    const planEdit = (snapshot: DesignWorkV1) => parameterValue === undefined
+      ? { ...planDesignPlacementParameterReset(snapshot, frameId, nodeId, key), asset: undefined }
+      : planDesignPlacementParameterEdit(snapshot, frameId, nodeId, key, parameterValue, media);
+    const replaced = (snapshot: DesignWorkV1, { operations, asset }: ReturnType<typeof planEdit>) => {
+      const basis = asset ? includeDesignWorkAssetIds(snapshot, [asset.assetId]) : snapshot;
+      const { inverse } = editLinkedDesignLayers(basis, repoTokenModes, frameId, operations, snapshot.frames[frameId]!.frameRevision + 1);
+      return inverse.map(edit => edit.op === 'set_parameters'
+        ? { ...edit, parameters: edit.parameters.filter(field => field.key === key) }
+        : edit);
+    };
+    const visiblePlan = planEdit(shown);
+    const displayedFrame = shown.frames[frameId]!;
+    const local = work === shown && visiblePlan.operations.length
+      ? foldLayerWrite(frameId, { snapshot: shown, ...visiblePlan, expectedFrameRevision: displayedFrame.frameRevision },
+        displayedFrame.frameRevision + 1)
+      : undefined;
     let failure: unknown;
     let attemptedFrameRevision: number | undefined;
-    await enqueue(async (snapshot, refuse, retrying, keepReopen) => {
-      const { frameId, nodeId } = placement;
+    const saved = enqueue(async (snapshot, refuse, retrying, keepReopen) => {
       const frame = snapshot.frames[frameId];
-      if (!frame) return;
-      let plan: ReturnType<typeof planDesignPlacementParameterEdit>;
+      if (!frame) {
+        failure = new PluginError({ code: 'version_mismatch' });
+        return;
+      }
+      let plan: ReturnType<typeof planEdit>;
       try {
-        plan = parameterValue === undefined
-          ? { ...planDesignPlacementParameterReset(snapshot, frameId, nodeId, key), asset: undefined }
-          : planDesignPlacementParameterEdit(snapshot, frameId, nodeId, key, parameterValue, media);
+        plan = snapshot === shown ? visiblePlan : planEdit(snapshot);
+        if (plan.operations.length && attemptedFrameRevision === undefined && snapshot !== shown
+            && !replacesTheSame(replaced(snapshot, plan), projectNativeJsonValueForTransport(replaced(shown, visiblePlan)))) {
+          throw new PluginError({ code: 'version_mismatch' });
+        }
       } catch (error) {
         failure = error;
         return;
@@ -2492,6 +2514,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         });
       }
     });
+    if (local) {
+      work = local;
+      observeLibraries();
+      render();
+    }
+    await saved;
     if (failure !== undefined) throw failure;
   }
 
@@ -3065,34 +3093,44 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const checkout = repo;
     if (checkout && designParameterBatchUpdatesWork(request)) {
       const sourceWork = work;
-      const source = projectWork(sourceWork);
       const batch = {
         rows: [...request.rows],
         ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
         ...(request.viewportId ? { viewportId: request.viewportId } : {}),
       };
-      let steps: DesignLayerHistoryStep[] = [];
-      try {
+      function fillEntry(snapshot: DesignWorkV1) {
+        const source = projectWork(snapshot);
         const [filled] = applyDesignParameters(source, media, batch, undefined, undefined, { inPlace: true });
         if (!filled) return;
-        steps = deriveObservedDesignLayerUndoSteps({ ...source, parameters: filled.work.parameters }, filled.work) ?? [];
+        const steps: DesignLayerHistoryStep[] = deriveObservedDesignLayerUndoSteps({ ...source, parameters: filled.work.parameters }, filled.work) ?? [];
         if (!pluginJsonValuesEqual(source.parameters, filled.work.parameters)) {
           const inverse: DesignLayerEditV1 = { op: 'set_parameters', parameters: source.parameters ?? [] };
           const first = steps[0];
           if (first) first.inverse.push(inverse);
           else steps.push({ frameId: filled.frames[0]!.frameId, inverse: [inverse] });
         }
+        const first = steps[0];
+        return first && { ...first, group: steps, pendingOnly: true as const };
+      }
+      let entry: ReturnType<typeof fillEntry>;
+      try {
+        entry = fillEntry(sourceWork);
       } catch (error) {
         input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
         return;
       }
-      const first = steps[0];
-      const entry = first && { ...first, group: steps, pendingOnly: true as const };
       if (entry) checkout.pendingEdits.set(entry, false);
       await enqueueReopeningMutation(async (refuse, snapshot) => {
         try {
           if (entry && (checkout.pendingEdits.get(entry) || historyLost(entry, sourceWork, snapshot))) {
             throw new PluginError({ code: 'version_mismatch' });
+          }
+          if (snapshot !== sourceWork) {
+            // An answer equal to the displayed value has no inverse until a peer changes its target.
+            const currentEntry = fillEntry(snapshot);
+            if (currentEntry && historyLost(currentEntry, sourceWork, snapshot)) {
+              throw new PluginError({ code: 'version_mismatch' });
+            }
           }
           const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
             ...mutationBasis(),
@@ -3837,6 +3875,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onRedo: async () => { await replay('redo'); },
             ...(canWrite() ? {
               onInsertImage: insertImage,
+              ...(repo ? { readReplaceBasis: checkoutReplaceBasis } : {}),
               // One Undo for the whole drop needs the Home's version history; a checkout keeps placing pictures in a frame.
               ...(repo ? {} : { onInsertPictureFrames: insertPictureFrames }),
               importAssets: {
@@ -4854,12 +4893,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (receipt && repo.revision === receipt.hash && committed?.frames[frameId]?.frameRevision === frameRevision) return false;
       const needsRepoMedia = draft?.operations.some(edit => edit.op === 'set_asset'
         && edit.assetId !== draft.asset?.assetId && !media?.assets.has(edit.assetId));
-      const next = draft && !needsRepoMedia ? foldLayerWrite(frameId, draft, draft.expectedFrameRevision + 1) : undefined;
+      const next = draft ? foldLayerWrite(frameId, draft, draft.expectedFrameRevision + 1) : undefined;
       const revisions = DesignRepoSaveResultSchema.shape.frameRevisions.safeParse(result.frameRevisions).data;
       // Older layer receipts cover only the target. Reopen when the optimistic fold advanced a sibling without a receipt.
       const needsRepoRevisions = next && Object.entries(next.frames).some(([id, frame]) =>
         id !== frameId && revisions?.[id] === undefined && frame.frameRevision !== draft?.snapshot.frames[id]?.frameRevision);
-      if (next && !needsRepoRevisions) {
+      if (next && !needsRepoMedia && !needsRepoRevisions) {
         const frames = Object.fromEntries(Object.entries(next.frames).map(([id, frame]) => {
           // A frame this edit left alone keeps the number of the content shown here: somebody else may have changed the file.
           if (id !== frameId && frame.frameRevision === draft?.snapshot.frames[id]?.frameRevision) return [id, frame];
@@ -4882,7 +4921,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             && matchesRepoSharedBasis(nextBasis, current.repoSaveBasis);
           const acceptedFrameId = matches ? frameId : undefined;
           markPendingCheckoutOverlaps(checkout, current.work, draft ? acceptedFrameId : undefined);
-          installRepoWork(current, acceptedFrameId, matches ? nextBasis : undefined);
+          // Compare with our acknowledged edit when the read matches its receipt.
+          installRepoWork(current, acceptedFrameId, matches ? nextBasis : undefined, matches ? next : undefined);
           if (!matches) return false;
           acceptRepoSave(checkout.basis, result.workspaceFileWrite);
           return finish();
@@ -5589,6 +5629,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     additionalLayers?: readonly DesignLayerTreeV1[];
   }>;
 
+  function checkoutAssetHash(assetId: string) {
+    if (!repo) return;
+    const file = repo.basis.assetFiles?.[assetId];
+    return file ? repo.basis.files[file] : undefined;
+  }
+
+  function checkoutReplaceBasis(frameId: string, layerId: string, snapshot = work): DesignLayerInsertTarget['replaceBasis'] {
+    const layer = snapshot.frames[frameId]?.layerTree.nodes[layerId];
+    if (!repo || layer?.kind !== 'element') return;
+    const assetId = layer.assetId;
+    const hash = assetId ? checkoutAssetHash(assetId) : undefined;
+    const savedLayer = committed?.frames[frameId]?.layerTree.nodes[layerId];
+    // A pending replacement can precede the checkout receipt that records its file hash.
+    const pendingAsset = hash === undefined && assetId
+      && (savedLayer?.kind !== 'element' || savedLayer.assetId !== assetId) && media?.assets.get(assetId);
+    return { layer, assetHash: pendingAsset ? computeSha256HexDigest(pendingAsset.bytes) : hash };
+  }
+
+  function matchesCheckoutReplace(shown: NonNullable<DesignLayerInsertTarget['replaceBasis']>,
+    current: DesignLayerInsertTarget['replaceBasis']) {
+    return current && current.layer.tag === shown.layer.tag && current.layer.namespace === shown.layer.namespace
+      && current.layer.assetId === shown.layer.assetId && current.assetHash === shown.assetHash
+      && DESIGN_MEDIA_CREDIT_ATTRIBUTES.every(name => current.layer.attributes[name] === shown.layer.attributes[name]);
+  }
+
   async function insertPreparedMedia(
     groups: readonly PreparedMediaGroup[],
     target?: DesignLayerInsertTarget,
@@ -5614,6 +5679,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       frameBasis = snapshot.frames[frameId];
     };
 
+    const replace = target?.replace;
+    const original = target?.replaceBasis;
+    const group = groups[0]!;
+    const previewFrame = work.frames[frameId];
+    const preview = replace && original && previewFrame && groups.length === 1 && !restoredCheckoutDraft()
+      && matchesCheckoutReplace(original, checkoutReplaceBasis(frameId, replace))
+      ? foldLayerWrite(frameId, { snapshot: work, ...placement(group, previewFrame), asset: group.prepared.asset,
+        expectedFrameRevision: previewFrame.frameRevision }, previewFrame.frameRevision + 1)
+      : undefined;
+
     // Both Retry controls resume this write at the first unacknowledged group.
     const write: SaveWrite = async (snapshot, refuse, retrying, keepReopen) => {
       try {
@@ -5636,7 +5711,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           recordPlaced(ids, snapshot);
         }
       } catch (error) {
-        if (repo && !stopped()) {
+        if (repo && !preview && !stopped()) {
           // The visible draft has none of this placement yet, including any groups already saved.
           for (const group of groups) {
             const frame = work.frames[frameId];
@@ -5654,7 +5729,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       if (offset === groups.length) onPlaced?.();
     };
-    await enqueue(write);
+    const saved = enqueue(write);
+    if (preview) {
+      work = preview;
+      render();
+    }
+    await saved;
     if (offset === groups.length) return inserted;
     if (inserted.length) keepRetry?.(async () => {
       const failure = await pending;
@@ -5692,10 +5772,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, replaceFrame: boolean,
       keepGroupReopen: (ids: readonly string[], read: ReopenSaved) => void) {
       const frame = snapshot.frames[frameId];
+      if (replace && original && !matchesCheckoutReplace(original, checkoutReplaceBasis(frameId, replace, snapshot))) {
+        throw new PluginError({ code: 'version_mismatch' });
+      }
       if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
       const { prepared: { asset }, pickedFile } = group;
       const { operations, ids } = placement(group, frame);
-      const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
+      // Bytes in the pending preview do not establish which bytes are on disk.
+      const alreadyOpened = asset && snapshot.assets.includes(asset.assetId) && (!repo || checkoutAssetHash(asset.assetId) !== undefined);
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
       const expectedFrameRevision = repo || replaceFrame ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;

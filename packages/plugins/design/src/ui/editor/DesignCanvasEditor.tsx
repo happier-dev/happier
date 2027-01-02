@@ -348,6 +348,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onEditError?: (message: string) => void;
   /** Says over the page what just happened. */
   onNotice?: (message: string) => void;
+  readReplaceBasis?: (frameId: string, layerId: string) => DesignLayerInsertTarget['replaceBasis'];
   onInsertImage?: (file: File, target: DesignLayerInsertTarget, onReopened?: () => void) => Promise<DesignImageInsertResult>;
   onInsertPictureFrames?: (files: readonly File[], parentId: string) => Promise<void>;
   /** What the Insert panel browses beyond the Work itself. */
@@ -783,7 +784,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [sheet, setSheet] = useState<DesignTouchSheet>(null);
   // The layer being saved to a library while the Save to library sheet is open.
   // The Insert panel: open or not, on one image when replacing; it reopens where the person left it.
-  const [insertPanel, setInsertPanel] = useState<Readonly<{ replace?: DesignInsertReplace; fromQuickMenu?: boolean }> | null>(null);
+  const [insertPanel, setInsertPanel] = useState<Readonly<{ replace?: DesignInsertReplace & Pick<DesignLayerInsertTarget, 'replaceBasis'>; fromQuickMenu?: boolean }> | null>(null);
   const [insertCategory, setInsertCategory] = useState<DesignInsertCategory>('templates');
   const [librarySheet, setLibrarySheet] = useState<Readonly<{
     id: number;
@@ -1365,7 +1366,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   ) => {
     const replace = capturedTarget ? undefined : insertPanel?.replace;
     const seeded = replace || capturedTarget || currentInsertionTarget() ? undefined : await props.onCreateFrame?.(framePage);
-    const target: DesignLayerInsertTarget | undefined = replace ? { frameId: replace.frameId, replace: replace.layerId }
+    const target: DesignLayerInsertTarget | undefined = replace ? {
+      frameId: replace.frameId, replace: replace.layerId,
+      ...(replace.replaceBasis ? { replaceBasis: replace.replaceBasis } : {}),
+    }
       : capturedTarget ?? currentInsertionTarget() ?? (seeded ? { frameId: seeded, parentId: null } : undefined);
     if (!target) return false;
     const placementTarget = atFrameRoot && !target.replace ? { frameId: target.frameId, parentId: null } : target;
@@ -1438,10 +1442,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   if (insertPanel?.replace && !canReplaceImage) setInsertPanel(null);
   const replaceImage = (frameId: string, layerId: string) => {
     const frame = work.frames[frameId];
-    if (!frame) return;
+    const layer = frame?.layerTree.nodes[layerId];
+    if (!frame || layer?.kind !== 'element') return;
+    const replaceBasis = props.readReplaceBasis?.(frameId, layerId);
     if (!insertPanel?.replace && !designReplaceCategories.has(insertCategory)) setInsertCategory('photos');
     setSheet(null);
-    setInsertPanel({ replace: { frameId, layerId, layer: designLayerName(frame, layerId), frame: work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame') } });
+    setInsertPanel({ replace: {
+      frameId, layerId, layer: designLayerName(frame, layerId), frame: work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame'),
+      ...(replaceBasis ? { replaceBasis } : {}),
+    } });
   };
   const undo = editable && props.canUndo ? props.onUndo : undefined;
   const redo = editable && props.canRedo ? props.onRedo : undefined;

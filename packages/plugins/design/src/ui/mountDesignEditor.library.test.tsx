@@ -13,14 +13,14 @@ import {
 } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
-import { decodeDesignPackageV1, encodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { designBlockActions } from '../actions/designBlockActions.js';
 import { manifest } from '../manifest.js';
 import { placeDesignBlock, readDesignBlockProvenance, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
-import { applyDesignParameters } from '../artifacts/designParameters.js';
+import { applyDesignParameters, planDesignPlacementParameterEdit, projectDesignPlacementParameters } from '../artifacts/designParameters.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { designPlacementScopedKey, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { FILL_TEMPLATE_HERO } from '../testkit/fillTemplate.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
@@ -258,6 +258,234 @@ it('fills a second inserted copy with its own headline after the first copy was 
   const [created] = result.works;
   expect(text((await read(created!.ref.artifactId)).work, created!.frames[0]!.frameId)).toBe('Original headline');
 });
+
+it.each(['same field', 'another layer', 'newer choice'] as const)('settles a slow Library picture after a change to %s', async change => {
+  const picture = (encoded: string) => createDesignPackageAssetV1('image/png',
+    Uint8Array.from(atob(encoded), char => char.charCodeAt(0)));
+  const original = picture('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII=');
+  const peer = picture('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==');
+  const local = picture('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC');
+  const fixture = await createDesignMixFixture({ pictures: [original, peer, local] });
+  onTestFinished(() => fixture.dispose());
+  const placement = placeDesignBlock({
+    id: 'hero', revision: 1, title: 'Hero',
+    layerTree: importDesignHtml('<img data-design-param="photo" alt="Photo">'),
+    parameters: [{ key: 'photo', kind: 'image', label: 'Photo', required: false }],
+  }, 'acme', id => 'placed-' + id);
+  const layerId = placement.layerTree.roots[0]!;
+  const placedImage = placement.layerTree.nodes[layerId]!;
+  if (placedImage.kind !== 'element') throw new Error('Expected the placed picture.');
+  placedImage.assetId = original.assetId;
+  const start = fixture.rows.get('destination')!;
+  const tree = start.frames.frame!.layerTree;
+  tree.roots.push(layerId);
+  Object.assign(tree.nodes, placement.layerTree.nodes);
+  start.parameters = placement.parameters;
+  start.assets = [original.assetId];
+  const signal = new AbortController().signal;
+  const reopen = async () => {
+    const opened = await readDesignWorkDocument((action, input) => fixture.executeNative(action, input), {
+      async read({ artifactId, revision }) { return fixture.storedBodyAt(artifactId, revision).bytes!; },
+      async releaseRead() {},
+      async readDesignCover() { throw new Error('Unexpected cover read'); },
+      async saveDesignCover() { throw new Error('Unexpected cover write'); },
+    }, 'destination', {}, { signal });
+    return { ...opened, artifactId: 'destination', title: 'Destination', revision: opened.artifact.revision };
+  };
+  const initial = await reopen();
+  let announce!: Parameters<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchRevision']>>[1];
+  let localWrite: Promise<unknown> | undefined;
+  const { host } = await mount(initial.work, async (id, value) => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    if (id === DESIGN_BLOCK_ACTION_IDS.list) return { blocks: [], revision: { headerVersion: 1, bodyVersion: 1 } };
+    const result = fixture.invoke(id, value as Parameters<typeof fixture.invoke>[1]);
+    if (id === DESIGN_ACTION_IDS.edit) localWrite = result;
+    return result;
+  }, {
+    opened: initial, reopen,
+    editorOptions: { initialSelection: { frameId: 'frame', layerId } },
+    watchRevision: async (_id, changed) => { announce = changed; return { dispose() {} }; },
+  });
+  const slow = Promise.withResolvers<ArrayBuffer>();
+  const started = Promise.withResolvers<void>();
+  onTestFinished(() => slow.resolve(local.bytes.slice().buffer));
+  async function pick(asset: DesignPackageAssetV1, read: () => Promise<ArrayBuffer>) {
+    const picker = host.querySelector<HTMLInputElement>('.dce-libparams input[type=file]');
+    expect(picker, host.querySelector('.dce-ins')?.textContent ?? '').not.toBeNull();
+    const file = new File([asset.bytes.slice()], 'photo.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: read });
+    Object.defineProperty(picker!, 'files', { configurable: true, value: [file] });
+    await act(async () => { picker!.dispatchEvent(new Event('change', { bubbles: true })); });
+  }
+  await pick(local, () => { started.resolve(); return slow.promise; });
+  await started.promise;
+  const savedLayer = async () => (await reopen()).work.frames.frame!.layerTree.nodes[layerId];
+  if (change === 'newer choice') {
+    await pick(peer, async () => peer.bytes.slice().buffer);
+    await vi.waitFor(async () => expect(await savedLayer()).toMatchObject({ assetId: peer.assetId }));
+    localWrite = undefined;
+  } else {
+    await fixture.invoke(DESIGN_ACTION_IDS.edit, {
+      ref: home('destination'), frameId: 'frame', expectedRevision: initial.revision,
+      expectedFrameRevision: initial.work.frames.frame!.frameRevision, mutationId: 'peer-library-field',
+      ...(change === 'same field'
+        ? { operations: [{ op: 'set_asset', nodeId: layerId, assetId: peer.assetId }],
+            image: { mime: peer.mime, data: btoa(String.fromCharCode(...peer.bytes)) } }
+        : { operations: [{ op: 'set_text', nodeId: 'copy', text: 'Peer copy' }] }),
+    });
+    const current = await reopen();
+    await act(async () => announce(current.revision));
+  }
+  const canvas = () => [...host.querySelectorAll('[data-dce-placement^="frame:"]')].map(entry => entry.shadowRoot);
+  await vi.waitFor(() => {
+    if (change === 'another layer') expect(canvas().some(root => root?.textContent?.includes('Peer copy'))).toBe(true);
+    else expect(canvas().some(root => root?.querySelector('img')?.src === 'data:image/png;base64,' + btoa(String.fromCharCode(...peer.bytes)))).toBe(true);
+  });
+  await act(async () => slow.resolve(local.bytes.slice().buffer));
+  await vi.waitFor(() => expect(localWrite || host.querySelector('.dce-libparams [role=alert]')).toBeTruthy());
+  if (localWrite) await act(async () => { await localWrite; });
+  const expected = change === 'another layer' ? local : peer;
+  const saved = await reopen();
+  expect(saved.work.frames.frame!.layerTree.nodes[layerId]).toMatchObject({ assetId: expected.assetId });
+  expect(saved.media?.assets.get(expected.assetId)?.bytes).toEqual(expected.bytes);
+  if (change === 'another layer') expect(saved.work.frames.frame!.layerTree.nodes.copy).toMatchObject({ text: 'Peer copy' });
+  else expect(localWrite).toBeUndefined();
+});
+
+it.each(['text', 'choice', 'toggle', 'picture', 'Reset'].flatMap(field => [false, true].map(peer => ({ field, peer }))))(
+  'settles a second Library $field gesture while the first saves (peer: $peer)', async ({ field, peer }) => {
+    const picture = (encoded: string) => createDesignPackageAssetV1('image/png',
+      Uint8Array.from(atob(encoded), char => char.charCodeAt(0)));
+    const original = picture('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII=');
+    const first = picture('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==');
+    const second = picture('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC');
+    const fixture = await createDesignMixFixture({ pictures: [original, first, second] });
+    onTestFinished(() => fixture.dispose());
+    const html = importDesignHtml('<article><h2 data-design-param="title">Original</h2><p data-design-param="choice">Original</p><p data-design-param="toggle">Badge</p><img data-design-param="photo" alt="Photo"></article>');
+    const image = Object.values(html.nodes).find(layer => layer.kind === 'element' && layer.tag === 'img');
+    if (image?.kind !== 'element') throw new Error('Expected the photo.');
+    image.assetId = original.assetId;
+    const placement = placeDesignBlock({
+      id: 'hero', revision: 1, title: 'Hero', layerTree: html,
+      parameters: DesignWorkV1Schema.shape.parameters.unwrap().parse([
+        { key: 'title', label: 'Title', kind: 'text', defaultValue: 'Original' },
+        { key: 'choice', label: 'Choice', kind: 'enum', options: ['Original', 'A', 'B', 'Peer'] },
+        { key: 'toggle', label: 'Badge', kind: 'boolean', defaultValue: true },
+        { key: 'photo', label: 'Photo', kind: 'image', defaultAssetId: original.assetId },
+      ]),
+    }, 'acme', id => 'placed-' + id);
+    const rootId = placement.layerTree.roots[0]!;
+    const start = fixture.rows.get('destination')!;
+    const tree = start.frames.frame!.layerTree;
+    tree.roots.push(rootId);
+    Object.assign(tree.nodes, placement.layerTree.nodes);
+    start.parameters = placement.parameters;
+    start.assets = [original.assetId];
+    const placementRoot = tree.nodes[rootId];
+    if (placementRoot?.kind !== 'element' || !placementRoot.children[0]) throw new Error('Expected the heading.');
+    const selectedId = placementRoot.children[0];
+    const signal = new AbortController().signal;
+    const reopen = async () => {
+      const opened = await readDesignWorkDocument((action, input) => fixture.executeNative(action, input), {
+        async read({ artifactId, revision }) { return fixture.storedBodyAt(artifactId, revision).bytes!; },
+        async releaseRead() {},
+        async readDesignCover() { throw new Error('Unexpected cover read'); },
+        async saveDesignCover() { throw new Error('Unexpected cover write'); },
+      }, 'destination', {}, { signal });
+      return { ...opened, artifactId: 'destination', title: 'Destination', revision: opened.artifact.revision };
+    };
+    const initial = await reopen();
+    const firstSaved = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    onTestFinished(release.resolve);
+    let writes = 0;
+    const { host, statuses } = await mount(initial.work, async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { blocks: [], revision: { headerVersion: 1, bodyVersion: 1 } };
+      const held = id === DESIGN_ACTION_IDS.edit && ++writes === 1;
+      const result = await fixture.invoke(id, value as Parameters<typeof fixture.invoke>[1]);
+      if (held) {
+        firstSaved.resolve();
+        await release.promise;
+      }
+      return result;
+    }, { opened: initial, reopen, editorOptions: { initialSelection: { frameId: 'frame', layerId: selectedId } } });
+
+    const key = designPlacementScopedKey(field === 'choice' || field === 'toggle' ? field : field === 'picture' ? 'photo' : 'title', rootId);
+    const valueOf = (work: DesignWorkV1) => {
+      const value = projectDesignPlacementParameters(work, 'frame', rootId)
+        .find(({ parameter }) => parameter.key === key)?.value;
+      return typeof value === 'object' && value?.kind === 'asset' ? value.assetId : value;
+    };
+    const originalValue = valueOf(initial.work);
+    const a = field === 'toggle' ? false : field === 'picture' ? first.assetId : 'A';
+    const b = field === 'toggle' ? true : field === 'picture' ? second.assetId : field === 'Reset' ? originalValue : 'B';
+    const peerValue = field === 'toggle' ? true : field === 'picture' ? original.assetId : 'Peer';
+    const row = () => host.querySelector<HTMLElement>(`[data-library-parameter="${key}"]`)!;
+    const press = async (gesture: 'A' | 'B') => {
+      if (field === 'choice') {
+        button(row(), gesture)!.click();
+      } else if (field === 'toggle') {
+        row().querySelector<HTMLButtonElement>('[role=switch]')!.click();
+      } else if (field === 'picture') {
+        const asset = gesture === 'A' ? first : second;
+        const picker = row().querySelector<HTMLInputElement>('input[type=file]')!;
+        const file = new File([asset.bytes.slice()], 'photo.png', { type: 'image/png' });
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => asset.bytes.slice().buffer });
+        Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      } else if (field === 'Reset' && gesture === 'B') {
+        const reset = button(row(), 'Reset Title');
+        expect(reset, 'Reset is available for the pending local override').toBeDefined();
+        reset!.click();
+      } else {
+        const input = row().querySelector<HTMLInputElement>('input[aria-label=Title]')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, gesture);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      }
+    };
+    await act(() => press('A'));
+    await firstSaved.promise;
+    const savedA = await reopen();
+    expect(valueOf(savedA.work)).toEqual(a);
+
+    if (peer) {
+      const { operations, asset } = planDesignPlacementParameterEdit(savedA.work, 'frame', rootId, key,
+        field === 'picture' ? { kind: 'base64', mime: original.mime, data: btoa(String.fromCharCode(...original.bytes)) } : peerValue, savedA.media);
+      await fixture.invoke(DESIGN_ACTION_IDS.edit, {
+        ref: home('destination'), frameId: 'frame', expectedRevision: savedA.revision,
+        expectedFrameRevision: savedA.work.frames.frame!.frameRevision, mutationId: 'peer-between-library-edits',
+        operations,
+        ...(asset ? { image: { mime: asset.mime, data: btoa(String.fromCharCode(...asset.bytes)) } } : {}),
+      });
+      expect(valueOf((await reopen()).work)).toEqual(peerValue);
+    }
+    await act(() => press('B'));
+    expect(writes).toBe(1);
+    await act(async () => release.resolve());
+
+    if (peer) {
+      await vi.waitFor(() => expect(host.querySelector('.dce-libparams [role=alert]') ?? statuses.find(Boolean)).toBeTruthy());
+      const saved = await reopen();
+      expect(valueOf(saved.work)).toEqual(peerValue);
+      expect(saved.revision.bodyVersion).toBe(savedA.revision.bodyVersion + 1);
+      return;
+    }
+    await vi.waitFor(async () => expect(valueOf((await reopen()).work)).toEqual(b));
+    expect((await reopen()).revision.bodyVersion).toBe(savedA.revision.bodyVersion + 1);
+    expect(host.querySelector('.dce-libparams [role=alert]')).toBeNull();
+    expect(statuses.filter(Boolean)).toEqual([]);
+    for (const previous of [a, originalValue]) {
+      await act(async () => {
+        const undo = button(host, 'Undo')!;
+        expect(undo.disabled).toBe(false);
+        undo.click();
+      });
+      await vi.waitFor(async () => expect(valueOf((await reopen()).work)).toEqual(previous));
+    }
+  },
+);
 
 describe('A template put into the design', () => {
   it('goes back and forth with Undo and Redo like the layers added around it', async () => {

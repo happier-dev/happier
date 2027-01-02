@@ -30,7 +30,13 @@ import { say } from '../designText.js';
 
 /** Where an image goes: into `parentId` (the frame root when absent), or in place of image layer `replace` (`set_asset`).
  * `at` is the point of the frame it was dropped on, in design pixels. */
-export type DesignLayerInsertTarget = Readonly<{ frameId: string; parentId?: string | null; replace?: string; at?: Readonly<{ x: number; y: number }> }>;
+export type DesignLayerInsertTarget = Readonly<{
+  frameId: string;
+  parentId?: string | null;
+  replace?: string;
+  replaceBasis?: Readonly<{ layer: Extract<DesignLayerV1, { kind: 'element' }>; assetHash: string | undefined }>;
+  at?: Readonly<{ x: number; y: number }>;
+}>;
 export type DesignLayerMove = Readonly<{
   frameId: string;
   nodeId: string;
