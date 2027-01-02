@@ -399,10 +399,16 @@ describe('VoiceHistoryScreen', () => {
       expect(screen.findByTestId(`voice-history-conversation-${removed.id}`)).toBeNull();
       expect(navigations).toHaveLength(1);
       await screen.pressByTestIdAsync(`voice-history-conversation-${unopened.id}-continue`);
+      const recoveryID = `voice-history-conversation-${unopened.id}-recover`;
       await vi.waitFor(() => {
         expect(readActionMessageIn(screen, `voice-history-conversation-${unopened.id}`))
-          .toBe(t('settingsVoice.history.conversationContinueFailed'));
+          .toBe(t('voice.readiness.provider_unselected'));
+        expect(screen.getTextContent(screen.findHostByTestId(recoveryID)!)).toContain(t('voicePresence.setUp'));
       });
+      const { router } = await import('expo-router');
+      const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+      await screen.pressByTestIdAsync(recoveryID);
+      expect(router.push).toHaveBeenCalledWith(SETTINGS_ROUTES.voice);
     } finally { unregister(); installDisconnectedServerSocketBoundary(); }
   });
 

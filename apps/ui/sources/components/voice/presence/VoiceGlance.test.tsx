@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
@@ -759,6 +760,44 @@ describe('VoiceGlance', () => {
 
 
 describe('VoiceNeedsYouHint subscription', () => {
+    it('shows the available answer options for the current call', async () => {
+        const previous = storage.getState();
+        const address = { serverId: getActiveServerSnapshot().serverId, sessionId: 'voice-glance-question' };
+        const voice = { ...attempt(), statusCell: 'needs_you' as const, pendingRequestSessionAddress: address };
+        const glanceFor = (call: VoiceAttemptControlProjection) => <VoiceGlance presentation="companion" model={surface(call)} />;
+        const setVoiceSettings = (canApproveRequests: boolean, sharePermissionRequests: boolean) => {
+            storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
+                canApproveRequests, privacy: { ...state.settings.voice.privacy, sharePermissionRequests },
+            } } }));
+        };
+        try {
+            setVoiceSettings(true, false);
+            storage.getState().applySessions([createSessionFixture({
+                id: address.sessionId, serverId: address.serverId, active: true,
+                pendingPermissionRequestCount: 1, pendingRequestObservedAt: 1,
+                agentState: { requests: { request: { tool: 'Bash', arguments: { command: 'git status' }, createdAt: 1 } } },
+            })]);
+            const page = screen = await renderScreen(glanceFor(voice));
+            const hint = () => page.getTextContent(page.findHostByTestId('voice-glance-needs-you-hint')!);
+            expect(hint()).toBe(t('voicePresence.needsYouHint.tap'));
+            expect(page.findHostByTestId('permission-prompt-card')).not.toBeNull();
+
+            await act(async () => { setVoiceSettings(true, true); });
+            expect(hint()).toBe(t('voicePresence.needsYouHint.spoken'));
+            await page.update(glanceFor({ ...voice, muted: true }));
+            expect(hint()).toBe(t('voicePresence.needsYouHint.tap'));
+            await page.update(glanceFor({ ...voice, live: false }));
+            expect(hint()).toBe(t('voicePresence.needsYouHint.tap'));
+            await page.update(glanceFor(voice));
+            await act(async () => { setVoiceSettings(false, true); });
+            expect(hint()).toBe(t('voicePresence.needsYouHint.tap'));
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            storage.setState(previous);
+        }
+    });
+
     it('does not render again for an unrelated visual preference while mounted', async () => {
         const previous = storage.getState().settings;
         let commits = 0;

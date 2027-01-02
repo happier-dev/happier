@@ -1,8 +1,10 @@
 /** Bundled native Voice Home has no proof of first-turn instructions after cold resume. */
 export const BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE = false;
 
+export const VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED = 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED';
+
 export function readVoiceHomeColdResumeRefusal(stopped: boolean, startupInstructionsEffective: boolean) {
-    return stopped && !startupInstructionsEffective ? 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' as const : null;
+    return stopped && !startupInstructionsEffective ? VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED : null;
 }
 
 type VoiceConversationScopeKind = 'voice_home' | 'session_root';

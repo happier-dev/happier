@@ -4,7 +4,7 @@ import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/acti
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { readVoiceStartRefusalRecovery } from './presentVoiceStartRefusal';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope, useLocalSetting } from '@/sync/domains/state/storage';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -50,10 +50,13 @@ function AdmitShortcut({ request }: Readonly<{ request: VoiceShortcutRequest }>)
             const output = VoiceConversationActionOutputSchemas['ui.voice_global.start'].parse(result.result);
             if (output.voice.canStop || (output.status === 'unavailable' && output.code === 'stale_voice_attempt')) return;
             const failureMessage = output.voice.presentation?.failureMessage;
-            if (output.status === 'unavailable' && output.voice.availability === 'setup') {
-                router.push(SETTINGS_ROUTES.voice);
-            } else if (failureMessage) {
-                Modal.alert(t('voicePresence.title'), failureMessage);
+            if (failureMessage) {
+                const recovery = output.status === 'unavailable' ? readVoiceStartRefusalRecovery(output.voice) : null;
+                if (recovery) Modal.alert(t('voicePresence.title'), failureMessage, [
+                    { text: t('common.cancel'), style: 'cancel' },
+                    { text: recovery.label, onPress: () => router.push(recovery.target) },
+                ]);
+                else Modal.alert(t('voicePresence.title'), failureMessage);
             } else if (output.status === 'unavailable') {
                 Modal.alert(t('voicePresence.title'), t('errors.voiceSessionFailed'));
             }

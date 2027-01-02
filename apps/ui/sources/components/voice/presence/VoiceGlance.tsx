@@ -13,6 +13,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import type { VoiceSurfaceTranscriptEntry } from '@/components/voice/surface/mergeVoiceSurfaceTranscriptEntries';
 import { useLocalSetting, useSessionSelector } from '@/sync/domains/state/storage';
+import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -343,7 +344,12 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
         <VoiceNeedsYouPrompts
           address={voice.pendingRequestSessionAddress}
           testID={`${props.testID}-needs-you`}
-          hint={<VoiceNeedsYouHint testID={`${props.testID}-needs-you-hint`} />}
+          hint={(
+            <VoiceNeedsYouHint
+              testID={`${props.testID}-needs-you-hint`}
+              callCanSpeak={voice.live && !voice.muted}
+            />
+          )}
         />
       ) : null}
       {model.delegatedWork ? (
@@ -364,13 +370,12 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   );
 });
 
-/**
- * How the waiting request can be answered (lab NY "Read aloud · say yes or no, or tap"): Voice read it
- * out; with spoken approval on the person may answer aloud, otherwise only a tap decides. The
- * preference is read through the same reader that tells the Voice agent whether it may approve.
- */
-function VoiceNeedsYouHint(props: Readonly<{ testID: string }>): React.ReactElement {
-  const spoken = useSettingsSelector(selectVoiceCanApproveRequests, ['voice']);
+function selectSpokenPermissionHint(settings: Parameters<typeof selectVoiceCanApproveRequests>[0]): boolean {
+  return selectVoiceCanApproveRequests(settings) && readVoicePrivacySettings(settings).sharePermissionRequests;
+}
+
+function VoiceNeedsYouHint(props: Readonly<{ testID: string; callCanSpeak: boolean }>): React.ReactElement {
+  const spoken = useSettingsSelector(selectSpokenPermissionHint, ['voice']) && props.callCanSpeak;
   return (
     <Text testID={props.testID} style={stylesheet.needsYouHint}>
       {spoken ? t('voicePresence.needsYouHint.spoken') : t('voicePresence.needsYouHint.tap')}

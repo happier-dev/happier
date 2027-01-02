@@ -27,11 +27,14 @@ import { dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
     projectVoiceSnapshotForSession, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
-import { resolveVoiceStartAdmission, resolveCurrentVoiceRuntimePlatform } from '@/components/voice/surface/resolveVoiceStartAdmission';
+import { resolveVoiceStartAdmission, resolveCurrentVoiceRuntimePlatform, type VoiceStartRefusal } from '@/components/voice/surface/resolveVoiceStartAdmission';
 import { resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { resolveVoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
 import { projectVoiceAttemptControlSnapshot } from '@/components/voice/attempt/projectVoiceAttemptControlSnapshot';
 import { projectVoiceAttemptPresentation } from '@/components/voice/attempt/projectVoiceAttemptPresentation';
+import { presentVoiceStartRefusal } from '@/components/voice/attempt/presentVoiceStartRefusal';
+import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
+import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { appendVoiceServiceContinuationNotice } from '@/voice/transcript/voiceConversationTranscript';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
@@ -57,7 +60,7 @@ import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/
 import { resolveHiddenCarrierLogicalTarget } from '@/voice/binding/resolveVoiceConversationBindingResolution';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { isVoiceConversationCustodySessionMetadata, isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
-import { readVoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
+import { readVoiceConversationScopeMetadata, VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { isVoiceTranscriptHistorySession } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -86,6 +89,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
     recoveryAction: VoiceMachineRecoveryAction | null;
     errorReason: string | null | undefined;
     setupIncomplete: boolean;
+    startRefusal: VoiceStartRefusal | null;
     capabilities: VoiceAdapterSurfaceCapabilities | null;
     navigation: Readonly<{ href: unknown }> | null;
 }>> {
@@ -210,7 +214,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
     const navigation = navigationBinding ? { href: navigationAddress
         ? buildScopedSessionRouteHref({ sessionId: navigationAddress.sessionId, serverId: navigationAddress.serverId })
         : SETTINGS_ROUTES.voiceHistory } : null;
-    return { voice, ended: visibleEnded, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation, providerId, serviceTitle };
+    return { voice, ended: visibleEnded, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, startRefusal: voiceEnabled ? admission.refusal : null, capabilities, navigation, providerId, serviceTitle };
 }
 
 /** Resume the hidden conversation when Start returns to its working target. */
@@ -269,6 +273,25 @@ async function resolveHistoryConversation(
     }
 }
 
+function readVoiceContinueRefusal(code: string): VoiceStartRefusal | undefined {
+    if (code !== VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED) return;
+    return {
+        reasonKey: resolveVoiceMachineErrorTranslationKey(resolveVoiceMachineErrorKind(code), code),
+        recoveryAction: 'open_provider_settings',
+    };
+}
+
+function withVoiceStartRefusal(voice: VoiceConversationStatus, refusal: VoiceStartRefusal | undefined): VoiceConversationStatus {
+    if (!refusal || !voice.presentation) return voice;
+    const { reason, actionLabel } = presentVoiceStartRefusal(refusal);
+    return {
+        ...voice,
+        recoveryAction: refusal.recoveryAction,
+        presentation: { ...voice.presentation, failureMessage: reason,
+            recovery: { action: null, label: actionLabel, icon: 'gear', runtimeTarget: null } },
+    };
+}
+
 export type VoiceHoldActionPort = Readonly<{ admit: (hold: VoiceCaptureHold) => void }>
     | Readonly<{ settle: VoiceCaptureHold }>;
 
@@ -294,8 +317,10 @@ export async function executeVoiceConversationAction(
     const requestedStart = !requested || requested.kind === 'run' || requested.kind === 'marked_region' || requested.kind === 'browser' || 'sessionId' in requested
         ? undefined : requested;
     const current = await readConversation(ownsVoiceRuntime, history && 'target' in history && history.target ? history.target : requestedStart, deps.presentUser);
-    const unavailable = (code: string) => ({ status: 'unavailable' as const, code, voice: current.voice,
-        ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) });
+    const unavailable = (code: string, refusal?: VoiceStartRefusal) => {
+        return { status: 'unavailable' as const, code, voice: withVoiceStartRefusal(current.voice, refusal),
+            ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) };
+    };
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
     if (!parsed.success) return unavailable('invalid_voice_action_input');
     // History is ordinary local navigation. The retained primary owns every Voice runtime effect.
@@ -305,7 +330,9 @@ export async function executeVoiceConversationAction(
         && current.providerId === 'local_conversation';
     let conversationSelection: VoiceConversationSelection | undefined;
     if (history) {
-        if ('code' in history) return unavailable(history.code);
+        if ('code' in history) {
+            return unavailable(history.code, readVoiceContinueRefusal(history.code));
+        }
         if (!history.target) {
             const { sessionId, serverId } = history.address;
             await deps.navigate(buildScopedSessionRouteHref({ sessionId, serverId }));
@@ -446,7 +473,11 @@ export async function executeVoiceConversationAction(
     };
     if (actionId === 'ui.voice_global.start' || actionId === 'ui.voice_global.new_conversation' || actionId === 'ui.voice_global.continue_conversation') {
         const latest = readSnapshot(current.idleTarget);
-        if (!current.voice.canStart || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_start_unavailable');
+        if (latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_start_unavailable');
+        if (!current.voice.canStart) {
+            const refusal = current.startRefusal;
+            return unavailable(refusal?.reasonKey ?? 'voice_start_unavailable', refusal ?? undefined);
+        }
         if (actionId === 'ui.voice_global.new_conversation') {
             if (!canVoiceAdapterStartNewConversation(current.capabilities, current.idleTarget.kind)) {
                 return unavailable('voice_new_conversation_unavailable');
@@ -566,7 +597,8 @@ export async function executeVoiceConversationAction(
             appendVoiceServiceContinuationNotice(resultVoice.conversationSessionAddress.sessionId, current.serviceTitle, continuationNoticeLifetime);
         }
         return startFailureCode
-            ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }
+            ? { status: 'unavailable', code: startFailureCode, voice: withVoiceStartRefusal(resultVoice,
+                actionId === 'ui.voice_global.continue_conversation' ? readVoiceContinueRefusal(startFailureCode) : undefined) }
             : { status: 'completed', voice: resultVoice };
     } finally {
         if (!keepHold && admittedHold) await admittedHold.cancel().catch(() => undefined);

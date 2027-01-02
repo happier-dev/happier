@@ -31,20 +31,27 @@ export const VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET = {
 export type VoiceSettingsRouteFocus = 'privacy' | 'provider' | 'execution_machine' | 'local';
 
 export function resolveVoiceSettingsRecoveryFocus(
-  action: VoiceRoleReadiness['recoveryAction'],
+  action: string,
 ): Exclude<VoiceSettingsRouteFocus, 'privacy'> | null {
-  if (action === 'none' || action === 'retry' || action === 'open_features') return null;
-  if (action === 'select_execution_machine') return 'execution_machine';
-  if (action === 'install_model') return 'local';
-  return 'provider';
+  switch (action) {
+    case 'select_execution_machine': return 'execution_machine';
+    case 'install_model': return 'local';
+    case 'select_provider':
+    case 'switch_provider':
+    case 'open_provider_settings':
+    case 'configure_credential':
+    case 'review_credential_access':
+    case 'configure_endpoint': return 'provider';
+    default: return null;
+  }
 }
 
 /** The existing feature turn-on destination and section recovery share one route owner. */
 type RecoveryReadiness = Pick<VoiceRoleReadiness, 'status' | 'code' | 'recoveryAction'> & Partial<Pick<VoiceRoleReadiness, 'providerId' | 'role'>>;
 
 export function resolveVoiceSettingsRecoveryTarget(readiness: RecoveryReadiness, providerId?: string | null): Href | null;
-export function resolveVoiceSettingsRecoveryTarget(action: VoiceRoleReadiness['recoveryAction'], providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null;
-export function resolveVoiceSettingsRecoveryTarget(input: VoiceRoleReadiness['recoveryAction'] | RecoveryReadiness, providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null {
+export function resolveVoiceSettingsRecoveryTarget(action: string, providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null;
+export function resolveVoiceSettingsRecoveryTarget(input: string | RecoveryReadiness, providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null {
   // An unsettled observation has no setup destination; its owner will publish the result.
   if (typeof input !== 'string' && (input.status === 'ready'
     || (input.status === 'unavailable' && input.code.endsWith('_unknown')))) return null;

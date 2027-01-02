@@ -86,8 +86,8 @@ describe('History through the default Action composition', () => {
     expect(sync.getSessionOlderMessagesAvailability(session.id)).toBe(false);
   });
   it.each([
-    { page: 'active', providerId: undefined, canContinue: true, code: 'voice_start_unavailable' },
-    { page: 'archived', providerId: 'local_conversation', canContinue: true, code: 'voice_start_unavailable' },
+    { page: 'active', providerId: undefined, canContinue: true, code: 'voice.readiness.provider_unselected' },
+    { page: 'archived', providerId: 'local_conversation', canContinue: true, code: 'voice.readiness.platform_unsupported' },
     { page: 'active', providerId: 'happier.agent.codex/realtime-codex', canContinue: false,
       code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' },
   ] as const)('discovers and reopens $page history on $providerId', async ({ page, providerId, canContinue, code }) => {
@@ -152,7 +152,11 @@ describe('History through the default Action composition', () => {
     const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
     expect(await executeVoiceConversationAction('ui.voice_global.continue_conversation', {
       conversationSessionAddress: { serverId, sessionId: session.id }, expectedAttempt: null,
-    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code });
+    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code,
+      voice: { presentation: {
+        failureMessage: expect.any(String), recovery: { label: expect.any(String) },
+      } },
+    });
     expect(navigations).toHaveLength(1);
   });
   it('settles the initial search while its owner read is pending and publishes a failed read', async () => {

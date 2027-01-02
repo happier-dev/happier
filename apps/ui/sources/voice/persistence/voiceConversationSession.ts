@@ -81,6 +81,7 @@ import {
     readVoiceConversationScopeMetadata,
     readVoiceHomeColdResumeRefusal,
     writeVoiceConversationScopeMetadata,
+    VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED,
     type VoiceConversationScopeMetadata,
 } from './voiceConversationScopeMetadata';
 import { rememberVoiceConversation, shouldRememberVoiceConversation, voiceConversationMemoryKey } from './voiceTranscriptMemory';
@@ -924,7 +925,7 @@ async function buildGlobalVoiceAgentStartupInstructions(
     })) {
         throw Object.assign(
             new Error('The selected Agent runtime does not support global Voice startup instructions.'),
-            { code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' },
+            { code: VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED },
         );
     }
     const instructions = renderPromptPlanV1(
@@ -984,7 +985,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
                 || !matchesVoiceConversationExecutionSelection({ state, sessionId: retained.sessionId,
                     backendTarget: resolved.backendTarget, connectedServices: resolved.connectedServices, permissionMode: resolved.permissionIntent })) {
                 if (!implicitSelection) {
-                    throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+                    throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED });
                 }
                 // Implicit native Start can join a carrier while it is still running
                 // with the requested recipe. Either can change while preparing it.
@@ -1094,7 +1095,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
         // The same cold-resume prerequisite applies whether discovery finds
         // the carrier or deterministic creation rejoins it.
         throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), {
-            code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED',
+            code: VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED,
         });
     }
     persistVoiceAutoTargetMachineId(target.machineId, expectedSettingsScope);

@@ -51,6 +51,20 @@ describe('Voice setup facts', () => {
         expect(facts([spoken, { ...user, seq: 2, meta: undefined }, { ...ordinaryReply, seq: 3 }]).firstTurnComplete).toBe(false);
     });
 
+    it('uses the same reply for retained progress and the try preview', () => {
+        const spoken: Message = { ...user, meta: { happierProvenanceV1: { v: 1, kind: 'voice' } } };
+        const notice: Message = { ...reply, id: 'notice', meta: buildVoiceTranscriptNoteMeta() };
+        const answer: Message = { ...reply, seq: 3, createdAt: 30, meta: undefined };
+        const progress = (messages: Message[]) => deriveVoiceSetupFacts({
+            providerId: 'test.service', readiness: ready, microphonePermission: 'granted', messages,
+        }).firstTurnComplete;
+        const preview = (messages: Message[]) => readVoiceSetupTryTurn({ messages, pending: [], since: 0 });
+        expect(preview([spoken, notice])).toEqual({ said: user.text, reply: null });
+        expect(progress([spoken, notice])).toBe(false);
+        expect(preview([spoken, notice, answer])).toEqual({ said: user.text, reply: answer.text });
+        expect(progress([spoken, notice, answer])).toBe(true);
+    });
+
     it('projects only observed step progress and the readiness owner’s blocked or installing state', () => {
         const base = { providerId: 'test.service', microphonePermission: 'unknown' as const, messages: [] };
         expect(deriveVoiceSetupFacts({ ...base, readiness: null }).steps.map((step) => step.state)).toEqual(['done', 'current', 'upcoming', 'upcoming']);

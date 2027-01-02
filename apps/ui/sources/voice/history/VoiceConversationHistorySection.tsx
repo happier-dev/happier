@@ -130,6 +130,7 @@ const VoiceConversationRow = React.memo(function VoiceConversationRow(
     continueAvailable: boolean;
     /** Why this conversation could not be opened or continued just now. */
     message: string | null;
+    recovery?: Readonly<{ label: string; onPress: () => void }>;
     onContinue: (address: SessionAddress) => void;
     onOpen: (address: SessionAddress) => void;
   }>,
@@ -171,7 +172,9 @@ const VoiceConversationRow = React.memo(function VoiceConversationRow(
       onPress={() => props.onOpen(conversation.address)}
       rightElementOutsidePressable
       rightElement={
-        retired ? undefined : (
+        props.recovery ? <RoundButton size="small" display="secondary"
+          testID={`voice-history-conversation-${conversation.address.sessionId}-recover`}
+          title={props.recovery.label} onPress={props.recovery.onPress} /> : retired ? undefined : (
           <ConversationContinueSlot besideMeta={besideMeta} onRevealChange={setContinueRevealed}>
           <RoundButton
             testID={`voice-history-conversation-${conversation.address.sessionId}-continue`}
@@ -205,6 +208,7 @@ export function useVoiceConversationHistoryRows(
     /** The conversation an action message belongs to, by Session address key. */
     messageKey?: string | null;
     message?: string | null;
+    recovery?: Readonly<{ label: string; onPress: () => void }>;
   }>,
 ): Readonly<{ rows: readonly VoiceHistoryPageRow[]; empty: boolean; messagePlaced: boolean }> {
   const history = useVoiceConversationHistory(props.query);
@@ -215,7 +219,7 @@ export function useVoiceConversationHistoryRows(
   );
   const state = resolveListState(history);
   const { conversations, loadNext, retry } = history;
-  const { onContinue, onOpen, messageKey, message = null } = props;
+  const { onContinue, onOpen, messageKey, message = null, recovery } = props;
   const [loadingMore, setLoadingMore] = React.useState(false);
   const loadMore = React.useCallback(() => {
     setLoadingMore(true);
@@ -371,6 +375,7 @@ export function useVoiceConversationHistoryRows(
                 conversation={conversation}
                 continueAvailable={voiceIdle}
                 message={sessionAddressKey(conversation.address) === messageKey ? message : null}
+                recovery={sessionAddressKey(conversation.address) === messageKey ? recovery : undefined}
                 onContinue={onContinue}
                 onOpen={onOpen}
               />
@@ -412,6 +417,7 @@ export function useVoiceConversationHistoryRows(
     messageKey,
     onContinue,
     onOpen,
+    recovery,
     retryList,
     state.asOf,
     state.busy,

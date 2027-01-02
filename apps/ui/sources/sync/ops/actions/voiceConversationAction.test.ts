@@ -468,13 +468,24 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             runtimeCleanup.push(async () => { request.finish(); });
             return await renderScreen(React.createElement(NativeVoiceShortcutRuntime, { request, isAuthenticated: true }));
         };
+        const { router } = await import('expo-router');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert');
         storage.setState(state => ({ localSettings: { ...state.localSettings, voiceShortcutEnabled: false } }));
         await mountShortcut(true);
         expect(readNativeVoiceShortcut()).toBeNull();
         expect(fixture.providerRequests()).toEqual([]);
 
+        const initialVoice = storage.getState().settings.voice;
+        const chooseScope = (scopeDefault: VoiceAssistantScope) => {
+            const settings = storage.getState().settings;
+            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+                voice: { ...initialVoice, ui: { ...initialVoice.ui, scopeDefault } },
+            }, settings));
+        };
         await act(async () => {
             storage.setState(state => ({ localSettings: { ...state.localSettings, voiceShortcutEnabled: true } }));
+            chooseScope('session');
         });
         await mountShortcut(false);
         expect(fixture.providerRequests()).toEqual([]);
@@ -484,6 +495,18 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             visibility.mockReturnValue('visible');
             document.dispatchEvent(new Event('visibilitychange'));
         });
+        await vi.waitFor(() => {
+            expect(readNativeVoiceShortcut()).toBeNull();
+            expect(alert).toHaveBeenCalledWith(t('voicePresence.title'), t('commandPalette.commands.sessionRequiredBody'), expect.any(Array));
+        });
+        const newSession = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('commandPalette.commands.newSessionTitle'));
+        expect(newSession?.onPress).toBeTypeOf('function');
+        await act(async () => { newSession?.onPress?.(); });
+        expect(router.push).toHaveBeenCalledWith('/new');
+        expect(fixture.peers).toHaveLength(0);
+
+        await act(async () => { chooseScope('global'); });
+        await mountShortcut(false);
         await vi.waitFor(() => {
             expect(readNativeVoiceShortcut()).toBeNull();
             expect(fixture.peers).toHaveLength(1);
@@ -496,8 +519,14 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         expect(getVoiceSessionAttemptId()).toBe(attempt);
         expect(fixture.peers).toHaveLength(1);
 
+        expect(await fixture.invoke('ui.voice_global.continue_conversation', {
+            conversationSessionAddress: { serverId: fixture.serverId, sessionId: 'voice-action-history' },
+            expectedAttempt: null,
+        })).toMatchObject({ status: 'unavailable' });
+        expect(getVoiceSessionAttemptId()).toBe(attempt);
+        expect(fixture.peers).toHaveLength(1);
+
         await fixture.invoke('ui.voice_global.end', { expectedAttempt: attempt });
-        const { router } = await import('expo-router');
         const before = storage.getState().settings;
         await act(async () => {
             storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
@@ -510,8 +539,12 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         await mountShortcut(false);
         await vi.waitFor(() => {
             expect(readNativeVoiceShortcut()).toBeNull();
-            expect(router.push).toHaveBeenCalledWith(SETTINGS_ROUTES.voice);
+            expect(alert).toHaveBeenCalledWith(t('voicePresence.title'), t('voice.readiness.provider_unselected'), expect.any(Array));
         });
+        const setup = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('voicePresence.setUp'));
+        expect(setup?.onPress).toBeTypeOf('function');
+        await act(async () => { setup?.onPress?.(); });
+        expect(router.push).toHaveBeenCalledWith(SETTINGS_ROUTES.voice);
         expect(fixture.peers).toHaveLength(1);
     });
 
@@ -608,7 +641,10 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 status: 'completed', voice: { canStart: false, availability: 'recoverable' },
             });
             expect(await invoke('ui.voice_global.start', { target: { kind: 'global' }, expectedAttempt: null }))
-                .toMatchObject({ status: 'unavailable', code: 'voice_start_unavailable' });
+                .toMatchObject({ status: 'unavailable', code: 'voice.readiness.credential_missing',
+                    voice: { recoveryAction: 'configure_credential', presentation: {
+                        failureMessage: expect.any(String), recovery: { label: expect.any(String) },
+                    } } });
             expect(capture).not.toHaveBeenCalled();
         } finally { await lifecycle.dispose(); }
     });

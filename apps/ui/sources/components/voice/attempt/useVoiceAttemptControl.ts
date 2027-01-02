@@ -1,6 +1,5 @@
 import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import * as React from 'react';
-import type { Href } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -65,8 +64,7 @@ import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBind
 import { resolveVoiceConversationNavigationAddress } from '@/voice/binding/resolveVoiceConversationNavigationAddress';
 import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
-import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
+import { presentVoiceStartRefusal, resolveVoiceStartRecoveryTarget } from './presentVoiceStartRefusal';
 import { useVoiceSetupDismissed } from '@/voice/settings/setup/useVoiceSetupItem';
 import { resolveVoiceMarkEvent, type VoiceMarkEvent } from '@/components/voice/presence/resolveVoiceMarkPose';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
@@ -969,25 +967,15 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         if (!expectedAttempt) return;
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'cancel' }, 'VoiceAttemptControl.cancel');
     }, [executeControl, expectedAttempt]);
-    const refusalReasonKey = startAdmission.refusal?.reasonKey;
     const refusalRecoveryAction = startAdmission.refusal?.recoveryAction;
     const recoverStart = React.useCallback(() => {
-        if (!refusalRecoveryAction) return;
-        let target: Href | null = null;
-        if (refusalRecoveryAction === 'open_session') target = '/new';
-        else if (refusalRecoveryAction === 'open_setup') target = SETTINGS_ROUTES.voice;
-        else target = resolveVoiceSettingsRecoveryTarget(refusalRecoveryAction, providerId);
-        if (target) navigateWithFocusReturn(() => router.push(target as never));
+        const target = resolveVoiceStartRecoveryTarget(refusalRecoveryAction ?? null, providerId);
+        if (target) navigateWithFocusReturn(() => router.push(target));
     }, [navigateWithFocusReturn, refusalRecoveryAction, router, providerId]);
-    const refusalReason = refusalReasonKey ? translateVoiceReadiness(refusalReasonKey) : null;
-    const refusalActionLabel = refusalRecoveryAction === 'open_session' ? t('commandPalette.commands.newSessionTitle')
-        : refusalRecoveryAction === 'open_setup' ? t('voicePresence.setUp')
-            : refusalRecoveryAction ? tLoose(`voice.readiness.actions.${refusalRecoveryAction}`) : null;
-    const startRefusal = React.useMemo(() => refusalReason && refusalActionLabel ? {
-        reason: refusalReason,
-        actionLabel: refusalActionLabel,
+    const startRefusal = React.useMemo(() => startAdmission.refusal ? {
+        ...presentVoiceStartRefusal(startAdmission.refusal),
         onRecover: recoverStart,
-    } : null, [refusalReason, refusalActionLabel, recoverStart]);
+    } : null, [startAdmission.refusal, recoverStart]);
 
     const startVoice = React.useCallback(async () => {
         // The caller's stated target. The empty session id is the canonical global/hidden-owner start.

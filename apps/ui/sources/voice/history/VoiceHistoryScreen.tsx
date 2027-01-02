@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readVoiceStartRefusalRecovery } from '@/components/voice/attempt/presentVoiceStartRefusal';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -68,6 +70,7 @@ type VoiceHistoryScreenOperation = 'load_older' | 'export' | 'clear';
 type VoiceHistoryActionMessage = Readonly<{
   at: VoiceHistoryScreenOperation | 'search' | 'recovery' | Readonly<{ conversation: string }>;
   text: string;
+  recovery?: Readonly<{ label: string; onPress: () => void }>;
 }>;
 
 const EMPTY_SNAPSHOT: VoiceHistorySnapshot = Object.freeze({
@@ -164,6 +167,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   const [activeOperation, setActiveOperation] = React.useState<VoiceHistoryScreenOperation | null>(
     null,
   );
+  const router = useRouter();
   const [actionMessage, setActionMessage] = React.useState<VoiceHistoryActionMessage | null>(null);
   const requestEpochRef = React.useRef(0);
   const searchEpochRef = React.useRef(0);
@@ -385,14 +389,31 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     const actionId = 'ui.voice_global.continue_conversation';
     void executeAction(actionId, { conversationSessionAddress: address, expectedAttempt: null }).then(result => {
       const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
-      if (outcome.status === 'unavailable') showContinueFailure(outcome);
+      if (outcome.status !== 'unavailable') return;
+      const failure = outcome.voice.presentation?.failureMessage;
+      if (!failure) {
+        showContinueFailure(outcome);
+        return;
+      }
+      const recovery = readVoiceStartRefusalRecovery(outcome.voice);
+      setActionMessage({
+        at: { conversation: sessionAddressKey(address) },
+        text: failure,
+        recovery: recovery ? {
+          label: recovery.label,
+          onPress: () => {
+            setActionMessage(null);
+            router.push(recovery.target);
+          },
+        } : undefined,
+      });
     }).catch(error => {
       showContinueFailure(error);
     });
-  }, [executeAction, showOperationError]);
+  }, [executeAction, router, showOperationError]);
   const messageAt = actionMessage?.at;
   const conversations = useVoiceConversationHistoryRows({ query: appliedQuery, onContinue: continueConversation, onOpen: openConversation,
-    messageKey: typeof messageAt === 'object' ? messageAt.conversation : null, message: actionMessage?.text ?? null });
+    messageKey: typeof messageAt === 'object' ? messageAt.conversation : null, message: actionMessage?.text ?? null, recovery: actionMessage?.recovery });
   const conversationRows = conversations.rows;
 
   const transcriptsTitle = t('settingsVoice.history.transcriptsTitle');

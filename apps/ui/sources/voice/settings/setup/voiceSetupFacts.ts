@@ -55,6 +55,11 @@ function isSpokenInput(meta: unknown): boolean {
     return origin?.channel === 'realtime_conversation' && origin.modality === 'voice';
 }
 
+function isVoiceSetupReply(message: Message): message is Extract<Message, { kind: 'agent-text' }> {
+    return message.kind === 'agent-text' && !message.isThinking
+        && Boolean(message.text.trim()) && !hasVoiceTranscriptNoteMeta(message.meta);
+}
+
 /**
  * The try's latest turn as the conversation holds it: the last thing said aloud (queued or written)
  * and the newest answer written after it (a direct Session answers through its own agent). Only rows
@@ -83,7 +88,7 @@ export function readVoiceSetupTryTurn(input: Readonly<{
             rows.push(isSpokenInput(message.meta)
                 ? { at, kind: 'spoken', text: live?.text ?? message.text }
                 : { at: message.createdAt, kind: 'typed' });
-        } else if (message.kind === 'agent-text' && !message.isThinking && message.text.trim() && !hasVoiceTranscriptNoteMeta(message.meta)) {
+        } else if (isVoiceSetupReply(message)) {
             rows.push({ at, kind: 'reply', text: live?.text ?? message.text });
         }
     }
@@ -124,7 +129,7 @@ export function hasRetainedVoiceInputAndReply(messages: readonly Message[]): boo
         const seq = message.seq;
         if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) continue;
         if (message.kind !== 'user-text' && message.kind !== 'agent-text') continue;
-        if (!message.text.trim() || (message.kind === 'agent-text' && message.isThinking)) continue;
+        if (message.kind === 'user-text' ? !message.text.trim() : !isVoiceSetupReply(message)) continue;
         const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
         const agentTurn = readVoiceAgentTurnPayloadFromMeta(message.meta);
         const role = message.kind === 'user-text' ? 'user' : 'assistant';
