@@ -70,7 +70,9 @@ async function guestCheckoutFixture() {
         qualifiedId: 'test.worktree/write', occurrenceId: 'occurrence' }, { surface: 'agent', hostAccessRequests: [{ required: true,
             request: { id: 'checkout', reason: 'Edit the work', capability: 'filesystem', scope: { access, locations: [{ root: 'workspace' }] } },
         }] }).serviceBinding;
-    const bind = (access: ('read' | 'write')[], workspaceWrites?: ActionExecutorContext['workspaceWrites'], authorizeWorkspaceWrite?: () => Promise<void>) => bindWorktreeCheckoutAdmission({ machineId,
+    const bind = (access: ('read' | 'write')[], workspaceWrites?: ActionExecutorContext['workspaceWrites'],
+        authorizeWorkspaceWrite?: () => Promise<void>, readSessionWorkspaceRef?: Parameters<typeof bindWorktreeCheckoutAdmission>[0]['readSessionWorkspaceRef']) => bindWorktreeCheckoutAdmission({ machineId,
+        readSessionWorkspaceRef,
         seed: { signal, authorizeWorkspaceWrite, approvalContext: { ...checkoutContext, workspaceWrites },
             retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()) },
         binding: select(access), readAccount: async () => ({ account: { authorization, effectActionId: actionId }, serverId,
@@ -111,6 +113,8 @@ it('admits a guest Agent’s exact checkout once and enforces the declared acces
         .toEqual({ bytes: Buffer.from('ated'), sizeBytes: 7 });
     await transfers.close(checkoutContext, transfer);
     expect(post).toHaveBeenCalledTimes(1);
+    const later = await bind(['read'])({ workspaceId: 'alternate', machineId, access: 'read' });
+    expect(await later?.readFiles(['work.json'])).toEqual([Buffer.from('other work')]);
     await expect(bind(['read'])({ workspaceId: 'custodian-only', machineId, access: 'read' })).resolves.toBeUndefined();
 });
 
@@ -140,4 +144,20 @@ it('waits for the Role’s answer only before opening a writable checkout', asyn
     expect(await pending).toHaveProperty('replaceFile');
     await expect(bind(['read', 'write'], 'ask')({ workspaceId, machineId, access: 'write' }))
         .rejects.toMatchObject({ code: 'access_denied' });
+});
+
+it('waits for the Role’s answer for a Session Project checkout without reading Account rows', async () => {
+    const { machineId, workspaceId, checkout, bind, opened, post } = await guestCheckoutFixture();
+    let answer!: () => void;
+    const authorize = vi.fn(() => new Promise<void>(resolve => { answer = resolve; }));
+    const admit = bind(['read', 'write'], 'ask', authorize, async () => ({
+        id: workspaceId, serverId: 'home', projectKey: workspaceId, machineId, rootPath: checkout, createdAtMs: 1,
+    }));
+
+    const pending = admit({ workspaceId, machineId, access: 'write' });
+    await vi.waitFor(() => expect(authorize).toHaveBeenCalledOnce());
+    expect(opened).toEqual([]);
+    expect(post).not.toHaveBeenCalled();
+    answer();
+    expect(await pending).toHaveProperty('replaceFile');
 });

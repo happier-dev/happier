@@ -8964,6 +8964,7 @@ export const zhHans: TranslationStructure = {
     scmSshKeyRejected: '请确认该机器上的 Git 可以使用有权访问此仓库的 SSH 密钥，然后重试。',
     scmCommitIdentityRequired: 'Git 无法识别你在这台机器上的身份。请为此仓库或在这台机器上设置 user.name 和 user.email，然后重新提交。',
     scmOutcomeUnknown: 'Happier 无法确认此操作是否已完成。请先刷新并检查，再决定是否重试。',
+    projectNotPartOfSession: '此项目不属于此会话。要处理其中的文件，请在“更改项目”中选择它，或在该项目中启动新会话。',
     sharedAccountOtherDevice: '此共享账户是为你的另一台设备设置的。要在这里使用，请选择此设备，然后请共享者再次共享。之后，它将无法再在另一台设备上使用。',
     sharedAccountDeviceChanged: '你的另一台设备在同一时刻被选中。请重试。',
     keySignerUnavailable: '此设备无法为你的账户确认此操作。请使用电脑或手机上的 Happier 应用。如果是其他人设置的，请让对方操作。',

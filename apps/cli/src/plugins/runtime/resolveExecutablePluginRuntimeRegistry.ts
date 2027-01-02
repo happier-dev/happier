@@ -2,6 +2,7 @@ import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protoc
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -13,7 +14,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
 import { readSessionCarriedProjectSetup } from '@/workspaces/projectSetup/projectAcceptedSetup';
 import { resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectDotenvPreparation, databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
@@ -5599,8 +5600,47 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const machineId = params?.resolveCurrentMachineId?.();
         if (!machineId) return undefined;
         const authorization = readSeedAuthorization(seed);
+        const projectContext: RpcActionExecutorContext | undefined = seed.approvalContext;
+        const openSessionHere = projectContext?.openRequesterSessionHere;
+        const sourceSessionId = seed.session?.id;
+        const readScopedProject = openSessionHere && sourceSessionId ? async () => {
+            const session = await openSessionHere(sourceSessionId, seed.signal);
+            if (!session) return undefined;
+            if (session.material.mode === 'e2ee') session.material.dataEncryptionKey.fill(0);
+            return await session.readProjectWorkspace();
+        } : undefined;
+        let scopedProject: ReturnType<NonNullable<typeof readScopedProject>> | undefined;
+        const readScopedWorkspace = async (workspace: WorkspaceAddressV2 | { id: string; serverId: string }, projectKey?: string) => {
+            if (!readScopedProject || isManagedWorkspaceRefV2(workspace)
+                || 'machineId' in workspace && workspace.machineId !== machineId) return undefined;
+            const loaded = await (scopedProject ??= readScopedProject());
+            if (!loaded) return undefined;
+            const { resolution, rows } = loaded;
+            if (resolution.kind !== 'resolved' || !resolution.ref
+                || projectKey !== undefined && resolution.projectKey.projectKey !== projectKey) return undefined;
+            const match = resolveWorkspaceRefV1([resolution.ref], workspace);
+            if (match.kind !== 'resolved' || isManagedWorkspaceRefV2(match.ref) || match.ref.machineId !== machineId) return undefined;
+            return { ref: match.ref, rows, project: { serverId: resolution.projectKey.serverId, projectId: resolution.projectKey.projectKey } };
+        };
+        const caller = readInitiatingActionCallerV1(projectContext?.actionCaller);
+        const origin = authorization?.binding;
+        const guestHomeId = origin?.accountEncryptionMode === 'e2ee' && origin.accountId !== origin.custodianAccountId
+            && authorization?.requesterAccountProjection?.projectRequestRows === null ? origin.serverIdentityId : undefined;
+        const readSessionWorkspaceRef = caller?.kind === 'session' && guestHomeId ? async (workspaceId: string) => {
+            const selected = caller.sessionId === sourceSessionId
+                ? await readScopedWorkspace({ id: workspaceId, serverId: guestHomeId }).catch(async (error: unknown) => {
+                    const { startProjectMissing } = await import('@/daemon/spawn/readRestrictedDaemonSessionEnvironment');
+                    if (error instanceof Error && 'code' in error && error.code === startProjectMissing.code) return undefined;
+                    throw error;
+                }) : undefined;
+            if (!selected) {
+                throw new PluginError({ code: 'project_not_part_of_session', message: 'This Project isn’t part of this Session. Choose it under “Change project”, or start a new Session in it, to work on its files.' });
+            }
+            return selected.ref;
+        } : undefined;
         const admitCheckout = params?.openWorktreeCheckout && bindWorktreeCheckoutAdmission({ machineId, seed, binding,
             openFilesystem: params.openWorktreeCheckout,
+            ...(readSessionWorkspaceRef ? { readSessionWorkspaceRef } : {}),
             async readAccount() {
                 const context: RpcActionExecutorContext | undefined = seed.approvalContext;
                 if (!context) return undefined;
@@ -5671,30 +5711,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
         type AcceptedCheckout = NonNullable<Awaited<ReturnType<typeof readAcceptedWorkspace>>>
             | Readonly<{ accepted: NonNullable<Awaited<ReturnType<typeof readAcceptedWorkspace>>>['accepted'];
                 acceptedSetup: Awaited<ReturnType<typeof readSessionCarriedProjectSetup>>; serverHttpBaseUrl: string }>;
-        const projectContext = seed.approvalContext as RpcActionExecutorContext | undefined;
-        const openSessionHere = projectContext?.openRequesterSessionHere;
-        const sourceSessionId = seed.session?.id;
-        const readScopedProject = authorization?.requesterAccountProjection?.projectRequestRows === null && openSessionHere && sourceSessionId
-            ? async () => {
-                const session = await openSessionHere(sourceSessionId, seed.signal);
-                if (!session) return undefined;
-                if (session.material.mode === 'e2ee') session.material.dataEncryptionKey.fill(0);
-                return await session.readProjectWorkspace();
-            } : undefined;
-        let scopedProject: ReturnType<NonNullable<typeof readScopedProject>> | undefined;
-        const readScopedCheckout = readScopedProject
+        const readScopedCheckout = authorization?.requesterAccountProjection?.projectRequestRows === null && readScopedProject
             ? async ({ workspace, projectKey }: DotenvScope): Promise<AcceptedCheckout | undefined> => {
-                if (workspace.kind === 'managed' || workspace.machineId !== machineId) return undefined;
-                const loaded = await (scopedProject ??= readScopedProject());
-                if (!loaded) return undefined;
-                const { resolution, rows } = loaded;
-                if (resolution.kind !== 'resolved' || !resolution.ref || resolution.projectKey.projectKey !== projectKey) return undefined;
-                const match = resolveWorkspaceRefV1([resolution.ref], workspace);
-                if (match.kind !== 'resolved' || isManagedWorkspaceRefV2(match.ref)) return undefined;
-                const project = { serverId: resolution.projectKey.serverId, projectId: projectKey };
-                return { accepted: { workspace: match.ref, project },
+                const selected = await readScopedWorkspace(workspace, projectKey);
+                if (!selected) return undefined;
+                const { ref, project, rows } = selected;
+                return { accepted: { workspace: ref, project },
                     acceptedSetup: await readSessionCarriedProjectSetup(rows, project, seed.signal),
-                    serverHttpBaseUrl: authorization?.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl };
+                    serverHttpBaseUrl: authorization.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl };
             } : undefined;
         /** Read an accepted checkout as whoever this requester's files belong to on this Machine. */
         const readCheckout = async <T>(scope: DotenvScope, read: (selected: AcceptedCheckout) => Promise<T | undefined>): Promise<T | undefined> => {

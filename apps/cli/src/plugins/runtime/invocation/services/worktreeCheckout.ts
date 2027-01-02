@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -20,8 +20,19 @@ export function bindWorktreeCheckoutAdmission(input: Readonly<{
     seed: Pick<PluginInvocationServicesSeed, 'approvalContext' | 'signal' | 'retainCleanup' | 'authorizeWorkspaceWrite'>;
     binding: PluginInvocationServiceBinding;
     readAccount(): Promise<Readonly<{ account: ProjectAccountRowsInput; serverId: string; homeServerId: string; serverHttpBaseUrl: string }> | undefined>;
+    readSessionWorkspaceRef?(workspaceId: string): Promise<WorkspaceRefV1>;
     openFilesystem: OpenWorktreeCheckout;
 }>): NonNullable<NonNullable<PluginInvocationServicesSeed['worktreeEnvironment']>['admitCheckout']> {
+    const readAccountWorkspaceRef = async (workspaceId: string) => {
+        const { signal } = input.seed;
+        const requester = await input.readAccount();
+        if (!requester) return undefined;
+        const { account, serverId, homeServerId, serverHttpBaseUrl } = requester;
+        const { workspaceRefs } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+            ...account, serverId, signal, selection: { key: { kind: 'workspace-ref', serverId: homeServerId, id: workspaceId } },
+        }));
+        return resolveWorkspaceRefById(workspaceRefs, workspaceId, homeServerId);
+    };
     return async ({ workspaceId, machineId, access }) => {
         const { approvalContext: context, signal, retainCleanup } = input.seed;
         signal.throwIfAborted();
@@ -35,13 +46,8 @@ export function bindWorktreeCheckoutAdmission(input: Readonly<{
         if (!available?.read || access === 'write' && (!available.write || context.workspaceWrites === 'deny')) {
             throw new PluginError({ code: 'access_denied', message: 'The Action lacks the required checkout access' });
         }
-        const requester = await input.readAccount();
-        if (!requester) return undefined;
-        const { account, serverId, homeServerId, serverHttpBaseUrl } = requester;
-        const { workspaceRefs } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
-            ...account, serverId, signal, selection: { key: { kind: 'workspace-ref', serverId: homeServerId, id: workspaceId } },
-        }));
-        const ref = resolveWorkspaceRefById(workspaceRefs, workspaceId, homeServerId);
+        const ref = await (input.readSessionWorkspaceRef
+            ? input.readSessionWorkspaceRef(workspaceId) : readAccountWorkspaceRef(workspaceId));
         if (!ref || isManagedWorkspaceRefV2(ref) || ref.machineId !== machineId) return undefined;
         if (access === 'write' && context.workspaceWrites === 'ask') {
             if (!input.seed.authorizeWorkspaceWrite) {

@@ -7,6 +7,14 @@ import { deliverSessionInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
 import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageComposerEntryIdentityValueV1Schema } from '@happier-dev/triage-protocol/v1';
+import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { copyDesignWorkToRepo } from '../../../../../packages/plugins/design/src/actions/designRepoWork';
+import { DesignWorkV1Schema } from '../../../../../packages/plugins/design/src/artifacts/designWorkV1';
+import { createDaemonDesignRenderRoute } from '@/daemon/browser/sidecar/designRenderRoute';
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
+import { createSessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
+import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { UserMessageSchema } from '@/api/types';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
@@ -47,7 +55,7 @@ import { fetchEncryptedTranscriptPageLatest } from '@/api/session/fetchEncrypted
 import { materializeNextPendingQueueV2Message, resolveAcceptedPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -59,7 +67,10 @@ import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { mutateProjectAccountRows } from '../../../../server/sources/app/projects/projectAccountRowService';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -91,7 +102,7 @@ import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/ac
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -125,7 +136,7 @@ import { createRequesterActionsHostExecutor } from '@/plugins/runtime/invocation
 import { taskRoutes } from '../../../../server/sources/app/api/routes/todos/taskRoutes';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
-import { commitMachineRecipientKeyEnvelopesInTx, listMachineAccessGrantsInTx, readActiveMachineAdmissionInTx, readMachineRecipientCensusInTx } from '../../../../server/sources/app/machines/machineAccess';
+import { commitMachineRecipientKeyEnvelopesInTx, listMachineAccessGrantsInTx, readActiveMachineAdmissionInTx, readMachineRecipientCensusInTx, removeMachineAccessGrantInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
 import { materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
@@ -242,6 +253,8 @@ import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1'
 import { computeGitBlobShaV1, computeGitTreeShaV1 } from '@happier-dev/protocol/registries/registryGitTreeV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { OfficeInspectResultSchema } from '../../../../../packages/plugins/document-previews/src/office/contracts';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID, OFFICE_ACTION_IDS } from '../../../../../packages/plugins/document-previews/src/office/officeActionIds';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/registries/formats/fixtures/acpRegistryV1Fixture';
 
 // Designs and Triage run their Actions in the bundled Account runtime. Prepare those artifacts
@@ -249,7 +262,7 @@ import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/re
 beforeAll(async () => {
   const { prepareSourceCliPluginUiArtifacts } = await import('../../../scripts/prepareSourcePluginUiArtifacts.mjs');
   expect(await prepareSourceCliPluginUiArtifacts({ repoRoot: resolve(import.meta.dirname, '../../../../..'),
-    workspaceNames: ['plugins-design', 'plugins-triage'] })).toMatchObject({ pluginFailures: [] });
+    workspaceNames: ['plugins-design', 'plugins-triage', 'plugins-document-previews'] })).toMatchObject({ pluginFailures: [] });
 }, 180_000);
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
@@ -520,7 +533,7 @@ function openInstalledMachine({ home, cleanups }: Home,
   const metadata = { host: 'owner computer', platform: 'linux', happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir };
   const machine = new ApiMachineClient(home.daemonToken, { id: home.machineId, encryptionMode: 'plain', metadata, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
   undefined, { resolveCurrentServerIdentityId: () => home.serverId,
-    ...(sessionLifecycle ? { ...sessionLifecycle, agentIsolation: { read: keepsNobodyApart } } : {}) });
+    ...sessionLifecycle, agentIsolation: { read: keepsNobodyApart } });
   cleanups.push(() => machine.shutdown());
   const installHandlers = (externalActionIngressOwner?: NonNullable<Parameters<ApiMachineClient['setRPCHandlers']>[1]>['externalActionIngressOwner']) =>
     machine.setRPCHandlers({ spawnSession: unmounted('Session start'), stopSession: async () => true, requestShutdown() {} },
@@ -534,6 +547,8 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   running?: Readonly<{
     key: Uint8Array;
     serve?: (calls: RpcHandlerManager) => void;
+    directory?: string;
+    actionChoices?: ReturnType<typeof projectRequesterActionChoicesV1>;
     beforeBootstrap?: (sessionId: string) => Promise<unknown>;
   }>, retainWorkspace = false, ownerMachine?: ApiMachineClient) {
   const { home, serverId, features, cleanups } = fixture;
@@ -546,7 +561,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   let bootstrap: NonNullable<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>>['admitted'] | undefined;
   if (guest) {
     const prepared = await prepareRequesterSessionBootstrap({
-      ownRequestEvidence: { kind: 'admitted' }, credentials,
+      ownRequestEvidence: { kind: 'admitted' }, credentials, actionChoices: running?.actionChoices,
       attribution: { serverId, accountId, machineId: home.machineId, installationId: home.installationId },
       homeServerIdentityId: home.serverId, preparedSessionId: sessionId, boundSessionId: sessionId,
       boundary: { serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: configuration.happyHomeDir },
@@ -584,7 +599,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
       await callSessionRpc({ token: sessionCredentials.token, sessionId, method: `${sessionId}:${SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1}`,
         request, timeoutMs: null, mode: 'plain', ...(signal ? { signal } : {}) }));
   // The Session's process reported its folder and Agent to the computer it runs on.
-  const reported = createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
+  const reported = createTestMetadata({ machineId: home.machineId, path: running?.directory ?? home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
   const readHostedSessionMetadata = (id: string) => id === sessionId ? reported : undefined;
   // With Full access the computer's own handlers answer, and a command really runs.
   const retained = retainWorkspace && bootstrap ? await retainGuestWorkspace(fixture, bootstrap, sessionId) : undefined;
@@ -1883,12 +1898,12 @@ it('posts the same second opinion when its computer returns before its source Se
 
 /** A Session a person's own device started here: the Home signed its start, and the device sealed its key to this computer. */
 async function startSessionHere({ home, serverId, cleanups }: Home, guest: Awaited<ReturnType<typeof addGuest>>, active: boolean, pid = 12_372,
-  existing?: Readonly<{ sessionId: string; key: Uint8Array; project?: StartProjectV1 }>) {
+  existing?: Readonly<{ sessionId: string; key: Uint8Array; directory?: string; project?: StartProjectV1 }>) {
   if (!guest.keys || !guest.secret) throw new Error('Missing guest keys');
   const requestId = randomUUID();
   const target = { kind: 'machine' as const, machineId: home.machineId };
   const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: guest.accountId }, select: { tokenEpoch: true } });
-  const input = SessionSpawnNewMachineActionInputV2Schema.parse({ creationKey: requestId, directory: { kind: 'path', path: home.baseDir },
+  const input = SessionSpawnNewMachineActionInputV2Schema.parse({ creationKey: requestId, directory: { kind: 'path', path: existing?.directory ?? home.baseDir },
     executionTarget: { serverId: home.serverId, machineId: home.machineId }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
       permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } });
@@ -1931,7 +1946,7 @@ async function startSessionHere({ home, serverId, cleanups }: Home, guest: Await
     expect(published.data).toMatchObject({ ok: true });
   }
   const keepRunner = (pid: number) => writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs: 1, happySessionId: sessionId,
-    respawn: { version: 1, directory: home.baseDir }, scopedSessionRequester: { homeServerIdentityId: home.serverId, start: { v, token, binding },
+    respawn: { version: 1, directory: existing?.directory ?? home.baseDir }, scopedSessionRequester: { homeServerIdentityId: home.serverId, start: { v, token, binding },
       attribution: { serverId: home.serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId },
       sessionKeyDigest: digestScopedSessionKey(sessionId, key), ...(existing?.project ? { startValues: { project: true } } : {}) } });
   await keepRunner(pid);
@@ -3666,6 +3681,222 @@ it('keeps a refused signature refused, and keeps asking for one in the owner\'s 
   await owners.run('session.status.get', { sessionId: owners.sessionId });
   expect(fixture.signatures).toHaveLength(2);
 }, 180_000);
+
+it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypted guest’s Agent on a %s computer', async accessClass => {
+  const fixture = await openHome(undefined, false, accessClass === 'full');
+  const { home, serverId, ownerCredentials } = fixture;
+  const guest = await addGuest(fixture, 'e2ee', 'admin', accessClass);
+  const key = randomBytes(32);
+  const workspace = { id: 'guest-checkout', serverId: home.serverId, machineId: home.machineId, rootPath: join(home.baseDir, 'repo'),
+    projectKey: 'guest-project', createdAtMs: 1 };
+  const directory = join(workspace.rootPath, 'sub');
+  await mkdir(directory, { recursive: true });
+  const editId = formatQualifiedPluginActionId({ pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.edit });
+  const actions = await openSessionActions(fixture, guest, {
+    directory,
+    actionChoices: projectRequesterActionChoicesV1(normalizeActionsSettingsV1({
+      v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {},
+      approvalWaivedSurfaces: { [editId]: ['agent'] },
+    }), 2),
+    key,
+    serve: calls => calls.registerHandler('abort', async () => null),
+    beforeBootstrap: sessionId => startSessionHere(fixture, guest, true, undefined,
+      { sessionId, key, directory: workspace.rootPath, project: { rows: { workspaceRefs: [workspace] } } }),
+  });
+  expect(await inTx(tx => listMachineAccessGrantsInTx(tx, {
+    actorAccountId: guest.accountId, machineId: home.machineId, includeAccessClass: true,
+  }))).toMatchObject({ access: { effectiveAccessClass: accessClass, sessionStart: 'scoped' } });
+  const kept = await readKeptScopedSession(actions.sessionId);
+  expect(kept?.scopedSessionRequester.start?.binding).toMatchObject({
+    accountId: guest.accountId, machineId: home.machineId, restrictedTarget: true,
+  });
+  const { openOwnSessionHere } = await import('../spawn/resolveRestrictedDaemonSessionAttach');
+  const opened = await openOwnSessionHere({ sessionId: actions.sessionId, person: {
+    homeServerIdentityId: home.serverId, attribution: { serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId },
+  }, home: { token: ownerCredentials.token, serverId, serverHttpBaseUrl: home.baseUrl } });
+  expect(opened?.material.mode).toBe('e2ee');
+  if (opened?.material.mode === 'e2ee') opened.material.dataEncryptionKey.fill(0);
+  expect(await opened?.readProjectWorkspace()).toMatchObject({ resolution: { kind: 'resolved', ref: workspace } });
+  const machine = actions.installed?.machine;
+  if (!machine) throw new Error('Missing installed machine');
+  const openFilesystem = vi.fn((request: Parameters<typeof machine.openPluginWorktreeCheckout>[0]) =>
+    machine.openPluginWorktreeCheckout(request));
+  const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design');
+  const designRender = createDaemonDesignRenderRoute({
+    credentials: ownerCredentials, serverId, serverHttpBaseUrl: home.baseUrl,
+    reverse: async () => { throw new Error('Repository lint uses the daemon renderer'); },
+    readSessionAccountId: () => guest.accountId,
+    sessionImages: createSessionImageMediaWriter({ workingDirectory: home.baseDir, storage: 'daemon',
+      pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+    async render([frame]) {
+      expect(frame).toMatchObject({ html: expect.stringContaining('Approved contract scene') });
+      return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+    },
+  });
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: [DOCUMENT_PREVIEWS_PLUGIN_ID, DESIGN_PLUGIN_ID],
+      runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: {}, resolveServerFeaturesSnapshot: () => undefined,
+        resolveRouteOwners: () => ({ designRender }) }), resolveCurrentMachineId: () => home.machineId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }),
+      openWorktreeCheckout: openFilesystem } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const device = await openGuestDevice(fixture, guest, actions.createExecutor);
+  await device.sendAnyRequest();
+  const file = 'contract.pptx';
+  const original = await readFile(resolve(import.meta.dirname,
+    '../../../../../packages/plugins/document-previews/test/office/fixtures/a.pptx'));
+  await writeFile(join(workspace.rootPath, file), original);
+  await writeFile(join(home.baseDir, file), original);
+  await symlink(home.baseDir, join(workspace.rootPath, 'outside'), process.platform === 'win32' ? 'junction' : 'dir');
+  const source = { kind: 'workspaceFile', workspaceId: workspace.id, machineId: home.machineId, path: file };
+  const inspect = (override: Partial<typeof source> = {}, run = actions.run) => run(ACTION_INVOKE_ACTION_ID_V1, {
+    action: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.inspect },
+    input: { address: { v: 1, label: file, source: { ...source, ...override },
+      place: { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:0' } } },
+  });
+  const result = await inspect();
+  const prepared = actions.issued.flatMap(entry => entry && 'authorization' in entry ? [{
+    action: entry.authorization.binding.actionId,
+    rows: entry.authorization.requesterAccountProjection?.projectRequestRows === null ? 'withheld' : 'absent or supplied',
+  }] : []);
+  expect(prepared).toEqual(expect.arrayContaining([{ action: ACTION_INVOKE_ACTION_ID_V1, rows: 'withheld' }]));
+  expect(result, JSON.stringify({ result, prepared })).toMatchObject({
+    ok: true, result: { kind: 'inspected', pptxText: { text: 'Slide one' } },
+  });
+  if (!result.ok) throw new Error('Office did not inspect the checkout file');
+  const inspected = OfficeInspectResultSchema.parse(result.result);
+  if (!('pptxText' in inspected)) throw new Error('Office did not return the inspected slide text');
+  const edited = await actions.run(ACTION_INVOKE_ACTION_ID_V1, {
+    action: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.edit },
+    input: { address: inspected.address, operations: [{ kind: 'replaceText', place: inspected.operationPlace, text: 'Edited contract' }] },
+  });
+  expect.soft(edited, JSON.stringify(edited)).toMatchObject({ ok: true });
+  if (edited.ok) expect.soft(await inspect()).toMatchObject({ ok: true, result: { pptxText: { text: 'Edited contract' } } });
+
+  openFilesystem.mockClear();
+  expect.soft(await inspect({ workspaceId: 'another-project' })).toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
+  expect.soft(openFilesystem).not.toHaveBeenCalled();
+  expect.soft(await inspect({ machineId: guest.machineId })).toMatchObject({ ok: false });
+  expect.soft(await inspect({ path: '../' + file })).toMatchObject({ ok: false });
+  expect.soft(await inspect({ path: 'outside/' + file })).toMatchObject({ ok: false });
+  expect(await readFile(join(home.baseDir, file))).toEqual(original);
+
+  const word = 'contract.docx';
+  const wordBytes = await readFile(resolve(import.meta.dirname,
+    '../../../../../packages/plugins/document-previews/test/office/fixtures/word-native-section-loss.docx'));
+  await writeFile(join(workspace.rootPath, word), wordBytes);
+  // Office checks this pinned hash after opening the file, before it needs the external Word engine.
+  expect.soft(await actions.run(ACTION_INVOKE_ACTION_ID_V1, {
+    action: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.inspect },
+    input: { address: { v: 1, label: word, source: { ...source, path: word }, sha256: '0'.repeat(64),
+      place: { format: 'docx', paragraph: 1, text: 'Duplicate before.' } } },
+  })).toMatchObject({ ok: false, errorCode: 'STALE_TARGET' });
+
+  if (accessClass === 'full') {
+    const ref = { kind: 'repo', workspaceId: workspace.id, machineId: home.machineId, path: '.happier/designs/contract/work.json' } as const;
+    const checkout = await openLocalWorktreeCheckout({ rootPath: workspace.rootPath, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+    if (!checkout) throw new Error('The checkout fixture could not open');
+    const work = DesignWorkV1Schema.parse({
+      v: 1, kind: 'design_work.v1', roots: ['page'], breakpoints: [360, 1200],
+      nodes: { page: { kind: 'frame', title: 'Contract', children: [] } },
+      frames: { page: { frameId: 'page', frameRevision: 1, viewportId: 'contract', styles: {}, stylesheet: '',
+        layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text: 'Approved contract scene' } } } } },
+      viewports: [{ id: 'contract', name: 'Contract', width: 360, height: 640 }], themeModes: [], assets: [],
+    });
+    const { repoSaveBasis, frameRevisions } = await copyDesignWorkToRepo(checkout, { ref, title: 'Approved contract', work });
+    const design = await actions.run(ACTION_INVOKE_ACTION_ID_V1, {
+      action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.lint },
+      input: { ref, repoSaveBasis, frameId: 'page', frameRevision: frameRevisions.page!, viewportId: 'contract', modeId: 'default' },
+    });
+    expect.soft(design, JSON.stringify(design)).toMatchObject({ ok: true, result: { placement: 'daemon', frameId: 'page' } });
+  }
+
+  const changedWorkspace = { ...workspace, id: 'later-project', projectKey: 'later-project', rootPath: join(home.baseDir, 'second-repo') };
+  await mkdir(changedWorkspace.rootPath);
+  await writeFile(join(changedWorkspace.rootPath, file), original);
+  const selectedRef = { kind: 'workspace-ref', serverId: home.serverId, id: changedWorkspace.id } as const;
+  const graphKey = { kind: 'relationship-graph' } as const;
+  const guestStorage = await runWithServerHttpBaseUrl(home.baseUrl, () => resolveCliAccountContentStorageContext({
+    credentials: device.credentials, serverBaseUrl: home.baseUrl,
+  }));
+  const rows = createProjectAccountRowCipherV1({ mode: 'e2ee', material: guestStorage.material,
+    writePolicy: guestStorage.admittedWritePolicy, randomBytes });
+  expect(await mutateProjectAccountRows({ accountId: guest.accountId, request: {
+    topologyChange: true, expectedRefs: [], mutations: [
+      { key: graphKey, expectedRevision: 'absent', content: rows.seal({ key: graphKey, value: { relationships: [] } }) },
+      { key: selectedRef, expectedRevision: 'absent', content: rows.seal({ key: selectedRef, value: changedWorkspace }) },
+    ],
+  } })).toMatchObject({ status: 'updated' });
+  const installation = readInstallationIdentityIfExistsSync()!;
+  const selectedGrant = await sealMachineSessionSecretGrantV1({
+    issuer: { homeId: home.serverId, accountId: guest.accountId }, sessionCipher: createSessionDataKeyCipher(key),
+    subject: { v: 1, kind: 'session', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+      credential: { kind: 'startProject', workspaceRef: selectedRef } },
+    installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url'),
+    content: { kind: 'startProject', project: { rows: { workspaceRefs: [changedWorkspace] } } }, randomBytes,
+  });
+  const selected = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
+    operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+    project: selectedRef, grants: [selectedGrant],
+  }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
+  expect(selected.data, JSON.stringify(selected.data)).toMatchObject({ ok: true });
+  expect.soft(await opened?.readProjectWorkspace()).toMatchObject({ resolution: { kind: 'resolved', ref: changedWorkspace } });
+  expect.soft(await inspect({ workspaceId: changedWorkspace.id }), 'the currently selected Project').toMatchObject({
+    ok: true, result: { kind: 'inspected', pptxText: { text: 'Slide one' } },
+  });
+  expect.soft(await inspect(), 'the former Project').toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
+
+  const cleared = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
+    operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+    project: null, grants: [],
+  }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
+  expect(cleared.data, JSON.stringify(cleared.data)).toMatchObject({ ok: true });
+  const projectRowsHttp = vi.spyOn(axios, 'post');
+  openFilesystem.mockClear();
+  try {
+    const missing = await inspect({ workspaceId: changedWorkspace.id });
+    expect.soft(missing, 'the removed Project').toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
+    expect.soft(missing, 'guidance after removing the Project').toMatchObject({
+      error: 'This Project isn’t part of this Session. Choose it under “Change project”, or start a new Session in it, to work on its files.',
+    });
+    expect.soft(projectRowsHttp.mock.calls.filter(([url]) => url.startsWith(`${home.baseUrl}${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`))).toHaveLength(0);
+    expect.soft(openFilesystem).not.toHaveBeenCalled();
+  } finally {
+    projectRowsHttp.mockRestore();
+  }
+
+  const otherKey = randomBytes(32);
+  const otherWorkspace = { ...workspace, id: 'other-session-project', projectKey: 'other-session-project' };
+  const other = await openSessionActions(fixture, guest, {
+    key: otherKey,
+    actionChoices: projectRequesterActionChoicesV1(normalizeActionsSettingsV1({ v: 1, actions: {} }), 2),
+    beforeBootstrap: sessionId => startSessionHere(fixture, guest, true, 12_373, { sessionId, key: otherKey,
+      directory: otherWorkspace.rootPath, project: { rows: { workspaceRefs: [otherWorkspace] } } }),
+  });
+  expect.soft(await inspect({}, other.run)).toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
+  openFilesystem.mockClear();
+  expect.soft(await inspect({}, (id, input) => actions.run(id, input, undefined, other.sessionId))).toMatchObject({ ok: false });
+  expect.soft(openFilesystem).not.toHaveBeenCalled();
+
+  const secondGuest = await addGuest(fixture, 'e2ee', 'admin', accessClass);
+  const secondKey = randomBytes(32);
+  const second = await openSessionActions(fixture, secondGuest, {
+    key: secondKey,
+    actionChoices: projectRequesterActionChoicesV1(normalizeActionsSettingsV1({ v: 1, actions: {} }), 2),
+    beforeBootstrap: sessionId => startSessionHere(fixture, secondGuest, true, 12_374, { sessionId, key: secondKey }),
+  });
+  expect.soft(await inspect({}, second.run)).toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
+  expect.soft(await inspect({}, (id, input) => actions.run(id, input, undefined, second.sessionId))).toMatchObject({ ok: false });
+
+  const inspectOther = () => inspect({ workspaceId: otherWorkspace.id }, other.run);
+  expect.soft(await inspectOther()).toMatchObject({ ok: true });
+  const removed = await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: home.machineId,
+    principal: { kind: 'account', accountId: guest.accountId },
+  }));
+  expect(removed).toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+  expect(await inspectOther()).toMatchObject({ ok: false });
+}, 180_000);
+
 
 it("reads the Full guest's accepted Project on its computer", async () => {
   const fixture = await openHome();
