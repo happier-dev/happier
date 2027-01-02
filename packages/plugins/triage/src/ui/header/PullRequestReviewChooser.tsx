@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
-import { projectNativeJsonValueForTransport, TodoOutsideTakeFailureV1ProtocolSchema, type TodoOutsideTakeFailureV1 } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, TodoOutsideTakeFailureV1ProtocolSchema, type ProtocolJsonValue, type TodoOutsideTakeFailureV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
   describeTriageSourceFailureV1, readTaskTakeRefusalCopyV1, TRIAGE_SOURCE_FAILURE_COPY_V1, TriageSourceFailureV1Schema,
 } from '@happier-dev/triage-protocol/v1';
@@ -67,11 +67,6 @@ export function TriagePullRequestReviewChooser(
   const recoveryFocus = usePluginUiFocusTarget();
 
   const compositionDraft = React.useRef<ReviewStartInput | undefined>(undefined);
-  const retainedPress = React.useRef<{
-    host: typeof host;
-    input: Parameters<typeof startReview.execute>[0];
-    requestId: string;
-  } | null>(null);
   const lifetime = React.useRef<AbortController | null>(null);
   React.useEffect(() => {
     const current = new AbortController();
@@ -80,7 +75,7 @@ export function TriagePullRequestReviewChooser(
   }, []);
   const failed = phase.kind === 'failed' ? phase : null;
   const recovering = isTriageReviewChooserOpenOnlyV1(phase);
-  const retry = recovering && retainedPress.current?.host === host ? retainedPress.current : null;
+  const retry = failed?.failure === 'reviewUnknown' && failed.retry?.host === host ? failed.retry : null;
   const busy = isTriageReviewChooserBusyV1(phase);
   React.useEffect(() => {
     if (recovering) recoveryFocus.focus();
@@ -110,7 +105,8 @@ export function TriagePullRequestReviewChooser(
     props.onFinished(pending);
   };
 
-  const settleReview = async (continuation: TriagePullRequestReviewContinuationOutcomeV1, hostFailure?: TriageReviewControlFailureV1): Promise<void> => {
+  const settleReview = async (continuation: TriagePullRequestReviewContinuationOutcomeV1, hostFailure?: TriageReviewControlFailureV1,
+    unanswered?: NonNullable<typeof failed>['retry']): Promise<void> => {
     if (continuation.kind === 'cancelled') { setPhase({ kind: 'idle' }); return; }
     const failure = continuation.kind === 'settled' ? continuation.result.failure : continuation.failure;
     if (continuation.kind === 'settled' && continuation.result.status === 'refused') {
@@ -125,7 +121,7 @@ export function TriagePullRequestReviewChooser(
       ...(failure.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
     }), text, continuation.kind === 'settled' && continuation.result.status === 'accepted'
       ? text('plugins.triage.review.relationNotRecorded', 'Review started. Relation not recorded.') : undefined);
-    if (continuation.kind === 'unknown') { setPhase({ kind: 'failed', failure: 'reviewUnknown', hostFailure }); return; }
+    if (continuation.kind === 'unknown') { setPhase({ kind: 'failed', failure: 'reviewUnknown', hostFailure, retry: unanswered }); return; }
     if (continuation.kind !== 'settled') {
       setPhase({ kind: 'failed', failure: 'reviewRefused', hostFailure }); return;
     }
@@ -137,14 +133,14 @@ export function TriagePullRequestReviewChooser(
     await (reviewId === undefined ? openSession() : openReview(reviewId));
   };
 
-  const submitReview = async (input: Parameters<typeof startReview.execute>[0], requestId?: string): Promise<void> => {
+  const submitReview = async (input: ProtocolJsonValue, requestId?: string): Promise<void> => {
     setPhase({ kind: 'starting' });
     // The form's button was the person's press, and the host counts a call from this page as that press. Leaving
     // the page doesn't take a submitted Review back, so the start isn't tied to this mount.
     let issuedRequestId: string | undefined;
     const execution = await startReview.execute(input, { requestId, onIssued: issued => { issuedRequestId = issued; } });
-    retainedPress.current = execution.status === 'outcomeUnknown' && execution.retryable === true
-      && issuedRequestId && execution.requestId === issuedRequestId ? { host, input, requestId: issuedRequestId } : null;
+    const unanswered = execution.status === 'outcomeUnknown' && execution.retryable === true
+      && issuedRequestId && execution.requestId === issuedRequestId ? { host, input, requestId: issuedRequestId } : undefined;
     if (execution.status === 'success') {
       await settleReview(settleTriagePullRequestReviewContinuationV1(execution.result));
       return;
@@ -157,7 +153,7 @@ export function TriagePullRequestReviewChooser(
         failureCause: execution.failureCause, remediation: execution.remediation }),
     } : undefined;
     const mayHaveStarted = execution.status === 'outcomeUnknown' || hostFailure?.effectAttempted === true;
-    await settleReview({ kind: mayHaveStarted ? 'unknown' : 'unavailable' }, hostFailure);
+    await settleReview({ kind: mayHaveStarted ? 'unknown' : 'unavailable' }, hostFailure, unanswered);
   };
   const runForm = async (): Promise<void> => {
     const signal = lifetime.current?.signal;

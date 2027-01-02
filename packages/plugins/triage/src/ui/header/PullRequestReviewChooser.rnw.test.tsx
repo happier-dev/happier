@@ -126,6 +126,7 @@ taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | '
     const taken = React.useRef(0);
     const [phase, setPhase] = React.useState<TriageReviewChooserPhaseV1>({ kind: 'idle' });
     const ask = () => setFormRequest(count => count + 1);
+    const [layout, setLayout] = React.useState(0);
     return (
       <>
         <Button
@@ -133,8 +134,10 @@ taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | '
           focusTarget={invokingAction}
           onPress={ask}
         />
+        <Button title="Change layout" onPress={() => setLayout(count => count + 1)} />
         {formRequest > 0 ? (
           <TriagePullRequestReviewChooser
+            key={layout}
             pending={pending}
             {...taskNotice}
             formRequest={formRequest}
@@ -441,7 +444,7 @@ describe('the mounted selected-PR review chooser', () => {
     expect(calls.includes('session.open')).toBe(!disabled);
   });
 
-  it('uses the original request and selection when the host can recover a lost Review reply', async () => {
+  it.each([false, true])('uses the original request and selection when the host can recover a lost Review reply (layout changed: %s)', async layoutChanged => {
     const requests: Array<{ requestId: string; input: unknown }> = [];
     const opened: unknown[] = [];
     let forms = 0;
@@ -457,6 +460,10 @@ describe('the mounted selected-PR review chooser', () => {
     }, undefined, undefined, undefined, undefined, async resource => { opened.push(resource); });
 
     await fixture.getByRole('button', { name: 'Open session' });
+    if (layoutChanged) {
+      await fixture.press(await fixture.getByRole('button', { name: 'Change layout' }));
+      await settle();
+    }
     await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
     await settle();
     expect(forms).toBe(1);

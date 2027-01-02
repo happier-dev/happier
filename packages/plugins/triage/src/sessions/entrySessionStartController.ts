@@ -404,7 +404,9 @@ export type TriageReviewControlFailureV1 = Readonly<{
 
 export type TriageReviewChooserPhaseV1 =
     | Readonly<{ kind: 'idle' | 'choosing' | 'starting' | 'settled' }>
-    | Readonly<{ kind: 'failed'; failure: 'reviewRefused' | 'reviewUnknown' | 'open'; hostFailure?: TriageReviewControlFailureV1 }>;
+    | Readonly<{ kind: 'failed'; failure: 'reviewRefused' | 'reviewUnknown' | 'open'; hostFailure?: TriageReviewControlFailureV1;
+        /** The unanswered press. Only the page host that sent it can take it up again. */
+        retry?: Readonly<{ host: object; input: ProtocolJsonValue; requestId: string }> }>;
 
 export function isTriageReviewChooserBusyV1(phase: TriageReviewChooserPhaseV1): boolean {
     return phase.kind === 'choosing' || phase.kind === 'starting' || phase.kind === 'settled';
