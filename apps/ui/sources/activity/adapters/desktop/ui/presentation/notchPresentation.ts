@@ -10,7 +10,7 @@ export type NotchPresentationState = Readonly<{
 }>;
 export type NotchPresentationEvent =
     | { type: 'facts'; facts: NotchPresentationFacts }
-    | { type: 'set'; state: 'rest' | 'open' | 'pinned' }
+    | { type: 'set'; state: 'rest' | 'open' | 'pinned'; preservePin?: boolean }
     | { type: 'enter' | 'leave' | 'dwell' | 'leaveElapsed' | 'click' | 'pin' | 'rest' | 'escape' | 'outsidePress' };
 
 export function createNotchPresentation(facts: NotchPresentationFacts): NotchPresentationState {
@@ -52,7 +52,8 @@ export function reduceNotchPresentation(state: NotchPresentationState, event: No
         switch (event.type) {
             case 'set':
                 next = event.state === 'rest' ? createNotchPresentation(facts)
-                    : { ...state, surface: event.state === 'open' ? 'expanded' : 'pinned', engaged: true, pending: null };
+                    : { ...state, surface: event.state === 'pinned' || (event.preservePin && state.surface === 'pinned')
+                        ? 'pinned' : 'expanded', engaged: true, pending: null };
                 break;
             case 'enter':
                 if (state.surface === 'hidden') break;

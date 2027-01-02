@@ -6966,6 +6966,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       openInHappier: "Otwórz w Happier",
     },
     overlay: {
+      openShortcut: "Skrót otwierający wycięcie",
       notchConversationPresentationTitle: "Gdy klikam rozmowę w wycięciu",
       notchConversationPresentationSubtitle: "Kliknij rozmowę prawym przyciskiem myszy, aby wybrać miejsce otwarcia.",
       notchConversationOverlayTitle: "Pokaż w wycięciu",

@@ -51,7 +51,7 @@ export type DesktopActivityOverlayFrame = Readonly<{
 export type DesktopActivityOverlayPointer = Readonly<{ kind: 'enter' | 'leave' | 'outsidePress' }>;
 export type DesktopNotchSetInput = Parameters<NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorDeps['desktopNotchSet']>>[0]['input'];
 export type DesktopActivityOverlayPresentationRequest = Readonly<{
-    state: NonNullable<DesktopNotchSetInput['state']>; focus: boolean;
+    state: NonNullable<DesktopNotchSetInput['state']>; focus: boolean; preservePin?: boolean;
 }>;
 
 export async function setDesktopNotch(input: DesktopNotchSetInput): Promise<void> {

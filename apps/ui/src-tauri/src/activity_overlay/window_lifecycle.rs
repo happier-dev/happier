@@ -174,6 +174,7 @@ fn settle_host_application(
         guard.last_host_settings = None;
         guard.last_hit_rect = None;
         guard.native_visible = false;
+        guard.presentation_keyboard_pending = false;
     }
     result
 }
@@ -362,7 +363,7 @@ fn apply_overlay_state_inner<R: Runtime>(
     } else if !show && native_visible {
         window.hide().map_err(|error| error.to_string())?;
     }
-    let diagnostics = {
+    let (diagnostics, focus_presentation_requested) = {
         let mut guard = state
             .0
             .lock()
@@ -374,7 +375,9 @@ fn apply_overlay_state_inner<R: Runtime>(
         guard.last_hit_rect = Some(next_hit_rect);
         guard.native_visible = show;
         guard.host_failure = None;
-        DesktopActivityOverlayPlacementDiagnosticsPayload {
+        let focus_presentation_requested = show && present.surface.is_open()
+            && std::mem::take(&mut guard.presentation_keyboard_pending);
+        let diagnostics = DesktopActivityOverlayPlacementDiagnosticsPayload {
             dock: payload.policy.dock,
             surface: present.surface,
             engaged: present.engaged,
@@ -397,8 +400,12 @@ fn apply_overlay_state_inner<R: Runtime>(
                 "window".into()
             },
             applied_native_frame: native_frame,
-        }
+        };
+        (diagnostics, focus_presentation_requested)
     };
+    if focus_presentation_requested {
+        focus_presentation(&window);
+    }
     publish_projection(app, state, Some(frame), Some(diagnostics))
 }
 
@@ -556,6 +563,13 @@ fn build_overlay_window<R: Runtime>(
     #[cfg(target_os = "windows")]
     super::native_display::watch_window(&window)?;
     Ok(window)
+}
+
+/// A shortcut can open a hidden panel. Ask for the key window only after it is shown.
+pub(super) fn focus_presentation<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Err(error) = set_keyboard_wanted(window, true) {
+        log::warn!("Could not focus notch: {error}");
+    }
 }
 
 /// One keyboard lever for the composer and keyboard-initiated opens. Pointer controls stay non-key.

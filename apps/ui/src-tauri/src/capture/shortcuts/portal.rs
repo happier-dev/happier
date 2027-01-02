@@ -18,6 +18,7 @@ fn id(key: CaptureBindingKey) -> &'static str {
         CaptureBindingKey::RecordingShortcut => "record",
         CaptureBindingKey::VoiceShortcut => "voice",
         CaptureBindingKey::MainWindowShortcut => "main-window",
+        CaptureBindingKey::NotchShortcut => "open-notch",
     }
 }
 fn key(id_value: &str) -> Option<CaptureBindingKey> {
@@ -40,6 +41,9 @@ fn returned(app: &AppHandle, shortcuts: &[Shortcut], configure_supported: bool) 
             next.main_window_shortcut = entry.active.clone();
             next.main_window_enabled = entry.active.is_some();
         }
+        if entry.key == CaptureBindingKey::NotchShortcut {
+            entry.requested = entry.active.clone();
+        }
     }
     publish(app, next);
 }
@@ -49,7 +53,7 @@ pub(super) fn install(app: &AppHandle, bindings: Bindings) {
     *app.state::<Shortcuts>().portal.lock().unwrap() = Some(sender);
     let mut next = snapshot(app);
     for entry in &mut next.bindings {
-        if entry.key != CaptureBindingKey::MainWindowShortcut {
+        if !matches!(entry.key, CaptureBindingKey::MainWindowShortcut | CaptureBindingKey::NotchShortcut) {
             entry.requested = bindings.get(entry.key).map(str::to_owned);
         }
     }
@@ -91,9 +95,10 @@ async fn run(
                 CaptureBindingKey::InstantWindowShortcut => "Capture frontmost window",
                 CaptureBindingKey::RecordingShortcut => "Record screen",
                 CaptureBindingKey::VoiceShortcut => "Start or end Voice",
-                CaptureBindingKey::MainWindowShortcut => "Show or hide Happier" };
+                CaptureBindingKey::MainWindowShortcut => "Show or hide Happier",
+                CaptureBindingKey::NotchShortcut => "Open Happier notch" };
             // A native hold key never becomes a toggle implicitly when changing desktop sessions.
-            let preferred = if matches!(key, CaptureBindingKey::VoiceShortcut | CaptureBindingKey::MainWindowShortcut) { None }
+            let preferred = if matches!(key, CaptureBindingKey::VoiceShortcut | CaptureBindingKey::MainWindowShortcut | CaptureBindingKey::NotchShortcut) { None }
                 else { bindings.get(key).and_then(registration::portal_hint) };
             NewShortcut::new(id(key), description).preferred_trigger(preferred.as_deref())
         }).collect::<Vec<_>>();

@@ -101,6 +101,12 @@ const availableHost: DesktopHostAvailability = {
     activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
 };
 const nativeAvailability = vi.fn<() => Promise<DesktopHostAvailability>>();
+let notchChord: string | null;
+function notchShortcutSnapshot() {
+    return { backend: 'native', availability: 'ready', bindings: [
+        { key: 'notchShortcut', requested: notchChord, active: notchChord },
+    ] };
+}
 const nativeCallbacks = new Map<number, (event: unknown) => void>();
 const nativeEventHandlers = new Map<string, number>();
 let nextNativeCallback = 0;
@@ -118,14 +124,25 @@ describe('DesktopOverlaySettingsSection', () => {
         let callbackId = 0;
         nativeAvailability.mockReset();
         nativeAvailability.mockResolvedValue(availableHost);
+        notchChord = 'CmdOrCtrl+Shift+K';
+        vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
         vi.stubGlobal('__TAURI_INTERNALS__', {
             invoke: async (command: string, args?: Readonly<Record<string, unknown>>) => {
                 if (command === 'desktop_host_get_availability') return nativeAvailability();
+                if (command === 'desktop_capture_shortcuts') return notchShortcutSnapshot();
+                if (command === 'desktop_capture_set_shortcut' && args?.key === 'notchShortcut' && args.binding === null) {
+                    notchChord = null;
+                    const payload = notchShortcutSnapshot();
+                    const id = nativeEventHandlers.get('desktopCapture://shortcuts');
+                    if (id !== undefined) nativeCallbacks.get(id)?.({ event: 'desktopCapture://shortcuts', id, payload });
+                    return payload;
+                }
                 if (command === 'plugin:event|listen') {
                     if (typeof args?.event !== 'string' || typeof args.handler !== 'number') throw new TypeError('Expected native event registration');
                     nativeEventHandlers.set(args.event, args.handler);
                     return ++callbackId;
                 }
+                if (command === 'plugin:event|unlisten') return;
                 return secureStorage.invoke(command, args);
             },
             transformCallback: (callback: (event: unknown) => void) => {
@@ -286,5 +303,17 @@ describe('DesktopOverlaySettingsSection', () => {
             'autoHideEnabled', 'showWhenReady']) {
             expect(screen.findRowByTitle(`settingsDesktop.overlay.${key}Title`)).toBeNull();
         }
+    });
+
+    it('can clear the saved global shortcut from the Notch settings, even with the notch turned off', async () => {
+        storage.getState().applyLocalSettings({ desktopOverlayEnabled: false });
+        const screen = await render();
+        const remove = () => screen.findAll(node => node.props.testID === 'settings-desktop-notch-shortcut-remove'
+            && typeof node.props.onPress === 'function')[0];
+        await vi.waitFor(() => expect(remove()).toBeDefined());
+        await act(async () => { await remove().props.onPress(); });
+        await vi.waitFor(() => expect(remove()).toBeUndefined());
+        expect(notchChord).toBeNull();
+        expect(account.settingsWrites).toEqual([]);
     });
 });

@@ -7319,6 +7319,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       openInHappier: "Apri in Happier",
     },
     overlay: {
+      openShortcut: "Scorciatoia per aprire il notch",
       notchConversationPresentationTitle: "Quando seleziono una conversazione nel notch",
       notchConversationPresentationSubtitle: "Fai clic destro su una conversazione per scegliere dove aprirla.",
       notchConversationOverlayTitle: "Mostra nel notch",

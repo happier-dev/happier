@@ -7119,6 +7119,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       openInHappier: "Abrir en Happier",
     },
     overlay: {
+      openShortcut: "Atajo para abrir la muesca",
       notchConversationPresentationTitle: "Al pulsar una conversación en el notch",
       notchConversationPresentationSubtitle: "Haz clic derecho en una conversación para elegir dónde abrirla.",
       notchConversationOverlayTitle: "Mostrar en el notch",

@@ -30,7 +30,9 @@ const listenDesktopActivityOverlayWindowStateMock = vi.hoisted(
 const presentDesktopActivityOverlayMock = vi.hoisted(() => vi.fn<(payload: DesktopActivityOverlayPresent) => Promise<void>>(async () => {}));
 const moveDesktopActivityOverlayMock = vi.hoisted(() => vi.fn<(payload: DesktopActivityOverlayMove) => Promise<void>>(async () => {}));
 const pointer = vi.hoisted(() => ({ handler: null as ((event: DesktopActivityOverlayPointer) => void) | null }));
-const presentation = vi.hoisted(() => ({ handler: null as ((request: { state: 'rest' | 'open' | 'pinned'; focus: boolean }) => void) | null }));
+const presentation = vi.hoisted(() => ({ handler: null as ((request: {
+    state: 'rest' | 'open' | 'pinned'; focus: boolean; preservePin?: boolean;
+}) => void) | null }));
 const emitDesktopActivityOverlayInteractionMock = vi.hoisted(
     () => vi.fn<(payload: { actionIdentifier: string; data: Record<string, unknown> }) => Promise<void>>(async () => {}),
 );
@@ -687,6 +689,24 @@ describe('DesktopActivityOverlayRoute', () => {
         await request('open', false);
         expect(notchForm(screen)).toBe('open');
         expect(focus.focusedTestIds).toEqual([firstControl, firstControl]);
+    });
+
+    it('opens the hidden notch from the shortcut and keeps a pinned notch pinned on another press', async () => {
+        const focus = createFocusRecorder();
+        const state = createWindowState();
+        const screen = await renderRoute({ ...state, visible: false, policy: { ...state.policy, idle: 'hidden' } }, {
+            createNodeMock: focus.createNodeMock,
+        });
+        const pressShortcut = () => act(async () => { presentation.handler?.({ state: 'open', focus: true, preservePin: true }); });
+        await pressShortcut();
+        expect(notchForm(screen)).toBe('open');
+        expect(focus.focusedTestIds.length).toBeGreaterThan(0);
+        await act(async () => { presentation.handler?.({ state: 'pinned', focus: true }); });
+        emitDesktopActivityOverlayInteractionMock.mockClear();
+        await pressShortcut();
+        expect(notchForm(screen)).toBe('open');
+        expect(emitDesktopActivityOverlayInteractionMock.mock.calls.some(([event]) => event.actionIdentifier === 'overlay-set-expanded'
+            && event.data?.target === null)).toBe(false);
     });
 
     it.each(['overlay', 'window'] as const)('opens a plain Session with the notch conversation preference %s', async (where) => {

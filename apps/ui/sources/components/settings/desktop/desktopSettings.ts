@@ -49,6 +49,7 @@ export const DESKTOP_SETTINGS = defineSettingsPage({
             host: settingsHosts.desktop,
             settings: {
                 enabled: {},
+                notchShortcut: { host: settingsHosts.tauriDesktop, storage: desktopCapturePreferenceBinding('notchShortcut') },
                 dock: {},
                 display: {},
                 idle: {},

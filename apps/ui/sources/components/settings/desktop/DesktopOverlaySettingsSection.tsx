@@ -9,10 +9,41 @@ import { t } from '@/text';
 import { getDesktopActivityOverlayWindowState, listenDesktopActivityOverlayWindowState } from '@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
+import { resolveKeyboardPlatform } from '@/keyboard/runtime';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { DOCK_OPTIONS, IDLE_OPTIONS, NOTCH_CONVERSATION_OPTIONS, VISIBILITY_MODE_OPTIONS,
     findChoiceOptionById, toSegmentedChoiceOptions } from './DesktopOverlaySettingsSection.options';
 import { DesktopNotchDisplayRow, type DesktopNotchDisplayInUse } from './DesktopNotchDisplayRow';
 import { DESKTOP_SETTINGS } from './desktopSettings';
+import { DesktopShortcutRow } from './DesktopShortcutRow';
+import { projectDesktopShortcut, recordDesktopShortcut, requiresDesktopShortcutSettings } from './desktopShortcutState';
+import { useDesktopShortcuts } from './useDesktopShortcuts';
+
+function NotchShortcutRow() {
+    const { shortcuts, supported } = useDesktopShortcuts();
+    const { setSetting } = useSettingActionFeedback();
+    const [platform] = React.useState(resolveKeyboardPlatform);
+    if (!supported) return null;
+
+    const setting = DESKTOP_SETTINGS.settings.notchShortcut;
+    const { row, snapshot, removable } = projectDesktopShortcut(shortcuts, 'notchShortcut', platform);
+    const record = async () => {
+        const chord = await recordDesktopShortcut(setting, snapshot, platform);
+        if (chord !== null) await setSetting(setting, chord);
+    };
+    return <DesktopShortcutRow
+        testID="settings-desktop-notch-shortcut"
+        setting={setting}
+        row={{ ...row, note: row.note ?? (requiresDesktopShortcutSettings(snapshot)
+            ? t('settingsDesktop.mainWindow.inDesktopSettings') : null) }}
+        onRecord={() => fireAndForget(record(), { tag: 'DesktopOverlaySettingsSection.shortcut' })}
+        recordTestID="settings-desktop-notch-shortcut-record"
+        remove={removable ? {
+            testID: 'settings-desktop-notch-shortcut-remove',
+            onPress: () => { void setSetting(setting, null); },
+        } : undefined}
+    />;
+}
 
 function NotchEnabledRow() {
     const enabled = useLocalSetting('desktopOverlayEnabled');
@@ -155,6 +186,7 @@ export const DesktopOverlaySettingsSection = React.memo(function DesktopOverlayS
                     title={t('common.unavailable')} subtitle={availability.reason} mode="info" showChevron={false} />
                 : <>
                     <NotchEnabledRow />
+                    <NotchShortcutRow />
                     {enabled ? <>
                         <NotchDockRow onCameraNotch={onCameraNotch} />
                         <NotchDisplaySetting inUse={displayInUse} />

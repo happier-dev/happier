@@ -6667,6 +6667,7 @@ const enSettingsDesktop = {
     openInHappier: "Open in Happier",
   },
   overlay: {
+    openShortcut: "Open notch shortcut",
     notchConversationPresentationTitle: "When I press a conversation in the notch",
     notchConversationPresentationSubtitle: "Right-click a conversation to choose where it opens.",
     notchConversationOverlayTitle: "Show it in the notch",

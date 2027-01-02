@@ -31,6 +31,13 @@ pub async fn desktop_capture_window_shadow(app: AppHandle, state: State<'_, Capt
 
 #[tauri::command]
 pub async fn desktop_capture_preference(app: AppHandle, state: State<'_, CaptureState>, key: CapturePreferenceKey) -> Result<Option<String>, CaptureError> {
+    if matches!(key, CapturePreferenceKey::NotchShortcut) {
+        let snapshot = shortcuts::snapshot(&app);
+        if snapshot.backend == shortcuts::Backend::Portal {
+            return Ok(snapshot.bindings.into_iter().find(|binding| binding.key == CaptureBindingKey::NotchShortcut)
+                .and_then(|binding| binding.active));
+        }
+    }
     let state = state.inner().clone();
     commands::blocking(move || commands::with_preferences(&app, &state, |p| Ok(match key {
         CapturePreferenceKey::LibraryFolder => p.library_folder().map(|path| path.to_string_lossy().into_owned()),
@@ -39,12 +46,13 @@ pub async fn desktop_capture_preference(app: AppHandle, state: State<'_, Capture
         CapturePreferenceKey::RecordingShortcut => p.bindings().recording_shortcut,
         CapturePreferenceKey::VoiceShortcut => p.bindings().voice_shortcut,
         CapturePreferenceKey::MainWindowShortcut => p.bindings().main_window_shortcut,
+        CapturePreferenceKey::NotchShortcut => p.bindings().notch_shortcut,
     }))).await
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CapturePreferenceKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, MainWindowShortcut, LibraryFolder }
+pub enum CapturePreferenceKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, MainWindowShortcut, NotchShortcut, LibraryFolder }
 
 pub(super) fn publish_preference(app: &AppHandle, key: &str, value: Option<&str>) {
     use tauri::Emitter;

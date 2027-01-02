@@ -7449,6 +7449,7 @@ localTailscale: {
       openInHappier: "Happierで開く",
     },
     overlay: {
+      openShortcut: "ノッチを開くショートカット",
       notchConversationPresentationTitle: "ノッチで会話を選択したとき",
       notchConversationPresentationSubtitle: "会話を右クリックすると、開く場所を選べます。",
       notchConversationOverlayTitle: "ノッチに表示",

@@ -7228,6 +7228,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       openInHappier: "Abrir no Happier",
     },
     overlay: {
+      openShortcut: "Atalho para abrir o notch",
       notchConversationPresentationTitle: "Ao selecionar uma conversa no notch",
       notchConversationPresentationSubtitle: "Clique com o botão direito em uma conversa para escolher onde abri-la.",
       notchConversationOverlayTitle: "Mostrar no notch",

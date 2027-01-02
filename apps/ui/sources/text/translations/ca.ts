@@ -6762,6 +6762,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             openInHappier: "Obre a Happier",
         },
         overlay: {
+            openShortcut: "Drecera per obrir l’osca",
             notchConversationPresentationTitle: "Quan premo una conversa a l’osca",
             notchConversationPresentationSubtitle: "Fes clic dret en una conversa per triar on obrir-la.",
             notchConversationOverlayTitle: "Mostra-la a l’osca",

@@ -320,7 +320,7 @@ export default {
         ],
         [
           'Do the shortcuts work while I’m in another app?',
-          'Yes. Capture answers to ⇧⌘2 on macOS and Ctrl+Shift+2 on Windows and Linux from any app, and you can give recording and Voice a key of their own. On Linux with Wayland your desktop has to offer global shortcuts; Voice then starts and ends with a press instead of a hold.',
+          'Yes. Capture answers to ⇧⌘2 on macOS and Ctrl+Shift+2 on Windows and Linux from any app. You can also choose keys for recording, Voice and opening the notch. On Linux with Wayland your desktop has to offer global shortcuts, and Voice starts and ends with a press.',
         ],
         [
           'Can the notch hide what my agents are working on?',

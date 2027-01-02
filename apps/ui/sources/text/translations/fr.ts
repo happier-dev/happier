@@ -6946,6 +6946,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       openInHappier: "Ouvrir dans Happier",
     },
     overlay: {
+      openShortcut: "Raccourci pour ouvrir l’encoche",
       notchConversationPresentationTitle: "Quand je sélectionne une conversation dans l’encoche",
       notchConversationPresentationSubtitle: "Fais un clic droit sur une conversation pour choisir où l’ouvrir.",
       notchConversationOverlayTitle: "Afficher dans l’encoche",

@@ -6678,6 +6678,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             openInHappier: "In Happier öffnen",
         },
         overlay: {
+            openShortcut: "Tastenkürzel zum Öffnen der Notch",
             notchConversationPresentationTitle: "Wenn ich im Notch auf eine Unterhaltung klicke",
             notchConversationPresentationSubtitle: "Wähle per Rechtsklick auf eine Unterhaltung, wo sie geöffnet wird.",
             notchConversationOverlayTitle: "Im Notch anzeigen",

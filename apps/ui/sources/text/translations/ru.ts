@@ -6837,6 +6837,7 @@ export const ru: TranslationStructure = {
       openInHappier: "Открыть в Happier",
     },
     overlay: {
+      openShortcut: "Сочетание клавиш для открытия выреза",
       notchConversationPresentationTitle: "При нажатии на беседу в вырезе",
       notchConversationPresentationSubtitle: "Щёлкните беседу правой кнопкой мыши, чтобы выбрать, где её открыть.",
       notchConversationOverlayTitle: "Показать в вырезе",

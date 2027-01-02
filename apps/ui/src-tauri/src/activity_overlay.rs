@@ -243,6 +243,7 @@ pub struct ActivityOverlayState(
 #[derive(Clone, Default)]
 struct ActivityOverlayRuntimeState {
     presentation_request: Option<presentation_request::PresentationRequest>,
+    presentation_keyboard_pending: bool,
     last_sync_payload: Option<DesktopActivityOverlaySyncPayload>,
     last_window_state: Option<DesktopActivityOverlayWindowStatePayload>,
     last_main_host_failure: Option<String>,
@@ -368,6 +369,8 @@ pub(crate) fn release_for_menu_bar(app: &AppHandle) {
         guard.present = None;
         guard.envelope = None;
         guard.last_host_settings = None;
+        guard.presentation_request = None;
+        guard.presentation_keyboard_pending = false;
         guard.display_change_debounce = Default::default();
     };
 }
@@ -611,6 +614,10 @@ fn record_activity_overlay_sync(
     let changed = sync_requires_frame(guard.last_sync_payload.as_ref(), &payload, guard.present);
     if changed {
         guard.envelope = None;
+    }
+    if !payload.policy.enabled {
+        guard.presentation_keyboard_pending = false;
+        guard.presentation_request = None;
     }
     guard.last_sync_payload = Some(payload);
     state.1.set_follows_main_display(follows_main);

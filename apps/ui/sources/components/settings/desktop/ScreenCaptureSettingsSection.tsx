@@ -16,8 +16,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useHoldToTalkUnavailable } from '@/voice/settings/useHoldToTalkUnavailable';
 
 import { DESKTOP_SETTINGS } from './desktopSettings';
-import { describeDesktopShortcutFailure, formatNativeBinding, readDesktopShortcutStatus, recordDesktopShortcut,
-    requiresDesktopShortcutSettings, type DesktopShortcutPlatform, type DesktopShortcutsRead } from './desktopShortcutState';
+import { projectDesktopShortcut, recordDesktopShortcut, requiresDesktopShortcutSettings,
+    type DesktopShortcutPlatform, type DesktopShortcutsRead } from './desktopShortcutState';
 import { ScreenCaptureSettingsRows, type CaptureShortcutKey, type CaptureShortcutRow } from './ScreenCaptureSettingsRows';
 import { useScreenCaptureSettings } from './useScreenCaptureSettings';
 
@@ -27,29 +27,22 @@ export function projectCaptureShortcutRows(
     /** Why the chosen Voice service can't be held to talk; the native Voice shortcut is a hold. */
     holdToTalkUnavailable: string | null = null,
 ): Readonly<Record<CaptureShortcutKey, CaptureShortcutRow>> {
-    const snapshot = read.status === 'ready' ? read.value : null;
-    const status = readDesktopShortcutStatus(read);
-    const portalSettings = requiresDesktopShortcutSettings(snapshot);
-    const row = (key: CaptureShortcutKey): CaptureShortcutRow => {
-        const binding = snapshot?.bindings.find((candidate) => candidate.key === key);
-        const portal = snapshot?.backend === 'portal';
+    const project = (key: CaptureShortcutKey): CaptureShortcutRow => {
+        const { row, portal, removable } = projectDesktopShortcut(read, key, platform);
         const noInstant = portal && key === 'instantWindowShortcut';
         const voice = key === 'voiceShortcut';
-        const rowStatus = voice && status === 'ready' && !binding ? 'failed' : status;
         return {
-            status: rowStatus,
-            label: rowStatus === 'ready' && binding?.active
-                ? (portal ? binding.active : formatNativeBinding(binding.active, platform)) : null,
+            ...row,
             note: noInstant ? t('screenCapture.settings.notOnWayland')
-                : describeDesktopShortcutFailure(binding) ?? (voice && !portalSettings && rowStatus === 'ready'
+                : row.note ?? (voice && row.editable
                     ? portal ? t('screenCapture.settings.voiceShortcutToggle')
                         : holdToTalkUnavailable ?? t('screenCapture.settings.voiceShortcutHold') : null),
-            editable: !noInstant && !portalSettings && rowStatus === 'ready',
-            ...(voice && !portal && rowStatus === 'ready' && binding?.active ? { removable: true } : {}),
+            editable: !noInstant && row.editable,
+            ...(voice && removable ? { removable: true } : {}),
         };
     };
-    return { captureShortcut: row('captureShortcut'), instantWindowShortcut: row('instantWindowShortcut'),
-        recordingShortcut: row('recordingShortcut'), voiceShortcut: row('voiceShortcut') };
+    return { captureShortcut: project('captureShortcut'), instantWindowShortcut: project('instantWindowShortcut'),
+        recordingShortcut: project('recordingShortcut'), voiceShortcut: project('voiceShortcut') };
 }
 
 /** Mounted only in the desktop app, so its native reads start with the page and end with it. */

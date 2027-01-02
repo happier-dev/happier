@@ -17,12 +17,13 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState as
 mod portal;
 
 pub const SHORTCUT_EVENT: &str = "desktopCapture://shortcuts";
-const KEYS: [CaptureBindingKey; 5] = [
+const KEYS: [CaptureBindingKey; 6] = [
     CaptureBindingKey::CaptureShortcut,
     CaptureBindingKey::InstantWindowShortcut,
     CaptureBindingKey::RecordingShortcut,
     CaptureBindingKey::VoiceShortcut,
     CaptureBindingKey::MainWindowShortcut,
+    CaptureBindingKey::NotchShortcut,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -318,6 +319,7 @@ fn dispatch(app: &AppHandle, key: CaptureBindingKey, activation_token: Option<St
         // The Wayland portal path only consumes activation.
         CaptureBindingKey::VoiceShortcut => return dispatch_voice(app, VoiceShortcut::Toggle),
         CaptureBindingKey::MainWindowShortcut => return crate::window_chrome::toggle_main_window_shortcut(app, activation_token),
+        CaptureBindingKey::NotchShortcut => return crate::activity_overlay::open_from_shortcut(app),
     };
     triggers::dispatch(app, intent);
 }
@@ -394,6 +396,7 @@ pub fn update_binding(
                     CaptureBindingKey::RecordingShortcut => "recordingShortcut",
                     CaptureBindingKey::VoiceShortcut => "voiceShortcut",
                     CaptureBindingKey::MainWindowShortcut => "mainWindowShortcut",
+                    CaptureBindingKey::NotchShortcut => "notchShortcut",
                 };
                 super::preference_commands::publish_preference(app, name, requested.as_deref());
             }

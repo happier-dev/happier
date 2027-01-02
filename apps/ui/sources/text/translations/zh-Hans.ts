@@ -6857,6 +6857,7 @@ export const zhHans: TranslationStructure = {
       openInHappier: "在 Happier 中打开",
     },
     overlay: {
+      openShortcut: "打开刘海面板的快捷键",
       notchConversationPresentationTitle: "在刘海处点击对话时",
       notchConversationPresentationSubtitle: "右键点击对话可选择打开位置。",
       notchConversationOverlayTitle: "在刘海处显示",

@@ -4,7 +4,7 @@ use std::{fs, io::Write, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CaptureBindingKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, MainWindowShortcut }
+pub enum CaptureBindingKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, MainWindowShortcut, NotchShortcut }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -15,11 +15,12 @@ pub struct Bindings {
     pub voice_shortcut: Option<String>,
     pub main_window_shortcut: Option<String>,
     pub main_window_shortcut_enabled: bool,
+    pub notch_shortcut: Option<String>,
 }
 impl Default for Bindings {
     fn default() -> Self {
         Self { capture_shortcut: Some("CmdOrCtrl+Shift+2".into()), instant_window_shortcut: None, recording_shortcut: None,
-            voice_shortcut: None, main_window_shortcut: None, main_window_shortcut_enabled: false }
+            voice_shortcut: None, main_window_shortcut: None, main_window_shortcut_enabled: false, notch_shortcut: None }
     }
 }
 impl Bindings {
@@ -28,7 +29,8 @@ impl Bindings {
             CaptureBindingKey::InstantWindowShortcut => self.instant_window_shortcut.as_deref(),
             CaptureBindingKey::RecordingShortcut => self.recording_shortcut.as_deref(),
             CaptureBindingKey::VoiceShortcut => self.voice_shortcut.as_deref(),
-            CaptureBindingKey::MainWindowShortcut => self.main_window_shortcut.as_deref() }
+            CaptureBindingKey::MainWindowShortcut => self.main_window_shortcut.as_deref(),
+            CaptureBindingKey::NotchShortcut => self.notch_shortcut.as_deref() }
     }
 }
 
@@ -65,6 +67,7 @@ impl CapturePreferences {
             CaptureBindingKey::InstantWindowShortcut => next.bindings.instant_window_shortcut = binding,
             CaptureBindingKey::RecordingShortcut => next.bindings.recording_shortcut = binding,
             CaptureBindingKey::VoiceShortcut => next.bindings.voice_shortcut = binding,
+            CaptureBindingKey::NotchShortcut => next.bindings.notch_shortcut = binding,
             CaptureBindingKey::MainWindowShortcut => unreachable!("main window saves its key and enabled flag together"),
         }
         self.persist(next)?;
@@ -110,6 +113,23 @@ impl CapturePreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notch_shortcut_is_unbound_in_older_preferences_and_can_be_set_and_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("capture-preferences.json");
+        std::fs::write(&path, br#"{"captureShortcut":"Alt+2"}"#).unwrap();
+        let key = CaptureBindingKey::NotchShortcut;
+        let mut preferences = CapturePreferences::load(path.clone()).unwrap();
+        assert_eq!(preferences.bindings().get(key), None);
+        assert!(preferences.set_binding(key, Some("Alt+Shift+K".into())).unwrap());
+        let mut preferences = CapturePreferences::load(path.clone()).unwrap();
+        assert_eq!(preferences.bindings().get(key), Some("Alt+Shift+K"));
+        assert!(preferences.set_binding(key, None).unwrap());
+        let bindings = CapturePreferences::load(path).unwrap().bindings();
+        assert_eq!(bindings.get(key), None);
+        assert_eq!(bindings.get(CaptureBindingKey::CaptureShortcut), Some("Alt+2"));
+    }
+
     #[test]
     fn the_main_window_key_is_opt_in_and_disabling_it_keeps_the_saved_key() {
         let root = tempfile::tempdir().unwrap();

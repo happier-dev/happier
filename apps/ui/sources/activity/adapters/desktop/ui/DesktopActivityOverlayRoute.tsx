@@ -238,7 +238,7 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
         void listenDesktopActivityOverlayPresentation((request) => {
             const focus = request.focus && request.state !== 'rest';
             expandedFocusPendingRef.current = focus;
-            dispatch({ type: 'set', state: request.state });
+            dispatch({ type: 'set', state: request.state, preservePin: request.preservePin });
             // Focus can be requested while the panel is already open (including a repeated pin).
             if (focus) signalExpandedFocusRequest();
         }).then((unlisten) => {

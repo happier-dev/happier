@@ -6242,6 +6242,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		            openInHappier: "在 Happier 中開啟",
 		        },
 		        overlay: {
+		            openShortcut: "開啟瀏海面板的快捷鍵",
 		            notchConversationPresentationTitle: "在瀏海處點擊對話時",
 		            notchConversationPresentationSubtitle: "以右鍵點擊對話可選擇開啟位置。",
 		            notchConversationOverlayTitle: "在瀏海處顯示",
