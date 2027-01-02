@@ -1220,7 +1220,7 @@ export class ApiSessionClient extends EventEmitter {
     };
 
     /** Admitted Review settlement is tied to this Session process, across turns and reconnects. */
-    readonly reviewSettlementHome = {
+    readonly reviewSettlementHome: Readonly<{ connection: HomeReadConnection; signal: AbortSignal }> = {
         connection: this.homeReadConnection,
         signal: this.terminalPendingSettlementOperationAbortController.signal,
     };
