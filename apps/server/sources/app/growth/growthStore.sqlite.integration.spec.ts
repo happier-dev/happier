@@ -494,7 +494,9 @@ it('resumes scheduled Search Console sync from the last final day moved from a M
     await expect(store.finishCloudImport(siteId, 2)).resolves.toMatchObject({ ok: true });
     await expect(store.finishMove(siteId, 2)).resolves.toMatchObject({ ok: true });
     const signal = new AbortController().signal;
+    await expect(store.readSiteRow(siteId, 'site', growthGscSyncStateRowId(property))).resolves.toBeNull();
     const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, Date.now(), signal);
+    expect(basis).toMatchObject({ latestFinalDate: '2026-10-11', coveredDeployPageStarts: [] });
     const dateRequests: string[] = [];
     const observation = await fetchHostedGscSync({ gscProperty: property, accessToken: 'fixture', signal, ...basis,
         http: { async request({ body, url }) {
@@ -525,6 +527,7 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
     const firstDay = pacificDay(first);
     const secondDay = pacificDay(second);
     const beforeDay = pacificDay(dayAt(-23));
+    const failedDay = pacificDay(dayAt(-30));
     const requested: string[] = [];
     const http: Parameters<typeof fetchHostedGscSync>[0]['http'] = { async request({ body, url }) {
         const { dimensions: [dimension], startDate, endDate } = JSON.parse(Buffer.from(body ?? '').toString());
@@ -532,6 +535,7 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
             .filter(date => date !== pacificDay(dayAt(-18)));
         if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
             requested.push(startDate);
+            if (startDate === failedDay) return { status: 503, finalUrl: url, headers: {}, body: Buffer.from('{}') };
         }
         const rows = dimension === 'date'
             ? dates.filter(date => date >= startDate && date <= endDate).map(date => ({ keys: [date], ...metrics(100) }))
@@ -547,6 +551,7 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
         await expect(inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, {
             property, window: { windowStart, windowEnd }, latestFinalDate: snapshot.latestFinalDate, syncedAt: Date.now(),
             daily: daily.map(({ keys, ...row }) => ({ date: keys[0]!, ...row })), dimensions: [],
+            eligibleDeployPageStarts: basis.eligibleDeployPageStarts,
             deployPages: deployPages?.map(({ windowStart, windowEnd, pages }) => ({
                 window: { windowStart, windowEnd }, pages: pages.map(({ keys, ...row }) => ({ key: keys[0]!, ...row })),
             })),
@@ -562,13 +567,14 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
         },
     });
     await expect(store.writeSiteRows(siteId, 1, [
-        crawl('late', first), crawl('overlapping-empty', second), crawl('expired', dayAt(-29)), crawl('not-final', dayAt(-4)),
+        crawl('late', first), crawl('overlapping-empty', second), crawl('overlapping-failed', dayAt(-23)),
+        crawl('expired', dayAt(-29)), crawl('not-final', dayAt(-4)),
     ])).resolves.toEqual({ ok: true });
     await sync();
-    expect(requested.toSorted()).toEqual([beforeDay, firstDay, secondDay]);
+    expect(requested.toSorted()).toEqual([failedDay, beforeDay, firstDay, secondDay]);
     requested.length = 0;
     await sync();
-    expect(requested).toEqual([secondDay]);
+    expect(requested).toEqual([failedDay]);
     for (const client of [store, createHostedGrowthStore(owner.id)]) {
         const read = await readCloudDeploySearchEvidence({ listSiteRows: client.listSiteRows },
             { id: siteId, gscProperty: property, bingProperty: null }, signal);
@@ -577,4 +583,60 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
             pre: metrics(100), post: metrics(40),
         }]]) });
     }
+});
+
+it('keeps empty Search Console deploy periods scoped to a property and only while eligible', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const property = 'https://example.test/';
+    const otherProperty = 'https://example.test/guide/';
+    const store = createHostedGrowthStore(owner.id);
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const now = Date.parse('2026-11-28T20:00:00Z');
+    await expect(store.writeSiteRows(siteId, 1, [{ kind: 'crawl', id: 'deploy', value: {
+        header: { trigger: 'manual', deploymentId: 'deploy', servingUrl: property, startedAt: now,
+            deploymentObservedAt: Date.parse('2026-11-15T20:00:00Z'), finishedAt: now },
+        summary: { state: 'succeeded', truncated: false, pagesTotal: 0 },
+    } }])).resolves.toEqual({ ok: true });
+
+    const signal = new AbortController().signal;
+    const basisFor = (property: string, at = now) =>
+        readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, at, signal);
+    const window = { windowStart: '2026-11-01', windowEnd: '2026-11-28' };
+    const before = { windowStart: '2026-11-08', windowEnd: '2026-11-14' };
+    const after = { windowStart: '2026-11-15', windowEnd: '2026-11-21' };
+    const starts = [before.windowStart, after.windowStart];
+    const { eligibleDeployPageStarts } = await basisFor(property);
+    const snapshot = { property, window, latestFinalDate: window.windowEnd, syncedAt: 1,
+        daily: [], dimensions: [], queryPages: [], eligibleDeployPageStarts };
+    const write = (value: Parameters<typeof store.writeGscSnapshotInTx>[3]) =>
+        expect(inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, value))).resolves.toEqual({ ok: true });
+    const readState = (property: string) => store.readSiteRow(siteId, 'site', growthGscSyncStateRowId(property));
+    await write(snapshot);
+    await write({ ...snapshot, property: otherProperty });
+    const emptyPeriods = [before, after].map(window => ({ window, pages: [] }));
+    await write({ ...snapshot, syncedAt: 2, deployPages: emptyPeriods });
+    await expect(readState(property)).resolves.toMatchObject({
+        value: { syncedAt: 2, queryPageWindow: window, emptyDeployPageStarts: starts },
+    });
+    await expect(basisFor(property)).resolves.toMatchObject({ coveredDeployPageStarts: starts });
+    await expect(basisFor(otherProperty)).resolves.toMatchObject({ coveredDeployPageStarts: [] });
+
+    const statementStart = sqlStatements.length;
+    await write({ ...snapshot, syncedAt: 3 });
+    expect(sqlStatements.slice(statementStart).filter(sql => /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql))).toEqual([]);
+    await expect(readState(property)).resolves.toMatchObject({ value: { syncedAt: 2, emptyDeployPageStarts: starts } });
+
+    await write({ ...snapshot, syncedAt: 4, deployPages: [{ window: before,
+        pages: [{ key: property + 'guide', clicks: 1, impressions: 10, ctr: 0.1, position: 5 }],
+    }] });
+    await expect(readState(property)).resolves.toMatchObject({ value: { emptyDeployPageStarts: [after.windowStart] } });
+    await expect(basisFor(property)).resolves.toMatchObject({ coveredDeployPageStarts: starts });
+
+    const expiredBasis = await basisFor(property, Date.parse('2026-12-14T20:00:00Z'));
+    expect(expiredBasis.deployDays).toEqual([]);
+    await write({ ...snapshot, syncedAt: 5, eligibleDeployPageStarts: expiredBasis.eligibleDeployPageStarts });
+    expect((await readState(property))?.value).toEqual({
+        property, ...window, latestFinalDate: window.windowEnd, syncedAt: 5, queryPageWindow: window,
+    });
 });

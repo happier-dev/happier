@@ -283,7 +283,16 @@ export async function readHostedGscDeployDays(history: CloudHistoryReader, siteI
     return [...days];
 }
 
+const emptyDeployPageStartsSchema = defineProtocolArray(snapshotDay);
+
+export function readEmptyDeployPageStarts(state: unknown): readonly string[] {
+    const parsed = emptyDeployPageStartsSchema.safeParse(state && typeof state === 'object'
+        && 'emptyDeployPageStarts' in state ? state.emptyDeployPageStarts : undefined);
+    return parsed.success ? parsed.data : [];
+}
+
 export type HostedGscSyncBasis = Readonly<{
+    eligibleDeployPageStarts: readonly string[];
     latestFinalDate: string | undefined;
     deployDays: readonly string[];
     coveredDeployPageStarts: readonly string[];
@@ -298,12 +307,16 @@ export async function readHostedGscSyncBasis(history: CloudHistoryReader, siteId
     const latestFinalDate = state && typeof state === 'object' && 'latestFinalDate' in state
         && typeof state.latestFinalDate === 'string' ? state.latestFinalDate
         : state === undefined ? await readTransferredGscCutoff(history, siteId, property, signal) : undefined;
-    const covered = await Promise.all(deployPageWindows(deployDays, californiaDate(now)).map(async period => {
+    const periods = deployPageWindows(deployDays, californiaDate(now));
+    const emptyStarts = new Set(readEmptyDeployPageStarts(state));
+    const covered = await Promise.all(periods.map(async period => {
+        if (emptyStarts.has(period.startDate)) return period.startDate;
         const idPrefix = growthGscDimensionRowPrefix(property, 'page', { windowStart: period.startDate, windowEnd: period.endDate });
         const [row] = await history.listSiteRows(siteId, 'gscDimension', { take: 1, idPrefix }, { signal });
         return row ? period.startDate : undefined;
     }));
-    return { latestFinalDate, deployDays, coveredDeployPageStarts: covered.filter(start => start !== undefined) };
+    return { latestFinalDate, deployDays, eligibleDeployPageStarts: periods.map(period => period.startDate),
+        coveredDeployPageStarts: covered.filter(start => start !== undefined) };
 }
 
 export function fetchHostedGscSync(input: {

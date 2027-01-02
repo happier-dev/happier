@@ -1556,6 +1556,7 @@ describe('Growth worker SQLite execution', () => {
         const grants: string[] = [];
         const queries: string[] = [];
         const deployPageStarts: string[] = [];
+        let emptyDeployPageStart: string | undefined;
         const now = new Date();
         // Exercise three occurrences under the fixture's two-sync monthly allowance.
         const firstPassAt = scenario === 'initial sync'
@@ -1608,6 +1609,7 @@ describe('Growth worker SQLite execution', () => {
                     queries.push(dimension);
                     if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
                         deployPageStarts.push(startDate);
+                        if (startDate === emptyDeployPageStart) return Response.json({ rows: [] });
                         return Response.json({ rows: [{ keys: ['https://example.com/guide'],
                             clicks: 1, impressions: 10, ctr: 0.1, position: 7 }] });
                     }
@@ -1675,6 +1677,7 @@ describe('Growth worker SQLite execution', () => {
                 const observedAt = firstPassAt - 14 * dayMs;
                 const pacificDay = (at: number) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' }).format(at);
                 const expectedWindows = [pacificDay(observedAt - 7 * dayMs), pacificDay(observedAt)];
+                emptyDeployPageStart = expectedWindows[0];
                 expect(deployPageStarts).toEqual([]);
                 await expect(store.writeSiteRows(siteId, 1, [{ kind: 'crawl', id: 'late-deploy', value: {
                     header: { trigger: 'manual', deploymentId: 'late-deploy', servingUrl: 'https://example.com',

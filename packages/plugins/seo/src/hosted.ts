@@ -6,7 +6,7 @@ import { httpUrl } from './sites.js';
 export { projectHostedBingObservation, readReplacedTransferredGscRows } from './searchPerformance.js';
 export { auditCrawl } from './audit.js';
 export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice, queryPageDimensions, readHostedGscDeployDays,
-    readHostedGscSyncBasis, type HostedGscSyncBasis } from './gsc.js';
+    readEmptyDeployPageStarts, readHostedGscSyncBasis, type HostedGscSyncBasis } from './gsc.js';
 export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential,
     invokeHostedGscCredential } from './gscAccount.js';
 export { exchangeGscOAuthGrant, GSC_OAUTH_SCOPE, GSC_OAUTH_TOKEN_URL, type GscOAuthWebClient } from './gscOAuth.js';

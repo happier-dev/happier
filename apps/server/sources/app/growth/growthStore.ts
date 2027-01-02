@@ -40,7 +40,7 @@ import {
     type GrowthSiteEraseResult,
     type GrowthSiteRowsSelection,
 } from '@happier-dev/protocol/growth/growthPlacementV1';
-import { readReplacedTransferredGscRows } from '@happier-dev/plugins-seo/hosted';
+import { readEmptyDeployPageStarts, readReplacedTransferredGscRows } from '@happier-dev/plugins-seo/hosted';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import {
     growthGscDayRowPrefix, growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
@@ -77,6 +77,7 @@ export type GscSnapshot = Readonly<{
     dimensions: readonly (Omit<GscDimensionValue, 'property' | 'dimension' | 'syncedAt' | keyof GrowthGscWindow>
         & { dimension: 'query' | 'page' })[];
     queryPages?: readonly Omit<GscDimensionValue, 'property' | 'dimension' | 'syncedAt' | keyof GrowthGscWindow>[];
+    eligibleDeployPageStarts?: readonly string[];
     deployPages?: readonly Readonly<{
         window: GrowthGscWindow;
         pages: readonly Omit<GscDimensionValue, 'dimension' | 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
@@ -892,7 +893,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
-        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions, queryPages, deployPages = [] }) => {
+        writeGscSnapshotInTx: async (tx, siteId, revision, {
+            property, window, latestFinalDate, syncedAt, daily, dimensions, queryPages, eligibleDeployPageStarts, deployPages = [],
+        }) => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
             const stateRowId = growthGscSyncStateRowId(property);
@@ -920,7 +923,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 && 'queryPageWindow' in previousState ? previousState.queryPageWindow : undefined);
             const queryPageWindow = queryPages === undefined
                 ? (previousQueryPageWindow.success ? previousQueryPageWindow.data : undefined) : window;
-            const state = prepareRow(siteId, { ...stateRow, value: { ...stateRow.value, ...(queryPageWindow ? { queryPageWindow } : {}) } });
+            const eligibleStarts = eligibleDeployPageStarts && new Set(eligibleDeployPageStarts);
+            const emptyStarts = new Set(readEmptyDeployPageStarts(previousState).filter(start => !eligibleStarts || eligibleStarts.has(start)));
+            for (const { window, pages } of deployPages) {
+                if (pages.length) emptyStarts.delete(window.windowStart);
+                else emptyStarts.add(window.windowStart);
+            }
+            const state = prepareRow(siteId, { ...stateRow, value: { ...stateRow.value,
+                ...(queryPageWindow ? { queryPageWindow } : {}),
+                ...(emptyStarts.size ? { emptyDeployPageStarts: [...emptyStarts].sort() } : {}),
+            } });
             prepared.push(state);
             const dimensionKey = (prefix: string) => `${historyPrefix(siteId)}gscDimension/${encodeId(prefix)}`;
             const deployWindows = deployPages.map(observation => ({

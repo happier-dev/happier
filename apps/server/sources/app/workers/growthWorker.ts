@@ -748,6 +748,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
             ],
             queryPages: value.queryPages === undefined ? undefined
                 : queryPageDimensions(value.queryPages, value.windowStart, value.windowEnd),
+            eligibleDeployPageStarts: basis.eligibleDeployPageStarts,
             deployPages: value.deployPages?.map(({ windowStart, windowEnd, pages }) => ({
                 window: { windowStart, windowEnd }, pages: pages.map(({ keys, ...metrics }) => ({ key: keys[0]!, ...metrics })),
             })),
