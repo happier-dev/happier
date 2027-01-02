@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Session } from 'node:inspector/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiArtifactsManifestV2Schema, computePluginUiArtifactFileSetSha256DigestV1,
   computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -155,6 +156,32 @@ describe('build-owned bundled app declarations', () => {
       normalizedManifest: { ...manifest, version: '0.0.1' },
       declaredExecution: { daemonActions: true, contributionPoints: false },
     });
+  });
+
+  it('keeps the published form field order when building a declaration from source', async () => {
+    const source = PluginPortableReleaseManifestV1Schema.parse({
+      ...manifest,
+      contributes: { ...manifest.contributes, actions: [{
+        ...manifest.contributes.actions[0],
+        inputHints: { fields: [{ path: 'project', title: 'Project', widget: 'text' }] },
+        inputSchema: {
+          type: 'object',
+          properties: { workspace: { type: 'string' }, project: { type: 'string' }, extension: { type: 'string' } },
+          required: ['workspace', 'project', 'extension'],
+          additionalProperties: false,
+        },
+      }] },
+    });
+    const readFormFields = async input => {
+      const declaration = await project(input, []);
+      const [action] = declaration.normalizedManifest.contributes.actions;
+      return normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema)?.fields
+        .map(({ path, widget }) => [path, widget]);
+    };
+    const published = JSON.parse(serializeCanonicalPluginManifest(source));
+    const fields = [['project', 'text'], ['extension', 'text'], ['workspace', 'text']];
+    expect(await readFormFields(published)).toEqual(fields);
+    expect(await readFormFields(source)).toEqual(fields);
   });
 
   it('refuses lossy schema serialization while retaining unsupported JSON and canonical optional fields', async () => {

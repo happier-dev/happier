@@ -5,6 +5,7 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
   const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
   const { normalizeStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
+  const { canonicalizeJsonValue } = await import('../../../src/plugins/manifest/serialize.ts');
   const { compactActionSchemas } = await import('./actionSchemas.ts');
   const declaration = PluginPortableReleaseManifestV1Schema.safeParse(manifest);
   if (!declaration.success) {
@@ -16,7 +17,17 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   // JSON publication must not silently omit opaque schema members (for
   // example enum: undefined) and thereby change their authored meaning.
   normalizeStrictJsonValue(normalizedManifest);
-  const compactedManifest = compactActionSchemas(normalizedManifest);
+  // Match indexed manifest publication: schema property order drives inferred
+  // form fields, while explicitly authored fields keep their array order.
+  const compactedManifest = compactActionSchemas({
+    ...normalizedManifest,
+    contributes: {
+      ...normalizedManifest.contributes,
+      actions: normalizedManifest.contributes.actions.map(action => action.inputSchema
+        ? { ...action, inputSchema: canonicalizeJsonValue(action.inputSchema) }
+        : action),
+    },
+  });
   const pluginId = compactedManifest.id;
   return {
     pluginId, pluginVersion: packageVersion, packageName,
