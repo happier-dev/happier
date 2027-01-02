@@ -5,6 +5,7 @@ import { isWorkflowSessionScopeTargetV1 } from '../../workflows/workflowSessionS
 import { WorkflowDiscussionRoundProjectResultV1Schema } from '../../workflows/workflowDiscussionRoundV1.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
+import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 
@@ -95,6 +96,22 @@ describe('Discussion round projection demand', () => {
       .toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
     expect(scopes).toHaveLength(2);
   });
+  it.each([
+    ['a new worktree', { machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/worktrees/repair', checkoutRootPath: '/worktrees/repair' } }, {}],
+    ['another computer', { machineId: 'machine-b', project: { machineId: 'machine-b', directory: '/repo', checkoutRootPath: '/repo' } }, {}],
+    ['a new worktree of a Run an API token started', { machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/worktrees/repair', checkoutRootPath: '/worktrees/repair' } },
+      { externalActionCredential: { accountId: 'account-1', principalId: 'token', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1 } }],
+  ])('reads its own Run for a review step in %s', async (_, place, credential) => {
+    const f = await fixture('projector-in-if', 2, 'review');
+    const executor = createActionExecutor({ ...f.deps,
+      resolveSessionReference: async () => ({ kind: 'unique', address: f.address }),
+      reviewCommentAction: async () => ({ items: [], cursor: null }),
+    } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('reviews.comments.list', { sessionId: f.address.sessionId },
+      { ...f.context(f.rounds[2]!.complete), externalActionTarget: { kind: 'machine', ...place }, ...credential } as ReturnType<typeof f.context>))
+      .resolves.toMatchObject({ ok: true, result: { items: [] } });
+  });
+
   it('keeps an original-parent failed descendant retryable', async () => {
     const f = await fixture('projector-in-if');
     await expect(f.retry(f.rounds[2]!.complete)).resolves.toEqual(expect.any(String));

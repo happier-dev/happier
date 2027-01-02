@@ -44,7 +44,12 @@ export async function readActionWorkflowInvocationContextV1(
     if (failure) throw createActionExecuteFailureError(failure);
     return result;
   };
-  const common = { context, ...(context.signal ? { signal: context.signal } : {}) };
+  // The step may work in another folder or on another computer than its Run was accepted for; its Run id alone names
+  // what is read. An API token's targets name computers, so its read keeps the computer.
+  const { externalActionTarget: place, ...stepContext } = context;
+  const readContext: ActionExecutorContext = context.externalActionCredential && place?.kind === 'machine'
+    ? { ...stepContext, externalActionTarget: { kind: 'machine', machineId: place.machineId } } : stepContext;
+  const common = { context: readContext, ...(context.signal ? { signal: context.signal } : {}) };
   try {
     const opened = WorkflowRunGetResultV1Schema.parse(await invoke({ ...common,
       actionId: 'workflow.run.get', input: { runId: caller.runId, includeUsage: false } }));
