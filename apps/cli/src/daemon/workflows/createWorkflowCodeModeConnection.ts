@@ -3,6 +3,9 @@ import { omitPullRequestGithubStepOwnership } from './workflowActionAdmission';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { createWorkflowCodeActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import {
   ActionIdSchema,
   SESSION_TOOLS_CALL_ACTION_ID_V1,
@@ -92,11 +95,23 @@ export function projectWorkflowCodeMcpSecretRefusal(error: unknown): ScriptToolF
   return undefined;
 }
 
-function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
+function toScriptToolResult(
+  result: ActionExecuteResult, actionId: string, input: unknown, context: ActionExecutorContext,
+): ScriptToolResult {
   if (result.ok) {
     return { ok: true, result: result.result ?? null };
   }
-  return toScriptToolFailure(result);
+  const failure = toScriptToolFailure(result);
+  if (result.errorCode !== 'permission_request_not_found' || !isSessionAttentionResponseActionId(actionId)) {
+    return failure;
+  }
+  const sessionId = resolveSessionIdFromInput(input, context);
+  const { requestId, turnId } = readRecord(input);
+  if (!sessionId || typeof requestId !== 'string') return failure;
+  return {
+    ...failure,
+    sessionAttentionRefusal: { actionId, input: { sessionId, requestId, ...(typeof turnId === 'string' ? { turnId } : {}) } },
+  };
 }
 
 function toScriptToolFailure(result: ScriptToolFailure): ScriptToolFailure {
@@ -282,12 +297,12 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
             signal,
           });
           signal.throwIfAborted();
-          return toScriptToolResult(observed);
+          return toScriptToolResult(observed, actionId, input, callContext);
         } finally {
           await changeApprovalWait(false, signal);
         }
       }
-      return toScriptToolResult(outcome);
+      return toScriptToolResult(outcome, actionId, input, callContext);
     } catch (error) {
       signal.throwIfAborted();
       return {

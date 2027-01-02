@@ -20,6 +20,7 @@ const useStdioIpc = process.argv.includes('--stdio-ipc') || typeof process.send 
 const scriptConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
 const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor;
 const pending = new Map();
+const refusedToolRequestIds = new WeakMap();
 let nextId = 1;
 let sentOutcome = false;
 let stdioFramePrefix;
@@ -130,7 +131,9 @@ function handleInboundMessage(msg) {
     if (msg.ok) {
       entry.resolve(msg.result);
     } else {
-      entry.reject(new WorkerScriptToolRefusal(msg.errorCode || 'tool_failed', msg.error || 'Tool failed.', msg.failureCause, msg.details));
+      const refusal = new WorkerScriptToolRefusal(msg.errorCode || 'tool_failed', msg.error || 'Tool failed.', msg.failureCause, msg.details);
+      refusedToolRequestIds.set(refusal, msg.id);
+      entry.reject(refusal);
     }
     return;
   }
@@ -186,7 +189,9 @@ function handleInboundMessage(msg) {
         const message = err instanceof Error ? err.message : String(err);
         const failureCause = err && typeof err === 'object' && 'failureCause' in err ? err.failureCause : undefined;
         const details = err && typeof err === 'object' && 'details' in err ? err.details : undefined;
-        sendAndExit({ type: 'error', code, message, failureCause, details });
+        // A script can catch and recover, or throw a different error with the same code.
+        const refusedToolRequestId = refusedToolRequestIds.get(err);
+        sendAndExit({ type: 'error', code, message, failureCause, details, refusedToolRequestId });
       }
     })();
   }

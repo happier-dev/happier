@@ -1,11 +1,24 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ApprovalProfileSessionAttentionActionIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 export type ScriptToolOperation = 'search' | 'describe' | 'call';
 
+export type ScriptSessionAttentionRefusal = Readonly<{
+  actionId: ApprovalProfileSessionAttentionActionIdV1;
+  input: Readonly<{ sessionId: string; requestId: string; turnId?: string }>;
+}>;
+
 export type ScriptToolResult =
   | Readonly<{ ok: true; result: unknown }>
-  | Readonly<{ ok: false; errorCode: string; error: string; details?: ActionExecuteFailure['details']; failureCause?: ActionFailureCauseV1 }>;
+  | Readonly<{
+      ok: false;
+      errorCode: string;
+      error: string;
+      details?: ActionExecuteFailure['details'];
+      failureCause?: ActionFailureCauseV1;
+      sessionAttentionRefusal?: ScriptSessionAttentionRefusal;
+    }>;
 
 export type ScriptToolConnection = Readonly<{
   execute: (operation: ScriptToolOperation, input: Record<string, unknown>, signal: AbortSignal) => Promise<ScriptToolResult>;
@@ -27,6 +40,7 @@ export class ScriptToolRefusal extends Error {
   readonly code: string;
   readonly failureCause?: ActionFailureCauseV1;
   readonly details?: ActionExecuteFailure['details'];
+  readonly sessionAttentionRefusal?: ScriptSessionAttentionRefusal;
 
   constructor(result: Extract<ScriptToolResult, { ok: false }>) {
     super(result.error);
@@ -34,6 +48,7 @@ export class ScriptToolRefusal extends Error {
     this.code = result.errorCode;
     this.failureCause = result.failureCause;
     this.details = result.details;
+    this.sessionAttentionRefusal = result.sessionAttentionRefusal;
   }
 }
 

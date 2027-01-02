@@ -5395,6 +5395,11 @@ async function executeCodeBlock(
           break;
       }
     }
+    if (codeResult.sessionAttentionRefusal) {
+      await trySettleStaleSessionAttentionFailure({
+        ...codeResult.sessionAttentionRefusal, context, row: admitted, errorCode: codeResult.errorCode,
+      });
+    }
     const failed = await context.deps.store.commitFact({
       key: admitted.key,
       lifecycle: 'failed',
@@ -6060,7 +6065,7 @@ async function executeActionBlock(
     // An input, a seeded result, or a classifier output cannot waive the answer review.
     const attention = readSessionAttentionRunCauseV1(context.automationCause);
     const statusBinding = attention && actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
-      ? readTriggeringQuestionStatusProducer(leaf.input.requestId) : undefined;
+      ? readTriggeringAttentionStatusProducer(leaf.input.requestId) : undefined;
     const statusProducer = statusBinding ? await runtime.producerBinding.resolve(statusBinding) : undefined;
     const triggeringQuestionApprovalProfileId = attention && actionId === SESSION_STATUS_GET_ACTION_ID_V1
       && input.evaluateTriggeringQuestion === true
@@ -6839,16 +6844,16 @@ async function commitWorkflowAlertRecovery(observationKey: string, state: Workfl
     alertConditionStates: { [observationKey]: state } });
 }
 
-function readTriggeringQuestionStatusProducer(reference: WorkflowActionFieldBindingV1 | undefined): WorkflowAuthoredProducerRef | undefined {
+function readTriggeringAttentionStatusProducer(reference: WorkflowActionFieldBindingV1 | undefined): WorkflowAuthoredProducerRef | undefined {
   return reference?.kind === 'result' && reference.path?.length === 2
     && reference.path[0] === 'triggeringPendingRequest' && reference.path[1] === 'requestId'
     ? reference.producer : undefined;
 }
 
-function readTriggeringQuestionAnswers(context: ExecutionContext, statusBlockId: string): readonly WorkflowActionLeafV1[] {
+function readTriggeringAttentionResponses(context: ExecutionContext, statusBlockId: string): readonly WorkflowActionLeafV1[] {
   return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(context.authoredDefinition)).filter(
-    (block): block is WorkflowActionLeafV1 => block.kind === 'action' && block.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
-      && readTriggeringQuestionStatusProducer(block.input.requestId)?.blockId === statusBlockId,
+    (block): block is WorkflowActionLeafV1 => block.kind === 'action' && isSessionAttentionResponseActionId(block.actionId)
+      && readTriggeringAttentionStatusProducer(block.input.requestId)?.blockId === statusBlockId,
   );
 }
 
@@ -6859,8 +6864,9 @@ function readTriggeringQuestionApprovalProfileId(
 ): string | null | undefined {
   const readProfileId = (approvalProfileId: string | null | undefined) =>
     readWorkflowActionApprovalProfileId({ approvalProfileId, origin: context.origin }) ?? null;
-  const answerProfileIds = new Set(readTriggeringQuestionAnswers(context, statusBlockId).map(answer =>
-    readProfileId(context.materializedLeaves.find(leaf => leaf.sourceKey === context.sourceKey
+  const answerProfileIds = new Set(readTriggeringAttentionResponses(context, statusBlockId)
+    .filter(answer => answer.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1)
+    .map(answer => readProfileId(context.materializedLeaves.find(leaf => leaf.sourceKey === context.sourceKey
       && leaf.blockId === answer.id)?.selection.approvalProfileId)));
   if (answerProfileIds.size === 0) return undefined;
   // One status decision holds for every linked answer, so they must share a profile.
@@ -6875,11 +6881,9 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
   context: ExecutionContext;
 }>): Promise<void> {
   const { row, result, context } = params;
-  const { automationCause: cause } = context;
+  const cause = readSessionAttentionRunCauseV1(context.automationCause);
   if (
-    cause?.kind !== 'trigger'
-    || cause.triggerKind !== 'sessionLifecycle'
-    || cause.evidence.event !== 'userActionRequired'
+    !cause
     || row.execution?.kind !== 'action'
     || !isWorkflowJsonObject(result)
     || !isWorkflowJsonObject(result.session)
@@ -6903,8 +6907,11 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
     reason = 'no_work';
     summary = decision.data.reason;
   }
-  // Only a question check or the status supplying the answer's request can settle the occurrence.
-  if (!evaluatesQuestion && readTriggeringQuestionAnswers(context, row.blockId).length === 0) return;
+  // A question-policy refusal only applies to a linked question answer.
+  if (!evaluatesQuestion && !readTriggeringAttentionResponses(context, row.blockId).some(response =>
+    response.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+      || (reason !== 'no_work' && cause.evidence.requestKind === 'permission'),
+  )) return;
   await context.deps.store.commitFact({ key: row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
   throw new WorkflowFinishNoWorkTermination(reason, summary);
 }

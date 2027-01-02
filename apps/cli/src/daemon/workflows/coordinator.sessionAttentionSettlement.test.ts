@@ -324,25 +324,38 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     }] : []);
   });
 
-  it.each(['deny', 'allow'] as const)('FD3-2: a safe profile may deny a permission but holds a danger allow (%s)', async (decision) => {
+  it.each([
+    { name: 'allows a safe deny', request: 'pending', use: 'classifier', decision: 'deny', skipReason: null },
+    { name: 'pauses for a danger allow', request: 'pending', use: 'classifier', decision: 'allow', skipReason: null },
+    { name: 'skips a settled permission before classification', request: 'settled', use: 'classifier', decision: 'deny', skipReason: 'stale' },
+    { name: 'skips a settled permission with a direct response', request: 'other', use: 'direct', decision: 'deny', skipReason: 'stale' },
+    { name: 'skips when the permission source is unavailable', request: 'unavailable', use: 'classifier', decision: 'deny', skipReason: 'source_unavailable' },
+    { name: 'passes ordinary status output to the next step', request: 'other', use: 'ordinary', decision: 'deny', skipReason: null },
+  ] as const)('permission-triggered Workflow $name', async ({ name, request, use, decision, skipReason }) => {
     const cause = AutomationRunCauseSchema.parse({
       ...attentionCause, evidence: { ...attentionEvidence, requestKind: 'permission', attentionKind: 'approval' },
     });
     const pendingPermission = { requestId: 'req-1', turnId: 'turn-1', kind: 'permission' as const, tool: 'Bash', arguments: { command: 'echo hello' } };
+    const otherPermission = { ...pendingPermission, requestId: 'other-req' };
     const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
     const output = (blockId: string, ...path: string[]) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path } as const);
     const definition: WorkflowDefinitionV1 = {
       version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: { agentTarget },
       blocks: [
         { kind: 'action', id: 'status', actionId: 'session.status.get', input: { sessionId: sourceSession, live: { kind: 'literal', value: true } } },
-        { kind: 'step', id: 'classify', execution: { conversation: { kind: 'fresh' } },
-          document: { text: 'Classify the permission request.', references: [], attachments: [] },
-          input: [output('status', 'triggeringPendingRequest')],
-          result: { kind: 'json', schema: { type: 'object', additionalProperties: false, required: ['decision'], properties: { decision: { enum: ['deny', 'allow'] } } } } },
-        { kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
-          sessionId: sourceSession, requestId: output('status', 'triggeringPendingRequest', 'requestId'),
-          turnId: output('status', 'triggeringPendingRequest', 'turnId'), decision: output('classify', 'decision'),
-        } },
+        ...(use !== 'direct' ? [{
+          kind: 'step', id: 'classify', execution: { conversation: { kind: 'fresh' } },
+          document: { text: 'Inspect Session status.', references: [], attachments: [] },
+          input: [output('status', use === 'ordinary' ? 'pendingRequests' : 'triggeringPendingRequest')],
+          result: { kind: 'json', schema: { type: 'object', additionalProperties: false, required: ['decision'], properties: { decision: { enum: ['deny', 'allow'] } } } },
+        } satisfies WorkflowDefinitionV1['blocks'][number]] : []),
+        ...(use !== 'ordinary' ? [{
+          kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
+            sessionId: sourceSession, requestId: output('status', 'triggeringPendingRequest', 'requestId'),
+            turnId: output('status', 'triggeringPendingRequest', 'turnId'),
+            decision: use === 'direct' ? { kind: 'literal', value: decision } : output('classify', 'decision'),
+          },
+        } satisfies WorkflowDefinitionV1['blocks'][number]] : []),
       ],
     };
     const profile = ApprovalProfileV1Schema.parse({ id: 'safe-permissions', name: 'Safe permissions', actions: {
@@ -350,10 +363,16 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     } });
     const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
     const responses: unknown[] = [];
+    const classifierInputs: unknown[] = [];
+    const pendingRequests = {
+      pending: [pendingPermission], settled: [], other: [otherPermission], unavailable: null,
+    }[request];
     let approval: ApprovalRequestV2 | null = null;
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      sessionStatusGet: async () => ({ session, pendingRequests: [pendingPermission], triggeringPendingRequest: pendingPermission }),
+      sessionStatusGet: async () => ({
+        session, pendingRequests, ...(request === 'pending' ? { triggeringPendingRequest: pendingPermission } : {}),
+      }),
       sessionPermissionRespond: async (request) => { responses.push(request.decision); return { ok: true }; },
       approvalsCreate: async ({ request }) => {
         approval = ApprovalRequestV2Schema.parse(request);
@@ -367,7 +386,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
       executeStep: async (invocation) => {
         await invocation.beforeInputAdmission();
-        expect(invocation.input.values).toEqual([pendingPermission]);
+        classifierInputs.push(invocation.input.values);
         return { kind: 'completed', resultEncoding: 'typed', result: { decision } };
       },
       action: {
@@ -381,7 +400,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         }),
       },
     });
-    const outcome = await coordinator.run({ runId: `d3-permission-${decision}`, definition, automationCause: cause,
+    const outcome = await coordinator.run({ runId: `d3-permission-${name}`, definition, automationCause: cause,
       inputs: { sourceSessionId: 'sess-1' }, executionTarget: { kind: 'session' },
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
       origin: { kind: 'direct', originSessionId: 'sess-1', actionRequestAttributionV1: {
@@ -389,6 +408,24 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         persona: { serverId: 'home', sessionId: 'sess-1' }, origin: null,
       } },
     });
+    if (skipReason !== null) {
+      expect(responses).toEqual([]);
+      expect(approval).toBeNull();
+      expect(classifierInputs).toEqual([]);
+      expect(outcome).toMatchObject({ state: 'skipped', reason: skipReason, skippedReason: skipReason });
+      expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'status', lifecycle: 'skipped', reason: skipReason }));
+      expect(store.list().map(row => row.blockId)).not.toContain('classify');
+      expect(store.list().map(row => row.blockId)).not.toContain('respond');
+      return;
+    }
+    if (use === 'ordinary') {
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(classifierInputs).toEqual([[[otherPermission]]]);
+      expect(responses).toEqual([]);
+      return;
+    }
+
+    expect(classifierInputs).toEqual([[pendingPermission]]);
     if (decision === 'deny') {
       expect(outcome).toMatchObject({ state: 'succeeded' });
       expect(responses).toEqual(['deny']);

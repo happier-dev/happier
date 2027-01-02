@@ -2,7 +2,7 @@ import { buildLifecycleCause, buildSessionUserActionRequiredLifecycleOccurrence 
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, ApprovalProfileV1Schema, createActionExecutor } from '@happier-dev/protocol';
+import { accountSettingsParse, ActionsSettingsV1Schema, ApprovalProfileV1Schema, createActionExecutor } from '@happier-dev/protocol';
 import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { encodeBase64 } from '@/api/encryption';
@@ -672,6 +672,42 @@ describe('D3 native request producer → Workflow → registered permission owne
     } finally { await native.close(); }
   });
 
+  it('skips before responding when a person settles the permission before the status read', async () => {
+    const native = await createPendingNativeRequest('permission');
+    try {
+      await expect(native.cli.sessionPermissionRespond!({
+        sessionId, requestId: 'native-request', turnId, decision: 'allow',
+      })).resolves.toMatchObject({ ok: true });
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: 'approved' });
+      boundary.rpc.mockClear();
+
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep);
+      const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
+      const outcome = await workflow.run({
+        version: 1,
+        inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
+        defaults: { agentTarget },
+        blocks: [
+          { kind: 'action', id: 'status', actionId: 'session.status.get', input: {
+            sessionId: sourceSession, live: { kind: 'literal', value: false },
+          } },
+          { kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
+            sessionId: sourceSession,
+            requestId: { kind: 'result', producer: { blockId: 'status', scope: { kind: 'current' } }, path: ['triggeringPendingRequest', 'requestId'] },
+            turnId: { kind: 'literal', value: turnId },
+            decision: { kind: 'literal', value: 'deny' },
+          } },
+        ],
+      });
+
+      expect(workflow.readStatus).toHaveBeenCalledOnce();
+      expect(boundary.rpc).not.toHaveBeenCalledWith(expect.objectContaining({ method: `${sessionId}:session.permission.respond` }));
+      expect(outcome).toMatchObject({ state: 'skipped', reason: 'stale', skippedReason: 'stale' });
+      expect(workflow.store.list()).toContainEqual(expect.objectContaining({ blockId: 'status', lifecycle: 'skipped', reason: 'stale' }));
+      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: 'approved' });
+    } finally { await native.close(); }
+  });
+
   it('skips an exact native permission settled before the first approval preview', async () => {
     const native = await createPendingNativeRequest('permission');
     try {
@@ -990,6 +1026,114 @@ describe('D3 native request producer → Workflow → registered permission owne
           structuredAnswersV1: { [questionId]: [yesId] },
           answeredByWorkflow: { v: 2, kind: 'workflow_invocation', runId, invocationRecordId },
         });
+      }
+    } finally { await native.close(); }
+  });
+
+  it.each([
+    { name: 'uncaught question refusal', kind: 'user_action', handling: 'uncaught', requestId: 'native-request', state: 'skipped' },
+    { name: 'uncaught permission refusal', kind: 'permission', handling: 'uncaught', requestId: 'native-request', state: 'skipped' },
+    { name: 'caught refusal', kind: 'user_action', handling: 'caught', requestId: 'native-request', state: 'succeeded' },
+    { name: 'script error with the same code and message', kind: 'user_action', handling: 'copy', requestId: 'native-request', state: 'failed' },
+    { name: 'native refusal for a different request', kind: 'permission', handling: 'uncaught', requestId: 'other-request', state: 'failed' },
+  ] as const)('settles a Code response according to the escaped error: $name', async ({ kind, handling, requestId, state }) => {
+    const native = await createPendingNativeRequest(kind);
+    const actionId = kind === 'permission' ? 'session.permission.respond' : 'session.user_action.answer';
+    try {
+      if (kind === 'permission') {
+        await expect(native.cli.sessionPermissionRespond!({
+          sessionId, requestId: 'native-request', turnId, decision: 'allow',
+        })).resolves.toMatchObject({ ok: true });
+        await expect(native.nativeResult).resolves.toMatchObject({ decision: 'approved' });
+      } else {
+        await native.humanAnswer({ id: 'native-request', turnId, approved: true, answers: { [questionId]: [noId] } });
+        await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+      }
+      boundary.rpc.mockClear();
+
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const actionsSettings = ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+      });
+      const readStatus = vi.fn(native.cli.sessionStatusGet);
+      const executor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        readActionsSettings: () => actionsSettings,
+        sessionStatusGet: readStatus,
+        sessionUserActionAnswer: native.cli.sessionUserActionAnswer,
+        sessionPermissionRespond: native.cli.sessionPermissionRespond,
+      });
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        executeStep: async () => { throw new Error('Unexpected Agent step'); },
+        resolveWorkspace: async () => ({
+          ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        }),
+        action: {
+          executor,
+          observeRun: async () => { throw new Error('Unexpected child Run'); },
+          buildContext: async execution => {
+            const built = buildWorkflowActionContext({ ...execution, automationId: 'native-automation' });
+            return {
+              ...built, surface: 'cli', runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner',
+              defaultSessionId: sessionId, serverIdentityId: homeId, actionsSettings,
+              actionCaller: { ...built.actionCaller!, stepSavedByOwner: true } as typeof built.actionCaller,
+              // Represent the extra response having been admitted so the native handler can refuse it.
+              ...(requestId !== 'native-request' ? { bypassApprovals: true } : {}),
+            };
+          },
+        },
+      });
+      const call = 'await happier.' + actionId + '(input);';
+      const code = {
+        uncaught: call,
+        caught: `try { ${call} } catch (error) { return { code: error.code }; }`,
+        copy: `try { ${call} } catch (error) { throw Object.assign(new Error(error.message), { code: error.code }); }`,
+      }[handling];
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, inputs: [], defaults: { agentTarget }, blocks: [{
+          kind: 'code', id: 'respond',
+          input: [{ kind: 'literal', value: { sessionId, requestId, turnId, ...(kind === 'permission'
+            ? { decision: 'deny' }
+            : { answers: [{ question: questionId, values: [yesId] }] }) } }],
+          code: `await happier.session.status.get({ sessionId: input.sessionId, live: false }); ${code}`,
+        }],
+        finalOutput: { kind: 'result', producer: { blockId: 'respond', scope: { kind: 'current' } }, path: [] },
+      };
+      const run = () => coordinator.run({
+        runId: 'native-code-settlement', definition, inputs: {}, executionTarget: { kind: 'session' }, originSessionId: sessionId,
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        automationCause: native.cause,
+        triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], projectWorkflowSessionAttentionEventOccurrenceV1(native.cause)),
+      });
+      const outcome = await run();
+
+      const replyCalls = () => boundary.rpc.mock.calls.map(([call]) => call)
+        .filter(call => call.method === `${sessionId}:${actionId}`);
+      const statusReads = readStatus.mock.calls.length;
+      expect(statusReads).toBeGreaterThan(0);
+      if (kind === 'permission') {
+        expect(replyCalls(), JSON.stringify(outcome)).toEqual([
+          expect.objectContaining({ request: expect.objectContaining({ id: requestId }) }),
+        ]);
+      }
+      const settledRequest = native.session.getAgentStateSnapshot()?.completedRequests?.['native-request'];
+      if (kind === 'permission') {
+        expect(settledRequest).toMatchObject({ status: 'approved' });
+      } else {
+        expect(settledRequest).toMatchObject({
+          structuredAnswersV1: { [questionId]: [noId] }, answeredBy: { kind: 'person' },
+        });
+      }
+      if (state === 'skipped') {
+        expect(outcome).toMatchObject({ state, reason: 'stale', skippedReason: 'stale' });
+        expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'respond', lifecycle: state, reason: 'stale' }));
+        await expect(run()).resolves.toMatchObject({ state, skippedReason: 'stale' });
+        expect(readStatus).toHaveBeenCalledTimes(statusReads);
+      } else if (state === 'succeeded') {
+        expect(outcome).toMatchObject({ state, finalOutput: { code: 'permission_request_not_found' } });
+      } else {
+        expect(outcome).toMatchObject({ state, reason: 'permission_request_not_found' });
       }
     } finally { await native.close(); }
   });

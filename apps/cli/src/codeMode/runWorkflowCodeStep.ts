@@ -19,6 +19,7 @@ import type { WorkspaceChildProcess, WorkspaceSource } from '@/workspaces/source
 import {
   createCodeModeBroker,
   ScriptToolRefusal,
+  type ScriptSessionAttentionRefusal,
   type ScriptToolCallRecord,
   type ScriptToolConnection,
   type ScriptToolOperation,
@@ -56,6 +57,7 @@ export type WorkflowCodeStepResult =
       error: string;
       details?: ActionExecuteFailure['details'];
       failureCause?: ActionFailureCauseV1;
+      sessionAttentionRefusal?: ScriptSessionAttentionRefusal;
       exitCode?: number;
       exitSignal?: NodeJS.Signals;
       calls: readonly ScriptToolCallRecord[];
@@ -83,7 +85,14 @@ type WorkerOutboundMessage =
   | { type: 'tool_request'; id: number; operation: ScriptToolOperation; input: Record<string, unknown> }
   | { type: 'result'; serialized: string }
   | { type: 'exit'; exitCode: number }
-  | { type: 'error'; code: string; message: string; failureCause?: ActionFailureCauseV1; details?: ActionExecuteFailure['details'] };
+  | {
+      type: 'error';
+      code: string;
+      message: string;
+      failureCause?: ActionFailureCauseV1;
+      details?: ActionExecuteFailure['details'];
+      refusedToolRequestId?: number;
+    };
 
 type WorkerInboundMessage =
   | {
@@ -349,6 +358,8 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     let completionScheduled = false;
     let terminationReason: 'timeout' | 'cancelled' | null = null;
     let pendingOutcome: WorkflowCodeStepResult | null = null;
+    // The parent owns the response target. The worker reports which refusal escaped.
+    const sessionAttentionRefusals = new Map<number, ScriptSessionAttentionRefusal>();
     let escalationTimer: NodeJS.Timeout | null = null;
 
     const localChild: ChildProcess | null = useManagedWorkspaceProcess
@@ -550,6 +561,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
             sendToChild({ type: 'tool_response', id: message.id, ok: true, result });
           } catch (error) {
             if (error instanceof ScriptToolRefusal) {
+              if (error.sessionAttentionRefusal) sessionAttentionRefusals.set(message.id, error.sessionAttentionRefusal);
               sendToChild({
                 type: 'tool_response',
                 id: message.id,
@@ -597,6 +609,8 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
 
       if (message.type === 'error') {
+        const sessionAttentionRefusal = message.refusedToolRequestId === undefined
+          ? undefined : sessionAttentionRefusals.get(message.refusedToolRequestId);
         pendingOutcome = {
           ok: false,
           errorCode: message.code,
@@ -604,6 +618,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
           // Only the preparation owner can attest that no worker started.
           ...(message.failureCause && message.failureCause.phase !== WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 ? { failureCause: message.failureCause } : {}),
           ...(message.details === undefined ? {} : { details: message.details }),
+          ...(sessionAttentionRefusal ? { sessionAttentionRefusal } : {}),
           calls: broker.calls,
           logs: getLogs(),
         };
