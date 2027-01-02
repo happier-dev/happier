@@ -1516,6 +1516,59 @@ describe('D3 native request producer → Workflow → registered permission owne
     }
   });
 
+  it('replays a reviewed answer as stale before checking the private replacement', async () => {
+    const native = await createPendingNativeRequest('user_action');
+    try {
+      const requestId = 'native-request';
+      const first = native.session.getAgentStateSnapshot()!.requests![requestId]!;
+      const executeStep = createClassifierTransport('error').executeStep;
+      const workflow = createCoordinator(native, executeStep, false, true);
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget }, blocks: [{
+        kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+          requestId: { kind: 'literal', value: requestId },
+          answers: { kind: 'literal', value: [{ question: questionId, values: [yesId] }] },
+        },
+      }] };
+      await expect(workflow.run(definition)).resolves.toMatchObject({ state: 'paused', reason: 'approval_required' });
+      await native.humanAnswer({ id: requestId, turnId, approved: true, answers: { [questionId]: [noId] } });
+      await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+
+      const replacementCreatedAt = first.createdAt + 1;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(replacementCreatedAt);
+      void native.handler.handleToolCall(requestId, 'AskUserQuestion', {
+        questions: [{ id: questionId, question: 'What is the password?', required: true, isSecret: true }],
+      }, { turnId, requireExplicitApproval: true }).catch(() => {});
+      await vi.waitFor(() => expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toMatchObject({
+        createdAt: replacementCreatedAt, turnId,
+      }));
+      vi.useRealTimers();
+
+      boundary.rpc.mockClear();
+      const reopened = createCoordinator(native, executeStep, false, true, workflow.persistence);
+      await expect(reopened.approve()).resolves.toMatchObject({ ok: true });
+      const execution = reopened.readApproval()?.execution;
+      const outcome = await reopened.run(definition);
+
+      const attempted = boundary.rpc.mock.calls.map(([call]) => call)
+        .find(call => call.method === `${sessionId}:session.user_action.answer`)!;
+      expect(attempted).toMatchObject({ request: { id: requestId, requestCreatedAt: first.createdAt } });
+      const { reviewedQuestionAnswerDigest: _reviewed, ...workflowCaller } = attempted.localActionContext!;
+      const current = await boundary.rpc({
+        ...attempted, request: { id: requestId, turnId, requestCreatedAt: replacementCreatedAt, approved: true,
+          answers: { [questionId]: ['a proposed answer'] } },
+        localActionContext: workflowCaller,
+      });
+      expect({ execution, outcome, current, pending: native.session.getAgentStateSnapshot()?.requests?.[requestId] })
+        .toMatchObject({
+          execution: { ok: false, errorCode: 'permission_request_not_found' },
+          outcome: { state: 'skipped', skippedReason: 'stale' },
+          current: { ok: false, errorCode: 'present_user_required', failureCause: { errorCode: 'question_secret' } },
+          pending: { createdAt: replacementCreatedAt, turnId },
+        });
+    } finally { vi.useRealTimers(); await native.close(); }
+  });
+
   it.each([
     { kind: 'money', execution: { ok: true } },
     { kind: 'customer_message', execution: { ok: true } },

@@ -2419,7 +2419,8 @@ export abstract class BasePermissionHandler {
                 ? this.resolvePresentUserPermissionActor(rpcContext)
                 : null;
             if (verifiedAutomationActor && !rpcContext?.signal.aborted
-                && response.requestCreatedAt !== undefined && !tokenQuestionContext) {
+                && response.requestCreatedAt !== undefined
+                && (!tokenQuestionContext || !this.matchesResponseOccurrence(response, tokenQuestionContext, false))) {
                 return { ok: false, errorCode: 'permission_request_not_found', requestId: response.id };
             }
             const isVerifiedWorkflowQuestionAnswerEligible = (): boolean => {
