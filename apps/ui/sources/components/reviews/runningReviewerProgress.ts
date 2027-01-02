@@ -1,3 +1,4 @@
+import { readReviewTryItStepPlacementV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import * as React from 'react';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -35,8 +36,10 @@ export function readRunningTesters(steps: readonly ReviewStep[], testerIds: read
 export function readReviewTesterSessions(steps: readonly ReviewStep[], testerIds: readonly string[] | undefined): readonly RunningTester[] {
   return steps.flatMap(({ lifecycle, progress }) => {
     const execution = progress?.execution;
-    const reviewerId = progress?.invocationPath.blockId;
-    return lifecycle !== 'superseded' && execution?.kind === 'session'
+    const blockId = progress?.invocationPath.blockId;
+    const placement = blockId ? readReviewTryItStepPlacementV1(blockId) : undefined;
+    const reviewerId = placement?.reviewerId ?? blockId;
+    return !placement?.planner && lifecycle !== 'superseded' && execution?.kind === 'session'
       && reviewerId !== undefined && testerIds?.includes(reviewerId) ? [{ reviewerId, sessionId: execution.sessionId }] : [];
   });
 }

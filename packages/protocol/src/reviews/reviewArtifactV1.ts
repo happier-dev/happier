@@ -16,6 +16,7 @@ import {
   ReviewReviewerOutcomeV1Schema,
   type ReviewQualityAggregationV1,
   type ReviewReviewerOutcomeV1,
+  type ReviewQuestionSummaryV1,
 } from './reviewPublicationEvidence.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -384,7 +385,7 @@ function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds
     const scenarios = tryIt.scenarios.filter(scenario => scenario.reason !== undefined || scenarioIds.has(scenario.scenarioId));
     if (!scenarios.length && !steps.length) continue;
     const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
-    const { sourceTurn: _sourceTurn, comparison: _comparison, ...report } = tryIt;
+    const { sourceTurn: _sourceTurn, sourceTurnsByTarget: _sourceTurnsByTarget, comparison: _comparison, ...report } = tryIt;
     carried.push({ reviewerId, displayName, agentId, engineId, outcome, tryIt: {
       ...report, steps, recordings: report.recordings.filter(recording => recordingIds.has(recording.recordingId)),
       scenarios,
@@ -409,6 +410,32 @@ function mergeRetriedTryItReport(carried: ReviewTryItReportV1 | undefined, curre
     recordings: [...current.recordings, ...carried.recordings.filter(recording => recordings.has(recording.recordingId))] };
 }
 
+/** Join only the evidence retained by the Session assigned to a size. Legacy outcomes already hold one report. */
+function joinReviewTryItReports(own: readonly ReviewReviewerOutcomeV1[]): ReviewTryItReportV1 | undefined {
+  const split = own.filter(item => item.targetId !== undefined);
+  if (!split.length) return own.find(item => item.tryIt)?.tryIt;
+  const reports = new Map(split.flatMap(({ targetId, tryIt }) => targetId && tryIt ? [[targetId, tryIt] as const] : []));
+  const first = reports.values().next().value;
+  if (!first) return undefined;
+  const { sourceTurn: _sourceTurn, ...report } = first;
+  const scenarios = new Map<string, ReviewTryItReportV1['scenarios'][number]>();
+  const entries = [...reports];
+  for (const [, item] of entries) for (const scenario of item.scenarios) {
+    if (!scenarios.has(scenario.scenarioId) || scenario.reason !== undefined) scenarios.set(scenario.scenarioId, scenario);
+  }
+  const appOrigin = entries.find(([, item]) => item.appOrigin)?.[1].appOrigin;
+  return { ...report, ...(appOrigin ? { appOrigin } : {}),
+    sourceTurnsByTarget: Object.fromEntries(entries.flatMap(([targetId, item]) =>
+      item.sourceTurn ? [[targetId, item.sourceTurn] as const] : [])),
+    targets: entries.flatMap(([targetId, item]) => item.targets.filter(target => target.targetId === targetId)),
+    steps: entries.flatMap(([targetId, item]) => item.steps.filter(step => step.targetId === targetId)),
+    recordings: entries.flatMap(([targetId, item]) => item.recordings.filter(film => film.targetId === targetId)),
+    notCovered: entries.flatMap(([targetId, item]) => item.notCovered.map(reason =>
+      (item.targets.find(target => target.targetId === targetId)?.label ?? targetId) + ' — ' + reason)),
+    scenarios: [...scenarios.values()],
+  };
+}
+
 export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: ReviewArtifactV1['rounds'][number],
   input: Pick<ReviewRoundSettlementV1, 'outcome' | 'reviewerOutcomes'>): ReviewRoundReviewerOutcomeV1 {
   const own = (input.reviewerOutcomes ?? []).filter(item => item.key === reviewerId);
@@ -422,7 +449,7 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
   const agentId = round.reviewerAgentIds?.[reviewerId];
   const engineId = round.reviewerEngineIds?.[reviewerId];
   const tryIt = mergeRetriedTryItReport(round.reviewerOutcomes?.find(item => item.reviewerId === reviewerId)?.tryIt,
-    own.find(item => item.tryIt)?.tryIt);
+    joinReviewTryItReports(own));
   return { reviewerId, ...(displayName ? { displayName } : {}), ...(agentId ? { agentId } : {}), ...(engineId ? { engineId } : {}),
     outcome,
     ...(tryIt ? { tryIt } : {}),
@@ -736,9 +763,12 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             && !round.runs.some(matchesReportedExecution)) return refused('version_mismatch');
           return round;
         }
-        const byReviewer = new Map((input.reviewerOutcomes ?? []).flatMap(reviewer =>
-          reviewer.outcome === 'completed' && reviewer.quality
-            ? [[reviewer.key, reviewer.quality] as const] : []));
+        const byReviewer = new Map<string, NonNullable<ReviewReviewerOutcomeV1['quality']>>();
+        for (const { key, outcome, quality } of receipts) {
+          if (outcome !== 'completed' || !quality) continue;
+          const previous = byReviewer.get(key);
+          if (!previous || quality.score < previous.score) byReviewer.set(key, quality);
+        }
         const reviewerQuality = round.reviewerIds.flatMap(reviewerId => {
           const quality = byReviewer.get(reviewerId);
           const displayName = round.reviewerDisplayNames?.[reviewerId];
@@ -752,9 +782,24 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           : reviewerOutcomes.every(reviewer => reviewer.outcome === 'cancelled') ? 'cancelled'
           : reviewerCoverage;
         const carriedOnly = round.reviewerOutcomes?.filter(reviewer => !round.reviewerIds.includes(reviewer.reviewerId)) ?? [];
-        const reviewerQuestionSummaries = (input.reviewerOutcomes ?? []).flatMap(reviewer =>
-          round.reviewerIds.includes(reviewer.key) && reviewer.questionSummary
-            ? [{ reviewerId: reviewer.key, ...reviewer.questionSummary }] : []);
+        const reviewerQuestionSummaries = round.reviewerIds.flatMap(reviewerId => {
+          const summaries = receipts.filter(receipt => receipt.key === reviewerId && receipt.questionSummary);
+          const first = summaries[0]?.questionSummary;
+          if (!first) return [];
+          if (summaries.length === 1) return [{ reviewerId, ...first }];
+          const combined: ReviewQuestionSummaryV1 = { ...first, questions: [], assumptions: [] };
+          const overviews: string[] = [];
+          for (const { targetId, questionSummary } of summaries) {
+            if (!questionSummary) continue;
+            if (questionSummary.overviewMarkdown) overviews.push(questionSummary.overviewMarkdown);
+            combined.questions.push(...questionSummary.questions.map(question =>
+              targetId ? { ...question, id: JSON.stringify([targetId, question.id]) } : question));
+            combined.assumptions.push(...questionSummary.assumptions.map(assumption =>
+              targetId ? { ...assumption, id: JSON.stringify([targetId, assumption.id]) } : assumption));
+          }
+          if (overviews.length) combined.overviewMarkdown = overviews.join('\n\n');
+          return [{ reviewerId, ...combined }];
+        });
         const admittedWorkflow = round.runs.find(run =>
           run.kind === 'workflow' && run.runId !== input.unlaunchedWorkflowRunId);
         const runs = admittedWorkflow ? [admittedWorkflow, ...input.runs.filter(run =>

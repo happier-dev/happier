@@ -640,3 +640,36 @@ export function deriveAdmittedDetachedReviewIdV1(binding: ExternalActionExecutio
   const namespace = 'target' in binding ? limitedTokenReviewNamespace(binding) : undefined;
   return namespace ? `${occurrence.slice(0, 14)}8${occurrence.slice(15, 19)}${namespace}` : occurrence;
 }
+
+export function reviewTryItSizeStepIdV1(reviewerId: string, index: number): string {
+  return `${reviewerId}-size-${index + 1}`;
+}
+
+export function reviewTryItPlannerStepIdV1(reviewerId: string): string {
+  return `${reviewerId}-plan`;
+}
+
+export function reviewTryItSizesBlockIdV1(reviewerId: string): string {
+  return `${reviewerId}-sizes`;
+}
+
+/** Keep the roster identity while the Run addresses each of its actual steps. */
+export function readReviewTryItStepPlacementV1(blockId: string) {
+  const match = /^(step-\d+-reviewer-\d+)-(plan|size-\d+)$/.exec(blockId);
+  return match && match[1] && match[2] ? { reviewerId: match[1], planner: match[2] === 'plan' } : undefined;
+}
+
+export function reviewTryItTargetsForSelectionV1<T extends { targetId: string }>(
+  targets: readonly T[], targetIds: readonly string[] | undefined,
+): T[] {
+  return targets.filter(target => targetIds === undefined || targetIds.includes(target.targetId));
+}
+
+export function readSplitReviewTryItTargetsV1(input: ReviewStartInput) {
+  return reviewStepsForStartV1(input).flatMap((stage, stepIndex) =>
+    stage.kind !== 'try' || !stage.tryIt.app ? [] : stage.reviewers.flatMap((reviewer, reviewerIndex) => {
+      if (reviewer.kind !== 'model') return [];
+      const targets = reviewTryItTargetsForSelectionV1(stage.tryIt.targets, reviewer.targetIds);
+      return targets.length > 1 ? [{ reviewerId: reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex), targets }] : [];
+    }));
+}

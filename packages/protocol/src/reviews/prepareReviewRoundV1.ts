@@ -14,6 +14,7 @@ import { ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Sche
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 import { reviewReviewerIdentitiesForStartV1, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { readSplitReviewTryItTargetsV1, reviewTryItSizeStepIdV1 } from './reviewStart.js';
 import { isReviewUiFileV1 } from './reviewSessionCoverageV1.js';
 import type { ScmWorkingSnapshot } from '../scm/workingSnapshot.js';
 import { resolveCapturedReviewScmScopeV1, type ReviewScmScopeBaseRefV1 } from './scope.js';
@@ -473,7 +474,13 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
   const retry = started.tryItRetry;
   const notRetried = retry ? roster.filter(id => !Object.hasOwn(retry, id)) : [];
-  const leftOut = retry ? notRetried.length ? Object.fromEntries(notRetried.map(id => [id, true as const])) : undefined : skippedReviewers;
+  // The same prepared skip list also names size leaves left out of a failed-only retry.
+  const omittedSizes = retry ? readSplitReviewTryItTargetsV1(input.reviewInput).flatMap(({ reviewerId, targets }) => {
+    const picked = new Set(retry[reviewerId]?.map(item => item.targetId));
+    return targets.flatMap(({ targetId }, index) => picked.has(targetId) ? [] : [reviewTryItSizeStepIdV1(reviewerId, index)]);
+  }) : [];
+  const omitted = [...notRetried, ...omittedSizes];
+  const leftOut = retry ? omitted.length ? Object.fromEntries(omitted.map(id => [id, true as const])) : undefined : skippedReviewers;
   return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
     ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}),

@@ -80,6 +80,8 @@ export const ReviewReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictObject(
   quality: z.optional(ReviewQualityV1Schema),
   /** What this reviewer tried in the running app, when it was a tester. */
   tryIt: z.optional(ReviewTryItReportV1Schema),
+  /** The size assigned to this Workflow Session leaf, supplied by its host. */
+  targetId: z.optional(z.string().check(z.minLength(1))),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   error: z.optional(ActionExecuteFailureSchema.shape.error),
   requestId: ActionExecuteFailureSchema.shape.requestId,

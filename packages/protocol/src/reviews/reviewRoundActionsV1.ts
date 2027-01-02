@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ReviewTryItInputV1Schema, ReviewTryItRetryV1Schema, ReviewTryItRoundScopeV1Schema } from './reviewTryItV1.js';
+import { ReviewTryItInputV1Schema, ReviewTryItPlanV1Schema, ReviewTryItRetryV1Schema, ReviewTryItRoundScopeV1Schema } from './reviewTryItV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
@@ -14,6 +14,28 @@ import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { ExecutionRunActionResponseSchema } from '../execution/runs/runPrimitives.js';
 import { ReviewDocumentSubjectV1Schema } from './reviewKindsV1.js';
 import { ReviewNewRoundScopeV1Schema } from './reviewNewRoundScopeV1.js';
+/** The Review round and reviewer an input was prepared for, when it is a reviewer's. */
+export function readWorkflowSessionReviewStep(input: Readonly<{ values: readonly unknown[] }>) {
+  const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
+  const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
+  if (!selection?.success) return null;
+  const { reviewerId, tryIt, planTryIt, targetId } = selection.data;
+  const binding = planTryIt
+    ? input.values.map(value => ReviewRoundBindingV1Schema.safeParse(value)).find(value => value.success)?.data : undefined;
+  const round: z.infer<typeof ReviewPreparedRoundV1Schema> | undefined = prepared?.data ?? (binding ? { reviewRound: binding } : undefined);
+  if (!round) return null;
+  const retry = prepared?.data.tryItRetry?.[reviewerId];
+  const tryItRetry = targetId ? retry?.filter(expectation => expectation.targetId === targetId) : retry;
+  const targetIds = tryItRetry && new Set(tryItRetry.map(expectation => expectation.targetId));
+  const plan = targetId && !tryItRetry
+    ? input.values.map(value => ReviewTryItPlanV1Schema.safeParse(value)).find(value => value.success)?.data : undefined;
+  const expectations = targetId && !tryItRetry ? (plan?.expectations ?? tryIt?.chosenFeatures?.map(({ name, title, reason }) => ({
+    scenarioId: name, title, reason, steps: [{ stepId: 'check', occurrence: 1, title }],
+  })))?.map(expectation => ({ ...expectation, targetId })) : undefined;
+  return { ...selection.data, prepared: round, tryItRetry, expectations,
+    tryIt: tryIt && targetIds ? { ...tryIt, targets: tryIt.targets.filter(target => targetIds.has(target.targetId)) } : tryIt };
+}
+
 export { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 
 const SkippedReviewersV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), z.literal(true)));
@@ -83,6 +105,8 @@ export const ReviewSessionInputV1Schema = lazyZodSchema(() => z.strictObject({
   reviewerId: z.string().check(z.minLength(1)),
   tryIt: z.optional(ReviewTryItInputV1Schema),
   chooseFeatures: z.optional(z.literal(true)),
+  planTryIt: z.optional(z.literal(true)),
+  targetId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 export const ReviewSettleRoundInputV1Schema = lazyZodSchema(() => z.strictObject({

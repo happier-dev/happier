@@ -1,9 +1,14 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { APP_FEATURE_PAGE_FOLDER, writeAppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 import { agentTarget, workspace, credentials, harness } from './builtins.composed.testkit';
 import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import type { BrowserAutomationReviewEvidence } from '@/daemon/browser/automation/service';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { projectReviewBeforeAfterV1 } from '@happier-dev/protocol/reviews/reviewBeforeAfterV1';
-import { projectReviewTryItExpectationsV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { projectReviewTryItExpectationsV1, projectReviewTryItRetryV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { WorkflowReviewCaptureResultV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1';
 import { captureReviewComparisonWorkflowV1, selectReviewComparisonScenariosV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -20,6 +25,7 @@ import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/re
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import * as reviewComposition from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { collectWorkflowReviewRoundOutcomes } from './reviewRoundSettlement';
 
 
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
@@ -56,7 +62,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         return { status: 'accepted', localId: `tester-input-${inputs.length}` };
       },
       readTryItView: async ({ browserSessionId }) => {
-        const failed = inputs.find(input => input.sessionId === browserSessionId)?.scope?.tryIt?.profileId === 'billing-profile';
+        const failed = inputs.find(input => input.sessionId === browserSessionId)?.scope?.tryIt;
+        const hasBillingProfile = failed && 'profileId' in failed && failed.profileId === 'billing-profile';
         return { machineName: 'QA computer',
           recordings: [{ recordingId: browserSessionId, sessionId: browserSessionId, coverage: 'partial',
             chapters: ['reopen', 'save'].map((chapterId, index) => ({ v: 1, chapterId, actionKind: 'check' as const,
@@ -66,8 +73,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           }],
           actions: [{
             requestId: 'host-check', actionId: 'browser.automation.check', status: 'succeeded', timelineEntryId: 'reopen',
-            pageUrl: failed ? 'https://ledger.example.test/filters?sort' : 'https://ledger.example.test/my-saved-filters',
-            check: { met: repaired || !failed, expected: 'Saved filter', observed: failed && !repaired ? 'All statuses' : 'Saved filter' },
+            pageUrl: hasBillingProfile ? 'https://ledger.example.test/filters?sort' : 'https://ledger.example.test/my-saved-filters',
+            check: { met: repaired || !hasBillingProfile, expected: 'Saved filter', observed: hasBillingProfile && !repaired ? 'All statuses' : 'Saved filter' },
           }, {
             requestId: 'save-check', actionId: 'browser.automation.check', status: 'succeeded', timelineEntryId: 'save',
             check: { met: true, expected: 'Saved filter', observed: 'Saved filter' },
@@ -266,21 +273,214 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(inputs).toHaveLength(6);
   });
 
-  it('tries and reopens the same expectations at two Browser sizes for one tester', async () => {
+  it.each(['preparation throws', 'input resolution fails before preparation', 'planner stopped'] as const)(
+    'settles a split tester when %s', async fault => {
+      const targets = ['phone', 'desktop'].map(targetId => ({ targetId, kind: 'browser' as const }));
+      const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+      let session = 0;
+      const h = harness({
+        useWorkflowActionIngress: true,
+        freshSessionId: () => `fault-tester-${++session}`,
+        prepareStep: async ({ step }) => {
+          if (step.id.endsWith('-size-2') && fault === 'preparation throws') {
+            throw new Error('The local Session preparation failed');
+          }
+          return {};
+        },
+        reply: (_sessionId, stepId) => fault === 'planner stopped' && stepId.endsWith('-plan')
+          ? { kind: 'cancelled', stoppedByPerson: true } : undefined,
+        session: () => ({ reviewOutcome: 'complete', summary: 'Tried saved filters', findings: [], questions: [], assumptions: [],
+          tryIt: { scenarios: [{ scenarioId: 'saved-filters', title: 'Saved filters', steps: [
+            { stepId: 'check', title: 'Saved filters', targetId: 'phone', verdict: 'passed', requestIds: [] },
+          ] }], notCovered: [] } }),
+      });
+      const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only', serverId: 'home',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const result = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+        sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
+        steps: [{ kind: 'try', instructions: 'Try the saved filters', reviewers: [tester], tryIt: { app: { url: 'https://ledger.example.test' }, targets,
+          ...(fault === 'planner stopped' ? {} : { chosenFeatures: [{ name: 'saved-filters', title: 'Saved filters', reason: 'Selected' }] }),
+        } }],
+      }), context);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error('Try it start declined');
+      const { run, reviewRound } = result.result as { run: { id: string }; reviewRound: unknown };
+      const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
+      if (fault === 'input resolution fails before preparation') {
+        const admitted = h.openRetainedSnapshot(run.id);
+        const stage = admitted.definition.blocks.find(block => block.kind === 'parallel');
+        const sizes = stage?.kind === 'parallel' ? stage.branches[0]?.blocks[0] : undefined;
+        const leaf = sizes?.kind === 'parallel' ? sizes.branches[1]?.blocks[0] : undefined;
+        const prepared = leaf?.kind === 'step' ? leaf.input[0] : undefined;
+        if (leaf?.kind !== 'step' || prepared?.kind !== 'result') throw new Error('Missing admitted second size');
+        // The extra input names a value absent from the upstream result. Input resolution
+        // stops before the Session offer, with the original split assignment available.
+        leaf.input.push({ ...prepared, path: ['missingDocument'] });
+        h.retainSnapshot(run.id, admitted);
+      }
+      await h.runRetained(run.id);
+      const round = (await h.readReview(binding.reviewId))?.rounds[0];
+      if (fault === 'planner stopped') {
+        expect(round?.reviewerOutcomes).toMatchObject([{ outcome: 'failed', reason: { errorCode: 'stopped_by_person' } }]);
+        return;
+      }
+      expect(round?.state).toBe('partial');
+      const terminalReceipts = collectWorkflowReviewRoundOutcomes(binding, h.store.list());
+      expect(terminalReceipts).toEqual(expect.arrayContaining([expect.objectContaining({
+        targetId: 'desktop', outcome: 'failed',
+        errorCode: fault === 'preparation throws' ? 'workflow_step_preparation_failed' : 'invalid_reference_scope',
+      })]));
+      expect(round?.reviewerOutcomes).toMatchObject([{ outcome: 'partial',
+        reason: { errorCode: fault === 'preparation throws' ? 'workflow_step_preparation_failed' : 'invalid_reference_scope' },
+        tryIt: { targets: expect.arrayContaining(targets.map(target => expect.objectContaining(target))),
+          notCovered: expect.arrayContaining(['desktop — The tester did not return a readable Try it report.']),
+          steps: expect.arrayContaining([
+          expect.objectContaining({ targetId: 'desktop', scenarioId: 'saved-filters', verdict: 'could_not_do' }),
+        ]) } }]);
+      const retry = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: binding.reviewId,
+        tryItScope: 'failed_only' }, { ...context, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+      expect(retry).toMatchObject({ ok: true });
+    });
+
+  it.each(['desktop timed out', 'planner timed out', 'both sizes stopped', 'desktop stopped'] as const)(
+    'settles a split tester after the Run ends when %s', async ending => {
+      const planner = ending === 'planner timed out';
+      const stop = ending === 'both sizes stopped' || ending === 'desktop stopped';
+      const stopBoth = ending === 'both sizes stopped';
+      const phoneDone = Promise.withResolvers<void>();
+      const allStopping = Promise.withResolvers<void>();
+      const releaseStop = Promise.withResolvers<void>();
+      const targets = ['phone', 'desktop'].map(targetId => ({ targetId, kind: 'browser' as const }));
+      const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+      let session = 0;
+      let stopping = 0;
+      const h = harness({
+        useWorkflowActionIngress: true,
+        freshSessionId: () => `ending-tester-${++session}`,
+        onInvocationCommitted: row => {
+          if (row.blockId.endsWith('-size-1') && row.lifecycle === 'completed') phoneDone.resolve();
+        },
+        sessionInputResult: async (_sessionId, _localId, stepId) => {
+          const desktop = stepId.endsWith('-size-2');
+          if (stop && (desktop || stopBoth)) {
+            if (++stopping === (stopBoth ? 2 : 1)) allStopping.resolve();
+            await releaseStop.promise;
+            return { kind: 'fulfilled', outcome: { kind: 'cancelled', stoppedByPerson: true } };
+          }
+          if (planner || desktop) {
+            if (!planner) await phoneDone.promise;
+            return { kind: 'pending' };
+          }
+          return { kind: 'final_text', text: JSON.stringify({
+            reviewOutcome: 'complete', summary: 'Tried saved filters', findings: [], questions: [], assumptions: [],
+            tryIt: { scenarios: [{ scenarioId: 'saved-filters', title: 'Saved filters', steps: [
+              { stepId: 'check', title: 'Saved filters', targetId: 'phone', verdict: 'passed', requestIds: [] },
+            ] }], notCovered: [] },
+          }) };
+        },
+      });
+      const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only', serverId: 'home',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const started = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+        sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
+        steps: [{ kind: 'try', instructions: 'Try the saved filters', reviewers: [tester],
+          tryIt: { app: { url: 'https://ledger.example.test' }, targets,
+            ...(planner ? {} : { chosenFeatures: [{ name: 'saved-filters', title: 'Saved filters', reason: 'Selected' }] }),
+          } }],
+      }), context);
+      if (!started.ok) throw new Error(JSON.stringify(started));
+      const { run: { id: runId }, reviewRound } = started.result as { run: { id: string }; reviewRound: unknown };
+      const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
+      const running = h.runRetained(runId);
+      if (stop) {
+        try {
+          await Promise.race([Promise.all([allStopping.promise, ...(stopBoth ? [] : [phoneDone.promise])]),
+            running.then(result => { throw new Error(`Run ended before Stop: ${JSON.stringify(result)}`); })]);
+          const ui = { surface: 'ui' } as const;
+          const opened = await h.executeAction('workflow.run.get', { runId }, ui);
+          if (!opened.ok) throw new Error(JSON.stringify(opened));
+          const { run } = opened.result as { run: { revision: number } };
+          await expect(h.executeAction(WORKFLOW_RUN_CANCEL_ACTION_ID_V1,
+            { runId, expectedRevision: run.revision }, ui)).resolves.toMatchObject({
+            ok: true, result: { intent: 'cancel_requested' },
+          });
+        } finally {
+          releaseStop.resolve();
+        }
+      }
+      const result = await running;
+      expect(result).toMatchObject(stop ? { state: 'cancelled' } : { state: 'interrupted', reason: 'workflow_step_timeout' });
+      const unfinished = h.store.list().filter(row => row.blockId.endsWith(planner ? '-plan' : '-size-2')
+        || (stopBoth && row.blockId.endsWith('-size-1')));
+      expect(unfinished).toHaveLength(stopBoth ? 2 : 1);
+      expect(unfinished).toMatchObject(unfinished.map(() => stop ? { lifecycle: 'cancelled' }
+        : { lifecycle: 'needs_attention', reason: 'workflow_step_timeout' }));
+      await expect(h.settleReviewAfterEnd(runId, result)).resolves.toBeUndefined();
+      const round = (await h.readReview(binding.reviewId))?.rounds[0];
+      if (planner) {
+        expect(round).toMatchObject({ state: 'failed', reviewerOutcomes: [
+          { outcome: 'failed', reason: { errorCode: 'workflow_step_timeout' } },
+        ] });
+        return;
+      }
+      const outcome = stopBoth ? 'cancelled' : 'partial';
+      expect(round).toMatchObject({ state: outcome, reviewerOutcomes: [{
+        outcome, reason: stop ? { run: 'cancelled' } : { run: 'failed', errorCode: 'workflow_step_timeout' },
+        tryIt: { targets: expect.arrayContaining(targets.map(target => expect.objectContaining(target))),
+          notCovered: expect.arrayContaining(['desktop — The tester did not return a readable Try it report.']),
+          steps: expect.arrayContaining([
+            { targetId: 'desktop', scenarioId: 'saved-filters', verdict: 'could_not_do' },
+            { targetId: 'phone', scenarioId: 'saved-filters', verdict: stopBoth ? 'could_not_do' : 'passed' },
+          ].map(step => expect.objectContaining(step))) },
+      }] });
+      const report = round?.reviewerOutcomes?.[0]?.tryIt;
+      if (!report) throw new Error('Missing tester report');
+      expect(projectReviewTryItRetryV1([report]).get(report)?.map(({ targetId }) => targetId).sort())
+        .toEqual(stopBoth ? ['desktop', 'phone'] : ['desktop']);
+    });
+
+  it.each(['person', 'agent Session', 'guest'] as const)('tries and reopens the same expectations at two Browser sizes for one tester as a %s', async requester => {
     const targetSizes = {
       phone: { width: 390, height: 844 },
       desktop: { width: 1360, height: 840 },
     };
     const targets = Object.entries(targetSizes).map(([targetId, viewport]) => ({ targetId, kind: 'browser' as const, viewport }));
-    const turns: Array<{ text: string; opens: Array<ReturnType<typeof BrowserOpenViewCommandV1Schema.parse>> }> = [];
+    const turns: Array<{ sessionId: string; text: string; opens: Array<ReturnType<typeof BrowserOpenViewCommandV1Schema.parse>> }> = [];
+    const admissions: Array<{ principal: unknown; runId: string; permissionMode: string | null | undefined; machineId: string }> = [];
     let repaired = false;
+    let refused = false;
+    const accountId = requester === 'guest' ? 'guest' : 'account';
+    const machineAdmission = {
+      actorAccountId: accountId, custodianAccountId: 'machine-owner', machineId: workspace.machineId,
+      installationId: '00000000-0000-4000-8000-000000000a13',
+      role: requester === 'guest' ? 'use' : 'manage', encryptionMode: 'plain',
+    } as const;
+    const focus = 'Check saved filters and visible invoices at both sizes. Do not send mail.';
     let sessionNumber = 0;
     const stepsFor = (targetId: string) => ['filters', 'invoices'].map(scenarioId => ({
       scenarioId, targetId, stepId: 'check', requestId: `${targetId}-${scenarioId}`,
       title: scenarioId === 'filters' ? 'Saved filters survive reopening' : 'Invoices remain visible',
     }));
+    const plan = { expectations: ['filters', 'invoices'].map(scenarioId => {
+      const { title } = stepsFor('phone').find(step => step.scenarioId === scenarioId)!;
+      return { scenarioId, title, steps: [{ stepId: 'check', occurrence: 1, title }] };
+    }) };
     const h = harness({
       useWorkflowActionIngress: true,
+      accountId,
+      machineAdmission,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'review.start': ['agent'], 'workflow.run.start': ['agent'],
+      } }),
+      workflowRunAccess: () => refused ? 'view' : 'owner',
+      observeSessionStart: ({ authorization, runId, execution, workspace: admittedWorkspace }) => {
+        admissions.push({ principal: authorization.principal, runId, permissionMode: execution.permissionMode,
+          machineId: admittedWorkspace.machineId });
+      },
       freshSessionId: () => `size-tester-${++sessionNumber}`,
       sessionInputEnqueue: async request => {
         const opens = targets.flatMap(({ targetId }) => {
@@ -290,17 +490,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
             ...JSON.parse(line.slice(prefix.length)), browserSessionId: request.sessionId,
           })] : [];
         });
-        turns.push({ text: request.text, opens });
-        expect(request.reviewVerification?.tryIt?.viewIds).toEqual(opens.map(({ viewId }) => viewId));
+        turns.push({ sessionId: request.sessionId, text: request.text, opens });
+        expect(request.reviewVerification?.tryIt?.viewIds).toEqual(opens.length ? opens.map(({ viewId }) => viewId) : undefined);
         return { status: 'accepted', localId: `size-input-${turns.length}` };
       },
       readTryItView: async ({ browserSessionId, viewId }) => {
-        const open = turns.at(-1)?.opens.find(item => item.viewId === viewId && item.browserSessionId === browserSessionId);
+        const open = turns.flatMap(turn => turn.opens).find(item => item.viewId === viewId && item.browserSessionId === browserSessionId);
         if (!open || open.target.kind !== 'externalUrl') throw new Error('Try it did not open the addressed Browser test view');
         const { targetId } = open.target;
         const viewport = open.emulation?.kind === 'custom'
           ? { width: open.emulation.width, height: open.emulation.height } : undefined;
-        const actions = stepsFor(targetId).map(({ requestId, scenarioId, title }) => ({
+        const actions = stepsFor(targetId).map<BrowserAutomationReviewEvidence>(({ requestId, scenarioId, title }) => ({
           requestId, actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, status: 'succeeded' as const,
           input: { v: 1, browserSessionId, viewId, navigationGeneration: 0, automationRequestId: requestId,
             actionKind: 'check', requestedBy: 'agent', requesterRef: { kind: 'session', id: browserSessionId },
@@ -318,7 +518,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           })),
         }] };
       },
-      session: () => ({
+      readTryItTurn: async input => ({ sessionId: input.sessionId,
+        invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
+        startSeqInclusive: 1, endSeqInclusive: 2 }),
+      session: stepId => stepId.endsWith('-plan') ? plan : ({
         reviewOutcome: 'complete', summary: 'Tried saved filters', findings: [], questions: [], assumptions: [],
         tryIt: { scenarios: ['filters', 'invoices'].flatMap(scenarioId => {
           if (repaired && scenarioId !== 'filters') return [];
@@ -334,23 +537,71 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
       externalActionTarget: { kind: 'session', sessionId: 'origin' },
     } as const;
-    const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
-      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
-      steps: [{ kind: 'try', instructions: 'Check saved filters and visible invoices at both sizes', reviewers: [tester],
-        tryIt: { app: { url: 'https://ledger.example.test' }, targets } }],
-    }), context);
-    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
+    const project = { machineId: workspace.machineId, directory: workspace.directory };
+    const agentContext = {
+      ...context, surface: 'agent', authority: 'account_automation', actionCaller: caller, machineAdmission,
+      verifyMachineAdmissionCurrent: async () => true,
+      externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller, baseline: { ...project, configuration: { permissionMode: 'read-only' } },
+        roles: {}, callerPermissionCeiling: 'read-only', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+    } satisfies ActionExecutorContext;
+    const request = ReviewStartInputSchema.parse({
+      sessionId: 'origin', cwd: workspace.directory, scope: 'changes', reviewers: [tester], instructions: 'Try Ledger',
+      steps: [{ kind: 'try', instructions: focus, reviewers: [tester],
+        tryIt: { app: { url: 'https://ledger.example.test' }, targets,
+          signIn: { profileId: 'ledger-test-profile', name: 'Ledger test account' } } }],
+    });
+    if (requester === 'person') {
+      const deny = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'review.start': { enabled: false } } });
+      const denied = harness({ useWorkflowActionIngress: true, actionsSettings: deny,
+        onReviewCreated: () => { throw new Error('A refused person created a Review'); },
+      });
+      await expect(denied.executeAction('review.start', request, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      expect(denied.store.list()).toEqual([]);
+    }
+    const start = await h.executeAction('review.start', request, requester === 'agent Session' ? agentContext : {
+      ...context, ...(requester === 'guest' ? { machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
+    });
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created', run: { ownerAccountId: accountId } } });
     if (!start.ok) throw new Error('Try it start declined');
     const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
     const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
-    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
-    expect(turns).toHaveLength(1);
-    const [phone, desktop] = turns[0]!.opens;
+    const terminal = await h.runRetained(run.id);
+    expect(terminal, JSON.stringify(terminal)).toMatchObject({ state: 'succeeded' });
+    expect(turns).toHaveLength(3);
+    expect(admissions).toEqual(Array.from({ length: 3 }, () => ({
+      principal: requester === 'agent Session' ? { kind: 'session', sessionId: 'origin' } : { kind: 'host' },
+      runId: run.id, permissionMode: 'read-only', machineId: workspace.machineId,
+    })));
+    const planning = turns.filter(turn => turn.opens.length === 0);
+    expect(planning).toHaveLength(1);
+    expect(planning[0]?.text).toContain(focus);
+    expect(planning[0]?.text).toContain('a.ts');
+    expect(planning[0]?.text).not.toContain('ledger-test-profile');
+    expect(planning[0]?.text).not.toContain('Ledger test account');
+    expect(planning[0]?.text).not.toContain('https://ledger.example.test');
+    const sizeTurns = turns.filter(turn => turn.opens.length > 0);
+    expect(sizeTurns.map(turn => turn.opens.length)).toEqual([1, 1]);
+    expect(new Set(sizeTurns.map(turn => turn.sessionId)).size).toBe(2);
+    const phone = sizeTurns.flatMap(turn => turn.opens).find(open => open.target.kind === 'externalUrl' && open.target.targetId === 'phone');
+    const desktop = sizeTurns.flatMap(turn => turn.opens).find(open => open.target.kind === 'externalUrl' && open.target.targetId === 'desktop');
     const outcome = (await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.[0];
     const report = outcome?.tryIt;
     expect(report?.targets).toMatchObject(targets);
     if (!outcome || !report || !phone || !desktop) throw new Error('Try it did not retain both targets in one tester report');
     expect(phone.viewId).not.toBe(desktop.viewId);
+    expect(phone.browserSessionId).not.toBe(desktop.browserSessionId);
+    expect(report.sourceTurn).toBeUndefined();
+    expect(report.sourceTurnsByTarget).toMatchObject({
+      phone: { sessionId: phone.browserSessionId }, desktop: { sessionId: desktop.browserSessionId },
+    });
+    for (const turn of turns.slice(1)) {
+      expect(turn.opens).toHaveLength(1);
+      expect(turn.text).toContain('Try these shared expectations');
+    }
     expect(projectReviewTryItExpectationsV1(report).filter(item => item.scenarioId === 'filters')).toMatchObject([
       { title: 'Saved filters survive reopening', targetId: 'phone', verdict: 'failed',
         steps: [{ moments: [{ recordingId: phone.viewId, chapterId: 'phone-filters' }] }] },
@@ -388,31 +639,38 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { address: { targetId: 'desktop' }, after: { recordingId: desktop.viewId, atMs: 195 } },
     ]);
 
+    const newRound = { runId: run.id, continuedReviewId: binding.reviewId, tryItScope: 'failed_only' };
+    const machineContext = { ...context, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } } as const;
+    refused = true;
+    await expect(h.executeAction('review.new_round', newRound, machineContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+    expect((await h.readReview(binding.reviewId))?.rounds).toHaveLength(1);
+    expect(turns).toHaveLength(3);
+    refused = false;
     repaired = true;
-    const again = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: binding.reviewId, tryItScope: 'failed_only' },
-      { ...context, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+    const again = await h.executeAction('review.new_round', newRound, machineContext);
     expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { admission: 'created' } });
     if (!again.ok) throw new Error('Try it retry declined');
     await h.store.commitFrontier({ nextBlockOrdinal: 0 });
     await expect(h.runRetained((again.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
-    expect(turns).toHaveLength(2);
-    expect(turns[1]!.opens.map(open => open.target)).toMatchObject([{ targetId: 'phone' }]);
-    const guidance = turns[1]!.text.split('\n').find(line => line.startsWith('Try only these expectations on this retry.'));
+    expect(turns).toHaveLength(4);
+    expect(turns[3]!.opens.map(open => open.target)).toMatchObject([{ targetId: 'phone' }]);
+    const guidance = turns[3]!.text.split('\n').find(line => line.startsWith('Try only these expectations on this retry.'));
     expect(JSON.parse(guidance!.slice(guidance!.indexOf('[{')))).toMatchObject([{ scenarioId: 'filters', targetId: 'phone',
       steps: [{ stepId: 'check' }] }]);
     const reopened = (await h.readReview(binding.reviewId))?.rounds;
     expect(reopened?.[0]?.reviewerOutcomes?.[0]?.tryIt).toEqual(report);
     const retried = reopened?.[1]?.reviewerOutcomes?.[0]?.tryIt;
     expect(retried?.recordings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ targetId: 'phone', recordingId: turns[1]!.opens[0]!.viewId,
-        mediaRef: expect.objectContaining({ mediaId: turns[1]!.opens[0]!.viewId }) }),
+      expect.objectContaining({ targetId: 'phone', recordingId: turns[3]!.opens[0]!.viewId,
+        mediaRef: expect.objectContaining({ mediaId: turns[3]!.opens[0]!.viewId }) }),
       expect.objectContaining({ targetId: 'desktop', recordingId: desktop.viewId,
         mediaRef: expect.objectContaining({ mediaId: desktop.viewId }) }),
     ]));
     expect(retried?.steps).toHaveLength(4);
     expect(retried?.steps).toEqual(expect.arrayContaining([
       expect.objectContaining({ scenarioId: 'filters', targetId: 'phone', verdict: 'passed',
-        moments: [{ recordingId: turns[1]!.opens[0]!.viewId, chapterId: 'phone-filters' }] }),
+        moments: [{ recordingId: turns[3]!.opens[0]!.viewId, chapterId: 'phone-filters' }] }),
       expect.objectContaining({ scenarioId: 'filters', targetId: 'desktop', verdict: 'passed',
         carriedFrom: expect.objectContaining({ ...binding, targetId: 'desktop' }),
         moments: [{ recordingId: desktop.viewId, chapterId: 'desktop-filters' }] }),
@@ -420,6 +678,151 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         carriedFrom: expect.objectContaining({ ...binding, targetId: 'phone' }),
         moments: [{ recordingId: phone.viewId, chapterId: 'phone-invoices' }] }),
     ]));
+  });
+
+  it.each(['habit', 'explore'] as const)('gives the planner the saved App Map for a two-size %s Review', async mode => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-review-map-'));
+    try {
+      const folder = join(directory, APP_FEATURE_PAGE_FOLDER);
+      await mkdir(folder, { recursive: true });
+      const feature = { name: 'reopen-saved-filters', title: 'Reopen saved filters', way: ['Choose a saved filter'], tests: [] };
+      const other = { name: 'export-monthly-ledger', title: 'Export the monthly ledger', way: ['Choose Export'], tests: [] };
+      for (const page of [feature, other]) {
+        await writeFile(join(folder, `${page.name}.md`), writeAppFeaturePageV1(page));
+      }
+      const plan = { expectations: [{ scenarioId: feature.name, title: feature.title,
+        steps: [{ stepId: 'reopen', title: feature.title, occurrence: 1 }] }] };
+      const prompts: Array<{ text: string; scope: ReviewVerificationScopeV1 | undefined }> = [];
+      let sessionNumber = 0;
+      const h = harness({
+        projectDirectory: directory,
+        useWorkflowActionIngress: true,
+        reviewCounts: { total: 0, needsDecision: 0 },
+        freshSessionId: () => `map-tester-${++sessionNumber}`,
+        sessionInputEnqueue: async request => {
+          prompts.push({ text: request.text, scope: request.reviewVerification });
+          return { status: 'accepted', localId: `map-input-${prompts.length}` };
+        },
+        session: (stepId): JsonValue => {
+          if (stepId.endsWith('-plan')) return plan;
+          const targetId = stepId.endsWith('-size-1') ? 'phone' : stepId.endsWith('-size-2') ? 'desktop' : undefined;
+          return { reviewOutcome: 'complete', summary: 'Reviewed saved filters', findings: [], questions: [], assumptions: [],
+            ...(targetId ? { tryIt: { scenarios: [{ scenarioId: feature.name, title: feature.title, steps: [
+              { stepId: 'reopen', title: feature.title, targetId, verdict: 'not_run', requestIds: [] },
+            ] }], notCovered: [] } } : {}) };
+        },
+      });
+      const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: directory }, agentTarget, permissionMode: 'read-only' } };
+      const tryIt = { app: { url: 'https://ledger.example.test' }, targets: [
+        { targetId: 'phone', kind: 'browser', viewport: { width: 390, height: 844 } },
+        { targetId: 'desktop', kind: 'browser', viewport: { width: 1360, height: 840 } },
+      ] };
+      const started = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+        sessionId: 'origin', cwd: directory, scope: 'repository', reviewers: [tester], instructions: 'Review Ledger',
+        ...(mode === 'habit' ? { habitTryIt: { testers: [tester], tryIt } }
+          : { steps: [{ kind: 'try', instructions: 'Explore Ledger', reviewers: [tester], tryIt: { ...tryIt, exploreApp: true } }] }),
+      }), { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only', serverId: 'home',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+      if (!started.ok) throw new Error(JSON.stringify(started));
+      const { run, reviewRound } = started.result as { run: { id: string }; reviewRound: unknown };
+      const result = await h.runRetained(run.id);
+      const planning = prompts.filter(({ text }) => text.includes('Plan the expectations this tester will try'));
+      expect(planning, JSON.stringify(result)).toHaveLength(1);
+      expect(planning[0]!.text).toContain(JSON.stringify(feature.name));
+      expect(planning[0]!.text).toContain(JSON.stringify(other.name));
+      expect(planning[0]!.text).not.toContain('{"chosenFeatures":');
+      const sizePrompts = prompts.filter(({ scope }) => scope?.tryIt);
+      expect(sizePrompts).toHaveLength(2);
+      for (const { text } of sizePrompts) {
+        expect(text).toContain('Try these shared expectations');
+        expect(text).toContain(JSON.stringify(feature.name));
+        // A size that explores can come across a saved feature the planner left out.
+        expect(text.includes(JSON.stringify(other.name))).toBe(mode === 'explore');
+      }
+      const { reviewId } = ReviewRoundBindingV1Schema.parse(reviewRound);
+      const outcomes = (await h.readReview(reviewId))?.rounds[0]?.reviewerOutcomes;
+      const saved = outcomes?.flatMap(outcome => outcome.tryIt?.steps ?? []);
+      expect(saved).toEqual(expect.arrayContaining([
+        expect.objectContaining({ scenarioId: feature.name, targetId: 'phone' }),
+        expect.objectContaining({ scenarioId: feature.name, targetId: 'desktop' }),
+      ]));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a failed planner on its tester and tries ready App Map features at each size', async () => {
+    const turns: Array<{ text: string; scope: ReviewVerificationScopeV1 | undefined }> = [];
+    let sessionNumber = 0;
+    const h = harness({
+      useWorkflowActionIngress: true,
+      reviewCounts: { total: 0, needsDecision: 0 },
+      freshSessionId: () => `tester-session-${++sessionNumber}`,
+      sessionInputEnqueue: async request => {
+        turns.push({ text: request.text, scope: request.reviewVerification });
+        return { status: 'accepted', localId: `tester-input-${turns.length}` };
+      },
+      session: (stepId): JsonValue => {
+        if (stepId.endsWith('-plan')) return { invalid: 'No usable checklist' };
+        const targetId = stepId.endsWith('-size-1') ? 'phone' : 'desktop';
+        return { reviewOutcome: 'complete', summary: 'Tried saved filters', findings: [], questions: [], assumptions: [],
+          tryIt: { scenarios: [
+            { scenarioId: 'filters', title: 'Saved filters', steps: [
+              { stepId: 'check', title: 'Saved filters', targetId, verdict: 'not_run', requestIds: [] },
+            ] },
+            ...(targetId === 'phone' ? [{ scenarioId: 'shortcuts', title: 'Shortcuts', steps: [
+              { stepId: 'check', title: 'Shortcuts', targetId, verdict: 'not_run', requestIds: [] },
+            ] }] : []),
+          ], notCovered: [] } };
+      },
+    });
+    const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+      directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+    const tryIt = { app: { url: 'https://ledger.example.test' }, targets: [
+      { targetId: 'phone', kind: 'browser', viewport: { width: 390, height: 844 } },
+      { targetId: 'desktop', kind: 'browser', viewport: { width: 1360, height: 840 } },
+    ] };
+    const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
+      steps: [
+        { kind: 'try', instructions: 'Decide what to try', reviewers: [tester], tryIt },
+        { kind: 'try', instructions: 'Try saved filters', reviewers: [tester], tryIt: { ...tryIt,
+          chosenFeatures: [{ name: 'filters', title: 'Saved filters', reason: 'People reopen saved filters' }] } },
+      ],
+    }), { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only', serverId: 'home',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+    if (!start.ok) throw new Error(JSON.stringify(start));
+    const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
+    const { reviewId } = ReviewRoundBindingV1Schema.parse(reviewRound);
+    const terminal = await h.runRetained(run.id);
+    expect(turns, JSON.stringify(terminal)).toHaveLength(3);
+    const planning = turns.filter(turn => !turn.scope);
+    expect(planning).toHaveLength(1);
+    expect(planning[0]?.text).toContain('Decide what to try');
+    const sizeTurns = turns.filter(turn => turn.scope);
+    expect(sizeTurns).toHaveLength(2);
+    for (const turn of sizeTurns) expect(turn.text).toContain('People reopen saved filters');
+    const outcomes = (await h.readReview(reviewId))?.rounds[0]?.reviewerOutcomes;
+    expect(outcomes).toHaveLength(2);
+    expect(outcomes?.[0]).toMatchObject({ outcome: 'failed', reason: { errorCode: 'invalid_output' } });
+    const covered = outcomes?.[1]?.tryIt?.steps.map(({ scenarioId, targetId }) => [scenarioId, targetId]);
+    expect(covered).toHaveLength(3);
+    expect(covered).toEqual(expect.arrayContaining([['filters', 'phone'], ['filters', 'desktop'], ['shortcuts', 'phone']]));
+    const again = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: reviewId,
+      tryItScope: 'failed_only' }, { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only',
+      serverId: 'home', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+    if (!again.ok) throw new Error(JSON.stringify(again));
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await h.runRetained((again.result as { run: { id: string } }).run.id);
+    const retried = turns.slice(3).flatMap(turn => {
+      const guidance = turn.text.split('\n').find(line => line.startsWith('Try only these expectations on this retry.'));
+      return guidance ? JSON.parse(guidance.slice(guidance.indexOf('[{'))) as Array<{ scenarioId: string; targetId: string }> : [];
+    }).filter(({ scenarioId }) => scenarioId === 'filters');
+    expect(retried.map(({ targetId }) => targetId).sort()).toEqual(['desktop', 'phone']);
   });
 
   it.each([

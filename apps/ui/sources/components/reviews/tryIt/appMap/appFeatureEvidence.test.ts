@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { findReviewTryItStepV1, type ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import type { MediaPlayerFrameOptions, MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
@@ -62,6 +62,30 @@ describe('App Map evidence', () => {
             recording: { ...source.address, scenarioId: 'sale', stepId: 'open', targetId: 'main', attempt: 2, occurrence: 3, row: 'customer' },
             cover: { recording: film, chapterId: 'open-chapter', atMs: 290, crop },
         });
+    });
+
+    it('resolves a saved address from before size splitting to the same step', () => {
+        const { recording } = resolveAppFeatureEvidence(update, source);
+        expect(recording && findReviewTryItStepV1(report, recording)).toBe(step);
+    });
+
+    it('keeps the picture and unambiguous step address for both sizes of one tester', () => {
+        const desktop = { ...step, targetId: 'desktop', scenarioId: 'refund',
+            moments: [{ recordingId: 'desktop-film', chapterId: 'open-chapter' }] };
+        const desktopFilm = { ...film, targetId: 'desktop', recordingId: 'desktop-film', sessionId: 'desktop-tester' };
+        const desktopUpdate = { ...update, discovery: { ...update.discovery,
+            page: { ...update.discovery.page, name: 'refund' },
+            evidence: { ...update.discovery.evidence!, targetId: 'desktop' } } };
+        const { sourceTurn, ...legacy } = report;
+        const joined = { ...legacy, steps: [step, desktop], recordings: [film, desktopFilm],
+            sourceTurnsByTarget: { main: sourceTurn!, desktop: { ...sourceTurn!, sessionId: 'desktop-tester' } } };
+        const phone = resolveAppFeatureEvidence(update, { ...source, report: joined });
+        const large = resolveAppFeatureEvidence(desktopUpdate, { ...source, sessionId: 'desktop-tester', report: joined });
+        expect(phone.cover?.recording).toBe(film);
+        expect(large.cover?.recording).toBe(desktopFilm);
+        expect(phone.recording && findReviewTryItStepV1(joined, phone.recording)).toBe(step);
+        expect(large.recording && findReviewTryItStepV1(joined, large.recording)).toBe(desktop);
+        expect(resolveAppFeatureEvidence(desktopUpdate, { ...source, report: joined })).toEqual({});
     });
 
     it('leaves the cover open when a request matches repeated Actions and accepts a precise moment in that step', () => {

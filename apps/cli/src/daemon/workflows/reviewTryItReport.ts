@@ -1,6 +1,6 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
-  normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelStepRefV1Schema,
+  REVIEW_TRY_IT_NO_READABLE_REPORT, normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelStepRefV1Schema,
   type ReviewTryItActionV1, type ReviewTryItAddedExpectationV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
   reviewTryItExpectationKeyV1, type ReviewTryItModelReportV1, type ReviewTryItRetryExpectationV1,
   type ReviewTryItReportV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1, type ReviewTryItTargetV1,
@@ -54,6 +54,7 @@ export function joinReviewTryItReport(input: Readonly<{
   tryIt: ReviewTryItInputV1; answer: Readonly<Record<string, unknown>> | null;
   views: ReadonlyMap<string, ReviewTryItViewFacts>;
   retry?: readonly ReviewTryItRetryExpectationV1[];
+  expectations?: readonly ReviewTryItRetryExpectationV1[];
   postedFeatures?: readonly AppFeatureDiscoveryV1[];
   /** What a person added while this tester worked; null when that couldn't be read. */
   added?: readonly ReviewTryItAddedExpectationV1[] | null;
@@ -68,7 +69,7 @@ export function joinReviewTryItReport(input: Readonly<{
   });
   const viewRecordings = targets.flatMap(({ targetId }) => views.get(targetId)?.recordings
     .map(recording => ({ ...recording, targetId })) ?? []);
-  const notCovered = model.success ? [...redactTranscriptSecrets(model.data.notCovered)] : ['The tester did not return a readable Try it report.'];
+  const notCovered = model.success ? [...redactTranscriptSecrets(model.data.notCovered)] : [REVIEW_TRY_IT_NO_READABLE_REPORT];
   if (input.added === null) notCovered.push('Expectations added while the tester worked couldn’t be read.');
   const posts = !model.success && tryIt.exploreApp ? input.postedFeatures ?? [] : [];
   const usedFeaturePosts = posts.length > 0;
@@ -88,7 +89,7 @@ export function joinReviewTryItReport(input: Readonly<{
   const addedIds = new Set(input.added?.map(expectation => expectation.scenarioId));
   const chosen = new Map(tryIt.chosenFeatures?.map(({ name, title, reason }) =>
     [name, { scenarioId: name, ...redactTranscriptSecrets({ title, reason }) }] as const));
-  const claims = scenarios.filter(({ scenarioId }) => input.retry || !chosen.size || chosen.has(scenarioId) || addedIds.has(scenarioId))
+  const claims = scenarios.filter(({ scenarioId }) => input.retry || input.expectations || !chosen.size || chosen.has(scenarioId) || addedIds.has(scenarioId))
     .flatMap(({ scenarioId, steps }) => steps.filter(step => targetIds.has(step.targetId))
     .map(step => ({ step, address: normalizeReviewTryItStepAddressV1({ ...step, scenarioId }), requestIds: [...new Set(step.requestIds)] })))
     .filter(({ address }) => !retryKeys || addedIds.has(address.scenarioId)
@@ -184,18 +185,19 @@ export function joinReviewTryItReport(input: Readonly<{
   const recordings = viewRecordings.map(recording => ({
     ...recording, chapters: recording.chapters.filter(chapter => linkedChapters.get(recording.recordingId)?.has(chapter.chapterId)),
   }));
-  if (input.retry) {
+  const expectations = input.retry ?? input.expectations;
+  if (expectations) {
     const latestAttempt = new Map<string, number>();
     for (const step of steps) {
       const key = reviewTryItExpectationKeyV1(step);
       latestAttempt.set(key, Math.max(latestAttempt.get(key) ?? 1, step.attempt));
     }
     const checked = new Set(steps.map(reviewTryItStepAddressKeyV1));
-    for (const { scenarioId, targetId, row, steps: expectedSteps } of input.retry) {
+    for (const { scenarioId, targetId, row, steps: expectedSteps } of expectations) {
       const attempt = latestAttempt.get(reviewTryItExpectationKeyV1({ scenarioId, targetId, row })) ?? 1;
       for (const step of expectedSteps) {
         const address = normalizeReviewTryItStepAddressV1({ ...step, scenarioId, targetId, row, attempt });
-        if (!checked.has(reviewTryItStepAddressKeyV1(address))) steps.push({ ...step, ...address,
+        if (!checked.has(reviewTryItStepAddressKeyV1(address))) steps.push({ ...redactTranscriptSecrets(step), ...address,
           verdict: 'could_not_do', verification: 'unavailable', reason: 'The tester did not report this step.', actions: [], moments: [] });
       }
     }
@@ -207,11 +209,11 @@ export function joinReviewTryItReport(input: Readonly<{
   }
   const coveredScenarios = new Set(steps.map(step => step.scenarioId));
   const reportScenarios: Map<string, ReviewTryItReportV1['scenarios'][number]> = new Map(chosen);
-  for (const { scenarioId, title, reason } of openRetries.values()) {
+  for (const { scenarioId, title, reason } of [...openRetries.values(), ...input.expectations ?? []]) {
     reportScenarios.set(scenarioId, { scenarioId, ...redactTranscriptSecrets({ title, reason }) });
   }
   for (const { scenarioId, title } of [...input.retry ?? scenarios, ...input.added ?? []]) {
-    if (coveredScenarios.has(scenarioId) && !chosen.has(scenarioId) && !reportScenarios.get(scenarioId)?.reason) {
+    if (coveredScenarios.has(scenarioId) && !chosen.has(scenarioId) && !(input.expectations ? reportScenarios.has(scenarioId) : reportScenarios.get(scenarioId)?.reason)) {
       reportScenarios.set(scenarioId, { scenarioId, title: redactTranscriptSecrets(title) });
     }
   }

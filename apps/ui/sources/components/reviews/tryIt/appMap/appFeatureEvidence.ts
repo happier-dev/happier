@@ -1,3 +1,4 @@
+import { readReviewTryItTargetTurnV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { AppFeatureDiscoveryV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import {
     normalizeReviewTryItStepAddressV1,
@@ -53,7 +54,8 @@ export function resolveAppFeatureEvidence(
     const { evidence } = discovery;
     if (!evidence || discovery.page.notReached !== undefined) return {};
     const { address, report, sessionId } = source;
-    const turn = report.sourceTurn;
+    const turn = readReviewTryItTargetTurnV1(report, evidence.targetId);
+    if (turn === null) return {};
     if (turn && (turn.sessionId !== sessionId || seq < turn.startSeqInclusive || seq > turn.endSeqInclusive)) return {};
 
     const step = only(report.steps.filter(item => !item.carriedFrom && item.scenarioId === discovery.page.name

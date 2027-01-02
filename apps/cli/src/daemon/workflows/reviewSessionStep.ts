@@ -6,14 +6,15 @@ import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/session
 import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
-import { readReviewTryItChosenFeaturesV1, type ReviewTryItAddedExpectationV1, type ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { readReviewTryItChosenFeaturesV1, ReviewTryItPlanV1Schema, type ReviewTryItAddedExpectationV1, type ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
-import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { readWorkflowSessionReviewStep, type ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonCaptureOutputSchema, ScmDiffFileResponseSchema, type ScmComparisonCaptureActionInput, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
 import { projectReviewQuestionSummaryV1 } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -61,16 +62,22 @@ type RetainedWorkflowSessionReviewInput = Omit<WorkflowSessionReviewInput, 'para
   }>;
 }>;
 
-/** The Review round and reviewer an input was prepared for, when it is a reviewer's. */
-export function readWorkflowSessionReviewStep(input: ReviewStepInput) {
-  const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
-  const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
-  if (!selection?.success || !prepared?.success) return null;
-  const { reviewerId, tryIt } = selection.data;
-  const tryItRetry = prepared.data.tryItRetry?.[reviewerId];
-  const targetIds = tryItRetry && new Set(tryItRetry.map(expectation => expectation.targetId));
-  return { ...selection.data, prepared: prepared.data, tryItRetry,
-    tryIt: tryIt && targetIds ? { ...tryIt, targets: tryIt.targets.filter(target => targetIds.has(target.targetId)) } : tryIt };
+export { readWorkflowSessionReviewStep };
+
+export function isSplitWorkflowSessionReviewStep(input: ReviewStepInput): boolean {
+  const review = readWorkflowSessionReviewStep(input);
+  return Boolean(review?.planTryIt || review?.targetId);
+}
+
+function materializeTryItPlan(input: RetainedWorkflowSessionReviewInput): WorkflowStepExecutionResult {
+  const { rawText, interruption } = input;
+  if (interruption) return projectWorkflowSessionReviewResult(input.params, { kind: 'failed', ...interruption });
+  const plan = ReviewTryItPlanV1Schema.safeParse(redactTranscriptSecrets(parseTrailingJsonObject(rawText)));
+  return plan.success
+    ? { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport(plan.data) }
+    : projectWorkflowSessionReviewResult(input.params, {
+      kind: 'failed', code: readWorkflowSessionReplyFailureCode(rawText, 'invalid_output'),
+    });
 }
 
 export function readWorkflowLocatorRepairSessionStep(stepId: string, input: ReviewStepInput) {
@@ -106,9 +113,9 @@ export function projectWorkflowSessionReviewResult(
   const step = readWorkflowSessionReviewStep(params.input);
   if (!step) return result;
   const chosenFeatures = readChosenFeatures(step, rawText);
-  const tryIt = retainedTryIt ?? (step.tryIt && (step.tryItRetry || chosenFeatures?.length) && joinReviewTryItReport({
+  const tryIt = retainedTryIt ?? (step.tryIt && (step.targetId || step.tryItRetry || chosenFeatures?.length) && joinReviewTryItReport({
     round: step.prepared.reviewRound, reviewerId: step.reviewerId, tryIt: { ...step.tryIt, chosenFeatures },
-    retry: step.tryItRetry, answer: null, views: new Map(),
+    retry: step.tryItRetry, expectations: step.expectations, answer: null, views: new Map(),
   }).tryIt);
   return { kind: 'completed', resultEncoding: 'typed',
     ...(result.usage ? { usage: result.usage } : {}),
@@ -116,6 +123,7 @@ export function projectWorkflowSessionReviewResult(
     result: projectNativeJsonValueForTransport({ reviewRound: step.prepared.reviewRound,
       reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: step.reviewerId,
         outcome: result.kind,
+        ...(step.targetId ? { targetId: step.targetId } : {}),
         ...(tryIt ? { tryIt } : {}),
         ...(result.kind === 'failed' ? { errorCode: result.code } : {}),
         ...(result.kind === 'failed' && result.failureCause ? { failureCause: result.failureCause } : {}),
@@ -133,7 +141,7 @@ export function readWorkflowSessionReviewFailure(input: ReviewStepInput, result:
   if (!receipt.success
     || receipt.data.reviewRound?.reviewId !== reviewer.prepared.reviewRound.reviewId
     || receipt.data.reviewRound.roundOrdinal !== reviewer.prepared.reviewRound.roundOrdinal) return null;
-  const outcome = receipt.data.perEngineOutcome.find(item => item.key === reviewer.reviewerId);
+  const outcome = receipt.data.perEngineOutcome.find(item => item.key === reviewer.reviewerId && item.targetId === reviewer.targetId);
   if (outcome?.outcome !== 'failed' || !outcome.errorCode) return null;
   const message = outcome.runtimeIssueV1?.sanitizedPreview ?? outcome.error;
   return { kind: 'failed' as const, code: outcome.errorCode,
@@ -144,8 +152,10 @@ export function readWorkflowSessionReviewFailure(input: ReviewStepInput, result:
 }
 
 export function isRetainedWorkflowSessionReviewFailure(row: WorkflowCoordinatorInvocation): boolean {
-  if (row.lifecycle !== 'failed' || row.execution?.kind !== 'session' || !row.input || row.result === undefined) return false;
-  const failure = readWorkflowSessionReviewFailure({ values: row.input.input }, row.result);
+  if (row.lifecycle !== 'failed' || !row.input || row.result === undefined) return false;
+  const input = { values: row.input.input };
+  if (row.execution?.kind !== 'session' && !isSplitWorkflowSessionReviewStep(input)) return false;
+  const failure = readWorkflowSessionReviewFailure(input, row.result);
   return failure !== null && failure.code === row.reason;
 }
 
@@ -250,7 +260,7 @@ export async function readStoppedWorkflowExplorationEvidence(input: Readonly<{
     });
   signal?.throwIfAborted();
   const { tryIt, usedFeaturePosts } = joinReviewTryItReport({ round, reviewerId, machineId: owner.machineId, tryIt: step.tryIt,
-    answer: null, views, postedFeatures: [...latest.values()].map(({ discovery }) => discovery) });
+    answer: null, views, expectations: step.expectations, retry: step.tryItRetry, postedFeatures: [...latest.values()].map(({ discovery }) => discovery) });
   return usedFeaturePosts ? { ...tryIt, sourceTurn } : undefined;
 }
 
@@ -274,6 +284,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
       answer: input.interruption ? null : parseTrailingJsonObject(input.rawText), read: deps.readTryItView });
     return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport(result) };
   }
+  if (readWorkflowSessionReviewStep(input.params.input)?.planTryIt) return materializeTryItPlan(input);
   const authorization = deps.reviewAuthorization;
   const binding = readRestrictedWorkflowReviewStartBindingV1(authorization?.binding);
   const reviewId = binding?.workflowStartRuns?.reviewId;
@@ -354,6 +365,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
 }>): Promise<WorkflowStepExecutionResult> {
   const step = readWorkflowSessionReviewStep(input.params.input);
   if (!step) return { kind: 'failed', code: 'invalid_parameters' };
+  if (step.planTryIt) return materializeTryItPlan(input);
   const { reviewRound, comparisonId, comparison, inlineThreshold } = step.prepared;
   const { executeCapturedFile, executeCapturedComparison } = input;
   const originSessionId = input.params.originSessionId;
@@ -408,13 +420,13 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     added,
     round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
     tryIt: { ...step.tryIt, chosenFeatures: readChosenFeatures(step, featureText) },
-    answer: report?.answer ?? null, retry: step.tryItRetry,
+    answer: report?.answer ?? null, retry: step.tryItRetry, expectations: step.expectations,
     postedFeatures: !report || failedInterruption ? [...postedFeatures.values()].map(({ discovery }) => discovery) : undefined,
     views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,
       invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
       sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),
   });
-  const sourceTurn = tryIt && (tryIt.usedFeaturePosts
+  const sourceTurn = tryIt && (step.targetId || tryIt.usedFeaturePosts
     || tryIt.tryIt.steps.some(step => step.actions.some(action => action.withheldOperand?.protection === 'unobserved')))
     ? await input.readTryItTurn?.() : undefined;
   const tryItReport = tryIt && { ...tryIt.tryIt, ...(sourceTurn ? { sourceTurn } : {}) };
@@ -424,6 +436,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     if (tryIt?.usedFeaturePosts) return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport({
       reviewRound, reviewedFingerprint: null, commentIds: [],
       perEngineOutcome: [{ key: step.reviewerId, outcome: 'completed', reviewOutcome: 'partial',
+        ...(step.targetId ? { targetId: step.targetId } : {}),
         tryIt: tryItReport, finishedAt: Date.now() }],
     } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
     return projectWorkflowSessionReviewResult({ ...input.params, signal: input.context.signal },
@@ -480,6 +493,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
     perEngineOutcome: [{ key: step.reviewerId, outcome: reviewOutcome === 'failed' ? 'failed' : 'completed',
       reviewOutcome, quality: content.quality, materialization,
+      ...(step.targetId ? { targetId: step.targetId } : {}),
       ...(tryItReport ? { tryIt: tryItReport } : {}),
       ...outputLimit, ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };

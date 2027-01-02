@@ -1,3 +1,4 @@
+import { readReviewTryItStepPlacementV1, reviewTryItSizesBlockIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { projectExecutionRunAttentionKinds, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -8,6 +9,7 @@ import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewSt
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 
@@ -459,22 +461,45 @@ export type ReviewRoundReviewerStep = ReviewRoundReviewerOutcomeV1 | 'permission
  */
 export function projectRoundReviewerSteps(
   reviewId: string, round: ReviewRound, invocations: readonly WorkflowInvocationDetailV1[],
-): ReadonlyMap<string, ReviewRoundReviewerStep> {
+) {
   const steps = new Map<string, ReviewRoundReviewerStep>();
+  const tryItOutcomes: ReviewRoundReviewerOutcomeV1[] = [];
   for (const reviewerId of round.reviewerIds) {
     // A retried step leaves its earlier attempts superseded; the remaining one speaks for the reviewer.
-    const step = invocations.find(invocation => invocation.progress.invocationPath.blockId === reviewerId
-      && invocation.index.lifecycle !== 'superseded');
-    if (step?.index.lifecycle === 'waiting_for_approval') steps.set(reviewerId,
-      isWorkflowQuestionHold(step.index.lifecycle, step.progress) ? 'user_action' : 'permission');
-    if (!step || step.index.lifecycle === 'skipped' || !isTerminalWorkflowInvocationLifecycleV1(step.index.lifecycle)) continue;
-    const { result, execution } = step.progress;
-    steps.set(reviewerId, projectReviewRoundReviewerOutcomeV1(reviewerId, round, {
-      outcome: step.index.lifecycle === 'cancelled' ? 'cancelled' : 'completed',
-      reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound: { reviewId, roundOrdinal: round.ordinal },
-        reviewerResults: [result ?? (execution?.kind === 'action' ? execution.output : undefined)] }) }));
+    const own = invocations.filter(({ index, progress }) => {
+      const id = progress.invocationPath.blockId;
+      return (readReviewTryItStepPlacementV1(id)?.reviewerId ?? id) === reviewerId && index.lifecycle !== 'superseded';
+    });
+    const held = own.find(step => step.index.lifecycle === 'waiting_for_approval');
+    if (held) steps.set(reviewerId,
+      isWorkflowQuestionHold(held.index.lifecycle, held.progress) ? 'user_action' : 'permission');
+    const terminal = own.filter(step => step.index.lifecycle !== 'skipped'
+      && isTerminalWorkflowInvocationLifecycleV1(step.index.lifecycle));
+    if (!terminal.length) continue;
+    const reviewerOutcomes = collectReviewRoundOutcomes({ reviewRound: { reviewId, roundOrdinal: round.ordinal },
+      reviewerResults: terminal.map(({ progress: { result, execution } }) =>
+        result ?? (execution?.kind === 'action' ? execution.output : undefined)),
+      reviewerRows: terminal.map(({ index, progress }) => {
+        const values = isJsonObject(progress.input) ? progress.input.input : undefined;
+        return { blockId: progress.invocationPath.blockId, lifecycle: index.lifecycle,
+          values: Array.isArray(values) ? values : [], result: progress.result, reason: progress.reason };
+      }),
+    });
+    const projected = projectReviewRoundReviewerOutcomeV1(reviewerId, round, {
+      outcome: terminal.every(step => step.index.lifecycle === 'cancelled') ? 'cancelled' : 'completed',
+      reviewerOutcomes,
+    });
+    if (reviewerOutcomes.some(outcome => outcome.targetId !== undefined) && projected.tryIt) tryItOutcomes.push(projected);
+    if (own.some(step => !isTerminalWorkflowInvocationLifecycleV1(step.index.lifecycle))) continue;
+    const plannerOnly = terminal.every(({ progress }) =>
+      readReviewTryItStepPlacementV1(progress.invocationPath.blockId)?.planner);
+    if (plannerOnly && !reviewerOutcomes.length) continue;
+    if (!plannerOnly && terminal.some(({ progress }) => readReviewTryItStepPlacementV1(progress.invocationPath.blockId))
+      && !invocations.some(({ index, progress }) => progress.invocationPath.blockId === reviewTryItSizesBlockIdV1(reviewerId)
+        && index.lifecycle !== 'superseded' && isTerminalWorkflowInvocationLifecycleV1(index.lifecycle))) continue;
+    steps.set(reviewerId, projected);
   }
-  return steps;
+  return { steps, tryItOutcomes };
 }
 
 /** The Machine, not the reviewer's Agent or model, is why these stopped it. */

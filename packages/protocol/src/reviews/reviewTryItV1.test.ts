@@ -45,6 +45,23 @@ describe('Try it evidence', () => {
     expect(findReviewTryItStepV1(duplicate, { ...address, attempt: 2 })).toBe(tried.steps[1]);
   });
 
+  it('retries a chosen feature that neither split size reached', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const base = report('failed');
+    const tried: ReviewTryItReportV1 = { ...base, sourceTurnsByTarget: {},
+      scenarios: [{ scenarioId: address.scenarioId, title: 'Saved filters', reason: 'Selected from the App Map' }],
+      steps: base.steps.filter(({ attempt, row }) => attempt === 1 && row === undefined)
+        .map(step => ({ ...step, verdict: 'not_run' })) };
+    const input = { reviewId: 'review', title: 'Review', subjectKind: 'repository', sourceKind: 'workflow',
+      reviewerIds: ['qa'], tryItReviewerIds: ['qa'] } as const;
+    const first = await records.start({ ...input, startedAt: 1, workflowRunId: 'first' });
+    await records.settle({ ...first.reviewRound, outcome: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: 'first' }],
+      reviewerOutcomes: [{ key: 'qa', outcome: 'completed', tryIt: tried }] });
+    const retry = await records.start({ ...input, startedAt: 3, newRound: true, workflowRunId: 'second',
+      replayWorkflowRunId: 'first', retryFailedTryIt: true });
+    expect(retry.tryItRetry?.qa?.map(({ targetId }) => targetId)).toEqual(['desktop', 'phone']);
+  });
+
   it('prepares the round with the expectations "Failed only" counts, by the latest try of each', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const base = report('failed');

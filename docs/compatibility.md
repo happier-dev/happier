@@ -33,6 +33,8 @@ exact Browser timeline chapter. Older Review reports still open. A checked
 step without a provable chapter shows no picture. Use matching 0.3 App and
 daemon builds. No database migration is needed.
 
+An older App or computer cannot open a Review with a split tester round. Update Home, App and computers together.
+
 ## Feature suggestions in Try (unreleased 0.3)
 
 The App can send `qa_feature_suggestion` through the existing Run start Action.

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readReviewTryItTurnsV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useShallow } from 'zustand/react/shallow';
@@ -37,8 +38,9 @@ export function useAppMapExploration(input: Readonly<{
         const steps = (invocations ?? []).map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress }));
         const testers = new Map(readReviewTesterSessions(steps, testerIds).map(tester => [tester.sessionId, tester]));
         for (const { reviewerId, tryIt } of outcomes ?? []) {
-            const sessionId = tryIt?.sourceTurn?.sessionId;
-            if (sessionId) testers.set(sessionId, { reviewerId, sessionId });
+            if (tryIt) for (const { sessionId } of readReviewTryItTurnsV1(tryIt)) {
+                testers.set(sessionId, { reviewerId, sessionId });
+            }
         }
         return { testers: [...testers.values()], ended: steps.filter(({ lifecycle }) => isTerminalWorkflowInvocationLifecycleV1(lifecycle)).length };
     }, [invocations, outcomes, testerIds]);

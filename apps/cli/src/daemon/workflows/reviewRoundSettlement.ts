@@ -1,9 +1,9 @@
 import type { ActionExecutorContext, WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { collectReviewRoundOutcomes, readWorkflowReviewExecutionPlacement } from '@happier-dev/protocol/actions/executor/review/settlement';
+import { collectReviewRoundOutcomes, readWorkflowReviewExecutionPlacement, type ReviewRoundWorkflowRow } from '@happier-dev/protocol/actions/executor/review/settlement';
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
-import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
@@ -97,7 +97,9 @@ export async function settleWorkflowReviewRound(input: Readonly<{
         const step = readWorkflowSessionReviewStep({ values: invocation.input?.input ?? [] });
         if (!step?.tryIt?.exploreApp || step.prepared.reviewRound.reviewId !== binding.reviewId
           || step.prepared.reviewRound.roundOrdinal !== binding.roundOrdinal) continue;
-        const index = reviewerOutcomes.findIndex(outcome => outcome.key === step.reviewerId && outcome.outcome === 'cancelled' && !outcome.tryIt);
+        const index = reviewerOutcomes.findIndex(outcome => outcome.key === step.reviewerId && outcome.targetId === step.targetId
+          && (outcome.outcome === 'cancelled' || (step.targetId !== undefined && outcome.outcome === 'failed'))
+          && (step.targetId !== undefined || !outcome.tryIt));
         if (index < 0) continue;
         try {
           const tryIt = await readStoppedWorkflowExplorationEvidence({ ...input.sessionReview, step,
@@ -122,46 +124,41 @@ export async function settleWorkflowReviewRound(input: Readonly<{
   return undefined;
 }
 
+export function projectWorkflowReviewRoundRow(invocation: WorkflowCoordinatorInvocation): ReviewRoundWorkflowRow {
+  const { blockId, lifecycle, input, result, reason, failureCause, runtimeIssueV1 } = invocation;
+  return { blockId, lifecycle, values: input?.input ?? [], result,
+    ...(reason ? { reason: { code: reason, failureCause, runtimeIssueV1 } } : {}),
+  };
+}
+
 /** Recover the same round receipts the authored settle Action consumes, plus
  * typed leaf failures that prevented that Action from being reached. */
 export function collectWorkflowReviewRoundOutcomes(
   reviewRound: ReviewRoundBindingV1,
   invocations: readonly WorkflowCoordinatorInvocation[],
 ): ReviewReviewerOutcomeV1[] {
-  const outcomes = collectReviewRoundOutcomes({ reviewRound, reviewerResults: invocations.map(invocation =>
-    invocation.result ?? (invocation.execution?.kind === 'action' ? invocation.execution.output : undefined)) });
-  const seenOutcomeKeys = new Set(outcomes.map(outcome => outcome.key));
-  for (const invocation of invocations) {
+  const current = invocations.filter(invocation => invocation.lifecycle !== 'superseded');
+  const outcomes = collectReviewRoundOutcomes({ reviewRound, reviewerResults: current.map(invocation =>
+    invocation.result ?? (invocation.execution?.kind === 'action' ? invocation.execution.output : undefined)),
+    reviewerRows: current.map(projectWorkflowReviewRoundRow), workflowEnded: true,
+  });
+  const leafKey = (key: string, targetId?: string) => JSON.stringify([key, targetId]);
+  const seenOutcomeKeys = new Set(outcomes.map(outcome => leafKey(outcome.key, outcome.targetId)));
+  for (const invocation of current) {
     if (invocation.lifecycle !== 'failed' && invocation.lifecycle !== 'cancelled'
       && invocation.lifecycle !== 'needs_attention' && invocation.lifecycle !== 'outcome_uncertain') continue;
     const action = invocation.execution?.kind === 'action' && invocation.execution.actionId === REVIEW_START_ACTION_ID_V1
       ? readRecord(invocation.execution.input) : undefined;
     const values = invocation.input?.input ?? [];
-    let key: string | undefined = action && typeof action.reviewReviewerId === 'string' ? action.reviewReviewerId : undefined;
-    if (key === undefined) {
-      for (const value of values) {
-        const parsed = ReviewSessionInputV1Schema.safeParse(value);
-        if (parsed.success) {
-          key = parsed.data.reviewerId;
-          break;
-        }
-      }
-    }
-    if (!key || seenOutcomeKeys.has(key)) continue;
+    const session = readWorkflowSessionReviewStep({ values });
+    if (session?.targetId || session?.planTryIt) continue;
+    const key = action && typeof action.reviewReviewerId === 'string' ? action.reviewReviewerId : session?.reviewerId;
+    if (!key || seenOutcomeKeys.has(leafKey(key, session?.targetId))) continue;
     const binding = action ? ReviewRoundBindingV1Schema.safeParse(action.reviewRound) : undefined;
-    let ownRound: ReviewRoundBindingV1 | undefined = binding?.success ? binding.data : undefined;
-    if (ownRound === undefined) {
-      const preparedSchema = getPreparedRoundSchema();
-      for (const value of values) {
-        const parsed = preparedSchema.safeParse(value);
-        if (parsed.success) {
-          ownRound = parsed.data.reviewRound;
-          break;
-        }
-      }
-    }
+    const ownRound = binding?.data ?? session?.prepared.reviewRound
+      ?? values.map(value => getPreparedRoundSchema().safeParse(value)).find(value => value.success)?.data?.reviewRound;
     if (ownRound?.reviewId !== reviewRound.reviewId || ownRound.roundOrdinal !== reviewRound.roundOrdinal) continue;
-    seenOutcomeKeys.add(key);
+    seenOutcomeKeys.add(leafKey(key, session?.targetId));
     outcomes.push({ key, outcome: invocation.lifecycle === 'cancelled' ? 'cancelled' : 'failed',
       ...(invocation.execution?.kind === 'detached_run' ? { runId: invocation.execution.runId } : {}),
       ...(invocation.reason ? { errorCode: invocation.reason } : {}),

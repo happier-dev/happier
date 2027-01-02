@@ -7,6 +7,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { BrowserHttpOriginV1Schema, BrowserHttpUrlV1Schema } from '../browser/url.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 
+export const REVIEW_TRY_IT_NO_READABLE_REPORT = 'The tester did not return a readable Try it report.';
+
 const Id = z.string().check(z.minLength(1));
 const Count = z.number().check(z.int(), z.minimum(1));
 
@@ -38,12 +40,27 @@ export type ReviewTryItStepAddressV1 = Omit<ReviewTryItStepRefV1, 'reviewId' | '
 export const ReviewTryItRoundScopeV1Schema = lazyZodSchema(() => z.enum(['failed_only', 'everything']));
 export type ReviewTryItRoundScopeV1 = z.infer<typeof ReviewTryItRoundScopeV1Schema>;
 
-export const ReviewTryItRetryExpectationV1Schema = lazyZodSchema(() => z.strictObject({
-  scenarioId: Id, targetId: Id, row: z.optional(Id), title: Id,
+const expectationFields = {
+  scenarioId: Id, row: z.optional(Id), title: Id,
   /** Why the feature was chosen, for a first attempt with no previous steps. */
   reason: z.optional(Id),
   steps: z.array(z.strictObject({ stepId: Id, occurrence: Count, title: Id, expected: z.optional(z.string()) })),
+};
+
+export const ReviewTryItRetryExpectationV1Schema = lazyZodSchema(() => z.strictObject({
+  ...expectationFields, targetId: Id,
 }));
+
+/** A plan is shared by the sizes before any of them get a view. */
+export const ReviewTryItPlanV1Schema = lazyZodSchema(() => z.strictObject({
+  expectations: z.array(z.strictObject({
+    ...expectationFields,
+    steps: expectationFields.steps.check(z.minLength(1), z.refine(steps =>
+      new Set(steps.map(({ stepId, occurrence }) => JSON.stringify([stepId, occurrence]))).size === steps.length)),
+  })).check(z.minLength(1), z.refine(expectations =>
+    new Set(expectations.map(({ scenarioId, row }) => JSON.stringify([scenarioId, row]))).size === expectations.length)),
+}));
+export type ReviewTryItPlanV1 = z.infer<typeof ReviewTryItPlanV1Schema>;
 export type ReviewTryItRetryExpectationV1 = z.infer<typeof ReviewTryItRetryExpectationV1Schema>;
 export const ReviewTryItRetryV1Schema = lazyZodSchema(() => z.record(Id, z.array(ReviewTryItRetryExpectationV1Schema)));
 export type ReviewTryItRetryV1 = z.infer<typeof ReviewTryItRetryV1Schema>;
@@ -231,6 +248,12 @@ export const ReviewTryItComparisonStartV1Schema = lazyZodSchema(() => z.extend(R
 }));
 export type ReviewTryItComparisonStartV1 = z.infer<typeof ReviewTryItComparisonStartV1Schema>;
 
+const ReviewTryItSourceTurnV1Schema = z.strictObject({
+  sessionId: Id, invocationRecordId: Id,
+  startSeqInclusive: z.number().check(z.int(), z.nonnegative()),
+  endSeqInclusive: z.number().check(z.int(), z.nonnegative()),
+}).check(z.refine(turn => turn.startSeqInclusive <= turn.endSeqInclusive));
+
 /** One tester's result in one round, kept with that reviewer's outcome. */
 export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -248,15 +271,24 @@ export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   /** The admitted app origin, used when a withheld navigation is replayed. */
   appOrigin: z.optional(BrowserHttpOriginV1Schema),
   /** Transcript address for this tester's exact admitted turn. Contains no message content. */
-  sourceTurn: z.optional(z.strictObject({
-    sessionId: Id, invocationRecordId: Id,
-    startSeqInclusive: z.number().check(z.int(), z.nonnegative()),
-    endSeqInclusive: z.number().check(z.int(), z.nonnegative()),
-  }).check(z.refine(turn => turn.startSeqInclusive <= turn.endSeqInclusive))),
+  sourceTurn: z.optional(ReviewTryItSourceTurnV1Schema),
+  /** A split tester keeps the turn that did each size, including when a sibling stopped. */
+  sourceTurnsByTarget: z.optional(z.record(Id, ReviewTryItSourceTurnV1Schema)),
   /** What this check couldn't see, in the tester's words. */
   notCovered: z.array(Id),
 }));
 export type ReviewTryItReportV1 = z.infer<typeof ReviewTryItReportV1Schema>;
+
+type ReviewTryItSourceTurnsV1 = Pick<ReviewTryItReportV1, 'sourceTurn' | 'sourceTurnsByTarget'>;
+
+export function readReviewTryItTargetTurnV1(report: ReviewTryItSourceTurnsV1, targetId: string) {
+  if (!report.sourceTurnsByTarget) return report.sourceTurn;
+  return Object.hasOwn(report.sourceTurnsByTarget, targetId) ? report.sourceTurnsByTarget[targetId] : null;
+}
+
+export function readReviewTryItTurnsV1(report: ReviewTryItSourceTurnsV1) {
+  return report.sourceTurnsByTarget ? Object.values(report.sourceTurnsByTarget) : report.sourceTurn ? [report.sourceTurn] : [];
+}
 
 /** The same expectation across a round's tester reports. */
 export function reviewTryItRoundExpectationKeyV1(

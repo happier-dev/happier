@@ -14,6 +14,7 @@ import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncrypti
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { ReviewTryItPlanV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { ReviewModelOutputV1Schema, ReviewTryItModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
@@ -789,6 +790,7 @@ function workflowConversationFailure(...args: Parameters<typeof workflowConversa
   return { kind: 'failed', code: refusal.code, reasonDetails: refusal.details };
 }
 
+let cachedTryItPlanJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
 let cachedReviewModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
 let cachedTryItModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
 function getReviewModelOutputJsonSchema(tryIt: boolean) {
@@ -907,23 +909,35 @@ function renderSessionStepPrompt(
     result: params.result,
     ...(params.decisionMode !== undefined ? { decisionMode: params.decisionMode } : {}),
   });
-  const instruction = buildExecutionRunResultContractPrompt(review
-    ? { kind: 'json', schema: getReviewModelOutputJsonSchema(Boolean(tryIt)) }
+  const instruction = buildExecutionRunResultContractPrompt(review?.planTryIt
+    ? { kind: 'json', schema: cachedTryItPlanJsonSchema ??= zodSchemaToJsonSchemaObject(ReviewTryItPlanV1Schema) }
+    : review ? { kind: 'json', schema: getReviewModelOutputJsonSchema(Boolean(tryIt)) }
     : effectiveResult);
   const task = review?.tryItRetry
     ? `${params.input.text}
 
 Try only these expectations on this retry. This list overrides any earlier list of what to try. Keep the person's other test instructions. Keep each scenarioId, targetId, row and stepId in the report. An entry with a reason and no steps is a first try of that feature on that target. Report the steps you try there under that scenarioId and targetId: ${JSON.stringify(review.tryItRetry)}`
     : params.input.text;
-  const featureGuidance = review?.tryItRetry ? '' : tryIt?.exploreApp ? exploreSavedMapGuidance(params.savedAppFeatures) + EXPLORE_APP_GUIDANCE : tryIt?.chosenFeatures?.length
+  const checklist = review?.expectations
+    ? `
+
+Try these shared expectations at your assigned size. Keep each scenarioId, row, stepId and occurrence. Report discoveries separately with new IDs: ${JSON.stringify(review.expectations)}.` : '';
+  const featureGuidance = review?.tryItRetry ? '' : review?.planTryIt
+    ? review.chooseFeatures
+      ? `\n\n${params.savedAppFeatures
+        ? `This project’s saved features of the app: ${JSON.stringify(params.savedAppFeatures)}.`
+        : `Read relevant saved App Map feature pages under ${APP_FEATURE_PAGE_FOLDER}/ if they exist.`} Use the saved feature name without .md as scenarioId.`
+      : ''
+    : tryIt?.exploreApp ? exploreSavedMapGuidance(params.savedAppFeatures) + EXPLORE_APP_GUIDANCE
+    : tryIt?.chosenFeatures?.length
     ? `\n\nTry these chosen features. Use each name without .md as scenarioId in the report: ${JSON.stringify(tryIt.chosenFeatures)}.`
     : review?.chooseFeatures
       ? `\n\n${params.savedAppFeatures
         ? `This project’s saved features of the app: ${JSON.stringify(params.savedAppFeatures)}.`
         : `Before the first Browser step, check if this project has feature pages under ${APP_FEATURE_PAGE_FOLDER}/. Read the relevant pages only if any exist.`} Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.`
       : '';
-  const text = withWorkflowRoleInstructions(task + featureGuidance, params.roleInstructions);
-  const reviewGuidance = review && !tryIt
+  const text = withWorkflowRoleInstructions(task + (review?.targetId && !tryIt?.exploreApp ? '' : featureGuidance) + checklist, params.roleInstructions);
+  const reviewGuidance = review && !review.planTryIt && !tryIt
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';
   const tryItGuidance = targets && tryIt ? `\n\n${viewInstruction}
@@ -1223,7 +1237,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'needs_attention': return observed;
         case 'failed': return projectWorkflowSessionReviewResult(params, observed, firstText);
         case 'pending': return { kind: 'needs_attention', code: 'workflow_step_timeout' };
-        case 'cancelled': return observed.code === WORKFLOW_STEP_STOPPED_BY_PERSON
+        case 'cancelled': return observed.code === WORKFLOW_STEP_STOPPED_BY_PERSON && !readWorkflowSessionReviewStep(params.input)?.targetId
           ? observed : projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };

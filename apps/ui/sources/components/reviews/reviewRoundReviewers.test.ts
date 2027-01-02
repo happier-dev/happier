@@ -1,7 +1,10 @@
+import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { expect, it } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createReviewRecordPortV1, projectReviewRoundReviewerOutcomeV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectReviewRunReasonV1, ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { projectTryItAgain, projectTryItExpectations } from './tryIt/tryItReport';
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
@@ -11,7 +14,7 @@ import nativeModelReviewer from '@/dev/testkit/fixtures/nativeModelReviewReviewe
 import { presentExecutionRunFailure, presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ReviewStartInputSchema, reviewReviewerIdentitiesForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
-import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundReviewerName, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerReasonWords, reviewRoundReviewerStateLabel,
+import { projectRoundReviewerSteps, projectReviewRoundReviewers, reviewRosterOf, reviewRoundReviewerName, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerReasonWords, reviewRoundReviewerStateLabel,
   reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers } from './reviewRoundReviewers';
 
 it('shows the Codex HTTP status on both the Run and the settled Review', async () => {
@@ -465,4 +468,64 @@ it('says a reviewer stopped on its Agent sign-in, from the typed cause its Run s
   const settled = (await records.read('auth-review'))!.rounds[0]!;
   const { t } = await import('@/text');
   expect(projectReviewRoundReviewers(settled, undefined)[0]?.reason).toBe(t('errors.authenticationFailed'));
+});
+
+it('shows finished size evidence while the same tester continues at another size', () => {
+  const prior = ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!;
+  const reviewerId = 'step-1-reviewer-1';
+  const reviewId = 'split-review';
+  const round = { ...prior, state: 'running' as const, reviewerIds: [reviewerId], reviewerOutcomes: undefined };
+  const full = buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable' });
+  const target = full.targets[0]!;
+  const report = { ...full, targets: [target], steps: full.steps.filter(step => step.targetId === target.targetId), recordings: [] };
+  const invocation = (size: number, lifecycle: 'completed' | 'running' | 'failed', result?: object, input?: unknown[]) => {
+    const index = createWorkflowInvocationIndexFixture({ sequence: String(size), lifecycle });
+    return WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: 1, progress: {
+      kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      invocationPath: { blockId: `${reviewerId}-size-${size}`, scope: [] }, attempt: '0',
+      logicalInvocationRecordId: index.id, ...(result ? { result } : {}),
+      ...(input ? { input: { document: { text: '', references: [] }, input }, reason: { code: 'workflow_step_preparation_failed' } } : {}),
+    } });
+  };
+  const live = projectRoundReviewerSteps(reviewId, round, [
+    invocation(1, 'completed', { reviewRound: { reviewId, roundOrdinal: round.ordinal }, reviewedFingerprint: null,
+      commentIds: [], perEngineOutcome: [{ key: reviewerId, targetId: target.targetId, outcome: 'completed', tryIt: report }] }),
+    invocation(2, 'running'),
+  ]);
+  expect(live.steps.has(reviewerId)).toBe(false);
+  expect(live.tryItOutcomes).toHaveLength(1);
+  expect(live.tryItOutcomes[0]?.tryIt?.steps).toMatchObject(report.steps);
+
+  const binding = { reviewId, roundOrdinal: round.ordinal };
+  const failedTarget = { ...target, targetId: 'other-size' };
+  const failed = projectRoundReviewerSteps(reviewId, round, [
+    invocation(1, 'running'),
+    invocation(2, 'failed', undefined, [{ reviewRound: binding }, {
+      kind: 'review_session.v1', reviewerId, targetId: failedTarget.targetId,
+      tryIt: { app: { url: 'https://example.test' }, targets: [failedTarget],
+        chosenFeatures: [{ name: 'saved-filters', title: 'Saved filters', reason: 'Selected' }] },
+    }]),
+  ]);
+  expect(failed.steps.has(reviewerId)).toBe(false);
+  expect(failed.tryItOutcomes[0]).toMatchObject({ outcome: 'failed', tryIt: {
+    notCovered: ['other-size — The tester did not return a readable Try it report.'],
+  } });
+  expect(failed.tryItOutcomes[0]?.tryIt?.steps).toMatchObject([
+    { targetId: failedTarget.targetId, scenarioId: 'saved-filters', verdict: 'could_not_do' },
+  ]);
+});
+
+it('counts one expectation to retry when neither split size reached the chosen feature', () => {
+  const full = buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable' });
+  const targets = full.targets.slice(0, 2);
+  const title = 'Saved filters';
+  const report: ReviewTryItReportV1 = { ...full, sourceTurnsByTarget: {}, targets, recordings: [],
+    scenarios: [{ scenarioId: 'saved-filters', title, reason: 'Selected' }],
+    steps: targets.map(({ targetId }) => ({ scenarioId: 'saved-filters', targetId, stepId: 'check', occurrence: 1,
+      attempt: 1, title, verdict: 'not_run', actions: [], moments: [] })),
+  };
+  const testers = [{ rowId: 'tester', name: 'Tester', agentId: null, model: null, finishedAt: 1, report }];
+  const retry = projectTryItAgain(testers, projectTryItExpectations(testers));
+  expect(retry.failedCount).toBe(1);
+  expect(new Set(retry.failed.map(({ targetId }) => targetId))).toEqual(new Set(targets.map(({ targetId }) => targetId)));
 });

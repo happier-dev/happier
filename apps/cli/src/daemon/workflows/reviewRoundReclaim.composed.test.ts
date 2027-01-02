@@ -16,6 +16,7 @@ const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const accountId = 'account-1';
 const machineId = 'machine-1';
 const rootId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c';
+const sizeId = '44444444-4444-4444-8444-444444444444';
 const settleId = '33333333-3333-4333-8333-333333333333';
 const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
 const reviewers = ['reviewer-1', 'reviewer-2'];
@@ -26,15 +27,25 @@ const outcome = (key: string, failed = false) => ({ key, runId: `run-${key}`, st
     : { outcome: 'completed' as const, reviewOutcome: 'complete' as const, materialization: { kind: 'complete' as const } }) });
 
 /** A Workflow whose daemon died while the round-end Action's answer was on its way, with a Fix step behind it. */
-async function lostRoundEnd(failed = false) {
+async function lostRoundEnd(failed = false, recoveringSize = false) {
   const records: Records = createInMemoryReviewRecordPortV1();
+  const sizeReviewer = 'step-1-reviewer-1';
+  const roster = recoveringSize ? [sizeReviewer] : reviewers;
   const start = (reviewId: string, newRound = false) => records.start({ reviewId, title: 'Review', subjectKind: 'comparison',
-    sourceKind: 'workflow', reviewerIds: reviewers, startedAt: 1, ...(newRound ? { newRound } : {}) });
+    sourceKind: 'workflow', reviewerIds: roster, startedAt: 1, ...(newRound ? { newRound } : {}) });
   const { reviewRound } = await start('review');
-  const settleInput: Record<string, JsonValue> = { reviewRound, reviewerResults: reviewers.map(key => ({
-    reviewRound, reviewedFingerprint: null, commentIds: [], perEngineOutcome: [outcome(key, failed)] })) };
+  const sizeBlock = 'step-1-reviewer-1-size-2';
+  const sizeReceipt = { ...outcome(sizeReviewer), targetId: 'phone', tryIt: { v: 1,
+    targets: [{ targetId: 'phone', kind: 'browser' }], scenarios: [], steps: [], recordings: [], notCovered: [],
+  } };
+  const settleInput: Record<string, JsonValue> = { reviewRound, reviewerResults: roster.map(key => ({
+    reviewRound, reviewedFingerprint: null, commentIds: [], perEngineOutcome: [recoveringSize ? sizeReceipt : outcome(key, failed)] })) };
   const definition: WorkflowDefinitionV1 = { version: 1, defaults: {},
     inputs: [{ name: 'reviewRound', valueType: 'json', required: true }], blocks: [
+      ...(recoveringSize ? [{ kind: 'step' as const, id: sizeBlock, input: [],
+        document: { text: 'Try the saved filters', references: [], attachments: [] }, onFailure: { then: 'continue' as const },
+        result: { kind: 'text' as const },
+      }] : []),
       { kind: 'action', id: 'settle', actionId: 'review.settle_round', input: {
         reviewRound: { kind: 'input', name: 'reviewRound' }, reviewerResults: { kind: 'literal', value: settleInput.reviewerResults! } } },
       { kind: 'action', id: 'fix', actionId: 'review.apply', input: {
@@ -47,10 +58,12 @@ async function lostRoundEnd(failed = false) {
       inputs: { reviewRound }, machineId, executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-      materializedLeaves: (['review.settle_round', 'review.apply'] as const).map((actionId, index) => ({
+      materializedLeaves: [...(recoveringSize ? [{ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root',
+        blockId: sizeBlock, kind: 'step' as const, selection: {}, executionTarget: { kind: 'session' as const } }] : []),
+        ...(['review.settle_round', 'review.apply'] as const).map((actionId, index) => ({
         authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: index ? 'fix' : 'settle', kind: 'action' as const,
         actionId, selection: {}, executionTarget: { kind: 'session' as const },
-        actionContract: freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId)))! })),
+        actionContract: freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId)))! }))],
       source: { kind: 'inline' }, origin: { kind: 'direct' },
     } }));
   const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
@@ -66,8 +79,34 @@ async function lostRoundEnd(failed = false) {
   const kit = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope, origin: { kind: 'direct' } });
   await kit.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope,
     rootInvocation: { id: rootId, contentEnvelope: seal(true) } });
-  await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: kit.run().revision, checkpointEnvelope,
-    invocations: [{ id: settleId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', lifecycle: 'admitting', contentEnvelope: seal(false) }] });
+  const writer = () => createWorkflowInvocationRecoveryFactWriter({ accountId, run: kit.run(), parentAttempt: 0, storage: kit,
+    encryption: { witness, runCrypto: { mode: 'plain' } } });
+  if (recoveringSize) {
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: sizeId,
+        sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: sizeBlock, scope: [] },
+        attempt: '0', logicalInvocationRecordId: sizeId,
+        execution: { kind: 'session', sessionId: 'size-session', localInputId: 'size-input' },
+        input: { document: { text: 'Try the saved filters', references: [], attachments: [] }, input: [{ reviewRound }, {
+          kind: 'review_session.v1', reviewerId: sizeReviewer, targetId: 'desktop',
+          tryIt: { app: { url: 'https://ledger.example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }],
+            chosenFeatures: [{ name: 'saved-filters', title: 'Saved filters', reason: 'Selected' }] },
+        }] },
+      } }));
+    await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: kit.run().revision, checkpointEnvelope,
+      invocations: [{ id: sizeId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', lifecycle: 'admitting', contentEnvelope }] });
+    const recovery = writer();
+    const held = await recovery.readInvocation(sizeId);
+    if (!held) throw new Error('The size was not admitted');
+    await recovery.commitObservation(held, { kind: 'cancelled', code: 'stopped_by_person' });
+    expect(await recovery.readInvocation(sizeId)).toMatchObject({ index: { lifecycle: 'failed' },
+      progress: { reason: { code: 'stopped_by_person' } } });
+    expect((await recovery.readInvocation(sizeId))?.progress.result).toBeUndefined();
+  } else {
+    await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: kit.run().revision, checkpointEnvelope,
+      invocations: [{ id: settleId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', lifecycle: 'admitting', contentEnvelope: seal(false) }] });
+  }
   const finish = (round = reviewRound) => records.settle({ ...round, outcome: 'completed', finishedAt: 9,
     runs: [{ kind: 'workflow', runId }], reviewerOutcomes: reviewers.map(key => outcome(key, failed)) });
   const applied: unknown[] = [];
@@ -85,6 +124,7 @@ async function lostRoundEnd(failed = false) {
         observeRun: async () => { throw new Error('No Run'); },
         executor: { prepare: async (actionId, input, ctx) => ({ kind: 'ready', invocation: { run: async () => {
           if (actionId === 'review.settle_round') {
+            if (!ctx) throw new Error('The claimed Run lacks Action context');
             return await dispatchReviewSettlementAction({ deps: { reviewRecords: () => records } as never, ctx, data: input });
           }
           if (actionId !== 'review.apply') throw new Error(`Started again: ${actionId}`);
@@ -124,6 +164,18 @@ it('stops the Workflow with the round’s own failure when no reviewer brought a
   await run.finish();
   expect(await run.claimAgain()).toMatchObject({ state: 'failed', reason: 'review_output_unavailable' });
   expect(run.applied).toEqual([]);
+});
+
+it('settles a person’s stop observed only by recovery alongside a sibling size receipt', async () => {
+  const run = await lostRoundEnd(false, true);
+  expect(await run.claimAgain()).toMatchObject({ state: 'succeeded' });
+  expect((await run.records.read('review'))?.rounds[0]).toMatchObject({ state: 'partial', reviewerOutcomes: [{
+    reviewerId: 'step-1-reviewer-1', reason: { errorCode: 'stopped_by_person' },
+    tryIt: { targets: [{ targetId: 'phone' }, { targetId: 'desktop' }],
+      notCovered: ['desktop — The tester did not return a readable Try it report.'],
+      steps: [{ targetId: 'desktop', scenarioId: 'saved-filters', verdict: 'could_not_do' }],
+    },
+  }] });
 });
 
 it('never answers with a later round or another Review', async () => {

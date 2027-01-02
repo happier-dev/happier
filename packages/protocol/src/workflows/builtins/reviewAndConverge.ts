@@ -1,4 +1,8 @@
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowActionFieldBindingV1, WorkflowBlock } from '../workflowV1.js';
+import { ReviewTryItPlanV1Schema, type ReviewTryItInputV1 } from '../../reviews/reviewTryItV1.js';
+import { readReviewTryItStepPlacementV1, reviewTryItPlannerStepIdV1, reviewTryItSizeStepIdV1, reviewTryItSizesBlockIdV1, reviewTryItTargetsForSelectionV1 } from '../../reviews/reviewStart.js';
+import { z } from '../../zodRuntimePolicy.js';
+import type { WorkflowStep } from '../workflowV1.js';
 import type { WorkflowCondition } from '../workflowReferenceV1.js';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '../../scm/comparison.js';
@@ -71,9 +75,9 @@ function reviewTerminalSchema() {
 }
 
 /** A reviewer leaf runs unless the prepared round left its roster slot out (single-reviewer retry). */
-function reviewerLeafRunsWhenV1(reviewerId: string): WorkflowCondition {
+function reviewerLeafRunsWhenV1(reviewerId: string, levels = 1): WorkflowCondition {
   return { kind: 'not', condition: { kind: 'exists',
-    value: result('prepare', ['skippedReviewers', reviewerId], { kind: 'outer', levels: 1 }) } };
+    value: result('prepare', ['skippedReviewers', reviewerId], { kind: 'outer', levels }) } };
 }
 
 /** True when every requested reviewer has a leaf that a retry can skip around; older graphs cannot. */
@@ -82,7 +86,7 @@ export function supportsReviewReviewerRetryV1(definition: WorkflowDefinitionV1, 
   for (const block of walkWorkflowBlocks(definition.blocks)) {
     if (block.kind !== 'parallel') continue;
     for (const branch of block.branches) for (const leaf of branch.blocks) {
-      if ((leaf.kind === 'action' || leaf.kind === 'step') && leaf.onlyWhen !== undefined) retryable.add(leaf.id);
+      if ((leaf.kind === 'action' || leaf.kind === 'step') && leaf.onlyWhen !== undefined) retryable.add(readReviewTryItStepPlacementV1(leaf.id)?.reviewerId ?? leaf.id);
     }
   }
   return reviewerIds.every(id => retryable.has(id));
@@ -112,6 +116,58 @@ export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinition
     return rewriteWorkflowBlockReferences(block, { reference: keep, producer: keep, inputName: keep, child: bind });
   };
   return { ...definition, blocks: definition.blocks.map(bind) };
+}
+
+let tryItPlanSchema: ReturnType<typeof PluginJsonSchemaV2Schema.parse> | undefined;
+
+function splitReviewTryItSteps(
+  step: WorkflowStep, tryIt: ReviewTryItInputV1, instructions: string, fromHabit: boolean,
+): WorkflowBlock[] {
+  const reviewerId = step.id;
+  const plannerId = reviewTryItPlannerStepIdV1(reviewerId);
+  const retryAvailable = (levels: number): WorkflowCondition => ({ kind: 'exists',
+    value: result('prepare', ['tryItRetry', reviewerId], { kind: 'outer', levels }) });
+  const planAvailable: WorkflowCondition = { kind: 'exists',
+    value: result(plannerId, ['expectations'], { kind: 'outer', levels: 1 }) };
+  const plannerRequired = !tryIt.chosenFeatures?.length;
+  const sizeScope = { kind: 'outer', levels: 2 } as const;
+  const planner: WorkflowStep = {
+    kind: 'step', id: plannerId, name: 'Plan what to try', execution: step.execution,
+    onlyWhen: { kind: 'all', conditions: [reviewerLeafRunsWhenV1(reviewerId),
+      { kind: 'not', condition: retryAvailable(1) }] },
+    onFailure: { then: 'continue' },
+    document: document(`${instructions}
+
+Plan the expectations this tester will try at every size. When the Focus does not name specific checks, choose the features this change touches. Return the same scenario, row and step IDs that each size should report. Use descriptive titles. Do not open the Browser or ask for sign-in details.`),
+    input: [result('prepare', [], { kind: 'outer', levels: 1 }),
+      literal({ kind: 'review_session.v1', reviewerId, planTryIt: true,
+        ...(fromHabit || tryIt.exploreApp ? { chooseFeatures: true } : {}) }), ...step.input.slice(2)],
+    result: { kind: 'json', schema: tryItPlanSchema ??= PluginJsonSchemaV2Schema.parse(
+      zodSchemaToJsonSchemaObject(z.union([ReviewTryItPlanV1Schema, ReviewStartNativeTerminalValueV1Schema]), { target: 'draft-7' })) },
+  };
+  return [
+    ...(plannerRequired ? [planner] : []),
+    { kind: 'parallel', id: reviewTryItSizesBlockIdV1(reviewerId), name: 'Try the selected sizes', failurePolicy: 'collect_outcomes',
+      branches: tryIt.targets.map((target, index) => {
+        const id = reviewTryItSizeStepIdV1(reviewerId, index);
+        const child: WorkflowStep = {
+          ...step, id, name: `${step.name} · ${target.label ?? target.targetId}`,
+          onlyWhen: { kind: 'all', conditions: [
+            reviewerLeafRunsWhenV1(reviewerId, 2), reviewerLeafRunsWhenV1(id, 2),
+            ...(plannerRequired ? [{ kind: 'any' as const, conditions: [retryAvailable(2), planAvailable] }] : []),
+          ] },
+          onFailure: { then: 'continue' },
+          reviewVerification: result('prepare', ['reviewRound'], sizeScope),
+          input: [result('prepare', [], sizeScope), literal(StrictJsonValueSchema.parse({
+            kind: 'review_session.v1', reviewerId, targetId: target.targetId, tryIt: { ...tryIt, targets: [target] },
+          })), ...(plannerRequired ? [{ ...result(plannerId, [], { kind: 'outer', levels: 1 }), optional: true as const, preserveInPrompt: true as const }] : []),
+          ...step.input.slice(2).map(value => value.kind === 'result' && value.producer.scope.kind === 'outer'
+            ? { ...value, producer: { ...value.producer, scope: sizeScope } } : value)],
+        };
+        return { id: `branch-${id}`, blocks: [child] };
+      }),
+    },
+  ];
 }
 
 /** One admitted pass; the Review record and aggregate owners decide coverage and attention. */
@@ -228,21 +284,24 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
         }
         const { includeSessionTranscript: _transcript, targetIds, ...participant } = reviewer;
         const tryIt = stage.kind === 'try' && stage.tryIt.app ? { ...stage.tryIt, app: stage.tryIt.app,
-          targets: stage.tryIt.targets.filter(target => targetIds === undefined || targetIds.includes(target.targetId)),
+          targets: reviewTryItTargetsForSelectionV1(stage.tryIt.targets, targetIds),
         } : undefined;
         const participantName = `reviewer_${stepIndex + 1}_${reviewerIndex + 1}`;
         inputs[participantName] = StrictJsonValueSchema.parse(reviewer.kind === 'model'
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
-        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: nextSessionName(stage), onlyWhen,
+        const step: WorkflowStep = { kind: 'step', id: reviewerId, name: nextSessionName(stage), onlyWhen,
           ...(tryIt ? { reviewVerification: round } : verification),
           document: document(documentEdition && !legacyDocumentEdition
             ? `${instructions}\n${REVIEW_DOCUMENT_SENTENCE_GUIDANCE_V1}` : instructions),
           execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
           input: [prepared, literal({ kind: 'review_session.v1', reviewerId,
             ...(tryIt ? { tryIt, ...(reviewInput.habitTryIt ? { chooseFeatures: true } : {}) } : {}),
-          }), ...sessionDocumentInput, ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
-        }] }];
+          }), ...sessionDocumentInput, ...previous, ...transcript], result: { kind: 'json', schema: reviewTerminalSchema() },
+        };
+        const split = reviewer.kind === 'model' && tryIt && tryIt.targets.length > 1;
+        return [{ id: `branch-${reviewerId}`, blocks: split
+          ? splitReviewTryItSteps(step, tryIt, instructions, Boolean(reviewInput.habitTryIt)) : [step] }];
       });
     if (branches.length > 0) {
       stageIds.push(stageId);

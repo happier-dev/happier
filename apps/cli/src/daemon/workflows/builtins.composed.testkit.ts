@@ -77,11 +77,13 @@ import { materializeWorkflowAcceptedSnapshotV1, resolveBuiltinWorkflowDefinition
 import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowActionExecutor, type WorkflowCoordinatorResult, type WorkflowStepExecutor } from './coordinator';
 import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
+import { readSavedAppFeatures } from './savedAppFeatures';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { enqueueWorkflowSessionInput, type observeWorkflowSessionInputResult } from './stepExecution';
 import { buildWorkflowActionContext, createWorkflowActionReplayStartContextReader } from './workflowActionContext';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
 import type { ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
@@ -214,10 +216,12 @@ export async function accepted(definition: WorkflowDefinitionV1, evidence: Recor
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 
 type Fixtures = {
+  prepareStep?: Parameters<typeof createWorkflowCoordinator>[0]['prepareStep'];
   settleStepResult?: Parameters<typeof createWorkflowCoordinator>[0]['settleStepResult'];
   settleFinalActionReport?: Parameters<typeof createWorkflowCoordinator>[0]['settleFinalActionReport'];
   machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   readWorkflowManagedDefaults?: import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1').WorkflowMaterializationEffectsV1['readScheduledRoleManagedDefaults'];
+  readTryItTurn?: (input: Parameters<NonNullable<Parameters<typeof createWorkflowSessionStepExecutor>[0]['materializeReview']>>[0]) => ReturnType<NonNullable<Parameters<typeof materializeWorkflowSessionReview>[0]['readTryItTurn']>>;
   observeSessionStart?: (params: Parameters<WorkflowStepExecutor>[0]) => void;
   beforeInvocationCommit?: (fact: Parameters<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['commitFact']>[0]) => void;
   beforeGoalCheckPublish?: (batch: SessionGoalCheckBatchV1) => void | Promise<void>;
@@ -265,7 +269,7 @@ type Fixtures = {
   usage?: number; budget?: number;
   session?: (id: string, input: Parameters<WorkflowStepExecutor>[0]['input'], step: Parameters<WorkflowStepExecutor>[0]) => JsonValue | Promise<JsonValue>;
   reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1 | undefined;
-  sessionInputResult?: (sessionId: string, localId: string) => Promise<Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>;
+  sessionInputResult?: (sessionId: string, localId: string, stepId: string) => Promise<Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>;
   discussionRead?: NonNullable<ActionExecutorDeps['discussionAction']>;
   appShellAction?: ActionExecutorDeps['appShellAction'];
   sessionList?: ActionExecutorDeps['sessionList'];
@@ -1018,10 +1022,13 @@ export function harness(fixtures: Fixtures = {}) {
     || (fixtures.freshSessionId !== undefined && params.execution.conversation?.kind === 'fresh')
     || (fixtures.observeWorkerWorkspace !== undefined && params.step.id === 'acquire-work-session');
   const session = createWorkflowSessionStepExecutor({ credentials, serverId, originSessionInput: fixtures.originSessionInput,
+    readSavedAppFeatures: async ({ workspace: selectedWorkspace, signal }) => selectedWorkspace.machineId === workspace.machineId
+      ? await readSavedAppFeatures(selectedWorkspace.directory, signal) : null,
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
       comments: nativeDeps.reviewCommentAction!, workspace: { machineId: workspace.machineId, path: workspace.directory },
       readTryItView: fixtures.readTryItView,
+      readTryItTurn: fixtures.readTryItTurn && (() => fixtures.readTryItTurn!(input)),
       agentId: 'session-agent', serverId: 'home',
     }),
     prepareConversation: async (params) => {
@@ -1061,7 +1068,7 @@ export function harness(fixtures: Fixtures = {}) {
         if (fixtures.observeSessionInput) return fixtures.observeSessionInput(request);
         await request.onInputMaterialized?.(1);
         if (fixtures.sessionInputResult) return { ok: true, sessionId: request.sessionId, localId: request.localId,
-          result: await fixtures.sessionInputResult(request.sessionId, request.localId) };
+          result: await fixtures.sessionInputResult(request.sessionId, request.localId, step.step.id) };
         const value = await fixtures.session?.(step.step.id, step.input, step) ?? 'session finished';
         const replyOutcome = fixtures.reply?.(request.sessionId, step.step.id);
         return { ok: true, sessionId: request.sessionId, localId: request.localId,
@@ -1101,6 +1108,7 @@ export function harness(fixtures: Fixtures = {}) {
         control: await readRunControl(),
       }),
     } : store,
+    prepareStep: fixtures.prepareStep,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
     settleFinalActionReport: fixtures.settleFinalActionReport,
     settleStepResult: fixtures.settleStepResult ?? createWorkflowGoalCheckSettlement(async ({ originSessionId, batch }) => {
@@ -1197,6 +1205,14 @@ export function harness(fixtures: Fixtures = {}) {
   return { get store() { return store; }, get goalReceiptWrites() { return goalReceiptWrites; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
     nativeGoalCalls,
     reopenGoal: () => { goalRuntimeOpened = false; return goalControl('get'); },
+    settleReviewAfterEnd: async (runId: string, result: WorkflowCoordinatorResult) => {
+      const outcome = readWorkflowReviewEndOutcome(result.state);
+      if (!outcome) throw new Error(`The Run has no Review end outcome: ${result.state}`);
+      return settleWorkflowReviewRound({ runId, accepted: openRetainedSnapshot(runId), outcome,
+        readInvocations: async () => store.list().filter(row => row.runId === runId),
+        resolveReviewServices: async () => ({ records: reviewRecords }),
+      });
+    },
     readReviewMetadata: reviewRecords.readMetadata,
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),

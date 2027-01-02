@@ -63,8 +63,15 @@ import { prepareWorkflowAcceptedStepSelectionV1, readWorkflowSessionContinuation
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1, workflowActionAwaitsAgentV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { collectMissingReviewRoundOutcomes, collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
+import { ReviewSessionInputV1Schema, ReviewSettleRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { readReviewTryItStepPlacementV1, reviewTryItPlannerStepIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { projectWorkflowReviewRoundRow } from './reviewRoundSettlement';
 import { ReviewRoundBindingV1Schema, ReviewBoundVerificationScopeV1Schema, type ReviewBoundVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { isRetainedWorkflowSessionReviewFailure, readWorkflowSessionReviewFailure, readWorkflowSessionReviewStep } from './reviewSessionStep';
+import {
+  isRetainedWorkflowSessionReviewFailure, isSplitWorkflowSessionReviewStep, projectWorkflowSessionReviewResult,
+  readWorkflowSessionReviewFailure, readWorkflowSessionReviewStep,
+} from './reviewSessionStep';
 import { resolveWorkflowCalledPurposeV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
@@ -899,9 +906,14 @@ async function resolveWorkflowReviewVerification(
   if (reviewStep?.tryIt) {
     if (!reviewRoundAdmitted) throw new WorkflowInputResolutionError('invalid_reference_scope');
     const source = await runtime.resolveResultSource?.(producer, path);
+    const placement = reviewStep.targetId ? readReviewTryItStepPlacementV1(leaf.id) : undefined;
+    const reviewerMatches = reviewStep.targetId
+      ? placement?.reviewerId === reviewStep.reviewerId && !placement.planner
+        && reviewStep.tryIt.targets.length === 1 && reviewStep.tryIt.targets[0]?.targetId === reviewStep.targetId
+      : leaf.id === reviewStep.reviewerId;
     if (source?.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1 || !isWorkflowJsonObject(source.source)
       || source.source.kind === 'test_mock' || !sameStrictJsonValue(path, ['reviewRound'])
-      || !sameStrictJsonValue(binding, reviewStep.prepared.reviewRound) || leaf.id !== reviewStep.reviewerId) {
+      || !sameStrictJsonValue(binding, reviewStep.prepared.reviewRound) || !reviewerMatches) {
       throw new WorkflowInputResolutionError('invalid_reference_scope');
     }
     return { reviewId: reviewStep.prepared.reviewRound.reviewId, verify: true };
@@ -3502,6 +3514,8 @@ async function executeBlockWithFailureHandler(
   const isLeaf = block.kind === 'step' || block.kind === 'action' || block.kind === 'code'
     || block.kind === 'wait' || block.kind === 'workflow';
   const handler = isLeaf ? block.onFailure : undefined;
+  const recordInputFailure = (failure: Parameters<typeof recordFailedLeaf>[5], error?: WorkflowInputResolutionError) =>
+    recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, failure, error, frame);
   const settleInput = async (bodyContext = context) => {
     try {
       await body(bodyContext);
@@ -3509,22 +3523,20 @@ async function executeBlockWithFailureHandler(
       if (error instanceof WorkflowInputResolutionError) {
         const failure = { reason: error.code };
         if (error.code === 'referenced_step_did_not_run') {
-          throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
-            { ...failure, reasonMessage: 'Referenced step did not run.' });
+          throw await recordInputFailure({ ...failure, reasonMessage: 'Referenced step did not run.' });
         }
         // Keep the existing settlement for an invalid leaf condition.
         const preStartError = isLeaf && error.code === 'invalid_condition' ? undefined : error;
-        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, failure, preStartError);
+        throw await recordInputFailure(failure, preStartError);
       }
       if (bodyContext.definition.purpose && !bodyContext.signal?.aborted) {
         const refusal = parseActionExecuteFailure(error);
         if (refusal && isWorkflowNotSetUpCodeV1(refusal.errorCode)) {
-          throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
-            { reason: refusal.errorCode, reasonMessage: refusal.error, failureCause: projectActionFailureCauseV1(error) });
+          throw await recordInputFailure({ reason: refusal.errorCode, reasonMessage: refusal.error, failureCause: projectActionFailureCauseV1(error) });
         }
         if (error instanceof WorkflowLeafFailure) {
           if (error.state === 'interrupted' && isWorkflowNotSetUpCodeV1(error.code)) {
-            throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, { reason: error.code });
+            throw await recordInputFailure({ reason: error.code });
           }
           const failure = workflowHandlerFailure(error);
           if (failure) throw failure;
@@ -3533,14 +3545,12 @@ async function executeBlockWithFailureHandler(
       if (!isLeaf || !context.deps.cannotBeContinued || context.signal?.aborted || isWorkflowPersonStopHold(error)) throw error;
       if (error instanceof WorkflowLeafFailure) {
         if (error.state !== 'interrupted') throw error;
-        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
-          { reason: error.code, ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED
+        throw await recordInputFailure({ reason: error.code, ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED
             ? { reasonMessage: error.reasonMessage, failureCause: error.failureCause } : {}) });
       }
       const refusal = parseActionExecuteFailure(error);
       if (!refusal) throw error;
-      throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
-        { reason: refusal.errorCode, reasonMessage: refusal.error, failureCause: projectActionFailureCauseV1(error) });
+      throw await recordInputFailure({ reason: refusal.errorCode, reasonMessage: refusal.error, failureCause: projectActionFailureCauseV1(error) });
     }
   };
   if (!handler) {
@@ -3563,11 +3573,40 @@ async function executeBlockWithFailureHandler(
   return recovered;
 }
 
+/** Retain the split assignment even if building the Session input failed. */
+async function readFailedSplitReviewInput(
+  block: WorkflowBlock, frame: Frame, context: ExecutionContext,
+): Promise<WorkflowAuthoredInputV1 | undefined> {
+  if (block.kind !== 'step' || !readReviewTryItStepPlacementV1(block.id)) return undefined;
+  const [prepare, marker, plan] = block.input;
+  if (!prepare || marker?.kind !== 'literal') return undefined;
+  const selection = ReviewSessionInputV1Schema.safeParse(marker.value);
+  if (!selection.success || (!selection.data.targetId && !selection.data.planTryIt)) return undefined;
+  const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
+    undefined, context.deps.serverId);
+  const readAvailable = async (reference: WorkflowValueReference) => {
+    try {
+      return await resolveWorkflowValueReference(reference, runtime);
+    } catch (error) {
+      if (!(error instanceof WorkflowInputResolutionError)) throw error;
+      return undefined;
+    }
+  };
+  const prepared = await readAvailable(prepare);
+  if (prepared === undefined) return undefined;
+  const input = [prepared, marker.value];
+  if (plan?.kind === 'result' && plan.producer.blockId === reviewTryItPlannerStepIdV1(selection.data.reviewerId)) {
+    const planned = await readAvailable(plan);
+    if (planned !== undefined) input.push(planned);
+  }
+  return { document: block.document, input };
+}
+
 /** A reason that the step already has stays: it is the Agent's or the Action's own. */
 async function recordFailedLeaf(
   block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
   parentKey: string | undefined, memberOrdinal: string, failure: Pick<Parameters<WorkflowCoordinatorStore['commitFact']>[0], 'reasonMessage' | 'failureCause'> & Readonly<{ reason: string }>,
-  preStartError?: WorkflowInputResolutionError,
+  preStartError?: WorkflowInputResolutionError, frame?: Frame,
 ): Promise<WorkflowLeafFailure> {
   const coordinates = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
   let row = await context.deps.store.readCurrent(coordinates);
@@ -3594,7 +3633,8 @@ async function recordFailedLeaf(
     }
   }
   if (!isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) {
-    await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure });
+    const input = !row.input && frame ? await readFailedSplitReviewInput(block, frame, context) : undefined;
+    await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure, ...(input ? { input } : {}) });
   }
   if (failure.reason === WORKFLOW_NOT_SET_UP) {
     readSuiteTestFilmSink(context, parentKey, block.id)?.({ invocationId: row.recordId, fullyPassed: false });
@@ -3931,7 +3971,7 @@ async function executeBlock(
       const miss = await readUnrecordedBrowserFailure(bodyContext, frame);
       if (miss) {
         assertWorkflowAbortSignal(bodyContext);
-        throw await recordFailedLeaf(block, scope, bodyContext, parentKey, memberOrdinal, miss);
+        throw await recordFailedLeaf(block, scope, bodyContext, parentKey, memberOrdinal, miss, undefined, frame);
       }
     }
     try {
@@ -5892,6 +5932,23 @@ async function executeActionBlock(
         delete input[field];
       }
     }
+    if (!heldInput && actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1
+      && context.materializedLeaves.some(leaf => leaf.kind === 'step' && leaf.sourceKey === context.sourceKey
+        && readReviewTryItStepPlacementV1(leaf.blockId))) {
+      const settlement = ReviewSettleRoundInputV1Schema.safeParse(input);
+      if (settlement.success) {
+        const terminal = await context.deps.store.listByLifecycle({ runId: context.runId,
+          lifecycles: ['completed', 'failed', 'cancelled', 'outcome_uncertain'] });
+        const { reviewRound, reviewerResults } = settlement.data;
+        const missing = collectMissingReviewRoundOutcomes(reviewRound, collectReviewRoundOutcomes(settlement.data),
+          terminal.map(projectWorkflowReviewRoundRow));
+        if (missing.length) {
+          input.reviewerResults = [...reviewerResults, StrictJsonValueSchema.parse({ reviewRound,
+            perEngineOutcome: missing, reviewedFingerprint: null, commentIds: [],
+          })];
+        }
+      }
+    }
     const mappedRunNow = actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? leaf.metricReaction?.crossingInputs : undefined;
     let workflowRunNowInputs: WorkflowActionApprovalContext['workflowRunNowInputs'];
     if (mappedRunNow && Object.keys(mappedRunNow).length > 0) {
@@ -7322,7 +7379,8 @@ async function executeStepBlockOnTarget(
   const preparation = existingSessionId ? selectBrowserPreparation(context.browserPreparationScope, existingSessionId) : undefined;
   if (!rejoining && existingSessionId && !await prepareWorkflowBrowser(context, frame, existingSessionId, preparation)) {
     assertWorkflowAbortSignal(context);
-    throw await recordFailedLeaf(step, scope, context, parentKey, memberOrdinal, { reason: BROWSER_REQUEST_RULES_UNSUPPORTED });
+    throw await recordFailedLeaf(step, scope, context, parentKey, memberOrdinal,
+      { reason: BROWSER_REQUEST_RULES_UNSUPPORTED }, undefined, frame);
   }
   const intent = existing ?? {
     key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: step.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
@@ -7439,7 +7497,9 @@ async function executeStepBlockOnTarget(
     if (!rejoining) {
       admitted = await persistIntent();
       if (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large') {
-        const failed = await context.deps.store.commitFact({ key: admitted.key, lifecycle: 'failed', reason: error.code });
+        const splitInput = await readFailedSplitReviewInput(step, frame, context);
+        const failed = await context.deps.store.commitFact({ key: admitted.key, lifecycle: 'failed', reason: error.code,
+          ...(splitInput ? { input: splitInput } : {}) });
         throw persistedFailure(failed, context.automationCause)!;
       }
     }
@@ -7610,6 +7670,16 @@ async function executeStepBlockOnTarget(
           });
           await awaitReviewedInvocation(row, context);
           return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
+        }
+        if (preparedStep.failure.kind === 'failed' && isSplitWorkflowSessionReviewStep(executionInput)) {
+          const receipt = projectWorkflowSessionReviewResult({ input: executionInput }, preparedStep.failure);
+          if (receipt.kind === 'completed') {
+            const result = storeWorkflowStepResult(step, validateStepResult(step, receipt.result, 'typed'));
+            await context.deps.store.commitFact({ key, lifecycle: 'failed', reason: preparedStep.failure.code, result,
+              ...(preparedStep.failure.reasonDetails ? { reasonDetails: preparedStep.failure.reasonDetails } : {}) });
+            nativeTerminalCommitted = true;
+            return result;
+          }
         }
         const failed = await context.deps.store.commitFact({
           key,
@@ -7981,6 +8051,9 @@ async function executeStepBlockOnTarget(
       for (const { release } of heldForApproval) release();
     }
     const personStopped = execution.kind === 'cancelled' && execution.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
+    if (execution.kind === 'failed' && isSplitWorkflowSessionReviewStep(executionInput)) {
+      execution = projectWorkflowSessionReviewResult({ input: executionInput, signal: context.signal }, execution);
+    }
     if (execution.kind === 'completed') {
       const observedStepImageCount = workflowBlockResultValuePath(step).length > 0 ? execution.consumedImageCount : undefined;
       const refusalFact = projectWorkflowRefusedToolNotice(execution.refusalNotice);
@@ -8059,7 +8132,7 @@ async function executeStepBlockOnTarget(
         await awaitReviewedInvocation(row, context);
         return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
       }
-      const reviewerFailure = durableExecution?.kind === 'session'
+      const reviewerFailure = durableExecution?.kind === 'session' || isSplitWorkflowSessionReviewStep(executionInput)
         ? readWorkflowSessionReviewFailure(executionInput, readWorkflowStepResult(step, result).value) : null;
       const advances = !reviewerFailure && !isReviewGeneration && canAdvanceCompletedFrontier(step, scope, context, parentKey, memberOrdinal);
       await context.deps.store.commitFact({

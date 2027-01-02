@@ -1,3 +1,4 @@
+import { readReviewTryItTurnsV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
@@ -777,14 +778,20 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const humanActions = useReviewHumanActions(scope, human);
   const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
   const isDocumentReview = storedRound?.subject?.kind === 'document' || review?.subjectKind === 'document';
-  const hasTester = storedRound?.reviewerOutcomes?.some(outcome => saysWhatWasTried(outcome.tryIt)) ?? false;
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   const runningWorkflowRunId = storedRound?.state === 'running'
     ? reviewRoundWorkflowRunId(storedRound, detail.data?.review.workflowRunId) : null;
   const [reviewerRuns, setReviewerRuns] = React.useState<WorkflowReviewerRuns>();
   const liveReviewers = reviewerRuns?.runId === runningWorkflowRunId && reviewerRuns?.lifetime === binding ? reviewerRuns : undefined;
-  const reportedTryItIds = React.useMemo(() => new Set(storedRound?.reviewerOutcomes?.flatMap(({ tryIt }) =>
-    tryIt?.scenarios.map(({ scenarioId }) => scenarioId) ?? [])), [storedRound?.reviewerOutcomes]);
+  const reviewerOutcomes = React.useMemo(() => {
+    if (!liveReviewers?.tryItOutcomes.length) return storedRound?.reviewerOutcomes;
+    const outcomes = new Map(storedRound?.reviewerOutcomes?.map(outcome => [outcome.reviewerId, outcome]));
+    for (const outcome of liveReviewers.tryItOutcomes) outcomes.set(outcome.reviewerId, outcome);
+    return [...outcomes.values()];
+  }, [liveReviewers?.tryItOutcomes, storedRound?.reviewerOutcomes]);
+  const hasTester = reviewerOutcomes?.some(outcome => saysWhatWasTried(outcome.tryIt)) ?? false;
+  const reportedTryItIds = React.useMemo(() => new Set(reviewerOutcomes?.flatMap(({ tryIt }) =>
+    tryIt?.scenarios.map(({ scenarioId }) => scenarioId) ?? [])), [reviewerOutcomes]);
   const addedTryIt = useAddedTryItExpectations({ lifetime: binding, reviewId: artifact.id, roundOrdinal: storedRound?.ordinal ?? selectedRound,
     ended: storedRound !== undefined && storedRound.state !== 'running', enabled: canEdit && !embedded && presented,
     testers: liveReviewers?.testers, reportedIds: reportedTryItIds });
@@ -1147,7 +1154,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const walkOpen = openedWalk === selectionKey && findings.rows.length > 0;
   if (props.oneByOne && !isDocumentReview && openedWalk !== selectionKey && comments.status === 'loaded' && !comments.cursor) setOpenedWalk(selectionKey);
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
-  const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
+  const tryItRound = React.useMemo(() => round?.state === 'running' && liveReviewers?.tryItOutcomes.length
+    ? { ...round, reviewerOutcomes } : round, [liveReviewers?.tryItOutcomes, reviewerOutcomes, round]);
+  const tryIt = useReviewTryIt({ outcomes: tryItRound?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
   const showFeaturePages = presented && activeTab === 'qa' && tryIt.features.length > 0;
   const capturedSessionId = resolveReviewSourceSessionIdV1(capture ?? undefined);
   const featurePages = useTryItFeaturePages({
@@ -1155,7 +1164,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     checkout: showFeaturePages && capture && !capturedSessionId
       ? { machineId: capture.target.machineId, rootPath: capture.input.cwd, workspaceId: capture.target.project?.workspaceRefId } : null,
     sessionId: showFeaturePages ? capturedSessionId ?? (capture ? undefined : workerSessionId || undefined)
-      ?? tryIt.testers.find(({ report }) => report.sourceTurn)?.report.sourceTurn?.sessionId ?? null : null,
+      ?? tryIt.testers.flatMap(({ report }) => readReviewTryItTurnsV1(report))[0]?.sessionId ?? null : null,
   });
   const findingChecks = countedRounds.find(item => item.ordinal === round?.ordinal)?.findingChecks;
   // A read that changes one finding leaves the other rows' checks, and so those rows, as they were.
@@ -1417,7 +1426,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const keepTest = React.useCallback((onlyKey: string, preferredReviewerId: string, attempt: number) => openKeepTests({ onlyKey, preferredReviewerId, attempt }), [openKeepTests]);
   const keepAllTests = React.useCallback(() => openKeepTests(), [openKeepTests]);
   const openSavedTest = React.useCallback((route: SavedReviewTest['openRoute']) => router.push(route), [router]);
-  const triedReports = React.useMemo(() => tryIt.testers.map(tester => tester.report), [tryIt.testers]);
+  const triedReports = React.useMemo(() => round?.reviewerOutcomes?.flatMap(({ tryIt }) => tryIt ? [tryIt] : []) ?? [],
+    [round?.reviewerOutcomes]);
   const howToTry = useHowToTryOffer({ enabled: activeTab === 'qa' && triedReports.length > 0, reports: triedReports, canEdit, lifetime: binding,
     machineId: capture?.target.machineId ?? null, directory: capture?.input.cwd ?? null });
   const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? (artifact?.title || t('detailsSurface.review.title')),
@@ -2031,7 +2041,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     <View style={{ flex: 1 }}>
     {canEdit && scope && activeTab === 'findings' && openFinding != null
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
-    <AppMapReview enabled={mayExplore} active={presented} lifetime={binding} reviewId={artifact.id} title={record.title || t('detailsSurface.review.title')} round={round}
+    <AppMapReview enabled={mayExplore} active={presented} lifetime={binding} reviewId={artifact.id} title={record.title || t('detailsSurface.review.title')} round={tryItRound}
       workflowRunId={round ? reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null) : null}
       nameOf={id => selectedRoundProjection?.reviewers.find(reviewer => reviewer.reviewerId === id)?.name ?? ''}
       stop={stopAction} stopWatch={runStop} stopped={explorationEnd}>
@@ -2145,7 +2155,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} featurePages={featurePages?.faces} featureRead={featurePages} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
-          onKeepTest={binding ? keepTest : undefined} savedTests={savedTests.tests} onDrawn={savedTests.onDrawn} onOpenTest={openSavedTest} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />
+          onKeepTest={binding && tryItRound === round ? keepTest : undefined} savedTests={savedTests.tests} onDrawn={savedTests.onDrawn} onOpenTest={openSavedTest} onKeepAll={binding && tryItRound === round ? keepAllTests : undefined} howToTry={howToTry} />
       </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
@@ -2532,8 +2542,10 @@ function ReviewExecutionRunStop(props: Readonly<{
 
 function noStart(): void {}
 
-type ReviewerSteps = ReturnType<typeof projectRoundReviewerSteps> | undefined;
-type WorkflowReviewerRuns = Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; runs: readonly RunningReviewerRun[]; testers: readonly RunningTester[] }>;
+type RunningReviewProjection = ReturnType<typeof projectRoundReviewerSteps>;
+type ReviewerSteps = RunningReviewProjection['steps'] | undefined;
+type WorkflowReviewerRuns = Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; runs: readonly RunningReviewerRun[];
+  testers: readonly RunningTester[]; tryItOutcomes: readonly RunningReviewProjection['tryItOutcomes'][number][] }>;
 
 /**
  * A running round's reviewers that ended or wait for approval, read from its Workflow run (pushed, never polled) and
@@ -2549,22 +2561,25 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
   const machineId = useWorkflowRun(runId, { scope: props.lifetime.scope })?.summary?.machineId;
   const reviewerRuns = React.useMemo(() => readRunningReviewerRuns(
     invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], machineId), [invocations, machineId]);
+  const projection = React.useMemo(() => invocations && projectRoundReviewerSteps(reviewId, round, invocations),
+    [invocations, reviewId, round]);
   React.useEffect(() => {
-    const steps = invocations && projectRoundReviewerSteps(reviewId, round, invocations);
+    const steps = projection?.steps;
     const stands = (step: ReviewRoundReviewerStep | undefined) => typeof step === 'object' ? step.outcome : step;
     onSteps(previous => previous?.size === steps?.size && [...steps ?? []].every(([id, step]) =>
       stands(previous?.get(id)) === stands(step)) ? previous : steps);
-  }, [invocations, onSteps, reviewId, round]);
+  }, [onSteps, projection]);
   const runningTesters = React.useMemo(() => readRunningTesters(
     invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], round.tryItReviewerIds), [invocations, round.tryItReviewerIds]);
   React.useEffect(() => {
     onRuns(previous => {
       const runs = retainKeyedRows(previous?.runs ?? [], reviewerRuns, ({ reviewerId }) => reviewerId);
-      const testers = retainKeyedRows(previous?.testers ?? [], runningTesters, ({ reviewerId }) => reviewerId);
+      const testers = retainKeyedRows(previous?.testers ?? [], runningTesters, ({ sessionId }) => sessionId);
+      const tryItOutcomes = retainKeyedRows(previous?.tryItOutcomes ?? [], projection?.tryItOutcomes ?? [], ({ reviewerId }) => reviewerId);
       return previous?.runId === runId && previous.lifetime === lifetime && previous.runs === runs && previous.testers === testers
-        ? previous : { runId, lifetime, runs, testers };
+        && previous.tryItOutcomes === tryItOutcomes ? previous : { runId, lifetime, runs, testers, tryItOutcomes };
     });
-  }, [lifetime, onRuns, reviewerRuns, runId, runningTesters]);
+  }, [lifetime, onRuns, projection, reviewerRuns, runId, runningTesters]);
   React.useEffect(() => () => { onSteps(undefined); onRuns(undefined); }, [onRuns, onSteps]);
   return null;
 }

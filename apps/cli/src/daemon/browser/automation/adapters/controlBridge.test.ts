@@ -989,6 +989,13 @@ describe('control adapter automation transport bridge', () => {
         { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'confidential_choice_required' });
       expect(boundary.state.focused).toBe(false);
       expect(boundary.state.inserted).toBe(false);
+      const otherSize = { ...request, browserSessionId: 'desktop-tester', viewId: 'desktop-view', sessionId: 'desktop-tester' };
+      await expect(executor.continueConfidentialApprovalRequest({ v: 1, artifactId: 'approval', requestId: 'query-fill',
+        actionId: 'browser.automation.secret.fill', request: otherSize, accountEncryptionMode: mode,
+        choice: { kind: 'once', value: 'fixture-private-answer' }, submit: false },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'owner' }))
+        .resolves.toMatchObject({ ok: false });
+      expect(boundary.state.inserted).toBe(false);
       expect(await executor.continueConfidentialApprovalRequest({ v: 1, artifactId: 'approval', requestId: 'query-fill',
         actionId: 'browser.automation.secret.fill', request, accountEncryptionMode: mode,
         choice: { kind: 'once', value: 'fixture-private-answer' }, submit: false },

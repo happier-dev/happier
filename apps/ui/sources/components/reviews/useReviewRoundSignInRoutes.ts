@@ -1,3 +1,4 @@
+import { readReviewTryItStepPlacementV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { collectReviewRoundOutcomes, readWorkflowReviewExecutionPlacement } from '@happier-dev/protocol/actions/executor/review/settlement';
 import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -33,16 +34,20 @@ export function useReviewRoundSignInRoutes(
 
   const reviewRound = { reviewId, roundOrdinal: round.ordinal };
   for (const reviewer of missing) {
-    const step = invocations.find(({ index, progress }) => progress.invocationPath.blockId === reviewer.reviewerId
-      && index.lifecycle !== 'superseded' && isTerminalWorkflowInvocationLifecycleV1(index.lifecycle));
-    if (!step) continue;
-    const { result, execution } = step.progress;
-    const placement = readWorkflowReviewExecutionPlacement(step.progress);
-    if (!placement || (reviewer.runId && !placement.runIds.includes(reviewer.runId))) continue;
-    const receipts = collectReviewRoundOutcomes({ reviewRound, reviewerResults: [result ?? (execution?.kind === 'action' ? execution.output : undefined)] });
-    if (!receipts.some(receipt => receipt.key === reviewer.reviewerId && receipt.outcome === 'failed' && receipt.runId === reviewer.runId)) continue;
-    const route = createSessionAgentSignInRoute(reviewer.signInIssue, placement.machineId, serverId);
-    if (route) signInRoutes.set(reviewer.reviewerId, route);
+    for (const { index, progress } of invocations) {
+      const id = progress.invocationPath.blockId;
+      if ((readReviewTryItStepPlacementV1(id)?.reviewerId ?? id) !== reviewer.reviewerId
+        || index.lifecycle === 'superseded' || !isTerminalWorkflowInvocationLifecycleV1(index.lifecycle)) continue;
+      const placement = readWorkflowReviewExecutionPlacement(progress);
+      if (!placement || (reviewer.runId && !placement.runIds.includes(reviewer.runId))) continue;
+      const { result, execution } = progress;
+      const receipts = collectReviewRoundOutcomes({ reviewRound, reviewerResults: [result ?? (execution?.kind === 'action' ? execution.output : undefined)] });
+      if (!receipts.some(receipt => receipt.key === reviewer.reviewerId && receipt.outcome === 'failed' && receipt.runId === reviewer.runId
+        && (!reviewer.failure?.errorCode || receipt.errorCode === reviewer.failure.errorCode))) continue;
+      const route = createSessionAgentSignInRoute(reviewer.signInIssue, placement.machineId, serverId);
+      if (route) signInRoutes.set(reviewer.reviewerId, route);
+      break;
+    }
   }
   // Keep the Review's displayed reviewer order when both stored and Workflow placements are available.
   return new Map((reviewers ?? []).flatMap(({ reviewerId }) => {

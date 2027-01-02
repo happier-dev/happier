@@ -528,6 +528,24 @@ describe('durable Review rounds', () => {
     expect((await f.records.read(binding.reviewId))?.rounds[0]).toEqual(round);
   });
 
+  it('keeps the worst quality and one summary for a tester at two sizes', async () => {
+    const f = fixture();
+    const { reviewRound } = await f.records.start({ reviewId: 'split-quality', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: ['qa'], startedAt: 1 });
+    const round = await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [], reviewerOutcomes: [
+      { key: 'qa', targetId: 'phone', outcome: 'completed', quality: { score: 2, rationale: 'Phone has regressions.' },
+        questionSummary: { runRef: { runId: 'split-run', callId: 'phone', backendId: 'codex' },
+          questions: [{ id: 'q1', text: 'Which phone sizes are supported?', status: 'open' }], assumptions: [] } },
+      { key: 'qa', targetId: 'desktop', outcome: 'completed', quality: { score: 5, rationale: 'Desktop works.' },
+        questionSummary: { runRef: { runId: 'split-run', callId: 'desktop', backendId: 'codex' },
+          questions: [{ id: 'q1', text: 'Is the desktop keyboard shortcut documented?', status: 'open' }], assumptions: [] } },
+    ] });
+    expect(round.reviewerQuality).toMatchObject([{ reviewerId: 'qa', score: 2, rationale: 'Phone has regressions.' }]);
+    expect(round.reviewerQuestionSummaries).toMatchObject([{ reviewerId: 'qa', questions: [
+      { text: 'Which phone sizes are supported?' }, { text: 'Is the desktop keyboard shortcut documented?' },
+    ] }]);
+  });
+
   it('opens settled quality for each admitted reviewer without inventing scores for old or missing evidence', async () => {
     const f = fixture();
     const start = { reviewId: 'quality-review', title: 'Review', subjectKind: 'repository' as const,
