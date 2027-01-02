@@ -680,6 +680,8 @@ describe('Home domain contributed-family failure decoding', () => {
         expect(homeDomainFailureFromActionFailure({ errorCode: 'admission_unavailable', details }))
             .toEqual({ kind: 'unknown', retryable: false, code: 'admission_unavailable' });
         expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details: { ...details, secret: 'private' } }))
+            .toEqual({ kind: 'unknown', retryable: false, code: 'target_unavailable', details });
+        expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details: { ...details, remedy: 'unknown_remedy' } }))
             .toEqual({ kind: 'unknown', retryable: false, code: 'target_unavailable' });
     });
     it('preserves validated retained admission details without accepting unrelated error data', () => {
