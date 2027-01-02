@@ -150,6 +150,8 @@ let requestedGeneration = -1;
 let activeRecovery: Readonly<{
     snapshot: ReturnType<typeof getActiveServerSnapshot>;
     promise: Promise<void>;
+    controller: AbortController;
+    adoptReplacement: (replacement: Promise<void>) => void;
 }> | null = null;
 let recoveryRuntime: IrohHomeTunnelRuntime | null = null;
 let recoveryUnsubscribe: (() => void) | null = null;
@@ -487,7 +489,7 @@ function startActiveIrohRecoveryLifecycle(runtime: IrohHomeTunnelRuntime): void 
                 await runtime.releaseLeasesForStaleTargets();
                 if (!isCurrent()) return;
             }
-            await retryActiveServerConnection();
+            await retryActiveHomeConnection();
         })(), {
             tag: 'connectionManager.retryActiveServerConnection.nativeIrohRecovery',
         });
@@ -779,8 +781,9 @@ async function publishFocusedHttpsEndpoint(
     target: HeldFocusedHomeLease['target'],
     isCurrent: () => boolean,
     verifiedHttpsBindingId?: string | null,
+    signal?: AbortSignal,
 ): Promise<boolean> {
-    const prepared = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null);
+    const prepared = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, signal);
     if (!isCurrent()) {
         await prepared?.endpoint.release();
         throw new ServerScopedTransportUnavailableError();
@@ -841,6 +844,7 @@ async function ensureHomeTransportForActiveSwitch(
     attemptSignal?: AbortSignal,
 ): Promise<void> {
     startActiveCertificateRecoveryLifecycle();
+    const targetIsCurrent = () => !attemptSignal?.aborted && isPublicationTargetCurrent(publicationTarget);
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
     const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
@@ -857,14 +861,11 @@ async function ensureHomeTransportForActiveSwitch(
     // A same-Home retry can prepare the replacement without withdrawing the
     // incumbent. A new Home or a different Account retires its custody first.
     await releaseFocusedHomeLeases(priorLeases);
-    if (!isPublicationTargetCurrent(publicationTarget)) {
-        throw new ServerScopedTransportUnavailableError();
-    }
+    if (!targetIsCurrent()) throw new ServerScopedTransportUnavailableError();
     if (!token || !credentials || !profile || !descriptor) {
         if (token && credentials && profile) {
             const runtimeOrigin = snapshot.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(snapshot.serverUrl, snapshot.serverId) ?? snapshot.serverUrl;
-            const applied = await publishFocusedHttpsEndpoint(runtimeOrigin, publicationTarget,
-                () => isPublicationTargetCurrent(publicationTarget));
+            const applied = await publishFocusedHttpsEndpoint(runtimeOrigin, publicationTarget, targetIsCurrent, undefined, attemptSignal);
             if (!applied || getActiveServerCertificateEndpoint() !== incumbentCertificate) {
                 if (incumbentHttps) await releaseFocusedHomeLeases([incumbentHttps]);
             }
@@ -890,7 +891,8 @@ async function ensureHomeTransportForActiveSwitch(
             verification: { kind: 'authenticated', token },
             credentials,
             ...(applicationCarrierEligibility ? { applicationCarrierEligibility } : {}),
-            ...(signal ? { certificate: { signal }, probeReadinessOnce: true } : onReadyLease ? { onReadyLease } : {}),
+            certificate: { signal: signal ?? attemptSignal },
+            ...(signal ? { probeReadinessOnce: true } : onReadyLease ? { onReadyLease } : {}),
             ...(attemptSignal && credentials && !isSignInHeldForNewKey(credentials) ? {
                 renewRefusedSignIn: { serverId: snapshot.serverId, signal: signal ?? attemptSignal },
             } : {}),
@@ -900,7 +902,7 @@ async function ensureHomeTransportForActiveSwitch(
                 : (input) => acquireNativeHomeTunnel({ ...input, signal: attemptSignal }),
         });
     };
-    const isCurrent = () => isPublicationTargetCurrent(publicationTarget) && !recoverySignal?.aborted
+    const isCurrent = () => targetIsCurrent() && !recoverySignal?.aborted
         && (!incumbent || isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials));
     if (irohRuntime) {
         await irohRuntime.releaseLeasesForStaleTargets();
@@ -942,7 +944,7 @@ async function ensureHomeTransportForActiveSwitch(
     let standardOnly = (browser !== undefined || recoveredNative !== null || (incumbent !== undefined && acquired.kind === 'unavailable'))
         && readHomeApplicationCarrierEligibility() === 'standard_only';
     if (standardOnly && (browser || recoveredNative || initialEligibility !== 'standard_only')) {
-        // Retry joins the in-flight selection. Apply the new policy through the same proof owner before publishing.
+        // Apply the new policy through the same proof owner before publishing.
         const [standard] = await Promise.all([
             acquire('standard_only'),
             browser ? releaseFocusedHomeLeases([browser]) : recoveredNative?.release().catch(() => undefined),
@@ -982,11 +984,11 @@ async function ensureHomeTransportForActiveSwitch(
         }
     } else {
         const published = acquired.kind === 'https'
-            ? await publishFocusedHttpsEndpoint(acquired.runtimeOrigin, publicationTarget, isCurrent, acquired.verifiedHttpsBindingId)
-                || publishActiveServerRuntimeOrigin({
+            ? await publishFocusedHttpsEndpoint(acquired.runtimeOrigin, publicationTarget, isCurrent, acquired.verifiedHttpsBindingId, attemptSignal)
+                || (isCurrent() && publishActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: httpsLeaseId, runtimeOrigin: acquired.runtimeOrigin, carrier: 'https',
                 ...(acquired.verifiedHttpsBindingId === null ? { verifiedHttpsBindingId: null } : {}),
-            })
+            }))
             : publishActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: acquired.carrier.leaseId, homeCarrier: acquired.carrier, carrier: 'iroh',
             });
@@ -1007,24 +1009,23 @@ async function ensureHomeTransportForActiveSwitch(
  * runtime origin here before asking the existing Sync lifecycle to reconnect.
  */
 export function retryActiveServerConnection(): Promise<void> {
-    return retryActiveHomeConnection();
+    return retryActiveHomeConnection(undefined, false, true);
 }
 
 async function retryActiveHomeConnection(certificateChange?: Readonly<{
     endpoint: PreparedHomeCertificateEndpoint | null;
     httpsAddress?: string;
-}>, homeAnswered = false): Promise<void> {
+}>, homeAnswered = false, replaceAttempt = false): Promise<void> {
     if (certificateChange && getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
-    if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
-        // Asking again ends the read the earlier Retry still waits on; its attempt starts over.
-        switchAdmission?.supersede();
-        return await activeRecovery.promise;
-    }
+    const previous = activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot) ? activeRecovery : null;
+    if (previous && !replaceAttempt) return await previous.promise;
+    const controller = new AbortController();
+    const { signal } = controller;
     const snapshot = getActiveServerSnapshot();
     const hasAppliedConnection = () => isAppliedActiveServerRuntimeAvailable()
         && getAppliedActiveServerId() === snapshot.serverId
         && getAppliedActiveServerSnapshot().generation === snapshot.generation;
-    const promise = (async () => {
+    const run = async () => {
         if (certificateChange && !hasAppliedConnection()) {
             await switchConnectionToActiveServer();
             return;
@@ -1045,11 +1046,12 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
         } else {
             if (!homeAnswered) stopFailedApplyRecovery?.();
             abortServerFetches('manual-retry', { readOnly: true });
-            await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
             if (!homeAnswered) fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
             });
+            await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
         }
+        if (signal.aborted) return;
         if (!hasAppliedConnection()) {
             // A failed staged switch has no applied socket for this target to
             // retry. Re-enter the serialized switch owner so credentials,
@@ -1059,20 +1061,23 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
         }
         const credentials = await resolveCredentialsForActiveServer(snapshot);
         const publicationTarget = capturePublicationTargetForSnapshot(snapshot);
-        if (!publicationTarget) return;
+        if (!publicationTarget || signal.aborted) return;
         const currentCredentials = credentials ? readObservedHomeCredential(snapshot.serverId, credentials) : null;
         if (credentials && !currentCredentials) return;
         if (certificateChange?.httpsAddress) {
             if (currentCredentials && getActiveServerSnapshot().carrier !== 'iroh') {
                 await publishFocusedHttpsEndpoint(certificateChange.httpsAddress, publicationTarget,
-                    () => isPublicationTargetCurrent(publicationTarget) && getActiveServerSnapshot().carrier !== 'iroh');
+                    () => !signal.aborted && isPublicationTargetCurrent(publicationTarget) && getActiveServerSnapshot().carrier !== 'iroh',
+                    undefined, signal);
             }
             return;
         }
         let answer: AcquiredHomeCarrier | null = null;
         try {
-            await ensureHomeTransportForActiveSwitch(snapshot, currentCredentials, publicationTarget, selection => { answer = selection; });
+            await ensureHomeTransportForActiveSwitch(snapshot, currentCredentials, publicationTarget, selection => { answer = selection; },
+                undefined, undefined, signal);
         } catch (error) {
+            if (signal.aborted) return;
             if (answer && isPublicationTargetCurrent(publicationTarget)) {
                 const verdict = homeAdmissionCarrierVerdict(answer);
                 const recover = isRecoverableIrohCarrierFailure(snapshot.serverId, answer);
@@ -1089,11 +1094,21 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
             }
             throw error;
         }
-        if (!isPublicationTargetCurrent(publicationTarget)) return;
+        if (signal.aborted || !isPublicationTargetCurrent(publicationTarget)) return;
         if (!certificateChange) sync.retryNow();
-    })();
-    const recovery = { snapshot, promise };
+    };
+    let resolveRecovery!: (replacement?: void | PromiseLike<void>) => void;
+    let rejectRecovery!: (error: unknown) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+        resolveRecovery = resolve;
+        rejectRecovery = reject;
+    });
+    const recovery = { snapshot, promise, controller, adoptReplacement: resolveRecovery };
     activeRecovery = recovery;
+    // Keep every Retry caller waiting for the attempt that can still answer.
+    previous?.adoptReplacement(promise);
+    previous?.controller.abort();
+    void run().then(resolveRecovery, rejectRecovery);
     try {
         await promise;
     } finally {

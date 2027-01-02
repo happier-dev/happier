@@ -77,6 +77,113 @@ describe('serverReachabilitySupervisorPool (web online events)', () => {
         await resetServerReachabilitySupervisors();
     });
 
+    it.each(['standard', 'certificate'] as const)('handles a pending %s probe when a visible window regains focus', async (transport) => {
+        const target = new EventTarget();
+        vi.stubGlobal('window', target);
+        vi.stubGlobal('document', { visibilityState: 'visible' });
+        let requests = 0;
+        let firstSignal: AbortSignal | undefined;
+        let answerFirst: (() => void) | undefined;
+        fetchPort.setRuntimeFetch(async (_input, init) => {
+            if (++requests > 1) return new Response(null, { status: 200 });
+            firstSignal = init?.signal ?? undefined;
+            return await new Promise<Response>((resolve, reject) => {
+                answerFirst = () => resolve(new Response(null, { status: 200 }));
+                firstSignal?.addEventListener('abort', () => reject(firstSignal?.reason), { once: true });
+            });
+        });
+        const { startServerReachabilitySupervisor, resetServerReachabilitySupervisors,
+            subscribeServerReachabilityState } = await import('./serverReachabilitySupervisorPool');
+        const serverUrl = 'https://focus-during-probe.example.test';
+        const certificateEndpoint = transport === 'certificate' ? {
+            origin: serverUrl, bindingId: 'binding', endpoint: {
+                leaseId: 'lease', requestUrl: (url: string) => url, requestHeaders: (headers: Headers) => headers,
+                socketDial: (endpoint: string) => ({ endpoint, extraHeaders: {} }),
+                isListening: async () => true, release: async () => {},
+            },
+        } : undefined;
+        let phase: string | undefined;
+        const unsubscribe = subscribeServerReachabilityState(serverUrl, state => { phase = state.phase; }, null, certificateEndpoint);
+        const pending = startServerReachabilitySupervisor({ serverUrl, token: null, certificateEndpoint });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(requests).toBe(1);
+            expect(phase).toBe('connecting');
+            target.dispatchEvent(new Event('focus'));
+            await vi.advanceTimersByTimeAsync(0);
+            if (transport === 'certificate') {
+                expect(firstSignal?.aborted).toBe(false);
+                expect(requests).toBe(1);
+                expect(phase).toBe('connecting');
+                answerFirst?.();
+                await vi.advanceTimersByTimeAsync(0);
+            } else {
+                expect(firstSignal?.aborted).toBe(true);
+                expect(requests).toBe(2);
+            }
+            expect(phase).toBe('online');
+            const completedRequests = requests;
+            target.dispatchEvent(new Event('focus'));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(requests).toBe(completedRequests);
+        } finally {
+            answerFirst?.();
+            unsubscribe();
+            await resetServerReachabilitySupervisors();
+            await pending;
+        }
+    });
+
+    it.each(['connecting', 'offline'] as const)('handles a %s carrier admission when the window regains focus', async (initialPhase) => {
+        const target = new EventTarget();
+        vi.stubGlobal('window', target);
+        vi.stubGlobal('document', { visibilityState: 'visible' });
+        const { recoverServerReachabilityCarrier, resetServerReachabilitySupervisors,
+            subscribeServerReachabilityState } = await import('./serverReachabilitySupervisorPool');
+        const serverUrl = 'https://focus-during-admission.example.test';
+        const token = 'admission-token';
+        const controller = new AbortController();
+        const signals: AbortSignal[] = [];
+        let phase: string | undefined;
+        let answerFirst: (() => void) | undefined;
+        const unsubscribe = subscribeServerReachabilityState(serverUrl, state => { phase = state.phase; }, token);
+        const pending = recoverServerReachabilityCarrier({
+            serverUrl, token, signal: controller.signal,
+            async admit(signal) {
+                signals.push(signal);
+                if (signals.length > 1) return 'selected';
+                if (initialPhase === 'offline') throw new TypeError('Network request failed');
+                return await new Promise<string>((resolve, reject) => {
+                    answerFirst = () => resolve('selected');
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                });
+            },
+            isTransient: () => true,
+            release: async () => {},
+        });
+        void pending.catch(() => {});
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(signals).toHaveLength(1);
+            expect(phase).toBe(initialPhase);
+            target.dispatchEvent(new Event('focus'));
+            await vi.advanceTimersByTimeAsync(0);
+            if (initialPhase === 'connecting') {
+                expect(signals[0]?.aborted).toBe(false);
+                expect(signals).toHaveLength(1);
+                answerFirst?.();
+            } else {
+                expect(signals).toHaveLength(2);
+            }
+            await expect(pending).resolves.toBe('selected');
+        } finally {
+            controller.abort();
+            await pending.catch(() => {});
+            unsubscribe();
+            await resetServerReachabilitySupervisors();
+        }
+    });
+
     it('does not start/invalidate supervisors when network is disallowed (background)', async () => {
         const handlers: Record<string, Array<() => void>> = {};
         const windowStub = {

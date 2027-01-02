@@ -254,10 +254,10 @@ function ensureNetworkRecoveryListenerInstalled(): void {
     const online = () => { void invalidateAllServerReachabilitySupervisors(); };
     const focus = () => {
         if (globalThis.document?.visibilityState !== 'visible') return;
-        // Switching windows can leave the document visible throughout. Wake
-        // sleeping retries while leaving healthy and in-flight probes alone.
+        // A certificate prompt can return focus while its probe still owns the request.
         for (const entry of entriesByScopeKey.values()) {
-            if (entry.state.phase === 'offline' && entry.state.nextRetryAt !== null) {
+            const { state, certificateEndpoint, carrierAdmission } = entry;
+            if ((state.phase === 'connecting' && !certificateEndpoint && !carrierAdmission) || (state.phase === 'offline' && state.nextRetryAt !== null)) {
                 void invalidateEntrySupervisor(entry, { supersede: true }).catch(() => undefined);
             }
         }

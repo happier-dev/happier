@@ -41,6 +41,83 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { isAppliedActiveServerRuntimeAvailable } = await import('./appliedActiveServerRuntime');
 
 describe('browser reload at a saved HTTPS address', () => {
+    it.each([true, false])('keeps three Retry callers pending for the last Home answer (success: %s)', async (succeeds) => {
+        const address = 'http://127.0.0.1:39837';
+        const homeId = 'srv_retry_replaces_identity_read';
+        const browser = await installBrowserRuntimeForTests({ url: address + '/' });
+        const pendingReads = Array.from({ length: 3 }, () => ({
+            started: createDeferred<AbortSignal | null>(), response: createDeferred<string>(),
+        }));
+        const retries: Promise<unknown>[] = [];
+        const settled: unknown[] = [];
+        let holding = false;
+        let identityReads = 0;
+        try {
+            await seedPersistedHomeProfilesForTests({
+                browserStorage: browser.storage, activeServerId: homeId,
+                profiles: [{ id: homeId, name: 'Saved Home', serverIdentityId: homeId, source: 'url',
+                    canonicalServerUrl: address, serverUrl: address, createdAt: 1, updatedAt: 1, lastUsedAt: 1 }],
+            });
+            resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            await TokenStorage.setCredentialsForServerUrl(address, { serverId: homeId },
+                { token: createAccountTokenForTests(homeId, { currentAccount: true }) });
+            const credentials = await resolveBootCredentials('web');
+            if (!credentials) throw new Error('expected the saved sign-in');
+            setRuntimeFetch(async (input, init) => {
+                const { pathname } = new URL(String(input));
+                if (pathname.startsWith('/v1/features')) {
+                    const pending = holding ? pendingReads[identityReads++] : undefined;
+                    let serverIdentityId = homeId;
+                    if (pending) {
+                        pending.started.resolve(init?.signal ?? null);
+                        serverIdentityId = await pending.response.promise;
+                    }
+                    return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+                }
+                return createPlainAccountReadHttpResponse(pathname, init) ?? new Response(null, { status: 404 });
+            });
+            await restoreConnectionToActiveServer(credentials);
+            expect(isAppliedActiveServerRuntimeAvailable()).toBe(true);
+            holding = true;
+            const signals: Array<AbortSignal | null> = [];
+            for (const [index, pending] of pendingReads.entries()) {
+                const retry = retryActiveServerConnection();
+                retries.push(retry.then(
+                    () => { settled.push({ index, status: 'fulfilled' }); },
+                    reason => { settled.push({ index, status: 'rejected', reason }); },
+                ));
+                signals.push(await pending.started.promise);
+                if (index > 0) {
+                    expect(signals[index - 1]?.aborted).toBe(true);
+                    pendingReads[index - 1]!.response.resolve(homeId);
+                }
+            }
+            // Let the two cancelled reads finish while the third Home answer is still held.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(settled).toEqual([]);
+
+            pendingReads[2]!.response.resolve(succeeds ? homeId : 'srv_different_home');
+            await Promise.all(retries);
+            expect(settled).toHaveLength(3);
+            if (succeeds) {
+                expect(settled.every(result => (result as { status: string }).status === 'fulfilled')).toBe(true);
+                expect(isAppliedActiveServerRuntimeAvailable()).toBe(true);
+            } else {
+                expect(settled).toEqual(expect.arrayContaining(pendingReads.map((_, index) => ({
+                    index, status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('identity-mismatch') }),
+                }))));
+            }
+        } finally {
+            for (const pending of pendingReads) pending.response.resolve(homeId);
+            await Promise.allSettled(retries);
+            await disconnectActiveServerConnection();
+            await resetServerReachabilitySupervisors();
+            resetServerFeaturesClientForTests();
+            resetRuntimeFetch();
+            browser.restore();
+        }
+    });
+
     it.each([
         { certificate: false, saved: 'previously signed in' },
         { certificate: true, saved: 'previously signed in' },
