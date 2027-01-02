@@ -1,4 +1,5 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { startCollaboraHolder } from './collaboraHolder.js';
@@ -52,16 +53,19 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
         if (isPluginError(error)) return refused(error.code);
         throw error;
     }
-    const matches = accounts.accounts.filter(account =>
-        account.connectedAccountBases.some(base => readServerBase(base)?.href === reviewedServer.href));
-    const selected = matches.filter(account => account.state === 'connected');
-    if (selected.length > 1) return refused('office_editor_account_ambiguous');
-    if (selected.length === 0) {
-        return refused(matches.some(account => account.state === 'reconnectRequired' || account.state === 'expired')
-            ? 'office_editor_account_reconnect_required' : 'office_editor_account_not_connected');
-    }
-    const service = readOfficeService(selected[0].account);
+    const selectedAccount = QualifiedConnectedAccountRefSchema.safeParse(input.selection);
+    if (!selectedAccount.success) return refused(providerUnavailable);
+    const selection = selectedAccount.data;
+    const service = readOfficeService(selection);
     if (service !== OFFICE_EDITOR_WORKSPACE_SERVICE.localId) return refused(providerUnavailable);
+    // Collabora enrollment uses the normalized server base as its account ID.
+    if (readServerBase(selection.accountId)?.href !== reviewedServer.href) return refused('office_editor_account_not_connected');
+    const matches = accounts.accounts.filter(({ account }) => account.accountId === selection.accountId
+        && readOfficeService(account) === service);
+    if (matches.length > 1) return refused('office_editor_account_ambiguous');
+    const state = matches[0]?.state;
+    if (state === 'reconnectRequired' || state === 'expired') return refused('office_editor_account_reconnect_required');
+    if (state !== 'connected') return refused('office_editor_account_not_connected');
     if (input.source.kind !== 'workspaceFile') return refused('office_editor_artifact_source_unavailable');
     const fileName = input.source.path.split(/[\\/]/u).at(-1) ?? '';
     if (!OFFICE_EDITOR_FORMATS.some(format => fileName.toLowerCase().endsWith(`.${format}`))) {

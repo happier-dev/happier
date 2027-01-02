@@ -115,6 +115,7 @@ export type RegistryConnectedAccountActionFormPurposeAuthorization = Readonly<{
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionIdentityV1[];
     nativeServicePath?: string;
+    explicitAccount?: true;
 }>;
 
 export type RegistryConnectedAccountActionPurposeBindingSnapshot = Readonly<{
@@ -271,14 +272,18 @@ export function resolveRegistryConnectedAccountActionCredentialPurposeAuthorizat
     binding.path === input.fieldPath
   )) ?? [];
   if (purposeMappings.length !== 1) return null;
-  return resolveRegistryConnectedAccountActionPurposeAuthorizationFromMatch({
+  const mapping = purposeMappings[0]!;
+  const authorization = resolveRegistryConnectedAccountActionPurposeAuthorizationFromMatch({
     match,
-    purposeId: purposeMappings[0]!.purpose,
+    purposeId: mapping.purpose,
     requireSelect: input.requireSelect,
     ...(input.resolveOptionalAccess
       ? { resolveOptionalAccess: input.resolveOptionalAccess }
       : {}),
   });
+  return authorization && mapping.referenceAndStateOnly
+    ? Object.freeze({ ...authorization, explicitAccount: true as const })
+    : authorization;
 }
 
 export function resolveRegistryConnectedAccountActionFormPurposeAuthorization(input: Readonly<{
@@ -301,6 +306,25 @@ export function resolveRegistryConnectedAccountActionFormPurposeAuthorization(in
   return authorization && mapping?.nativeServicePath
     ? Object.freeze({ ...authorization, nativeServicePath: mapping.nativeServicePath })
     : authorization;
+}
+
+function readAuthorizedActionSelection(
+  input: Readonly<{
+    value: unknown;
+    admittedPurposeTarget?: QualifiedConnectedAccountPurposeBindingTargetV1;
+    admittedTeamPrincipal?: unknown;
+  }>,
+  mapping: Parameters<typeof readDeclaredConnectedAccountActionSelection>[1],
+  authorization: RegistryConnectedAccountActionFormPurposeAuthorization | null,
+) {
+  const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization?.serviceRefs ?? []);
+  if (!authorization?.explicitAccount) return selected;
+  const [listPath] = mapping.manyPath?.split('.[].') ?? [];
+  if (selected.kind !== 'account' || input.admittedPurposeTarget?.kind === 'group' || input.admittedTeamPrincipal
+    || (listPath && readActionInputPath(input.value, listPath) !== undefined)) {
+    return { kind: 'invalid' } as const;
+  }
+  return selected;
 }
 
 function actionFormUnavailable(): RegistryConnectedAccountActionFormRevalidationResult {
@@ -404,7 +428,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
         : {}),
     });
     if (!authorization || !mapping) return actionFormUnavailable();
-    const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization.serviceRefs);
+    const selected = readAuthorizedActionSelection(input, mapping, authorization);
     if (selected.kind === 'invalid') return actionFormUnavailable();
     if (selected.kind === 'inherit') return actionFormUnavailable();
     // An admitted Broker selection does not use this Machine's Account bindings.
@@ -429,14 +453,17 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
         kind: 'account' as const,
         account: selected.account,
       });
-      if (input.admittedBindings && input.actionFormConnectedAccounts.resolveBindingIntentSelection) {
-        const selection = await input.actionFormConnectedAccounts.resolveBindingIntentSelection({
+      const resolve = input.actionFormConnectedAccounts.resolveBindingIntentSelection;
+      if (authorization.explicitAccount && !resolve) return actionFormUnavailable();
+      if (resolve && (input.admittedBindings || authorization.explicitAccount)) {
+        const selection = await resolve({
           purpose: authorization.purpose,
           target,
+          ...(authorization.explicitAccount ? { explicitAccount: authorization.explicitAccount } : {}),
           serviceRefs: authorization.serviceRefs,
           ...intentContext,
         });
-        input.admittedBindings.set(purposeKey, Object.freeze({ binding: selection.binding, selection }));
+        input.admittedBindings?.set(purposeKey, Object.freeze({ binding: selection.binding, selection }));
       } else {
         const binding = await input.actionFormConnectedAccounts.resolveBindingIntent({
           purpose: authorization.purpose,
@@ -526,7 +553,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
     });
     const [listPath, itemPath] = mapping.manyPath?.split('.[].') ?? [];
     const list = listPath ? readActionInputPath(input.value, listPath) : undefined;
-    if (list !== undefined) {
+    if (list !== undefined && !authorization?.explicitAccount) {
       if (!itemPath || !Array.isArray(list) || readActionInputPath(input.value, mapping.path) !== undefined) {
         return actionFormUnavailable();
       }
@@ -551,7 +578,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
       if (!input.isCurrent()) return actionGenerationRetired();
       continue;
     }
-    const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization?.serviceRefs ?? []);
+    const selected = readAuthorizedActionSelection(input, mapping, authorization);
     // Optional Account operands inherit the incumbent purpose unless the
     // caller explicitly chose a native service. An empty operation lease
     // would hide a valid Session/global binding instead.
@@ -622,10 +649,13 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         kind: 'account' as const,
         account: selected.account,
       });
-      if (actionFormConnectedAccounts.resolveBindingIntentSelection) {
-        const selection = await actionFormConnectedAccounts.resolveBindingIntentSelection({
+      const resolve = actionFormConnectedAccounts.resolveBindingIntentSelection;
+      if (authorization.explicitAccount && !resolve) return actionFormUnavailable();
+      if (resolve) {
+        const selection = await resolve({
           purpose: authorization.purpose,
           target,
+          ...(authorization.explicitAccount ? { explicitAccount: authorization.explicitAccount } : {}),
           serviceRefs: authorization.serviceRefs,
           ...intentContext,
         });

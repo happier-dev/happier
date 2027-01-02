@@ -29,7 +29,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             execution: { target: 'daemon' },
             operation: { version: 1, visibility: 'activity', progress: 'reported', cancellation: 'supported', presentation: { onStart: 'current' } },
             hostAccess: [OFFICE_EDITOR_PURPOSE, 'office-open-workspace', 'office-open-stage'],
-            connectedAccountPurposeBindings: [{ path: 'selection', purpose: OFFICE_EDITOR_PURPOSE }],
+            connectedAccountPurposeBindings: [{ path: 'selection', purpose: OFFICE_EDITOR_PURPOSE, referenceAndStateOnly: true }],
             inputSchema: officeEditorOpenInput,
             resultSchema: officeEditorOpenResult,
             run: openOfficeDocument,

@@ -45,7 +45,7 @@ function boundedDisplayName(label: string | null, fallback: string): string {
 }
 
 /** Retained V4 rows remain visible; only usable revisioned rows are selectable. */
-function listedState(profile: QualifiedConnectedAccountProfileV4, authentication: PluginConnectedAccountAuthenticationV2): ConnectedAccountPurposeInventoryEntry['state'] {
+export function readConnectedAccountPurposeProfileState(profile: QualifiedConnectedAccountProfileV4, authentication: PluginConnectedAccountAuthenticationV2): ConnectedAccountPurposeInventoryEntry['state'] {
   if (profile.status === 'needs_reauth') return 'reconnectRequired';
   if (!isQualifiedConnectedAccountProfileActiveV4(profile, Date.now())) {
     return typeof profile.expiresAt === 'number' && profile.expiresAt <= Date.now() ? 'expired' : 'unavailable';
@@ -65,7 +65,7 @@ export function projectConnectedAccountPurposeInventory(input: Readonly<{
     const account = Object.freeze({ service: Object.freeze({ ...profile.ref.service }), accountId: profile.ref.accountId });
     entries.set(inventoryKey(account), Object.freeze({ account,
       displayName: boundedDisplayName(readConnectedAccountPurposeProfileLabel(profile), account.accountId),
-      state: listedState(profile, input.authentication) }));
+      state: readConnectedAccountPurposeProfileState(profile, input.authentication) }));
   }
   return Object.freeze({ entries: Object.freeze([...entries.entries()]
     .sort(([left], [right]) => left.localeCompare(right)).map(([, entry]) => entry)) });

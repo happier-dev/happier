@@ -38,6 +38,8 @@ export type ConnectedAccountPurposeResolvedTarget = Readonly<{
   account: QualifiedConnectedAccountRef;
   group?: Readonly<{ groupId: string; generation: number }>;
   observation?: ConnectedAccountPurposeTargetObservation;
+  /** Metadata admitted for one explicitly named Action account without opening Settings. */
+  explicitAccountState?: import('./purposeInventory.js').ConnectedAccountPurposeInventoryEntry['state'];
   /** The Account's kind as its owner's device sent it, where no inventory of theirs can be read. */
   credentialKind?: ConnectedServiceCredentialKind;
 }>;

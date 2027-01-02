@@ -122,9 +122,10 @@ export function createConnectedAccountPurposeTargetAccountListing(source: Readon
     projectAccounts,
     async assertTargetAccountMaterializable(input: TargetRead & Readonly<{
       account: QualifiedConnectedAccountRef; request: ConnectedAccountMaterializationRequest;
+      explicitAccount?: ConnectedAccountPurposeInventoryEntry;
     }>): Promise<void | ConnectedAccountConfiguredOriginAssertion> {
-      const inventory = await source.readTargetAccountInventory(input);
-      const entry = inventory.entries.find(candidate => sameQualifiedConnectedAccountRef(candidate.account, input.account));
+      const entries = input.explicitAccount ? [input.explicitAccount] : (await source.readTargetAccountInventory(input)).entries;
+      const entry = entries.find(candidate => sameQualifiedConnectedAccountRef(candidate.account, input.account));
       if (!entry || entry.state !== 'connected') throw connectedAccountListedAccountOutOfScope();
       if (input.request.kind !== 'httpHeaders') return;
       if (!source.resolveConnectedAccountEndpoints) throw configuredOriginsUnavailable();

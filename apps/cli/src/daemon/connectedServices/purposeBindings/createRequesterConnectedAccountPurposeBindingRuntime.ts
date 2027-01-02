@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { readConnectedAccountPurposeProfileState } from '@happier-dev/cli-common/connectedAccounts';
 import type { QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
@@ -120,6 +121,19 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     executeTeamCredentialBrokerAction: input.executeTeamCredentialBrokerAction,
     resolveQualifiedConnectedAccountV4Support: input.resolveQualifiedConnectedAccountV4Support,
     coordinatorInventoryIsObserved: input.coordinatorInventoryIsObserved,
+    async readExplicitAccountState(account, authentication, signal) {
+      signal.throwIfAborted();
+      input.signal?.throwIfAborted();
+      if (!await input.isCurrent(signal)) {
+        throw new PluginError({ code: 'requester_account_context_unavailable', effectAttempted: false });
+      }
+      if (foreignHeldRun && !findGrant(account)) return null;
+      const { accounts } = await withHome(() => listQualifiedConnectedAccountsV4({
+        token: credentials.token, accounts: [account], signal, requestPurpose: 'connected-accounts:requester-qualification',
+      }), signal);
+      const profile = accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account));
+      return profile ? readConnectedAccountPurposeProfileState(profile, authentication) : null;
+    },
     resolveConnectedAccountEndpoints: async request => await withHome(() => materialization.readConfiguredEndpoints(request)),
     ...(foreignHeldRun ? { assertExactAccountAvailable(account: QualifiedConnectedAccountRef) {
       const content = findLentAccount(account)?.content;

@@ -14,6 +14,8 @@ export const PluginActionConnectedAccountPurposeBindingV2Schema = lazyZodSchema(
   /** Alternative input arms select the same purpose through exactly one of these paths. */
   alternativePaths: z.optional(z.array(InputPathSchema)),
   purpose: ConnectedAccountPurposeIdSchema,
+  /** The Action only needs the reference and connection state of one explicit Account. */
+  referenceAndStateOnly: z.optional(z.literal(true)),
   /** Companion path for a machine-native service selection instead of an account ref. */
   nativeServicePath: z.optional(InputPathSchema),
 }));

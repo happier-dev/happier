@@ -75,7 +75,7 @@ export function ConnectedEditorNewsLine(props: Readonly<{
         const refused = news.refusal && resolveRequesterAccountMaterialCauseCopy(news.refusal.code, news.refusal.cause);
         const what = refused ?? t(NOT_OPENED[news.why]);
         const fix = news.why in NOT_OPENED_FIX ? ` ${t(NOT_OPENED_FIX[news.why as keyof typeof NOT_OPENED_FIX])}` : '';
-        return <SurfaceFreshnessLine testID={`connected-editor-${news.why}`} tone="warning" emphasis={what} reason={refused ?? `${what}${fix} ${unchanged}`}
+        return <SurfaceFreshnessLine testID={`connected-editor-${news.why}`} tone="warning" {...(refused ? {} : { emphasis: what })} reason={refused ?? `${what}${fix} ${unchanged}`}
             actions={refused ? [download] : notOpenedActions(news.why)} />;
     }
     if (news.kind === 'notSaved') {

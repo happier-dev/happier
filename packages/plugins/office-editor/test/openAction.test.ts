@@ -24,7 +24,7 @@ const docx = zipSync({
 });
 
 function admitted(bytes = docx, provider = 'collabora', server = destination) {
-    const selection = { service: { pluginId: OFFICE_EDITOR_PLUGIN_ID, localId: provider }, accountId: 'connection' };
+    const selection = { service: { pluginId: OFFICE_EDITOR_PLUGIN_ID, localId: provider }, accountId: URL.canParse(server) ? new URL(server).href : server };
     const digest = createHash('sha256').update(bytes).digest('hex');
     const input: OfficeEditorOpenInput = {
         source: { kind: 'workspaceFile', workspaceId: 'work', machineId: 'machine', path: 'Letter.docx' },
@@ -40,8 +40,8 @@ function admitted(bytes = docx, provider = 'collabora', server = destination) {
     const checkout = vi.fn(async () => ({ readFiles: async () => [bytes], replaceFile }));
     const update = vi.fn();
     const warn = vi.fn();
-    const connectedAccount = { account: selection, state: 'connected', connectedAccountBases: [server],
-        connectedAccountOrigins: [URL.canParse(server) ? new URL(server).origin : 'https://code.test'], displayName: title } as const;
+    const connectedAccount = { account: selection, state: 'connected', connectedAccountBases: [],
+        connectedAccountOrigins: [], displayName: title } as const;
     const listAccounts = vi.fn<PluginInvocationContext['services']['connectedAccounts']['listAccounts']>();
     listAccounts.mockResolvedValue({ status: 'complete', accounts: [connectedAccount] });
     const context = {
@@ -162,14 +162,15 @@ it('preserves the account owner refusal code without exposing its diagnostic mes
 it.each([
     ['different server', 'office_editor_account_not_connected'],
     ['reconnect', 'office_editor_account_reconnect_required'],
+    ['expired', 'office_editor_account_reconnect_required'],
     ['multiple', 'office_editor_account_ambiguous'],
 ] as const)('reports the account refusal for %s', async (scenario, code) => {
     const { input, context, listAccounts, connectedAccount } = admitted();
     const accounts = scenario === 'different server'
-        ? [{ ...connectedAccount, connectedAccountBases: ['https://other.test/'], connectedAccountOrigins: ['https://other.test'] }]
-        : scenario === 'reconnect'
-            ? [{ ...connectedAccount, state: 'reconnectRequired' as const }]
-            : [connectedAccount, { ...connectedAccount, account: { ...connectedAccount.account, accountId: 'other' } }];
+        ? [{ ...connectedAccount, account: { ...connectedAccount.account, accountId: 'https://other.test/' } }]
+        : scenario === 'reconnect' || scenario === 'expired'
+            ? [{ ...connectedAccount, state: scenario === 'reconnect' ? 'reconnectRequired' as const : 'expired' as const }]
+            : [connectedAccount, connectedAccount];
     listAccounts.mockResolvedValue({ status: 'complete', accounts });
     await expect(openOfficeDocument(input, context)).resolves.toMatchObject({
         kind: 'refused', code, edition: input.edition,

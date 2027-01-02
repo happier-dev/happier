@@ -3372,7 +3372,9 @@ and Discard Refused Draft declare Use. They act on the requester's reviewed
 Workspace file, and recovery requires continued access to that file and a draft
 held for that requester. For an encrypted Account, the App can carry the one
 Workspace reference named by the Action in the existing signed projection. This
-requires a matching App sender and daemon reader. When Home marks a signed
+requires a matching App sender and daemon reader. Open checks the single
+connection the requester chose using that requester's Home sign-in. It reads the connection's reference and status without opening the
+requester's Settings or credentials. When Home marks a signed
 request by a guest as Restricted, the computer refuses all three with
 `access_denied` and reason `restricted_machine` before opening requester custody
 or an editor. The owner of a Restricted computer uses the ordinary Office

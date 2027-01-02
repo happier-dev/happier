@@ -63,6 +63,7 @@ type SealExtras = Readonly<{ approvedAsk?: NonNullable<ReturnType<typeof project
   confirmed?: true;
   /** The requester's own Projects on this Machine, as their App reads them. */
   projectRows?: ProjectRequestRowsV1;
+  settingsWithheld?: true;
   /** The plugin code in their App that asks, instead of the App itself. */
   pluginInvocation?: NonNullable<ExternalActionRequestEnvelope['pluginInvocation']> }>;
 type Decision = Readonly<{ openedAskDigest?: string; secretAnswer?: RequestedSecretAnswerV1 }>;
@@ -245,7 +246,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
             : extras.confirmed ? bindPresentUserActionConfirmationV1(ActionIdSchema.parse(actionId), actionInput, hostContext) : hostContext,
           requesterPolicy: { requestId, input: actionInput, settings: { v: 1, actions: {} }, settingsVersion: 1,
             ...(extras.approvedAsk ? { approvedAsk: extras.approvedAsk } : {}),
-            ...(extras.projectRows ? { settingsWithheld: true, projectRows: extras.projectRows } : {}) } });
+            ...(extras.settingsWithheld || extras.projectRows ? { settingsWithheld: true } : {}),
+            ...(extras.projectRows ? { projectRows: extras.projectRows } : {}) } });
         if (!invocation || 'ok' in invocation) throw new Error('Requester policy was not admitted');
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           credentials: await encodeRequesterCredentials(requester),
@@ -258,7 +260,10 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
 
       const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: homeId, machineId });
       const isCallerCurrent = async () => true;
-      const operations = input.bundledPlugins && createHostActionOperationRuntime({ machineId, serverId, resolveAccountId: async () => custodianId });
+      const operations = runtime ? createHostActionOperationRuntime({
+        machineId, serverId, resolveAccountId: async () => custodianId,
+        custodyBinding: { serverId, installationId: installation.installationId },
+      }) : undefined;
       const createExternal = createDaemonExternalActionExecution({
         params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
           ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
@@ -289,8 +294,9 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         localServicesActionFeatureGate: unmounted('localServicesGate'),
         localServicesRuntimeActionRoutes: unmounted('localServicesRoutes'),
         localServicesRuntime: unmounted('localServices'),
-        externalActionContributedInvoker: input.bundledPlugins ? createDaemonExternalActionContributedInvoker() : null,
-        externalActionContributedDefinitionLister: input.bundledPlugins ? createDaemonExternalActionContributedDefinitionLister() : null,
+        externalActionContributedInvoker: operations
+          ? createDaemonExternalActionContributedInvoker({ observePluginExecution: operations.observePluginExecution }) : null,
+        externalActionContributedDefinitionLister: runtime ? createDaemonExternalActionContributedDefinitionLister() : null,
         externalActionTranscriptFollowLeaseRegistry: null,
       });
       /** The signed request enters where the Home hands it to this daemon. */
@@ -298,7 +304,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: signerId, authority: 'present_user', authentication },
           currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: endpoint, currentAccountId: custodianId,
-          ...(input.bundledPlugins ? { machineAdmission: { actorAccountId: signerId, custodianAccountId: custodianId, machineId,
+          ...(runtime ? { machineAdmission: { actorAccountId: signerId, custodianAccountId: custodianId, machineId,
             installationId: installation.installationId, role, encryptionMode: mode },
             resolvePluginExecutionOriginContext: resolveCurrentMachineExecutionOriginContext,
             acquirePluginRuntimeRegistryLease: () => acquireAuthoritativePluginRuntimeRegistryLease({

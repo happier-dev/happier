@@ -155,6 +155,7 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     accountInUse?: QualifiedConnectedAccountRef,
     pickPoolAccount?: PickPoolAccount,
   ): Promise<ConnectedAccountPurposeResolvedTarget | null>;
+  resolveExplicitAccount?(account: QualifiedConnectedAccountRef, signal: AbortSignal): Promise<ConnectedAccountPurposeResolvedTarget | null>;
   resolveUnselectedHostingAccount?(serviceRefs: readonly PluginContributionRef[], base: string,
     signal: AbortSignal): Promise<QualifiedConnectedAccountRef | null>;
   probeIdlePoolQuota?: ProbeIdlePoolQuota;
@@ -206,6 +207,7 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1;
     observation?: ConnectedAccountPurposeResolvedTarget['observation'];
     account: QualifiedConnectedAccountRef;
+    explicitAccount?: import('@happier-dev/cli-common/connectedAccounts').ConnectedAccountPurposeInventoryEntry;
     request: ConnectedAccountMaterializationRequest;
     signal: AbortSignal;
   }>): Promise<void | ConnectedAccountConfiguredOriginAssertion>;
@@ -588,6 +590,7 @@ export type ConnectedAccountPurposeBindingOwner =
       serviceRefs: readonly PluginContributionRef[];
       requesterAccountId?: string;
       pickPoolAccount?: PickPoolAccount;
+      explicitAccount?: true;
       signal: AbortSignal;
     }>): Promise<ConnectedAccountPurposeBindingIntentSelection>;
     /**
@@ -1360,6 +1363,7 @@ export function createConnectedAccountPurposeBindingOwner(
     signal: AbortSignal;
     observationOnly?: true;
     useAdmittedExactAccount?: true;
+    readExplicitAccountMetadata?: true;
     unselectedDeploymentBase?: string;
     expectedAccount?: QualifiedConnectedAccountRef;
   }>, publishedCatalog?: QualifiedConnectedAccountPurposeBindingsV1): Promise<Readonly<{
@@ -1405,7 +1409,16 @@ export function createConnectedAccountPurposeBindingOwner(
         ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId) : undefined;
       const retainedSelection = sessionBinding.retainedSelection ?? subject?.bindingSelectionByPurposeKey.get(qualifiedPurposeKey(purpose));
       const pickPoolAccount = target.kind === 'group' ? retainedSelection?.pickPoolAccount : undefined;
-      // Exact credential acquisition still reads the selected Account at the material owner.
+      if (subject?.finiteOperation && target.kind === 'account' && retainedSelection?.resolved.explicitAccountState !== undefined) {
+        const resolved = input.readExplicitAccountMetadata || input.useAdmittedExactAccount
+          ? retainedSelection.resolved
+          : await dependencies.resolveExplicitAccount?.(target.account, input.signal);
+        if (!resolved || (!input.readExplicitAccountMetadata && resolved.explicitAccountState !== 'connected')) {
+          throw connectedAccountUnavailable();
+        }
+        // Credential acquisition still opens material through its established owner.
+        return { target, resolved, directMaterialOrigin: null };
+      }
       if (input.useAdmittedExactAccount && subject?.finiteOperation && target.kind === 'account' && retainedSelection) {
         return { target, resolved: retainedSelection.resolved, directMaterialOrigin: null };
       }
@@ -1810,8 +1823,16 @@ export function createConnectedAccountPurposeBindingOwner(
         : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       requireSelected: true,
+      readExplicitAccountMetadata: true,
       signal: input.signal,
     }))!;
+    const state = before.resolved.explicitAccountState;
+    if (state !== undefined) {
+      const account = Object.freeze({ account: before.resolved.account, displayName: before.resolved.displayName, state,
+        connectedAccountOrigins: Object.freeze([]), connectedAccountBases: Object.freeze([]) });
+      const accounts = Object.freeze([account].slice(0, input.limit));
+      return Object.freeze({ status: accounts.length ? 'complete' : 'truncated', accounts });
+    }
     const listing = await dependencies.projectTargetAccounts({
       target: before.target,
       observation: before.resolved.observation,
@@ -1849,6 +1870,9 @@ export function createConnectedAccountPurposeBindingOwner(
     const assertConfiguredOrigin = await dependencies.assertTargetAccountMaterializable({
       target: before.target,
       observation: before.resolved.observation,
+      ...(before.resolved.explicitAccountState === undefined ? {} : { explicitAccount: {
+        account: before.resolved.account, displayName: before.resolved.displayName, state: before.resolved.explicitAccountState,
+      } }),
       account: input.account,
       request: input.request,
       signal: input.signal,
@@ -2115,10 +2139,12 @@ export function createConnectedAccountPurposeBindingOwner(
         return quotaRead;
       }) : null;
     const retainedPick = admission?.retainedPick ?? input.pickPoolAccount;
-    let resolved = await dependencies.resolveTarget(target, input.signal, undefined, undefined, admission?.initialPick ?? retainedPick);
-    if (!resolved && quotaRead) {
-      resolved = await dependencies.resolveTarget(target, input.signal, undefined, undefined, retainedPick);
-    }
+    const resolve = (signal: AbortSignal, pick?: PickPoolAccount) =>
+      input.explicitAccount && target.kind === 'account' && dependencies.resolveExplicitAccount
+        ? dependencies.resolveExplicitAccount(target.account, signal)
+        : dependencies.resolveTarget(target, signal, undefined, undefined, pick);
+    let resolved = await resolve(input.signal, admission?.initialPick ?? retainedPick);
+    if (!resolved && quotaRead) resolved = await resolve(input.signal, retainedPick);
     input.signal.throwIfAborted();
     if (!resolved) throw resourceNotSelected(purpose);
     assertResolvedTargetMatchesIntent(target, resolved);
@@ -2132,7 +2158,7 @@ export function createConnectedAccountPurposeBindingOwner(
       ...(retainedPick ? { pickPoolAccount: retainedPick } : {}),
       async isCurrent(signal: AbortSignal = input.signal) {
         if (signal.aborted) return false;
-        const current = await dependencies.resolveTarget(target, signal, undefined, undefined, retainedPick);
+        const current = await resolve(signal, retainedPick);
         return !signal.aborted && current !== null
           && sameQualifiedConnectedAccountRef(current.account, resolved.account)
           && current.group?.groupId === resolved.group?.groupId

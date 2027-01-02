@@ -1985,6 +1985,15 @@ The purpose port still resolves the selected ref against the invoking Account's
 inventory and declared service scope before credential acquisition. A captured
 host-admitted operation binding takes precedence over authored operands.
 
+Set `referenceAndStateOnly: true` on a binding when the Action only needs the
+reference and connection state of one explicitly selected Account. The host can
+read that state without opening Account Settings. The listing uses the account ID
+as its display label and supplies empty origins and bases. Actions that need a
+profile name or a configured address leave the option unset. At admission, the
+host refuses a default, group, shared resource, or multiple-account selection
+for a binding with this option. This option applies only to Action bindings.
+Event and widget bindings reuse the schema and ignore the option.
+
 Saved Secret references remain in the credential envelope and are resolved by
 the incumbent resource opener on acquisition. Account-mode custody, provider
 formatting, refresh mutation preparation and recipient policy keep their
