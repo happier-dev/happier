@@ -167,6 +167,9 @@ test('a direct daemon gets plugin manifests of its own while the stored ones do 
   assert.equal(await made(), 'xx');
 
   await write('apps/cli/assets/bundled-plugin-manifests/design.json', '{"one":"more Action"}');
+  // The start counts in whole milliseconds and rightly writes them again for a file changed within its own.
+  const changedAt = new Date();
+  await fs.utimes(fixture.path('apps/cli/assets/bundled-plugin-manifests/design.json'), changedAt, changedAt);
   assert.equal(await root(), own);
   assert.equal(await made(), 'xxx', 'an older copy that loads lacks what the checkout got since');
   assert.equal(await root(), own);
