@@ -31,6 +31,9 @@ import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../../packages/plug
 import { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../packages/plugins/triage/src/corpus/collections/ids';
 import { toCorpusStoredValue } from '../../../../../packages/plugins/triage/src/corpus/collections/rowCodec';
 import { createTestkitCorpusCollections } from '../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
+import { getInternalTask, internalTaskLocalRefV1 } from '../../../../../packages/plugins/triage/src/internalTasks/source';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
+import { readInternalTaskDetailDataV1 } from '../../../../../packages/plugins/triage/src/internalTasks/detailData';
 import { registeredTriageActionHandler } from '../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import axios from 'axios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -352,7 +355,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       },
     });
     const taskRows = new Map<string, AccountJsonKvRow>();
-    const readTaskRow = (key: string) => taskRows.get(key) ?? { key, value: null, version: -1 };
+    const readTaskRow = (key: string) => structuredClone(taskRows.get(key) ?? { key, value: null, version: -1 });
     const taskPort: AccountJsonKvCollectionPort = {
       read: async key => readTaskRow(key),
       list: async prefix => [...taskRows.values()].filter(row => row.key.startsWith(prefix)),
@@ -366,12 +369,23 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     };
     let handlerError: string | undefined;
     let handlerResult: unknown;
+    let taskReadContext: Parameters<typeof getInternalTask>[1] | undefined;
     const actionCalls: unknown[] = [];
     const artifactId = 'assigned-issue-fix-approval';
     const questions: TargetActionApprovalRequestV1[] = [];
     let stored: TargetActionApprovalRequestV1 | null = null;
+    const runTaskAction = (actionId: 'tasks.internal.create' | 'tasks.internal.list' | 'tasks.internal.read',
+      input: unknown, workflowTakeRunId?: string) =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId, accountId }, port: taskPort,
+        requireCurrent() {}, createId: () => 'assigned-task', workflowTakeRunId });
     const nested = createActionExecutor({
       ...nestedHost.deps,
+      internalTaskAction: ({ actionId, input, workflowTakeRunId }) => {
+        if (actionId === 'tasks.internal.create' || actionId === 'tasks.internal.list' || actionId === 'tasks.internal.read') {
+          return runTaskAction(actionId, input, workflowTakeRunId);
+        }
+        throw new Error(`Unexpected Task Action: ${actionId}`);
+      },
       sessionSendMessage: async input => {
         fixInputs.push(input);
         return { status: 'accepted', localId: 'fix-input' };
@@ -395,7 +409,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         sourceCustody: { kind: 'development', registeredRootId: manifest.id },
         definition: declaration, handler: async (input, context) => {
           try {
-            const result = await registeredTriageActionHandler(declaration.id)(input, createAccountInvocationContext(context, { serverId, accountId }));
+            taskReadContext = createAccountInvocationContext(context, { serverId, accountId });
+            const result = await registeredTriageActionHandler(declaration.id)(input, taskReadContext);
             handlerResult = result;
             return result;
           }
@@ -457,11 +472,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
                 if (ref === 'sessions.spawn.profiles.list') return { items: [{ id: profileId, name: profile.name,
                   preferredAgentTargetKey: otherEngine, placement: { fixed: target, directoryIntent: { kind: 'path', path: workspace.directory } },
                   checkout: 'reuse_workspace' }], coverage: 'complete' };
-                if (ref === 'tasks.internal.create') return executeInternalTaskAction({
-                  actionId: ref, input: value, scope: { serverId, accountId }, port: taskPort,
-                  requireCurrent() {}, createId: () => 'assigned-task',
-                });
-                if (ref !== 'session.spawn_new' && ref !== 'session.message.send') throw new Error(`Unexpected Action: ${ref}`);
+                if (ref === 'tasks.internal.read' || ref === 'tasks.internal.list') {
+                  const result = await runTaskAction(ref, value);
+                  return StrictJsonValueSchema.parse(JSON.parse(JSON.stringify(result)));
+                }
+                if (ref !== 'tasks.internal.create' && ref !== 'session.spawn_new' && ref !== 'session.message.send') {
+                  throw new Error(`Unexpected Action: ${ref}`);
+                }
                 try {
                   const result = await actions.execute(ref, value as Parameters<typeof actions.execute<typeof ref>>[1],
                     options as Parameters<typeof actions.execute<typeof ref>>[2]);
@@ -627,6 +644,19 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(launches).toEqual([expect.objectContaining({ permissionMode: 'default', workspaceWrites: 'ask' })]);
       expect(fixInputs).toEqual([expect.objectContaining({ sessionId: 'assigned-issue-fix', message: expect.stringMatching(/fix/i) })]);
       expect(finished).toMatchObject({ state: 'succeeded' });
+      expect(taskRows.get('todo.assigned-task')?.value).toMatchObject({ id: 'assigned-task' });
+      // A fresh Task detail must open the Workflow that started the work, including after Ask was answered.
+      if (taskReadContext === undefined) throw new Error('Expected the Fix step to open the Task source');
+      const reopened = await getInternalTask({ v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured,
+        localRef: internalTaskLocalRefV1('assigned-task'),
+      }, {
+        ...taskReadContext,
+        signal: new AbortController().signal,
+      });
+      expect(reopened).toMatchObject({ kind: 'present' });
+      expect(reopened.kind === 'present' && readInternalTaskDetailDataV1(reopened.detailData)).toMatchObject({
+        startedByWorkflowRunId: runId,
+      });
     } else {
       expect(launches).toEqual([]);
       expect(fixInputs).toEqual([]);

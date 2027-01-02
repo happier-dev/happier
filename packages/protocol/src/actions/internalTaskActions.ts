@@ -34,7 +34,7 @@ export {
 
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
 export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
-export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSaveEndedAttempt: true, workSpendingAllowedAmount: true, changesRequested: true }), { state: TodoStateV1Schema,
+export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSaveEndedAttempt: true, workSpendingAllowedAmount: true, changesRequested: true, startedByWorkflowRunId: true }), { state: TodoStateV1Schema,
   lifecycle: z.optional(asProtocolZod(TaskLifecycleFactsV1Schema)),
   version: z.optional(TaskResourceV1Schema.shape.version),
   canChooseSavedLead: z.optional(z.literal(true)),
@@ -304,6 +304,7 @@ export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
 export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
     preview: z.optional(InternalTaskGraphPreviewV1Schema), returnedAtMs: z.optional(z.number()),
+    startedByWorkflowRunId: TodoItemV1Schema.shape.startedByWorkflowRunId,
     sharePreviewGroup: z.optional(z.enum(['job', 'phase'])), start: z.optional(InternalTaskStartAdmissionV1Schema) }),
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),

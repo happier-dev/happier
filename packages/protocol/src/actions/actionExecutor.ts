@@ -10506,10 +10506,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const acceptanceAuthor = readNonPersonAcceptanceActorV1(caller)
             ?? (requester === undefined ? undefined : { kind: 'person' as const, accountId: requester });
           const { internalTaskAction } = deps;
+          const taskInput = readRecord(admittedInput);
+          const claim = readRecord(taskInput.claim);
+          const workflowTakeRunId = claim.kind === 'take' ? readActionWorkflowOriginRunIdV1({ ...ctx, actionCaller: caller }) : undefined;
           const reobserve = parseQualifiedPluginActionId(PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.reobserve);
           const result = await executeItemShareActionV1({ actionId, input: admittedInput,
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
             callHome: shares => internalTaskAction({ actionId, input: admittedInput, context: ctx, acceptanceAuthor, ...(shares ? { shares } : {}),
+              ...(workflowTakeRunId === undefined ? {} : { workflowTakeRunId }),
               ...(sessionId ? { claimant: { sessionId, ...(runId === undefined ? {} : { runId }) } } : {}),
               readOutsideBlockers: async blockers => {
                 if (!reobserve) return [];
@@ -10540,8 +10544,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return { ok: false, errorCode: reason, error: reason, ...(result.status === 'failed' ? {} : { effectAttempted: false }) };
             }
           }
-          const taskInput = readRecord(admittedInput);
-          const claim = readRecord(taskInput.claim);
           // A rule's refused start ends its step with the Task's own reason.
           const ruleStartsTask = ctx.workflowAutomationCause?.kind === 'trigger'
             && (claim.kind === 'take' || taskInput.start !== undefined);

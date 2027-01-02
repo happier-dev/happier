@@ -2481,7 +2481,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             } : {})}
           />
         )}
-        workflowRuns={subjectRuns}
+        workflowRuns={taskReview?.startedByWorkflowRunId === undefined ? subjectRuns : <>
+          <WorkflowRunsForSubject runId={taskReview.startedByWorkflowRunId} />
+          {subjectRuns}
+        </>}
       />
       </Stack>
       </ScrollArea>

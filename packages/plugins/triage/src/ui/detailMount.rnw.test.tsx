@@ -1104,7 +1104,7 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
-type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'taskShareSheet' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
+type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'taskShareSheet' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart' | 'renderWorkflowRunsForSubject'>>;
 function OwnPresentationHost({ children, parentMenu, ...own }: React.PropsWithChildren<OwnHost & Readonly<{ parentMenu?: boolean }>>) {
     const host = useOptionalPluginUiPresentationHost()!;
     return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own, ...(parentMenu !== true ? {} : { renderPopover: popover => {
@@ -1149,6 +1149,7 @@ async function mountShell(
         taskOwnWork?: HostTaskOwnWork;
         taskShareSheet?: OwnHost['taskShareSheet'];
         renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+        renderWorkflowRunsForSubject?: OwnHost['renderWorkflowRunsForSubject'];
         parentMenu?: boolean;
         renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
         renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
@@ -1356,6 +1357,7 @@ async function mountShell(
                     ...(options.taskOwnWork === undefined ? {} : { taskOwnWork: options.taskOwnWork }),
                     ...(options.taskShareSheet === undefined ? {} : { taskShareSheet: options.taskShareSheet }),
                     ...(options.renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop: options.renderTaskPersonTop }),
+                    ...(options.renderWorkflowRunsForSubject === undefined ? {} : { renderWorkflowRunsForSubject: options.renderWorkflowRunsForSubject }),
                     ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
                     ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
                 };
@@ -6395,6 +6397,35 @@ function declinedGraphDelete() {
     ] });
 }
 
+it.each([
+    { title: 'Workflow-started Task', startedByWorkflowRunId: 'fix-issue' },
+    { title: 'Hand-started Task', startedByWorkflowRunId: undefined },
+])('keeps the Runs list and start button on a mounted $title', async ({ title, startedByWorkflowRunId }) => {
+    const task = { ...createTodoItemV1({ id: 'work', title }, 1), state: 'started' as const,
+        ...(startedByWorkflowRunId === undefined ? {} : { startedByWorkflowRunId }) };
+    const graph = await graphFixture({ rows: new Map([['todo.work', { value: task, version: 1 }]]) });
+    const start = vi.fn();
+    const page = await openGraphPage(graph, 'work', { activeSurface: true, taskInventory: true,
+        renderWorkflowRunsForSubject: props => 'runId' in props
+            ? <Text value={`Started by ${props.runId}`} />
+            : <>
+                <Text value="Earlier Run" />
+                {props.start && <Button title="Run a Workflow" onPress={start} />}
+            </>,
+    });
+
+    await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+    if (startedByWorkflowRunId === undefined) {
+        await expect(page.queryByText('Started by fix-issue')).resolves.toBeUndefined();
+    } else {
+        await vi.waitFor(async () => expect(await page.queryByText(`Started by ${startedByWorkflowRunId}`)).toBeDefined());
+    }
+    await vi.waitFor(async () => expect(await page.queryByText('Earlier Run')).toBeDefined());
+    const button = await page.findByRole('button', { name: 'Run a Workflow' });
+    await act(async () => { await page.press(button); });
+    expect(start).toHaveBeenCalledOnce();
+});
+
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     selection?: ReturnType<TaskGraphFixture['ref']>;
     readSession?: PluginUiTestkitHostHandlers['readSession'];
@@ -6421,6 +6452,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     publishCurrentUiContext?: (context: PluginUiContextEnrichmentV1 | null) => void;
     activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+    renderWorkflowRunsForSubject?: OwnHost['renderWorkflowRunsForSubject'];
     hostedDetail?: boolean;
     namedSource?: NamedSourceFixture;
     taskShareSheet?: OwnHost['taskShareSheet'];
@@ -6432,6 +6464,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
 } = {}) {
     return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, namedSource: options.namedSource, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
         discussionTask: options.discussionTask,
+        renderWorkflowRunsForSubject: options.renderWorkflowRunsForSubject,
         taskShareSheet: options.taskShareSheet,
         taskPageChrome: options.taskPageChrome,
         launchInput: options.discussionTask === undefined ? options.launchInput : buildTriageEntryDetailLaunchInput({

@@ -846,6 +846,71 @@ describe('Internal Task Action revisions', () => {
     expect(reopened).not.toHaveProperty('todo.workSpendingLimitReachedAt');
   });
 
+  it('retains the Workflow with a finished Take and clears it when a Take is given back', async () => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const attemptBinding = { sessionId: 'worker' };
+    const run = (actionId: 'tasks.internal.read' | 'tasks.internal.transition', input: unknown, workflowTakeRunId?: string) =>
+      executeInternalTaskAction({ actionId, input, workflowTakeRunId, scope, port, requireCurrent() {},
+        createId: () => 'unused', acceptanceAuthor: { kind: 'person', accountId: scope.accountId } });
+    const read = async (taskId: string, sharePreview?: true) =>
+      InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { taskId, ...(sharePreview ? { sharePreview } : {}) }));
+
+    for (const [taskId, settledState] of [['returned', 'ready_for_review'], ['returned-again', 'ready_for_review'], ['given-back', 'unstarted']] as const) {
+      rows.set(`todo.${taskId}`, { key: `todo.${taskId}`, version: 1, value: createTodoItemV1({ id: taskId, title: taskId }, 1) });
+      expect(await read(taskId)).not.toHaveProperty('startedByWorkflowRunId');
+      const takeKey = makeTodoGiveBackTakeKeyV1(taskId);
+      const take = await run('tasks.internal.transition', { taskId, expectedVersion: 1, state: 'started',
+        claim: { kind: 'take', attemptBinding, takeKey } }, 'fix-issue');
+      expect(take).toMatchObject({ status: 'applied', todo: { version: 2 } });
+      expect(take).not.toHaveProperty('todo.startedByWorkflowRunId');
+      expect(await read(taskId)).toHaveProperty('startedByWorkflowRunId', 'fix-issue');
+      expect(await read(taskId, true)).not.toHaveProperty('startedByWorkflowRunId');
+
+      const settle = await executeInternalTaskAction({
+        actionId: 'tasks.internal.transition', scope, port, requireCurrent() {}, createId: () => 'unused',
+        claimant: attemptBinding, acceptanceAuthor: { kind: 'person', accountId: scope.accountId },
+        input: { taskId, expectedVersion: 2, state: settledState,
+          claim: settledState === 'ready_for_review' ? { kind: 'result' } : { kind: 'release', attemptBinding,
+            beforeTake: { takeKey, state: 'unstarted' } } },
+      });
+      expect(settle).toMatchObject({ status: 'applied', todo: { state: settledState } });
+      const reopened = await read(taskId);
+      if (settledState === 'ready_for_review') expect(reopened).toHaveProperty('startedByWorkflowRunId', 'fix-issue');
+      else expect(reopened).not.toHaveProperty('startedByWorkflowRunId');
+    }
+    await expect(run('tasks.internal.transition', { taskId: 'given-back', expectedVersion: 3, state: 'started',
+      claim: { kind: 'take', attemptBinding },
+    })).resolves.toMatchObject({ status: 'applied', todo: { state: 'started' } });
+    expect(await read('given-back')).not.toHaveProperty('startedByWorkflowRunId');
+
+    for (const [taskId, states] of [['returned', ['completed', 'unstarted', 'started']], ['returned-again', ['started']]] as const) {
+      for (const [index, state] of states.entries()) {
+        await expect(run('tasks.internal.transition', { taskId, expectedVersion: index + 3, state }))
+          .resolves.toMatchObject({ status: 'applied', todo: { state } });
+        if (state === 'completed') expect(await read(taskId)).toHaveProperty('startedByWorkflowRunId', 'fix-issue');
+        else expect(await read(taskId)).not.toHaveProperty('startedByWorkflowRunId');
+      }
+    }
+
+    const taskId = 'failed-attempt';
+    const failedAttempt = { ...attemptBinding, runId: 'failed-worker' };
+    rows.set(`todo.${taskId}`, { key: `todo.${taskId}`, version: 1, value: createTodoItemV1({ id: taskId, title: taskId }, 1) });
+    await expect(run('tasks.internal.transition', { taskId, expectedVersion: 1, state: 'started',
+      claim: { kind: 'take', attemptBinding: failedAttempt },
+    }, 'fix-issue')).resolves.toMatchObject({ status: 'applied', todo: { version: 2 } });
+    expect(await read(taskId)).toHaveProperty('startedByWorkflowRunId', 'fix-issue');
+    await expect(executeInternalTaskAction({
+      actionId: 'tasks.internal.transition', scope, port, requireCurrent() {}, createId: () => 'unused', claimant: failedAttempt,
+      input: { taskId, expectedVersion: 2, state: 'unstarted', claim: { kind: 'release', attemptFailed: true } },
+    })).resolves.toMatchObject({ status: 'applied', todo: { version: 3, state: 'unstarted', lastAttemptFailed: true } });
+    const released = await read(taskId);
+    await expect(run('tasks.internal.transition', { taskId, expectedVersion: 3, state: 'started' }))
+      .resolves.toMatchObject({ status: 'applied', todo: { state: 'started' } });
+    expect(await read(taskId)).not.toHaveProperty('startedByWorkflowRunId');
+    expect(released).not.toHaveProperty('startedByWorkflowRunId');
+  });
+
   it('rejoins a plan Take saved by an older App without acquiring it', async () => {
     const { port, rows } = planGraphFixture();
     rows.set('todo.task', { key: 'todo.task', version: 4, value: createTodoItemV1({ id: 'task', title: 'Saved step' }, 1) });

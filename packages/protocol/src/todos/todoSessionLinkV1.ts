@@ -1,5 +1,6 @@
 import type { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { PlanStepAgentV1Schema } from '../messages/structured/planOutputV1.js';
+import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowWorkspaceDescriptorV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -213,6 +214,8 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   workSaveEndedAttempt: z.optional(z.literal(true)),
   takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)),
     base: z.optional(InternalTaskStartBaseV1Schema) })),
+  /** The Home-local Workflow Run that took this Task. Reading it still requires Run access. */
+  startedByWorkflowRunId: z.optional(WorkflowRunIdV1Schema),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
   /** A Workflow-created Task can offer the owner's Project when they start it. */
@@ -671,6 +674,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       if (!alreadyLinked) updated.linkedSessions = { ...links, [previousSessionId]: { title: '', linkedAt: now } };
     }
     delete updated.takeReceipt;
+    delete updated.startedByWorkflowRunId;
     return { ok: true, todo: updated };
   }
   if (claim.kind === 'result') {
@@ -703,6 +707,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       claim.branch === undefined ? {} : { branch: claim.branch }, runId === undefined ? {} : { runLink: { sessionId, runId } });
   } else {
     rememberTodoWorker(updated, todo.attemptBinding);
+    delete updated.startedByWorkflowRunId;
     if (beforeTake) {
       if (beforeTake.state === 'ready_for_review') {
         const returned = projectTodoLastReturnV1(updated.settledClaim);
@@ -909,7 +914,7 @@ export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: 
     delete updated.attemptBinding;
     delete updated.takeReceipt;
     delete updated.claimedAt;
-  }
+  } else if (updated.attemptBinding === undefined) delete updated.startedByWorkflowRunId;
   if (updated.done) updated.completedAt = todo.done ? (todo.completedAt ?? now) : now;
   else delete updated.completedAt;
   const completionActor = state !== 'completed' ? undefined

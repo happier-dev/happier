@@ -2812,6 +2812,7 @@ export type ActionExecutorDeps = Readonly<{
   internalTaskAction?: (args: Readonly<{
     actionId: InternalTaskActionId; input: unknown; context: ActionExecutorContext; claimant?: TodoClaimAttemptBindingV1;
     acceptanceAuthor?: TodoAcceptanceActorV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
+    workflowTakeRunId?: string;
     readOutsideBlockers?: import('../../todos/todoReadinessGraphV1.js').TodoOutsideBlockerReaderV1;
     shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1; signal?: AbortSignal;
   }>) => Promise<InternalTaskActionOutput>;

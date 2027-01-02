@@ -73,7 +73,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   const savedLeadSessionId = requesterAccountId === ownerAccountId ? readSavedLead(item, ownerAccountId) : undefined;
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
     workSaveEndedAttempt: _workSaveEndedAttempt, changesRequested, creationIntent, trackerCopyAttempt,
-    ask: itemAsk, startWorkspaceRefId,
+    ask: itemAsk, startWorkspaceRefId, startedByWorkflowRunId: _startedByWorkflowRunId,
     runLink, owner, assignee, completedBy, linkedSessions, ...todo } = item;
   const ask = itemAsk?.by === requesterAccountId ? itemAsk : itemAsk === undefined ? undefined : (() => {
     const { accessBefore: _accessBefore, ...visibleAsk } = itemAsk;
@@ -262,6 +262,7 @@ type InternalTaskActionArgs = Readonly<{
   admittedTaskStart?: InternalTaskStartAdmissionV1;
   workflowPlanOrigin?: TodoWorkflowPlanOriginV1;
   workflowAutomationCause?: AutomationRunCause;
+  workflowTakeRunId?: string;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>;
@@ -1016,7 +1017,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       args.requireCurrent();
       return graph;
     };
-    const projectExactRead = async (todo: Extract<InternalTaskReadOutput, { status: 'applied' }>['todo'], useResources: boolean) => {
+    const projectExactRead = async (todo: Extract<InternalTaskReadOutput, { status: 'applied' }>['todo'], useResources: boolean,
+      startedByWorkflowRunId: string | undefined) => {
       const labelColors = projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value);
       if (read?.sharePreview) {
         // The common preview has no recipient inventory. Keep the state of this Task by itself.
@@ -1030,7 +1032,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const graph = await graphFor(todo, useResources);
       return { todo: {
         ...withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row)), readiness: graph.readiness(row), labelColors,
-      } };
+      }, ...(startedByWorkflowRunId === undefined ? {} : { startedByWorkflowRunId }) };
     };
     const admitExactStart = async (todo: TodoItemV1, version: number, useResources: boolean,
       request: NonNullable<NonNullable<typeof read>['start']>, destination?: 'existing') => {
@@ -1227,12 +1229,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             ...(todo.about === undefined ? {} : { about: todo.about }) } }
         : accepted.todo;
       if (claim?.kind === 'take') {
+        const startedTodo = args.workflowTakeRunId === undefined ? acceptedTodo
+          : { ...acceptedTodo, startedByWorkflowRunId: args.workflowTakeRunId };
         const beforeTake = giveBackSupported && claim.takeKey !== undefined ? readTodoBeforeTakeV1(existing, claim.takeKey) : undefined;
         return { ok: true as const, parentVisible, ...(beforeTake === undefined ? {} : { beforeTake }),
           ...(startBase ? { taskStartBase: startBase } : {}),
           ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }), todo: claim.takeKey !== undefined
-          ? { ...acceptedTodo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId,
-            ...(startBase ? { base: startBase } : {}) } } : acceptedTodo };
+          ? { ...startedTodo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId,
+            ...(startBase ? { base: startBase } : {}) } } : startedTodo };
       }
       if (claim?.kind !== 'result' || !args.claimant || !state) return { ok: true as const, todo: acceptedTodo };
       const settled = claim.finish ? await writeTodoPullRequestHandoffV1({ todo: acceptedTodo, claimant: args.claimant,
@@ -1291,7 +1295,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             if (!listed) inventory.push(target);
             preview = await computePreview(target, inventory, unavailable, other);
           }
-          return { status: 'applied', scope: args.scope, ...await projectExactRead(read.sharePreview ? projectResource(current, true) : await projectExactResource(current), true),
+          const view = read.sharePreview ? projectResource(current, true) : await projectExactResource(current);
+          return { status: 'applied', scope: args.scope, ...await projectExactRead(view, true, current.todo.startedByWorkflowRunId),
             ...projectTodoReturnTimeV1(current.todo.settledClaim),
             ...(preview === undefined ? {} : { preview }) };
         }
@@ -1391,7 +1396,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         args.requireCurrent();
         preview = await computePreview(target, inventory, unavailable, []);
       }
-      return { status: 'applied', scope: args.scope, ...await projectExactRead(todo, false),
+      return { status: 'applied', scope: args.scope, ...await projectExactRead(todo, false, stored.startedByWorkflowRunId),
         ...projectTodoReturnTimeV1(stored.settledClaim),
         ...(preview === undefined ? {} : { preview }) };
     }

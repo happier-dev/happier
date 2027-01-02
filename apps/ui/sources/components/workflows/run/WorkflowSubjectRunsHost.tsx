@@ -11,6 +11,7 @@ import { t } from '@/text';
 import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowSubjectRuns } from './WorkflowSubjectRuns';
+import { WorkflowTaskTakeRun } from './WorkflowTaskTakeRun';
 import type { WorkflowSubjectStart } from './WorkflowSubjectStart';
 
 const LazyWorkflowSubjectStart = retryableLazy(async () => ({
@@ -27,7 +28,19 @@ type WorkflowSubjectRunsHostProps = WorkflowRunsForSubjectProps & Readonly<{
 
 type SubjectRead = React.ComponentProps<typeof WorkflowSubjectRuns>['read'];
 
-export function WorkflowSubjectRunsHost({ subject, start, accountLifetime }: WorkflowSubjectRunsHostProps) {
+export function WorkflowSubjectRunsHost(props: WorkflowSubjectRunsHostProps) {
+    return 'runId' in props
+        ? <WorkflowTaskTakeRunHost runId={props.runId} accountLifetime={props.accountLifetime} />
+        : <WorkflowSubjectRunWindowHost {...props} />;
+}
+
+function WorkflowTaskTakeRunHost({ runId, accountLifetime }: Extract<WorkflowSubjectRunsHostProps, { runId: string }>) {
+    const presented = useLayoutPresentationActive();
+    return presented && accountLifetime.isCurrent()
+        ? <WorkflowTaskTakeRun key={runId} runId={runId} accountLifetime={accountLifetime} /> : null;
+}
+
+function WorkflowSubjectRunWindowHost({ subject, start, accountLifetime }: Extract<WorkflowSubjectRunsHostProps, { subject: unknown }>) {
     const presented = useLayoutPresentationActive();
     const router = useRouter();
     const windowId = workflowRunSubjectWindowId(subject);

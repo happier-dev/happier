@@ -540,6 +540,11 @@ export function projectInternalTaskScan(input: TriageScanInputV1, list: TaskList
         ...(sortKey === undefined ? {} : { sortKey }) }) } };
 }
 
+function readStartedByWorkflowRunId(result: object): string | undefined {
+  return 'startedByWorkflowRunId' in result && typeof result.startedByWorkflowRunId === 'string'
+    ? result.startedByWorkflowRunId : undefined;
+}
+
 export async function getInternalTask(input: TriageGetInputV1, context: TriageDataActionContext): Promise<TriageGetResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID_ADDRESS };
   const knownOwner = input.localRef.collisionScope === 'personal'
@@ -591,12 +596,12 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
   }
   return taskGetResult(task, result, input.localRef, children, projectInternalTaskSessionLinks(input, {
     scope: result.scope, todos: [task],
-  }), holderTask, result.returnedAtMs);
+  }), holderTask, result.returnedAtMs, readStartedByWorkflowRunId(result));
 }
 
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
   children?: TaskChildren, sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task,
-  returnedAtMs?: number): TriageGetPresentV1 {
+  returnedAtMs?: number, startedByWorkflowRunId?: string): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = task.owner;
   const ask = readInternalTaskAskV1(task);
@@ -613,6 +618,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     discussion: task.discussion ?? null,
   }, detailData: {
     state: task.state,
+    ...(startedByWorkflowRunId === undefined ? {} : { startedByWorkflowRunId }),
     ...(task.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: task.startWorkspaceRefId }),
     ...('lastAttemptFailed' in task && task.lastAttemptFailed === true ? { lastAttemptFailed: true as const } : {}),
     ...(task.completedBy === undefined ? {} : { completedBy: task.completedBy }),

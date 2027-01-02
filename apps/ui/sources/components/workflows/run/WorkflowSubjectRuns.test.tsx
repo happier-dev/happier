@@ -1,11 +1,26 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { Item } from '@/components/ui/lists/Item';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+const { getRun, push } = vi.hoisted(() => ({ getRun: vi.fn(), push: vi.fn() }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/sync/domains/workflows/workflowRunDetailActions', () => ({
+    createWorkflowRunDetailActions: ({ accountLifetime }: { accountLifetime: ServerAccountScopeLifetime }) => ({
+        getRun: (id: string, signal: AbortSignal, options: { includeUsage: boolean }) => getRun(accountLifetime, id, signal, options),
+    }),
+}));
 
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -17,7 +32,55 @@ vi.mock('@/modal/ModalProvider', async () => (await import('@/dev/testkit/mocks/
 
 const { WorkflowSubjectRuns } = await import('./WorkflowSubjectRuns');
 
+const { WorkflowTaskTakeRun } = await import('./WorkflowTaskTakeRun');
+
 afterEach(() => standardCleanup());
+
+it('shows the Workflow that took the Task only after the current viewer opens that exact Run', async () => {
+    const lifetime = (accountId: string): ServerAccountScopeLifetime => ({
+        scope: { serverId: 'home', accountId },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+    });
+    const allowed = lifetime('owner');
+    const denied = lifetime('other-viewer');
+    primeServerFeaturesSnapshot({ serverId: allowed.scope.serverId, snapshot: {
+        status: 'ready', features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }),
+    } });
+    const running = createWorkflowRunSummaryFixture({ id: 'private-fix-run' });
+    const finished = createWorkflowRunSummaryFixture({ id: running.id, state: 'succeeded', revision: 2,
+        updatedAt: '2026-09-08T10:01:00.000Z', finishedAt: '2026-09-08T10:01:00.000Z' });
+    const detail = createWorkflowRunStepsFixture({
+        runId: running.id, title: 'Private Fix', revision: running.revision, definition: BUILTIN_WORKFLOW_CATALOG_V1[0]!.definition,
+    });
+    let run = running;
+    getRun.mockImplementation(async (viewer: ServerAccountScopeLifetime) => {
+        if (viewer === denied) throw new Error('run_access_denied');
+        return { ...detail, run };
+    });
+
+    const screen = await renderScreen(<WorkflowTaskTakeRun runId={run.id} accountLifetime={allowed} />);
+    const row = 'workflow-task-started-by';
+    const fact = (summary: typeof running) => ({ testID: row, title: 'sessionsList.library.startedBy',
+        subtitle: `Private Fix · ${describeWorkflowRunState(summary).label}` });
+    expect(screen.findAllByProps(fact(running)).length).toBeGreaterThan(0);
+    expect(screen.findByTestId(`workflow-subject-runs:${run.id}`)).toBeNull();
+    await act(async () => screen.findByTestId(row)!.props.onPress());
+    expect(push).toHaveBeenCalledOnce();
+
+    run = finished;
+    await act(async () => publishHomeAccountChange(allowed.scope.serverId, [`workflow-run:${run.id}`]));
+    expect(screen.findAllByProps(fact(finished)).length).toBeGreaterThan(0);
+
+    await screen.update(<WorkflowTaskTakeRun runId={run.id} accountLifetime={denied} />);
+    expect(getRun.mock.calls.map(([viewer, id, , options]) => ({ viewer, id, options }))).toEqual([
+        { viewer: allowed, id: run.id, options: { includeUsage: false } },
+        { viewer: allowed, id: run.id, options: { includeUsage: false } },
+        { viewer: denied, id: run.id, options: { includeUsage: false } },
+    ]);
+    expect(screen.findByTestId('workflow-subject-runs')).toBeNull();
+    expect(screen.findByTestId(row)).toBeNull();
+});
 
 describe('Workflow runs for a selected subject', () => {
     it('updates one Run row per changed Run and presses through the current page handler', async () => {

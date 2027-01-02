@@ -29,7 +29,7 @@ export function createCliTasksActionDeps(
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
-    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, readOutsideBlockers, shares, signal }) => {
+    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, readOutsideBlockers, shares, signal, workflowTakeRunId }) => {
       const savesWorkflowPlan = actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
         && InternalTaskWorkflowPlanCreateInputSchema.safeParse(input).success;
       const workflowPlanSave = savesWorkflowPlan && (context.workflowPlanSave ?? (context.approvedActionReplay
@@ -75,7 +75,7 @@ export function createCliTasksActionDeps(
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
         ...(workflowPlanSave ? { workflowPlanOrigin: workflowPlanSave.origin } : {}),
-        claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart, workflowAutomationCause,
+        claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart, workflowAutomationCause, workflowTakeRunId,
         ...(!tokenCreate && readOutsideBlockers ? { readOutsideBlockers } : {}),
         ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {
           spending: {
