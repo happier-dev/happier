@@ -1103,10 +1103,10 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
     });
 
     /** The Home has the answer that came after the wait for it ended. */
-    const holdLateAnswer = (localId: string, answer: string, seq = 1, preceding: readonly string[] = []) => {
+    const holdLateAnswer = (localId: string, answer: string, seq = 1, preceding: readonly string[] = [], respondAfter?: Promise<void>) => {
         const path = `/v2/sessions/${TARGET}/messages/by-local-id/${localId}`;
         const turnId = `late-turn-${seq}`;
-        home.answer(held.serverId, path, { body: { message: {
+        home.answer(held.serverId, path, { respondAfter, body: { message: {
             id: `late-input-${seq}`, seq, localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId,
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
             turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
@@ -1334,7 +1334,8 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             expect(home.requestsFor(secondPath)).toHaveLength(1);
             const reports = channel === 'announcement' ? held.announced : held.told.map(report => report.text);
             if (channel === 'announcement') expect(held.told).toEqual([]);
-            const addsEarlierRows = turns === 'one turn' && readyFirst && !firstSettlesFirst;
+            const addsEarlierRows = turns === 'one turn' && !firstSettlesFirst && reports.length === 2;
+            if (readyFirst && turns === 'one turn') expect(addsEarlierRows).toBe(!firstSettlesFirst);
             expect(reports).toHaveLength(turns === 'two turns' || addsEarlierRows ? 2 : 1);
             const sent = reports.join('\n');
             expect(sent.split(secondAnswer)).toHaveLength(2);
@@ -1353,6 +1354,106 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         } finally {
             first.release();
             second.release();
+        }
+    });
+
+    it.each([[2, false], [20, false], [2, true]] as const)('delivers a batch of %i Session answers (stop=%s)', async (count, stop) => {
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+        const address = { serverId: held.serverId, sessionId: TARGET };
+        const firstResponse = createDeferred<void>();
+        const middleResponse = createDeferred<void>();
+        const waits: { path: string; reply: Awaited<ReturnType<typeof held.inReply>> }[] = [];
+        const answers = Array.from({ length: count }, (_, index) => `Check ${index + 1} is complete.`);
+        for (const [index, answer] of answers.entries()) {
+            const timeout = held.holdSessionReplyTimeout(TARGET, `batch-${index}`);
+            try {
+                const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: answer, reply: 'wait' }, true);
+                expect(await reply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+                timeout.release();
+                expect(await reply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
+                const path = holdLateAnswer(timeout.localId, answer, index * 2 + 1, answers.slice(0, index),
+                    index === 0 ? firstResponse.promise : count > 2 && index === 1 ? middleResponse.promise : undefined);
+                waits.push({ path, reply });
+            } finally {
+                timeout.release();
+            }
+        }
+
+        const reads = () => ({
+            originals: waits.reduce((sum, { path }) => sum + home.requestsFor(path).length, 0),
+            transcripts: home.requests.filter(({ path }) => path.startsWith(`/v1/sessions/${TARGET}/messages?`)).length,
+            sessions: home.requests.filter(({ path }) => path === `/v2/sessions/${TARGET}?accessProjectionVersion=1`).length,
+        });
+        const before = reads();
+        const ready = voiceHooks.onReady(address);
+        let beforeFirstReleased: string[] = [];
+        try {
+            if (count > 2) {
+                await vi.waitFor(() => expect(held.told).toHaveLength(count - 2));
+                expect(held.told.map(({ text }) => text)).toEqual(expect.arrayContaining(answers.slice(2).map(text => expect.stringContaining(text))));
+                middleResponse.resolve();
+            }
+            await vi.waitFor(() => expect(held.told).toHaveLength(count - 1));
+            beforeFirstReleased = held.told.map(({ text }) => text);
+            if (stop) waits[0]!.reply.stop();
+        } finally {
+            middleResponse.resolve();
+            firstResponse.resolve();
+            await ready;
+        }
+        const after = reads();
+        expect({ originals: after.originals - before.originals, transcripts: after.transcripts - before.transcripts,
+            sessions: after.sessions - before.sessions }).toEqual({ originals: count, transcripts: count - Number(stop), sessions: 1 });
+        expect(beforeFirstReleased.at(-1)).toContain(answers[1]);
+        expect(held.told.map(({ text }) => text)).toEqual(stop
+            ? beforeFirstReleased : [...beforeFirstReleased, expect.stringContaining(answers[0])]);
+    });
+
+    it.each(['ready', 'stopped'] as const)('settles a Local wait with %s', async order => {
+        const { runVoiceAgentTurnWithTools } = await import('../local/runVoiceAgentTurnWithTools');
+        const { attachVoiceAgentActionEffectId } = await import('../agent/types');
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+        const address = { serverId: held.serverId, sessionId: TARGET };
+        const timeout = held.holdSessionReplyTimeout(TARGET, 'local-wait-' + order);
+        const answer = 'The migration check failed.';
+        const path = holdLateAnswer(timeout.localId, answer);
+        const waiting = createDeferred<void>();
+        const stop = new AbortController();
+        const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+        sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+            t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Tell me the result', reply: 'wait' },
+        }, 'local-send-result-' + order)] }).mockResolvedValue({ assistantText: '' });
+        const turn = runVoiceAgentTurnWithTools({
+            sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Ask for the result.', durableLocalId: 'local-wait-person-' + order,
+            currentToolSessionAddress: address, signal: stop.signal, voiceAgentSessions: { sendTurn },
+            playHostText: async () => { waiting.resolve(); return { status: 'completed' }; },
+        });
+        // Stop is allowed to cancel the Local turn while the Machine finishes the admitted send.
+        const settled = turn.catch(error => { if (!stop.signal.aborted) throw error; });
+        try {
+            await Promise.race([waiting.promise, settled]);
+            await vi.waitFor(() => expect(held.received).toHaveLength(1));
+            let stopped: Promise<void> | undefined;
+            if (order === 'stopped') {
+                const { stopVoiceSessionSharedWork } = await import('../session/voiceSessionStore');
+                stopped = stopVoiceSessionSharedWork('stop');
+                stop.abort();
+            } else await voiceHooks.onReady(address);
+            timeout.release();
+            await stopped;
+            await settled;
+            if (order === 'ready') {
+                await vi.waitFor(() => expect(held.told).toEqual([{ text: expect.stringContaining(answer), continues: false }]));
+                await voiceHooks.onReady(address);
+                expect(home.requestsFor(path)).toHaveLength(1);
+            } else {
+                await voiceHooks.onReady(address);
+                expect(held.told).toEqual([]);
+                expect(home.requestsFor(path)).toHaveLength(0);
+            }
+        } finally {
+            timeout.release();
+            await settled;
         }
     });
 

@@ -6,6 +6,7 @@ import { segmentSentencesForSynthesis } from '@happier-dev/protocol/voice/speech
 import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { isUnconfirmedVoiceSendResult, isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
+import { voiceHooks } from '@/voice/context/voiceHooks';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import { resolveSpokenApprovalAnswer, type SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -224,15 +225,33 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null, endInReply: boolean, onSessionReplyAwaited?: () => void) => {
     let allowsEffects = true;
     let onApprovalLookupDelivered: LocalVoiceAgentToolResultEntry['onApprovalLookupDelivered'];
-    const value = await handler(args, {
-      ...(params.signal ? { signal: params.signal } : {}),
-      deferredReplyStopSignal,
-      onApprovalLookupDelivery: observe => { onApprovalLookupDelivered = observe; },
-      ...(effectId ? { effectId } : {}),
-      turnOrigin, personTurnSeq, endInReply, onSessionReplyAwaited, stopFurtherEffects: () => { allowsEffects = false; },
-    });
-    const result = parseToolResult(value);
-    return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result), onApprovalLookupDelivered };
+    let settleReply: ((result: unknown) => void) | undefined;
+    const stopWaiting = () => settleReply?.(undefined);
+    try {
+      const value = await handler(args, {
+        ...(params.signal ? { signal: params.signal } : {}),
+        deferredReplyStopSignal,
+        onApprovalLookupDelivery: observe => { onApprovalLookupDelivered = observe; },
+        ...(effectId ? { effectId } : {}),
+        turnOrigin, personTurnSeq, endInReply,
+        onSessionReplyAwaited: address => {
+          if (!settleReply && !params.signal?.aborted && !deferredReplyStopSignal?.aborted) {
+            settleReply = voiceHooks.onSessionReplyAwaited(address);
+            params.signal?.addEventListener('abort', stopWaiting, { once: true });
+            deferredReplyStopSignal?.addEventListener('abort', stopWaiting, { once: true });
+          }
+          onSessionReplyAwaited?.();
+        },
+        stopFurtherEffects: () => { allowsEffects = false; },
+      });
+      const result = parseToolResult(value);
+      settleReply?.(result);
+      return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result), onApprovalLookupDelivered };
+    } finally {
+      params.signal?.removeEventListener('abort', stopWaiting);
+      deferredReplyStopSignal?.removeEventListener('abort', stopWaiting);
+      stopWaiting();
+    }
   };
 
   const runRetainedEffect = async (input: Readonly<{
