@@ -374,6 +374,8 @@ export type DeclaredDaemonPluginSecretAdministrationPort = Readonly<{
     }>): Promise<Readonly<{ revision: string }>>;
 }>;
 
+type SharedSaveGroup = Extract<import('@happier-dev/protocol/teams/principal').PrincipalRefV1, { kind: 'group' }>;
+
 type SecretMutationCurrentnessCheck = () => void;
 
 /** Exact reviewed parent Action authority; never plugin input or SDK context. */
@@ -381,6 +383,7 @@ export type PluginSharedSaveAdmission = Readonly<{
     id: string;
     purpose: string;
     audience: SharedSecretAudience;
+    groupPrincipals?: readonly SharedSaveGroup[];
     assertCurrent(): void;
 }>;
 

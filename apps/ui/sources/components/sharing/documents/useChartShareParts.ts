@@ -9,11 +9,11 @@ import { buildPluginPageRoutePath } from '@/components/plugins/pages/pluginPageR
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { t } from '@/text';
-import { useScopedSharingRead } from '../sharePrincipalNames';
+import { readShareGroupGuests, useScopedSharingRead } from '../sharePrincipalNames';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import type { ShareGrantRowModel } from '../shareSheetTypes';
 import { readChartShareParts, resolveChartShareNeeds, shareMissingChartParts, type ChartShareFailures, type ChartSharePartName,
-    type ChartShareReading } from './chartShareParts';
+    type ChartShareNeeds, type ChartShareReading } from './chartShareParts';
 import type { DocumentShareKind } from './documentShareAdapter';
 import { presentDocumentShareActionFailure, type DocumentShareIssue, type useDocumentShareController } from './useDocumentShareController';
 
@@ -89,6 +89,9 @@ export function useChartShareParts(input: Readonly<{
     const viewers = all.filter(viewer => present.has(viewer.key)).map(viewer => viewer.ref);
     const removed = all.filter(viewer => !present.has(viewer.key)).map(viewer => viewer.ref);
 
+    const groups = all.filter(viewer => viewer.ref.kind === 'group');
+    const guests = useScopedSharingRead(groups.length ? JSON.stringify([artifactId, ...groups.map(group => group.key)]) : null,
+        scope.serverId, (bound, signal) => readShareGroupGuests(groups.map(group => group.ref), bound, signal));
     const account = React.useRef<ServerAccountScopeLifetime | null>(null);
     const reading = useScopedSharingRead(all.length > 0 ? artifactId : null, scope.serverId, async (_scope, signal, _isCurrent, lifetime) => {
         account.current = lifetime;
@@ -104,13 +107,13 @@ export function useChartShareParts(input: Readonly<{
         { artifactId, busy: false, issues: {} });
     const abort = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => { abort.current?.abort(); abort.current = null; }, [artifactId, scope.accountId, scope.serverId]);
-    const share = async (shown: ChartShareReading, first: ChartSharePartName) => {
+    const share = async (shown: ChartShareReading, shownNeeds: ChartShareNeeds, first: ChartSharePartName) => {
         const accountLifetime = account.current;
         if (abort.current || !accountLifetime?.isCurrent()) return;
         const controller = new AbortController();
         abort.current = controller;
         setRun({ artifactId, busy: true, issues: {} });
-        const failures: ChartShareFailures = await shareMissingChartParts(artifactId, shown, viewers, { accountLifetime, signal: controller.signal })
+        const failures: ChartShareFailures = await shareMissingChartParts(artifactId, shown, viewers, shownNeeds, { accountLifetime, signal: controller.signal })
             // The check before the first share failed, so that share didn't happen.
             .catch((error: unknown) => ({ [first]: error }));
         if (controller.signal.aborted) return;
@@ -125,11 +128,12 @@ export function useChartShareParts(input: Readonly<{
         }
         setRun({ artifactId, busy: false, issues });
         reading.retry();
+        guests.retry();
     };
 
     if (!settled) return null;
     if (!parts) return reading.failure ? { stays: [], retryCheck: reading.retry } : null;
-    const needs = resolveChartShareNeeds(parts, viewers, removed);
+    const needs = resolveChartShareNeeds(parts, viewers, removed, guests.value ?? undefined);
     const { query, database } = needs;
     const needsQuery = query.missing.length > 0;
     const needsDatabase = database.missing.length > 0;
@@ -160,6 +164,13 @@ export function useChartShareParts(input: Readonly<{
         details.push(t('shareSheet.documents.chartParts.teamsOnly', { names: names(database.missing.filter(ref => !database.shareable.includes(ref))) }));
     }
     if (database.obstacle === 'ownPage') details.push(t('shareSheet.documents.chartParts.ownPage'));
+    const affectedGroups = new Set([...query.shareable, ...database.shareable].map(sharePrincipalKey));
+    for (const group of groups) {
+        if (!affectedGroups.has(group.key)) continue;
+        const hasGuests = guests.value?.get(group.key);
+        if (hasGuests !== false) details.push(t(hasGuests
+            ? 'shareSheet.documents.chartParts.groupGuests' : 'shareSheet.documents.chartParts.groupGuestsUnknown', { name: group.name }));
+    }
     const issues = PARTS.flatMap(part => {
         const issue = run.artifactId === artifactId && needs[part].missing.length > 0 ? run.issues[part] : undefined;
         return issue ? [{ ...issue, message: `${t(part === 'query' ? 'shareSheet.documents.chartParts.queryFailed' : 'shareSheet.documents.chartParts.databaseFailed')} ${issue.message}` }] : [];
@@ -175,7 +186,7 @@ export function useChartShareParts(input: Readonly<{
             details, issues,
             ...(gives.query || gives.database ? { action: {
                 label: t(gives.query && gives.database ? 'shareSheet.documents.chartParts.shareBoth' : gives.query ? 'shareSheet.documents.chartParts.shareQuery' : 'shareSheet.documents.chartParts.shareDatabase'),
-                sharing, run: () => { void share(parts, gives.query ? 'query' : 'database'); },
+                sharing, run: () => { void share(parts, needs, gives.query ? 'query' : 'database'); },
             } } : {}),
         } } : {}),
         stays: PARTS.flatMap(part => needs[part].stays.length === 0 ? [] : [{

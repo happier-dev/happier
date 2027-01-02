@@ -23,7 +23,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ActionCliExecutionDeps } from '../executeCommand';
 
 /** Network/persistence fixture: all CLI composition, policy, custody and codecs stay real. */
-export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseCreateResponse?: boolean; refuseCreate?: boolean; shared?: boolean; serverIdentityId?: string }> = {}) {
+export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseCreateResponse?: boolean; refuseCreate?: boolean; shared?: boolean; serverIdentityId?: string; groupDetail?: Readonly<{ id: string; teamId: string }> }> = {}) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const credentials: StoredCredentials = { token: `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub: 'account-cli-fixture',
     session: 'fixture', tokenEpoch: 7, provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`,
@@ -63,6 +63,10 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
       if (url.pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
         return send({ availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [] });
       }
+      if (url.pathname === '/v1/teams/groups/get' && options.groupDetail) return send({
+        v: 1, ...options.groupDetail, name: { kind: 'unavailable' }, description: null, archivedAt: null, memberCount: 1,
+        management: { kind: 'native' }, capabilities: { updateMetadata: false, archive: false, restore: false, manageNativeMembers: false },
+      });
       if (url.pathname === '/v1/account/encryption') return send({ mode: 'plain', updatedAt: 1 });
       if (url.pathname === '/v1/account/encryption/currentness') return send({ mode: 'plain', version: 1, settingsVersion: 7,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });

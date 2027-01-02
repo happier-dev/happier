@@ -1082,6 +1082,41 @@ export function createPluginUiPrivatePresentationHost(
             </React.Suspense>,
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
+                async readShareGroupGuests(teamId, groupId, signal) {
+                    const scope = automations.accountLifetime?.scope;
+                    if (!scope || !automations.isCurrent()) return undefined;
+                    const principal = { kind: 'group', teamId, groupId } as const;
+                    const [{ readShareGroupGuests }, { sharePrincipalKey }] = await Promise.all([
+                        import('@/components/sharing/sharePrincipalNames'), import('@/components/sharing/sharePrincipalPresentation'),
+                    ]);
+                    const guests = await readShareGroupGuests([principal], scope, signal);
+                    return automations.isCurrent() ? guests.get(sharePrincipalKey(principal)) : undefined;
+                },
+                async readShareGroups(teamId, signal) {
+                    const scope = automations.accountLifetime?.scope;
+                    if (!scope || !automations.isCurrent()) throw new Error('account_scope_unavailable');
+                    const [{ listTeamGroups }, { createPrivateLabelClient }, { openTeamGroupNameProjection }] = await Promise.all([
+                        import('@/sync/ops/teams/teamGroupOperations'), import('@/sync/ops/privateLabels/privateLabelClient'),
+                        import('@/sync/ops/teams/teamGroupLabels'),
+                    ]);
+                    const client = createPrivateLabelClient(scope);
+                    const groups: { id: string; name: string }[] = [];
+                    const address = { serverId: scope.serverId, teamId };
+                    let cursor: string | null = null;
+                    do {
+                        const reply = await listTeamGroups({ scope, address, archived: 'active', cursor, signal });
+                        if (reply.kind !== 'succeeded') throw reply.failure;
+                        const names = await Promise.all(reply.value.items.map(async group => ({
+                            id: group.id,
+                            name: await openTeamGroupNameProjection({ client, groupId: group.id, name: group.name, signal }),
+                        })));
+                        for (const group of names) if (group.name) groups.push({ id: group.id, name: group.name });
+                        cursor = reply.value.nextCursor;
+                    } while (cursor && !signal.aborted && automations.isCurrent());
+                    signal.throwIfAborted();
+                    if (!automations.isCurrent()) throw new Error('account_scope_unavailable');
+                    return groups;
+                },
                 ...(readWorkbenchBackLocation ? { readBackLocation: readWorkbenchBackLocation } : {}),
                 ...(pageMachineId ? { pageMachineId } : {}),
                 ...(openableSqliteTarget ? { openableSqliteTarget } : {}),

@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { readOnlyTeamShareReview } from './connectionReadOnlyShare.js';
 import { originPlacement, ownedConnection } from './connectionRecords.js';
-import { shareLoginWithTeams } from './shareConnectionLogin.js';
+import { shareLoginWithAudience } from './shareConnectionLogin.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 
 const action = {
@@ -41,8 +41,8 @@ export const shareDatabaseConnectionReadOnlyInAppAction = {
     ...readOnlyTeamShareReview,
     confirmation: {
         ...readOnlyTeamShareReview.confirmation,
-        title: { key: 'plugins.database.connect.shareReadOnlyTitle', fallback: 'Share a read-only database login with the Team?' },
-        body: { key: 'plugins.database.connect.shareReadOnlyBody', fallback: 'To set up the read-only login, Workbench lends your own database login to this computer for this request and shares only the read-only login with the Team.' },
+        title: { key: 'plugins.database.connect.readOnlyShareReviewTitle', fallback: 'Share read-only database access?' },
+        body: { key: 'plugins.database.connect.readOnlyShareOnComputer', fallback: 'To set up the read-only login, Workbench lends your own database login to this computer for this request. It shares only the read-only login.' },
         inputFields: [...readOnlyTeamShareReview.confirmation.inputFields, sharingComputer],
     },
     inputSchema: DatabaseConnectionShareReadOnlyInAppInputV1Schema,
@@ -53,12 +53,12 @@ export const shareDatabaseConnectionReadOnlyInAppAction = {
         const { teamReadSecretRef, ...kept } = owned.row.value;
         const { providerEndpoint, savedSecretRef } = kept;
         const { services, signal } = context;
-        return shareLoginWithTeams(owned, input.audience, context, {
+        return shareLoginWithAudience(owned, input.audience, context, {
             field: 'teamReadSecretRef',
-            async save(existingTeams) {
+            async save(existingReaders) {
                 let unlinkedRevision: number | undefined;
                 if (teamReadSecretRef) {
-                    if (existingTeams.length || !await capability.finishWithdrawal({ ref: teamReadSecretRef }, { signal })) {
+                    if (existingReaders.length || !await capability.finishWithdrawal({ ref: teamReadSecretRef }, { signal })) {
                         return { ref: teamReadSecretRef };
                     }
                     const unlinked = await owned.collection.put(kept, { expectedRevision: owned.row.revision, signal });
@@ -87,18 +87,22 @@ export const shareDatabaseConnectionReadOnlyInAppAction = {
                     });
                 }
             },
-            publish: (ref, teamGrants) => capability.share({ ref, teamGrants }, { signal }),
+            publish: (ref, principals) => {
+                const teamGrants = principals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []);
+                const groups = principals.filter(principal => principal.kind === 'group');
+                return capability.share({ ref, teamGrants, ...(groups.length ? { groups } : {}) }, { signal });
+            },
         });
     },
 } as const;
 
 export const unshareDatabaseConnectionInAppAction = {
     ...action,
-    title: { key: 'plugins.database.actions.connections.unshare', fallback: 'Stop sharing connection with Team' },
+    title: { key: 'plugins.database.connect.stopSharingAccess', fallback: 'Stop sharing this connection' },
     dangerLevel: 'writesRemote',
     confirmation: {
-        title: { key: 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion', fallback: 'Stop sharing this connection with the Team?' },
-        body: { key: 'plugins.database.connect.stopSharingOnComputer', fallback: 'Workbench removes Team access and lends your database login to this computer for this request to retire the read-only login.' },
+        title: { key: 'plugins.database.connect.stopSharingAccessQuestion', fallback: 'Stop sharing this connection?' },
+        body: { key: 'plugins.database.connect.stopSharingAccessOnComputer', fallback: 'Every Team and Group loses access. If you shared a read-only login, Workbench lends your database login to this computer for this request to turn it off.' },
         mountedReview: 'exact_input',
         inputFields: [sharingComputer],
     },

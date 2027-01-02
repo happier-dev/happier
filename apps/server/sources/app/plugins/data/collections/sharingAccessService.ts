@@ -184,7 +184,9 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
             revision = result.results[0]!.revision;
             await collectionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(tx, row.id, promotion.ownerKeyEnvelope);
         }
-        const changed = previous?.accessLevel !== input.accessLevel;
+        // A read-only share is additive even if an editor changed the grant while the sheet was open.
+        const keepsEdit = input.preserveHigherAccess && input.accessLevel === 'view' && previous?.accessLevel === 'edit';
+        const changed = !keepsEdit && previous?.accessLevel !== input.accessLevel;
         if (changed) await writeGrant(tx, input, row.id, actorAccountId);
         if (wraps.length) await applyResourceRecipientKeyEnvelopesInTx(tx, { ...collectionRecipientEnvelopeStorageAdapter,
             publishRecipientsChangedInTx: async () => {} }, { resourceId: row.id, recipientKeyEnvelopes: wraps, actorAccountId: ownerSelfRefreshAccountId, ownerSelfRefreshAccountId });

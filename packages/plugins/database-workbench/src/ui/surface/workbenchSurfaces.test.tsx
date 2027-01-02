@@ -3761,6 +3761,77 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('shares with one Group of a Team that already reads, and starts a new choice when it opens again', async () => {
+    const target = { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'team-url' };
+    const ref = { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId };
+    const shown = { ...descriptor, target };
+    const group = { kind: 'group' as const, teamId: 'analytics', groupId: 'reviewers' };
+    let groups: (typeof group)[] = [];
+    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
+      groups = [group];
+      return { ok: true, result: { ok: true } };
+    });
+    const control = createPluginUiActionControlTestHost(write);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'page-group-share', mountNonce: 'page-group-share' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+        renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+        renderActionControl: ({ control: bound, presentation }) => <Button title={presentation.title} disabled={!bound || presentation.disabled}
+          onPress={() => { void control.press(presentation.title); }} />,
+        databaseWorkbench: {
+          activityResource() { throw new Error('Sharing did not open Activity'); },
+          lastLook() { throw new Error('Sharing did not open a statistics comparison'); },
+          readShareGroups: async teamId => teamId === 'analytics' ? [{ id: 'reviewers', name: 'Reviewers' }] : [],
+          readShareGroupGuests: async () => true,
+        },
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return projectNativeJsonValueForTransport({
+          engine: 'postgresql', secretId: 'owner-url', teamIds: ['analytics'], groups, teamReadSecretRef: 'happier:shared-secret:v1:team-read-login',
+        });
+        if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({
+          items: [{ id: 'analytics', name: 'Analytics', description: null, logo: null, archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
+            policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
+              admissionMode: 'invite_only', authenticationPolicy: null, authenticationPolicyStatus: 'available' },
+            capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+            admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } }],
+          nextCursor: null,
+        });
+        if (request.action === 'secrets.list') return { secrets: [{ secretId: 'owner-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
+        return daemonAnswers([shown])(request);
+      }, actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+      await settle();
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Analytics' })));
+      await settle();
+      // The whole Team reads already; its Groups may still hold guests.
+      expect(control.presentation('Share with Team')).toMatchObject({ disabled: true });
+      await fixture.press(await fixture.getByRole('button', { name: 'Whole Team or one Group: Whole Team' }));
+      await settle();
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Reviewers' })));
+      await settle();
+      expect(await fixture.getByText('Guests in Reviewers can read it too.')).toBeTruthy();
+      await act(async () => control.press('Share with Group'));
+      await settle();
+      expect(write.mock.calls.at(-1)?.[0].input).toMatchObject({ target: ref, audience: { principals: [{ kind: 'team', teamId: 'analytics' }, group] } });
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(await fixture.getByText('Shared with Analytics, Reviewers · Analytics')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'Team' })).toBeTruthy();
+      expect(await fixture.queryByText('Guests in Reviewers can read it too.')).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
   it('says after Remove that a Team login still works and what ends it in the database', async () => {
     const shown = { ...descriptor, target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'team-url' } };
     const teamLogin = 'happier:shared-secret:v1:team-read-login';

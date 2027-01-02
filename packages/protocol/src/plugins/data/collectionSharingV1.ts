@@ -35,6 +35,7 @@ export const PluginCollectionSharingPromotionV1Schema = lazyZodSchema(() => z.st
 export const PluginCollectionSharingSetGrantRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...address(), principal: PrincipalRefV1Schema, accessLevel: z.enum(['view', 'edit']),
   expectedRevision: PluginCollectionRevisionV1Schema,
+  preserveHigherAccess: z.optional(z.literal(true)),
   promotion: z.optional(PluginCollectionSharingPromotionV1Schema),
   recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
 }));

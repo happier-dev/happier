@@ -7,9 +7,17 @@ const target = { ownerAccountId: 'guest', connectionId: 'checkout-database' };
 const input = { target, machineId: 'foreign-machine', audience: { teamGrants: ['team-2', 'team-1', 'team-1'] } };
 
 describe('reviewed App database login creation', () => {
+    it('admits the reviewed Group and refuses substitution with its whole Team', () => {
+        const reviewedInput = { ...input, audience: { principals: [{ kind: 'group', teamId: 'team-1', groupId: 'design' }] } };
+        const approved = { action: identity, input: reviewedInput };
+        expect(readReviewedDatabaseReadOnlyShare(identity, approved, reviewedInput, 'guest')).toBeDefined();
+        expect(readReviewedDatabaseReadOnlyShare(identity, approved, input, 'guest')).toBeUndefined();
+    });
     it('captures only the reviewed Account, connection, receiving Machine and Team audience', () => {
         expect(readReviewedDatabaseReadOnlyShare(identity, { action: identity, input }, input, 'guest')).toEqual({
-            target, machineId: 'foreign-machine', teams: ['team-1', 'team-2'],
+            target, machineId: 'foreign-machine', principals: [
+                { kind: 'team', teamId: 'team-2' }, { kind: 'team', teamId: 'team-1' }, { kind: 'team', teamId: 'team-1' },
+            ],
         });
         expect(readReviewedDatabaseReadOnlyShare(identity, { action: identity, input }, input, 'host')).toBeUndefined();
         expect(readReviewedDatabaseReadOnlyShare(identity, { action: identity, input }, { ...input, machineId: 'other' }, 'guest')).toBeUndefined();

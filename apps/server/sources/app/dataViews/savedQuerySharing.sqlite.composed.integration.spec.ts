@@ -258,6 +258,54 @@ it('keeps the original Team grant on rename, denies an outsider, and isolates a 
                     }
                     await expect(author.invoke(SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1, query)).resolves.toEqual({ ok: true, changed: true });
                 }
+
+                // The connection's own grant follows Home membership independently of any saved query.
+                const readOnlyRef = 'fixture-read-only-login';
+                const connection = await author.connections.put({ ...input.connectionRef,
+                    connectionId: randomUUID(), label: 'Billing PostgreSQL', engine: 'postgresql',
+                    placement: 'machine', originMachine: machine, agentAccess: 'read',
+                    savedSecretRef: 'fixture-owner-login', teamReadSecretRef: readOnlyRef,
+                }, { expectedRevision: 'absent' });
+                const teamGrant = await author.connections.sharing.setGrant(connection.rowId, {
+                    principal: audience, accessLevel: 'edit', expectedRevision: connection.revision,
+                });
+                const groupGrant = await author.connections.sharing.setGrant(connection.rowId, {
+                    principal: groupAudience, accessLevel: 'view', expectedRevision: teamGrant.revision ?? connection.revision,
+                    preserveHigherAccess: true,
+                });
+                await expect(author.connections.sharing.setGrant(connection.rowId, {
+                    principal: audience, accessLevel: 'view', expectedRevision: groupGrant.revision ?? connection.revision,
+                    preserveHigherAccess: true,
+                })).resolves.toMatchObject({ changed: false });
+                await expect(author.connections.sharing.listGrants(connection.rowId)).resolves.toMatchObject({
+                    grants: expect.arrayContaining([
+                        expect.objectContaining({ principal: audience, accessLevel: 'edit' }),
+                        expect.objectContaining({ principal: groupAudience, accessLevel: 'view' }),
+                    ]),
+                });
+                const assertConnection = async (recipient: ReturnType<typeof bind>, readable: boolean) => {
+                    recipient.reads.length = 0;
+                    const read = recipient.connections.sharing.get({ ownerAccountId: owner, rowId: connection.rowId });
+                    if (readable) await expect(read).resolves.toMatchObject({ value: { teamReadSecretRef: readOnlyRef } });
+                    else await expect(read).rejects.toMatchObject({ code: 'collection_unavailable' });
+                    expect(recipient.reads).toEqual([
+                        { collectionId: databaseConnections.id, rowId: connection.rowId, status: readable ? 200 : 404 },
+                    ]);
+                };
+                const guestMembership = await db.teamMembership.findFirstOrThrow({ where: { accountId: plainGuest, teamId: team.id } });
+                const guestInGroup = { teamId: team.id, teamGroupId: group.id, teamMembershipId: guestMembership.id };
+                await db.teamGroupMembership.deleteMany({ where: guestInGroup });
+                await assertConnection(member, true);
+                await assertConnection(guests[0]!, false);
+                await assertConnection(guests[1]!, true);
+                await db.teamGroupMembership.create({ data: { ...guestInGroup, nativeContribution: true } });
+                await assertConnection(guests[0]!, true);
+                await db.teamGroupMembership.deleteMany({ where: guestInGroup });
+                await assertConnection(guests[0]!, false);
+                await expect(author.connections.sharing.revokeTeamGrants([connection.rowId])).resolves.toMatchObject({ changed: true });
+                await expect(author.connections.sharing.listGrants(connection.rowId)).resolves.toMatchObject({ grants: [] });
+                await assertConnection(member, false);
+                await assertConnection(guests[1]!, false);
             } finally {
                 await views.dispose();
                 await kit.dispose();

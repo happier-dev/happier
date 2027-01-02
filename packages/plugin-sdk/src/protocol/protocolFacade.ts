@@ -196,3 +196,5 @@ export const defineProtocolUnion = canonicalDefineProtocolUnion as <
 export const defineProtocolJsonValue: <TValue extends ProtocolJsonValue = ProtocolJsonValue>(
     options?: ProtocolJsonValueOptions,
 ) => ProtocolComposableSchema<TValue, TValue> = canonicalDefineProtocolJsonValue;
+
+export { GroupPrincipalRefV1ProtocolSchema, TeamPrincipalRefV1ProtocolSchema, savedSecretGrantIdsFromPrincipals } from '@happier-dev/protocol/teams/principal';

@@ -1,14 +1,15 @@
-import { DatabaseConnectionSharedLoginInputV1Schema, DatabaseConnectionTeamAudienceV1Schema } from '@happier-dev/database-protocol';
+import { DatabaseConnectionSharedLoginInputV1Schema, DatabaseConnectionShareReadOnlyLoginInputV1Schema, databaseConnectionReadSharePrincipals, sameDatabaseConnectionSharePrincipal, type DatabaseConnectionSharePrincipalV1 } from '@happier-dev/database-protocol';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
-import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
-import { ownedConnection, sharedTeamIds, type DatabaseConnectionV1 } from './connectionRecords.js';
+import { defineProtocolLiteral, defineProtocolObject, savedSecretGrantIdsFromPrincipals } from '@happier-dev/plugin-sdk/protocol';
+import { ownedConnection, sharedConnectionPrincipals, type DatabaseConnectionV1 } from './connectionRecords.js';
 import type { AccountDataContext } from './accountDataContext.js';
 
 const closed = { policy: 'closed' } as const;
 
 export const connectionTeamInput = DatabaseConnectionSharedLoginInputV1Schema;
+export const connectionReadShareInput = DatabaseConnectionShareReadOnlyLoginInputV1Schema;
 /** A Team reads through its read-only login first, so another share would hand over a login the Team does not use. */
 function requireNoTeamReadLogin(connection: DatabaseConnectionV1): void {
     if (!connection.teamReadSecretRef) return;
@@ -19,13 +20,14 @@ function requireNoTeamReadLogin(connection: DatabaseConnectionV1): void {
 type OwnedConnection = Awaited<ReturnType<typeof ownedConnection>>;
 export type ShareableLogin = Readonly<{ connectionString: string; omittedSchemas?: readonly string[] }>;
 
-export async function saveConnectionLogin(label: string, input: ReturnType<typeof connectionTeamInput.parse>,
+export async function saveConnectionLogin(label: string, input: ReturnType<typeof connectionReadShareInput.parse>,
     context: Readonly<{ signal: AbortSignal; services: Readonly<{ secrets: SecretsService }> }>,
     login: ShareableLogin, onSaveFailure?: (error: unknown) => never) {
     const bytes = new TextEncoder().encode(login.connectionString);
     try {
+        const { teamGrants, groupGrants } = savedSecretGrantIdsFromPrincipals(databaseConnectionReadSharePrincipals(input.audience));
         const saving = context.services.secrets.saveShared(input.id,
-            { bytes, label, audience: { teamGrants: [...input.audience.teamGrants] } }, { signal: context.signal });
+            { bytes, label, audience: { ...(teamGrants.length ? { teamGrants } : {}), ...(groupGrants.length ? { groupGrants } : {}) } }, { signal: context.signal });
         const { ref } = await (onSaveFailure ? saving.catch(onSaveFailure) : saving);
         return { ref, ...(login.omittedSchemas ? { omittedSchemas: login.omittedSchemas } : {}) };
     } finally {
@@ -33,17 +35,19 @@ export async function saveConnectionLogin(label: string, input: ReturnType<typeo
     }
 }
 
-/** Link the private login before publication. Keep the existing Teams when adding another. */
-export async function shareLoginWithTeams({ collection, row }: OwnedConnection, { teamGrants }: ReturnType<typeof DatabaseConnectionTeamAudienceV1Schema.parse>,
+/** Link the login before publishing collection access. Keep the admitted readers when adding another. */
+export async function shareLoginWithAudience({ collection, row }: OwnedConnection, audience: Parameters<typeof databaseConnectionReadSharePrincipals>[0],
     { signal }: Readonly<{ signal: AbortSignal }>, login: Readonly<{
         field: 'savedSecretRef' | 'teamReadSecretRef';
-        save(existingTeams: readonly string[]): Promise<Readonly<{ ref: string; unlinkedRevision?: number; omittedSchemas?: readonly string[] }>>;
-        publish?(ref: string, teamIds: readonly string[]): Promise<unknown>;
+        save(existingReaders: readonly DatabaseConnectionSharePrincipalV1[]): Promise<Readonly<{ ref: string; unlinkedRevision?: number; omittedSchemas?: readonly string[] }>>;
+        publish?(ref: string, readers: readonly DatabaseConnectionSharePrincipalV1[]): Promise<unknown>;
     }>) {
-    const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal }));
-    if (teamIds.some(teamId => !teamGrants.includes(teamId))) {
-        throw new PluginError({ code: 'database_connection_already_shared', details: { teamIds },
-            message: 'This connection is already shared. Name every Team it is shared with, together with the new one.' });
+    const requested = databaseConnectionReadSharePrincipals(audience);
+    const readers = sharedConnectionPrincipals(await collection.sharing.listGrants(row.rowId, { signal }));
+    if (readers.some(reader => !requested.some(principal => sameDatabaseConnectionSharePrincipal(reader, principal)))) {
+        const { teamGrants: teamIds, groupGrants: groupIds } = savedSecretGrantIdsFromPrincipals(readers);
+        throw new PluginError({ code: 'database_connection_already_shared', details: { teamIds, ...(groupIds.length ? { groupIds } : {}) },
+            message: 'This connection is already shared. Include everyone it is shared with.' });
     }
     const unfinished = (shareStage: 'link' | 'grants', error: unknown) => {
         const failure = isPluginError(error) ? error.data
@@ -54,7 +58,7 @@ export async function shareLoginWithTeams({ collection, row }: OwnedConnection, 
             shareStage,
         } });
     };
-    const shared = await login.save(teamIds);
+    const shared = await login.save(readers);
     let revision = shared.unlinkedRevision ?? row.revision;
     try {
         if (shared.unlinkedRevision !== undefined || row.value[login.field] !== shared.ref) {
@@ -66,17 +70,18 @@ export async function shareLoginWithTeams({ collection, row }: OwnedConnection, 
     }
     let grantFailure: { error: unknown } | undefined;
     try {
-        for (const teamId of new Set(teamGrants.filter(id => !teamIds.includes(id)))) {
+        for (const principal of requested) {
+            if (readers.some(reader => sameDatabaseConnectionSharePrincipal(reader, principal))) continue;
             const grant = await collection.sharing.setGrant(row.rowId,
-                { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: revision }, { signal });
+                { principal, accessLevel: 'view', expectedRevision: revision, preserveHigherAccess: true }, { signal });
             revision = grant.revision ?? revision;
-            teamIds.push(teamId);
+            readers.push(principal);
         }
     } catch (error) {
         grantFailure = { error };
     }
     try {
-        if (teamIds.length) await login.publish?.(shared.ref, teamIds);
+        if (readers.length) await login.publish?.(shared.ref, readers);
     } catch (error) {
         if (!grantFailure) throw unfinished('grants', error);
     }
@@ -103,12 +108,12 @@ export async function saveExistingConnectionLogin(raw: JsonValue,
     requireNoTeamReadLogin(owned.row.value);
     const app = context.services.secrets.databaseLoginShare;
     if (app) {
-        return shareLoginWithTeams(owned, input.audience, context, { field: 'savedSecretRef',
+        return shareLoginWithAudience(owned, input.audience, context, { field: 'savedSecretRef',
             save: () => app.prepare({ label: owned.row.value.label, sourceRef: savedSecretRef }, { signal: context.signal }),
-            publish: (ref, teamGrants) => app.share({ ref, teamGrants }, { signal: context.signal }),
+            publish: (ref, readers) => app.share({ ref, teamGrants: savedSecretGrantIdsFromPrincipals(readers).teamGrants }, { signal: context.signal }),
         });
     }
-    return shareLoginWithTeams(owned, input.audience, context, { field: 'savedSecretRef',
+    return shareLoginWithAudience(owned, input.audience, context, { field: 'savedSecretRef',
         async save() {
             const connectionString = await context.services.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
             return saveConnectionLogin(owned.row.value.label, input, context, { connectionString });

@@ -1,4 +1,5 @@
 /** @moduleRealm daemon */
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { AccessProviderRefV1 } from './accessProviders.js';
 
 /**
@@ -52,7 +53,7 @@ interface DatabaseReadOnlyShareService {
     withdraw(input: Readonly<{ ref: string; ifManagedLogin?: true }>, options?: { signal?: AbortSignal }): Promise<boolean>;
     finishWithdrawal(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<boolean>;
     discard(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<void>;
-    share(input: Readonly<{ ref: string; teamGrants: readonly string[] }>, options?: { signal?: AbortSignal }): Promise<SharedSecretSaveResult>;
+    share(input: Readonly<{ ref: string; teamGrants: readonly string[]; groups?: readonly Extract<PrincipalRefV1, { kind: 'group' }>[] }>, options?: { signal?: AbortSignal }): Promise<SharedSecretSaveResult>;
 }
 
 /** Private credential custody for a connection and exact Team audience reviewed in the App. */

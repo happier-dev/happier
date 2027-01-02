@@ -45,3 +45,23 @@ it('retains the opaque candidate reference after a lost create acknowledgement, 
         } });
     } finally { await fixture.close(); }
 });
+
+it('binds a shared database credential to the Group address from the Home', async () => {
+    const fixture = await createSavedSecretsCliHttpFixture({ groupDetail: { id: 'group-reviewed', teamId: 'team-reviewed' } });
+    try {
+        const credentials = await fixture.deps.readCredentialsFn?.();
+        if (!credentials) throw new Error('Fixture credentials unavailable');
+        const create = (teamId: string) => fixture.inHome(() => createSharedSavedSecretForPlugin({
+            name: 'Database password', value: 'shared-database-password',
+            createdByPlugin: { pluginId: 'happier.database', secretId: 'reader' },
+            audience: { groupGrants: ['group-reviewed'] },
+            groupPrincipals: [{ kind: 'group', teamId, groupId: 'group-reviewed' }],
+            expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
+            signal: new AbortController().signal, readCredentials: async () => credentials, assertCurrent() {},
+        }));
+        await expect(create('team-other')).rejects.toMatchObject({ code: 'group_not_found', data: { effectAttempted: false } });
+        expect(fixture.writes).toEqual([]);
+        await expect(create('team-reviewed')).resolves.toMatchObject({ ref: expect.stringMatching(/^happier:shared-secret:v1:/u) });
+        expect(fixture.writes).toHaveLength(1);
+    } finally { await fixture.close(); }
+});

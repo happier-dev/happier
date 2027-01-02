@@ -5,6 +5,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { sharePrincipalKey } from './sharePrincipalPresentation';
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
+import { getTeamGroup } from '@/sync/ops/teams/teamGroupOperations';
 import { openTeamGroupNameProjection } from '@/sync/ops/teams/teamGroupLabels';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { projectSessionAccessPrincipal } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
@@ -158,4 +159,15 @@ export function useScopedSharingRead<T>(
       (resolution.kind === 'resolving' ||
         (binding !== null && current === null)),
   };
+}
+
+export async function readShareGroupGuests(viewers: readonly PrincipalRefV1[], scope: ServerAccountScope, signal?: AbortSignal) {
+    const groups = new Map(viewers.flatMap(viewer => viewer.kind === 'group' ? [[sharePrincipalKey(viewer), viewer] as const] : []));
+    const facts = await Promise.all([...groups].map(async ([key, group]) => {
+        const outcome = await getTeamGroup({
+            scope, address: { serverId: scope.serverId, teamId: group.teamId }, groupId: group.groupId, signal,
+        }).catch(() => undefined);
+        return [key, outcome?.kind === 'succeeded' ? outcome.value.hasGuests : undefined] as const;
+    }));
+    return new Map(facts);
 }

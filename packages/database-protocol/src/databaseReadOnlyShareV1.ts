@@ -3,13 +3,13 @@ import {
     computeSha256HexDigest, createCanonicalJsonSigningInput, defineProtocolArray, defineProtocolLiteral,
     defineProtocolObject, defineProtocolString,
 } from '@happier-dev/plugin-sdk/protocol';
-import { DatabaseConnectionTeamAudienceV1Schema } from './databaseConnectionLoginShareV1.js';
+import { DatabaseConnectionReadAudienceV1Schema } from './databaseConnectionLoginShareV1.js';
 import { DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1 } from './actionIdsDatabaseV1.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
 export const DatabaseConnectionShareReadOnlyInAppInputV1Schema = defineProtocolObject({
-    target: DatabaseConnectionRefV1Schema, machineId: text, audience: DatabaseConnectionTeamAudienceV1Schema,
+    target: DatabaseConnectionRefV1Schema, machineId: text, audience: DatabaseConnectionReadAudienceV1Schema,
 }, closed);
 export const DatabaseConnectionUnshareInAppInputV1Schema = defineProtocolObject({
     target: DatabaseConnectionRefV1Schema, machineId: text,

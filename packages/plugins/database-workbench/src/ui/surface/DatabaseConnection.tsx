@@ -2,17 +2,17 @@ import * as React from 'react';
 import {
   DatabaseConnectionSavedSecretReadResultV1Schema, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
   DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
-  type DatabaseTargetsConnectInputV1,
+  type DatabaseTargetsConnectInputV1, type DatabaseConnectionSharePrincipalV1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { Action, Button, CodeBlock, ErrorState, FlowSheet, Form, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, CodeBlock, ErrorState, Field, FlowSheet, Form, ModalCardFooterActions, Row, Select, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList, useSurfaceContext } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
-  usePluginUiEphemeralSharedScope,
+  usePluginUiEphemeralSharedScope, useHostDatabaseWorkbench,
 } from '@happier-dev/plugin-ui/hostApi';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { DatabaseConnectionShareReadOnlyResultSchema } from '../../databaseConnectionShareResult.js';
@@ -30,6 +30,8 @@ import { WorkbenchOperationError } from '../operationError.js';
 import type { WorktreeScope } from './oneTimeConnection.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
 import { useReadAccessNotice } from './readAccessNotice.js';
+import { createResource } from '../resource.js';
+import { useResource } from '../resourceHooks.js';
 import { TeamField, useSavedQueryTeams } from './SavedQueries.js';
 
 const connectAction = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
@@ -312,6 +314,7 @@ export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
   const [presenting, setPresenting] = React.useState(false);
   const teams = useSavedQueryTeams(presenting);
   const [teamId, setTeamId] = React.useState<string>();
+  const [groupId, setGroupId] = React.useState<string>();
   const [login, setLogin] = React.useState<'read-only' | 'own'>('read-only');
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   const [retired, setRetired] = React.useState<{ sharedSecretRef: string; stillAccepted?: boolean } | null>(null);
@@ -319,26 +322,56 @@ export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
     [target.ownerAccountId, target.connectionId]);
   const showReadAccessNotice = useReadAccessNotice();
   // What is already shared, read each time the form opens.
-  const [shared, setShared] = React.useState<Readonly<{ teamIds: readonly string[]; teamReadSecretRef?: string }>>();
+  const [shared, setShared] = React.useState<Readonly<{ teamIds: readonly string[]; groups?: readonly Extract<DatabaseConnectionSharePrincipalV1, { kind: 'group' }>[]; teamReadSecretRef?: string }>>();
   React.useEffect(() => {
     if (!presenting) return;
     const controller = new AbortController();
     host.executeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return;
-      const { teamIds, teamReadSecretRef } = DatabaseConnectionSavedSecretReadResultV1Schema.parse(value);
-      setShared({ teamIds, teamReadSecretRef });
+      setShared(DatabaseConnectionSavedSecretReadResultV1Schema.parse(value));
     }).catch(error => {
       if (!controller.signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
     });
     return () => controller.abort();
   }, [host, presenting, ref, t]);
   const appShare = guest && encrypted;
-  // App Share can retry publishing a linked login. The computer creates a Saved Secret.
-  const choices = appShare || !Array.isArray(teams) ? teams
+  const shareHost = useHostDatabaseWorkbench();
+  const groupReader = shareHost?.readShareGroups;
+  const groupGuestReader = shareHost?.readShareGroupGuests;
+  const usesReadOnlyLogin = shared?.teamReadSecretRef !== undefined || (appShare && retired?.stillAccepted === true);
+  const sharedLogin = usesReadOnlyLogin ? 'read-only' : login;
+  const choices = appShare || (sharedLogin === 'read-only' && groupReader) || !Array.isArray(teams) ? teams
     : shared ? teams.filter(({ id }) => !shared.teamIds.includes(id)) : 'loading';
   const team = Array.isArray(choices) ? choices.find(({ id }) => id === teamId) : undefined;
-  // Every Team of the connection gets the login that is saved, so adding one leaves the others reading.
-  const audience = team ? { teamGrants: [...new Set([...shared?.teamIds ?? [], team.id])] } : undefined;
+  const groupList = React.useMemo(() => createResource(signal => teamId && groupReader
+    ? groupReader(teamId, signal) : Promise.resolve([])), [teamId, groupReader]);
+  const groupState = useResource(groupList, { demand: presenting && Boolean(team && groupReader) && sharedLogin === 'read-only' });
+  React.useEffect(() => () => groupList.cancel(), [groupList]);
+  const groups = groupState.data ?? [];
+  const group = sharedLogin === 'read-only' ? groups.find(entry => entry.id === groupId) : undefined;
+  const groupGuests = React.useMemo(() => createResource(signal => teamId && groupId && groupGuestReader
+    ? groupGuestReader(teamId, groupId, signal) : Promise.resolve(undefined)), [teamId, groupId, groupGuestReader]);
+  const groupHasGuests = useResource(groupGuests, { demand: presenting && Boolean(group) }).data;
+  React.useEffect(() => () => groupGuests.cancel(), [groupGuests]);
+  // A shared Group can belong to another Team than the chosen one, so its name is read from its own Team.
+  const sharedGroupNames = React.useMemo(() => createResource(async signal => {
+    const teamIds = new Set(shared?.groups?.map(principal => principal.teamId));
+    return groupReader ? (await Promise.all([...teamIds].map(id => groupReader(id, signal).catch(() => [])))).flat() : [];
+  }), [shared, groupReader]);
+  const sharedGroupState = useResource(sharedGroupNames, { demand: presenting && Boolean(shared?.groups?.length) });
+  React.useEffect(() => () => sharedGroupNames.cancel(), [sharedGroupNames]);
+  const teamGrants = [...shared?.teamIds ?? []];
+  const sharedGroups = shared?.groups ?? [];
+  const principals: DatabaseConnectionSharePrincipalV1[] = [
+    ...teamGrants.map(id => ({ kind: 'team' as const, teamId: id })), ...sharedGroups,
+  ];
+  const chosen = team && group ? { kind: 'group' as const, teamId: team.id, groupId: group.id } : undefined;
+  const audience = !team || !shared || (sharedLogin === 'read-only' && groupId && !chosen) ? undefined : chosen
+    ? { principals: [...principals.filter(principal => principal.kind !== 'group' || principal.groupId !== chosen.groupId), chosen] }
+    : !appShare && teamGrants.includes(team.id) ? undefined
+    : sharedGroups.length ? { principals: [...principals.filter(principal => principal.kind !== 'team' || principal.teamId !== team.id),
+        { kind: 'team' as const, teamId: team.id }] }
+    : { teamGrants: [...new Set([...teamGrants, team.id])] };
   const unshare = projectNativeJsonValueForTransport(appShare ? { target: ref, machineId } : { target: ref });
   const unshareAction = appShare ? DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
   const settle = (result: Parameters<typeof projectPluginActionControlExecutionV1>[0]) => {
@@ -351,14 +384,18 @@ export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
     : appShare ? retired?.stillAccepted ? <Text tone="warning" value={t('plugins.database.failure.database_team_login_not_disabled',
     'The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')} /> : null
     : retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
-  const sharedNames = shared?.teamIds.map(id => (Array.isArray(teams) ? teams.find(entry => entry.id === id)?.name : undefined)
-    ?? t('plugins.database.savedQuery.team', 'Team')).join(', ');
-  const stopUnfinished = retired?.stillAccepted || Boolean(shared?.teamReadSecretRef && shared.teamIds.length === 0);
-  const usesReadOnlyLogin = shared?.teamReadSecretRef !== undefined || (appShare && retired?.stillAccepted === true);
+  const teamName = (id: string) => (Array.isArray(teams) ? teams.find(entry => entry.id === id)?.name : undefined)
+    ?? t('plugins.database.savedQuery.team', 'Team');
+  // Groups of two Teams can have the same name, so a Group reads with its Team, once its name is known.
+  const sharedNames = sharedGroups.length > 0 && sharedGroupState.status === 'loading' ? '' : [
+    ...teamGrants.map(teamName),
+    ...sharedGroups.map(principal => `${sharedGroupState.data?.find(entry => entry.id === principal.groupId)?.name
+      ?? t('plugins.database.connect.group', 'Group')} · ${teamName(principal.teamId)}`),
+  ].join(', ');
+  const stopUnfinished = retired?.stillAccepted || Boolean(shared?.teamReadSecretRef && principals.length === 0);
   // Reviewed App Share finishes any pending withdrawal before granting a read-only login again.
   const allTeamsShared = Array.isArray(teams) && teams.length > 0 && Array.isArray(choices) && choices.length === 0;
   const canShare = appShare || (!stopUnfinished && !allTeamsShared);
-  const sharedLogin = usesReadOnlyLogin ? 'read-only' : login;
   const appReadOnly = sharedLogin === 'read-only' && appShare;
   const input = !audience ? null : projectNativeJsonValueForTransport(appReadOnly ? {
     target: ref, machineId, audience,
@@ -391,7 +428,17 @@ export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
     {sharedNames ? <Text value={t('plugins.database.connect.sharedWith', 'Shared with {teams}', { teams: sharedNames })} /> : null}
     {stopUnfinished ? <Text tone="warning" value={t('plugins.database.failure.database_team_login_not_disabled',
       'The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')} /> : null}
-    {canShare ? <><TeamField teams={choices} value={teamId} onChange={setTeamId} />
+    {canShare ? <><TeamField teams={choices} value={teamId} onChange={id => { setTeamId(id); setGroupId(undefined); }} />
+    {sharedLogin === 'read-only' && team && groupReader ? <Field label={t('plugins.database.connect.shareGroup', 'Whole Team or one Group')}>
+      <Select presentation="field" label={t('plugins.database.connect.shareGroup', 'Whole Team or one Group')} value={groupId ?? ''}
+        options={[{ value: '', label: t('plugins.database.connect.wholeTeam', 'Whole Team') },
+          ...groups.map(entry => ({ value: entry.id, label: entry.name }))]}
+        onChange={next => setGroupId(typeof next === 'string' && next ? next : undefined)} />
+      {groupState.status === 'failed' ? <Text tone="warning" value={t('plugins.database.connect.groupsUnavailable', 'This Team’s Groups could not be read.')} /> : null}
+    </Field> : null}
+    {group && groupHasGuests !== false ? <Text value={groupHasGuests
+      ? t('plugins.database.connect.groupGuests', 'Guests in {name} can read it too.', { name: group.name })
+      : t('plugins.database.connect.groupGuestsUnknown', '{name} may include guests, who can read it too.', { name: group.name })} /> : null}
     {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
     {usesReadOnlyLogin ? null : <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2} minimumTileWidth={220}
       accessibilityLabel={t('plugins.database.connect.teamGets', 'What the Team gets')}
@@ -411,7 +458,8 @@ export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
     <ConnectActions onCancel={close}>
     {canShare ? <Action.Control key={shareAction} variant="primary"
       action={shareAction}
-      title={shareFailure ? t('plugins.database.connect.shareAgain', 'Share again') : t('plugins.database.connect.shareWithTeam', 'Share with Team')}
+      title={shareFailure ? t('plugins.database.connect.shareAgain', 'Share again') : group
+        ? t('plugins.database.connect.shareWithGroup', 'Share with Group') : t('plugins.database.connect.shareWithTeam', 'Share with Team')}
       disabled={!input}
       {...(input ? { reviewedInput: input } : {})}
       controller={{ prepare: () => input ? { input } : null, onSettled: result => {
@@ -420,11 +468,13 @@ export function SaveDatabaseForTeam({ target, machineId }: Readonly<{
         const parsed = DatabaseConnectionShareReadOnlyResultSchema.safeParse(failure.result);
         if (parsed.success) showReadAccessNotice(parsed.data.omittedSchemas);
         if (appShare) setRetired(null);
+        setTeamId(undefined);
+        setGroupId(undefined);
         setPresenting(false);
       } }} /> : null}
     {/* Also offered when what is shared could not be read. */}
-    {(shareStage === 'grants' || stopUnfinished || (shared ? shared.teamIds.length > 0 || shared.teamReadSecretRef : execution.status !== 'idle')) ? <Action.Control action={unshareAction} variant="secondary"
-      title={t('plugins.database.connect.unshare', 'Stop sharing with Team')} reviewedInput={unshare}
+    {(shareStage === 'grants' || stopUnfinished || (shared ? principals.length > 0 || shared.teamReadSecretRef : execution.status !== 'idle')) ? <Action.Control action={unshareAction} variant="secondary"
+      title={sharedGroups.length ? t('plugins.database.connect.stopSharingAccess', 'Stop sharing this connection') : t('plugins.database.connect.unshare', 'Stop sharing with Team')} reviewedInput={unshare}
       controller={{ prepare: () => ({ input: unshare }), onSettled: result => {
         const settled = settle(result);
         if (settled.status !== 'success' || isPluginActionApprovalRequestCreated(settled.result)) return;

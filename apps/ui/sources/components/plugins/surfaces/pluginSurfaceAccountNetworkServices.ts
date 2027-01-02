@@ -135,8 +135,10 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
                 provision: (request, options) => withAccount(options?.signal,
                     (context, signal) => reviewed.provision(context, request, signal)),
                 discard: ({ ref }, options) => withAccount(options?.signal, (context, signal) => reviewed.discard(context, ref, signal)),
-                share: ({ ref, teamGrants }, options) => withAccount(options?.signal,
-                    (context, signal) => reviewed.setTeams(context, ref, teamGrants, signal)),
+                share: ({ ref, teamGrants, groups }, options) => withAccount(options?.signal,
+                    (context, signal) => reviewed.setAudience(context, ref, [
+                        ...teamGrants.map(teamId => ({ kind: 'team' as const, teamId })), ...groups ?? [],
+                    ], signal)),
                 finishWithdrawal: ({ ref }, options) => withAccount(options?.signal,
                     (context, signal) => reviewed.finishWithdrawal(context, ref, signal)),
                 withdraw: (request, options) => withAccount(options?.signal,

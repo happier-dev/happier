@@ -440,3 +440,5 @@ export { startsOnlyPreviewDatabase } from './deployment.js';
 export { stripMarkdown } from './taskClaims.js';
 export { tryReadGitHubChannelRepositoryCredentialSelectionV1 } from './githubChannels.js';
 export { validateTodoGraphV1 } from './taskClaims.js';
+
+export { GroupPrincipalRefV1ProtocolSchema, TeamPrincipalRefV1ProtocolSchema, savedSecretGrantIdsFromPrincipals } from './protocolFacade.js';

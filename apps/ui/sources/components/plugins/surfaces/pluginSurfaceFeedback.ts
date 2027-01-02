@@ -1,3 +1,8 @@
+import {
+    DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1,
+    DatabaseConnectionShareReadOnlyLoginInputV1Schema, DatabaseConnectionShareReadOnlyInAppInputV1Schema,
+    databaseConnectionReadSharePrincipals,
+} from '@happier-dev/database-protocol';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ReviewCommentPublicationPlanV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -249,6 +254,37 @@ async function readWorkItemOperandNames(projection: PluginUiProjectionModel | nu
     return (path: string, value: unknown) => formatWorkItemTransitionOperand(item, path, value);
 }
 
+async function readDatabaseShareAudience(
+    action: PluginProjectedActionV2, raw: unknown, scope: ServerAccountScope | undefined,
+    isCurrent: () => boolean, signal?: AbortSignal,
+): Promise<readonly string[]> {
+    if (action.pluginId !== DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_V1.pluginId) return [];
+    const contract = action.id === DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_V1.localId ? DatabaseConnectionShareReadOnlyLoginInputV1Schema
+        : action.id === DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1.localId ? DatabaseConnectionShareReadOnlyInAppInputV1Schema : undefined;
+    const review = contract?.safeParse(raw);
+    if (!review?.success || !('principals' in review.data.audience)) return [];
+    const principals = databaseConnectionReadSharePrincipals(review.data.audience);
+    const [{ readShareGroupGuests, readSharePrincipalNames }, { sharePrincipalKey }] = await Promise.all([
+        import('@/components/sharing/sharePrincipalNames'), import('@/components/sharing/sharePrincipalPresentation'),
+    ]);
+    const [names, guests] = await Promise.all([
+        scope ? readSharePrincipalNames(principals, scope, signal, isCurrent) : undefined,
+        scope ? readShareGroupGuests(principals, scope, signal) : undefined,
+    ]);
+    const nameOf = (principal: (typeof principals)[number]) =>
+        names?.get(sharePrincipalKey(principal)) ?? t('approvals.referenceNameUnavailable');
+    return [
+        principals.map(nameOf).join(', '),
+        ...principals.flatMap(principal => {
+            if (principal.kind !== 'group') return [];
+            const hasGuests = guests?.get(sharePrincipalKey(principal));
+            return hasGuests === false ? [] : [t(hasGuests
+                ? 'shareSheet.documents.chartParts.groupGuests' : 'shareSheet.documents.chartParts.groupGuestsUnknown',
+            { name: nameOf(principal) })];
+        }),
+    ];
+}
+
 /** One localized disclosure for tap and spoken read-back, from the prepared operands. */
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
@@ -361,10 +397,15 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         scoped?.dispose();
         return { ...decision, ...composed, message: composed.message || composed.title };
     }
+    const audience = await readDatabaseShareAudience(request.action, request.input, input.accountScope, input.isCurrent, request.signal);
+    if (!input.isCurrent() || request.signal?.aborted) {
+        scoped?.dispose();
+        return null;
+    }
     const operands = rows.map(row => `${row.title}: ${readConfirmationOperand(row)}`);
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.
-    const message = [body, operands.join('\n')].filter(Boolean).join('\n\n') || title;
+    const message = [body, [...operands, ...audience].join('\n')].filter(Boolean).join('\n\n') || title;
     scoped?.dispose();
     return { title, message, ...decision };
 }

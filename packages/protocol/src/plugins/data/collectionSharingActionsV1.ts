@@ -19,7 +19,7 @@ const putInput = lazyZodSchema(() => z.strictObject({ collectionRef: PluginColle
 const listGrantsInput = lazyZodSchema(() => z.strictObject({ collectionRef: PluginCollectionContractRefV1Schema,
   ...z.pick(PluginCollectionSharingAddressV1Schema, { rowId: true }).shape }));
 const setGrantInput = lazyZodSchema(() => z.strictObject({ collectionRef: PluginCollectionContractRefV1Schema,
-  ...z.pick(PluginCollectionSharingSetGrantRequestV1Schema, { rowId: true, principal: true, accessLevel: true, expectedRevision: true }).shape }));
+  ...z.pick(PluginCollectionSharingSetGrantRequestV1Schema, { rowId: true, principal: true, accessLevel: true, expectedRevision: true, preserveHigherAccess: true }).shape }));
 const revokeGrantInput = lazyZodSchema(() => z.strictObject({ collectionRef: PluginCollectionContractRefV1Schema,
   ...z.pick(PluginCollectionSharingRevokeGrantRequestV1Schema, { rowId: true, principal: true }).shape }));
 const rowOutput = lazyZodSchema(() => z.strictObject({

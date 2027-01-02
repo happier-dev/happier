@@ -14,13 +14,13 @@ import type {
 import { databaseEngineCapabilities, databaseEngineMayWrite } from './capabilities.js';
 import {
     admitConnection, connectionAdministration, connectionOriginMachine, connectionScopeForSave, DatabaseConnectionRefV1Schema, databaseConnectionId,
-    originPlacement, ownedConnection, projectConnectionDescriptor, requireDatabaseConnectionCollection, sharedTeamIds,
+    originPlacement, ownedConnection, projectConnectionDescriptor, requireDatabaseConnectionCollection, sharedConnectionPrincipals,
     type ConnectionOrigin, type ConnectionResolution, type DatabaseConnectionRefV1, type DatabaseConnectionV1,
 } from './connectionRecords.js';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection } from './connection.js';
 import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
-import { connectionTeamInput, existingLoginReview, saveConnectionLogin, saveExistingConnectionLogin, shareLoginWithTeams, type ShareableLogin } from './shareConnectionLogin.js';
+import { connectionReadShareInput, existingLoginReview, saveConnectionLogin, saveExistingConnectionLogin, shareLoginWithAudience, type ShareableLogin } from './shareConnectionLogin.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { DatabaseConnectionShareReadOnlyResultSchema } from './databaseConnectionShareResult.js';
 
@@ -65,7 +65,7 @@ export async function connectDatabasePrivately(input: Readonly<{
     const stored = await storedRead;
     // Sharing the owner's login moved it into a shared Saved Secret. While a Team reads with it, the connection keeps it.
     const sharedLogin = stored && stored.value.savedSecretRef !== input.savedSecretRef
-        && sharedTeamIds(await collection.sharing.listGrants(connectionId, { signal })).length > 0;
+        && sharedConnectionPrincipals(await collection.sharing.listGrants(connectionId, { signal })).length > 0;
     const savedSecretRef = sharedLogin ? stored.value.savedSecretRef : input.savedSecretRef;
     const connectionString = await (sharedLogin ? services.secrets.readSavedSecret(savedSecretRef, { signal }) : secretRead);
     const providerEndpoint = target ? await services.deploymentDatabases?.captureConnectionEndpoint?.(target) : undefined;
@@ -183,18 +183,17 @@ export const shareDatabaseConnectionReadOnlyAction = {
     ...connectionAdministration, changesAccount: true,
     ...readOnlyTeamShareReview,
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
-    inputSchema: connectionTeamInput,
+    inputSchema: connectionReadShareInput,
     resultSchema: DatabaseConnectionShareReadOnlyResultSchema,
     async run(raw: JsonValue, context: PluginInvocationContext) {
-        const input = raw as ReturnType<typeof connectionTeamInput.parse>;
+        const input = connectionReadShareInput.parse(raw);
         const owned = await ownedConnection(input.target, context);
         const { signal, services: { secrets } } = context;
         const { teamReadSecretRef } = owned.row.value;
         if (!teamReadSecretRef && !isPresentReadOnlySetup(context)) return refuseNonPersonReadOnlySetup();
-        // Another Team reads with the login the first one has, so Stop sharing still turns off one login for all of them.
-        return shareLoginWithTeams(owned, input.audience, context, { field: 'teamReadSecretRef', async save(existingTeams) {
+        return shareLoginWithAudience(owned, input.audience, context, { field: 'teamReadSecretRef', async save(existingReaders) {
             if (teamReadSecretRef) {
-                if (!existingTeams.length) throw new PluginError({ code: 'database_connection_already_shared' });
+                if (!existingReaders.length) throw new PluginError({ code: 'database_connection_already_shared' });
                 const connectionString = await secrets.readSavedSecret(teamReadSecretRef, { signal });
                 return saveConnectionLogin(owned.row.value.label, input, context, { connectionString });
             }
@@ -288,11 +287,11 @@ function readOnlySetupFailure(failure: DatabaseReadRoleFailure | undefined) {
 
 export const unshareDatabaseConnectionAction = {
     ...connectionAdministration, changesAccount: true,
-    title: { key: 'plugins.database.actions.connections.unshare', fallback: 'Stop sharing connection with Team' }, dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.connect.stopSharingAccess', fallback: 'Stop sharing this connection' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
-        title: { key: 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion', fallback: 'Stop sharing this connection with the Team?' },
-        body: { key: 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe', fallback: 'Team members lose the connection. If the Team got a read-only login, the database stops accepting it.' },
+        title: { key: 'plugins.database.connect.stopSharingAccessQuestion', fallback: 'Stop sharing this connection?' },
+        body: { key: 'plugins.database.connect.stopSharingAccessReviewBody', fallback: 'Every Team and Group loses the connection. If you shared a read-only login, the database stops accepting it.' },
     },
     inputSchema: defineProtocolObject({ target: DatabaseConnectionRefV1Schema }, closed),
     resultSchema: defineProtocolObject({

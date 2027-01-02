@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
-import { DATABASE_PLUGIN_ID_V1, DatabaseConnectionSharedLoginInputV1Schema } from '@happier-dev/database-protocol';
+import { databaseConnectionReadSharePrincipals, DATABASE_PLUGIN_ID_V1, DatabaseConnectionShareReadOnlyLoginInputV1Schema } from '@happier-dev/database-protocol';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -132,7 +132,7 @@ const setGrants = () => homes.requestsFor(paths.setGrant).map(request => PluginC
 
 async function open(options: Readonly<{
     viewers?: readonly PrincipalRefV1[]; engine?: 'postgresql' | 'sqlite'; queryOwner?: string; databaseOwner?: string;
-    queryShared?: readonly PrincipalRefV1[]; databaseShared?: readonly PrincipalRefV1[]; sharedFor?: 'view' | 'edit'; chart?: 'query' | 'events' | 'document'; queryReadable?: boolean; unanswered?: boolean;
+    queryShared?: readonly PrincipalRefV1[]; databaseShared?: readonly PrincipalRefV1[]; sharedFor?: 'view' | 'edit'; chart?: 'query' | 'events' | 'document'; queryReadable?: boolean; unanswered?: boolean; groupHasGuests?: boolean;
 }> = {}) {
     const { viewers = [DESIGN], engine = 'postgresql', queryOwner = ME, databaseOwner = queryOwner, queryShared = [], databaseShared = [], chart = 'query' } = options;
     refuse = {};
@@ -158,6 +158,11 @@ async function open(options: Readonly<{
     homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse() });
     await getServerFeaturesSnapshot({ serverId, force: true });
     answerWindowReads();
+    homes.answer(serverId, 'POST /v1/teams/groups/get', { body: {
+        v: 1, id: 'icons', teamId: 'design', name: { kind: 'unavailable' }, description: null, archivedAt: null, memberCount: 2,
+        management: { kind: 'native' }, capabilities: { updateMetadata: true, archive: true, restore: false, manageNativeMembers: true },
+        ...(options.groupHasGuests === undefined ? {} : { hasGuests: options.groupHasGuests }),
+    } });
     answerCollections();
     answerSourceDeclaredAccountPluginForHome(homes, serverId, DATABASE_PLUGIN_ID_V1);
     const install = await prepareSourceDeclaredAccountPluginsForTest([{ manifest: PLUGIN_MANIFEST, activate, packageName: '@happier-dev/plugins-database-workbench' }]);
@@ -280,6 +285,10 @@ function answerCollections() {
         if (row.ownerAccountId !== ME) return refusal('collection_unavailable', 404);
         if (refuse.query) return refusal('collection_subject_ineligible', 409);
         if (request.expectedRevision !== row.revision) return refusal('collection_revision_conflict', 409);
+        if (request.preserveHigherAccess && request.accessLevel === 'view'
+            && row.grants.some(grant => keyOf(grant.principal) === keyOf(request.principal) && grant.accessLevel === 'edit')) {
+            return { body: PluginCollectionSharingSetGrantResponseV1Schema.parse({ changed: false }) };
+        }
         // One grant for each principal, as the Home keeps them.
         row.grants = [...row.grants.filter(grant => keyOf(grant.principal) !== keyOf(request.principal)), { principal: request.principal, accessLevel: request.accessLevel }];
         afterQueryShare?.();
@@ -288,17 +297,17 @@ function answerCollections() {
 }
 
 /** What the database and the plugin's handler do with a confirmed press. */
-function makeReadOnlyLogin({ target, audience }: ReturnType<typeof DatabaseConnectionSharedLoginInputV1Schema.parse>): ActionExecuteResult {
+function makeReadOnlyLogin({ target, audience }: ReturnType<typeof DatabaseConnectionShareReadOnlyLoginInputV1Schema.parse>): ActionExecuteResult {
     expect(target.ownerAccountId).toBe(ME);
     const database = rowOf(DATABASE_CONNECTION_COLLECTION_ID_V1, target.connectionId);
     if (refuse.database) return { ok: false, errorCode: 'database_read_role_forbidden', error: 'The database refused the login.', effectAttempted: false };
-    const had = database.grants.flatMap(grant => grant.principal.kind === 'team' ? [grant.principal.teamId] : []);
-    // The plugin refuses an audience that leaves out a Team which already has the login.
-    expect(had.filter(teamId => !audience.teamGrants.includes(teamId))).toEqual([]);
+    const had = database.grants.map(grant => keyOf(grant.principal));
+    const requested = databaseConnectionReadSharePrincipals(audience);
+    expect(had.filter(key => !requested.some(principal => keyOf(principal) === key))).toEqual([]);
     logins += 1;
     database.value = { ...database.value, teamReadSecretRef: 'secret-read' };
     database.revision += 1;
-    for (const teamId of audience.teamGrants) if (!had.includes(teamId)) database.grants.push({ principal: { kind: 'team', teamId }, accessLevel: 'view' });
+    for (const principal of requested) if (!had.includes(keyOf(principal))) database.grants.push({ principal, accessLevel: 'view' });
     return { ok: true, result: { ok: true } };
 }
 
@@ -317,7 +326,7 @@ async function answerComputer() {
         listContributedActionDefinitions: () => [definition],
         invokeContributedAction: async ({ input, context }) => {
             if (!context.presentUserApproval) return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
-            return makeReadOnlyLogin(DatabaseConnectionSharedLoginInputV1Schema.parse(input));
+            return makeReadOnlyLogin(DatabaseConnectionShareReadOnlyLoginInputV1Schema.parse(input));
         },
     }));
     const { machine } = await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId: MACHINE, installationId: INSTALLATION,
@@ -382,15 +391,35 @@ describe('what a shared database chart still needs', () => {
         expect([window.stays('query'), window.stays('database')]).toEqual([null, null]);
     });
 
-    it('gives a Group the query, and says that only whole Teams can get the database', async () => {
+    it('offers the query and database to a Group even when its guest status is unknown', async () => {
         const window = await open({ viewers: [DESIGN_GROUP] });
         await window.waitForLine(words('needsBoth'));
-        expect(window.line()).toContain(words('teamsOnly', { names: 'Icon makers' }));
-        expect(window.button()).toBe(words('shareQuery'));
+        expect(window.line()).toContain(words('groupGuestsUnknown', { name: 'Icon makers' }));
+        expect(window.button()).toBe(words('shareBoth'));
         await window.press();
-        await window.waitForLine(words('needsDatabase'));
+        await window.answerReview();
+        await window.waitForNoLine();
         expect(shared('query')).toEqual(['group:design:icons:view']);
-        expect([shared('database'), logins, window.button()]).toEqual([[], 0, null]);
+        expect([shared('database'), logins]).toEqual([['group:design:icons:view'], 1]);
+    });
+
+    it('uses the Group grant when a Team grant leaves its guest out', async () => {
+        const window = await open({ viewers: [DESIGN_GROUP], queryShared: [DESIGN], databaseShared: [DESIGN], groupHasGuests: true });
+        await window.waitForLine(words('groupGuests', { name: 'Icon makers' }));
+        expect(window.line()).toContain(words('needsBoth'));
+        expect(window.button()).toBe(words('shareBoth'));
+        await window.press();
+        await window.answerReview();
+        await window.waitForNoLine();
+        expect(shared('query')).toEqual(['team:design:view', 'group:design:icons:view']);
+        expect(shared('database')).toEqual(['team:design:view', 'group:design:icons:view']);
+    });
+
+    it('recognizes that a Team grant already covers the Group without guests', async () => {
+        const window = await open({ viewers: [DESIGN_GROUP], queryShared: [DESIGN], databaseShared: [DESIGN], groupHasGuests: false });
+        await window.waitForNoLine();
+        expect(window.button()).toBeNull();
+        expect(databasePresses()).toBe(0);
     });
 
     it('names only the database when the query is already shared with them', async () => {

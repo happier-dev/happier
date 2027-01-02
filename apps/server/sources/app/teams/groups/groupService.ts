@@ -10,6 +10,7 @@ import type {
     TeamGroupMemberV1,
     TeamGroupMembersPageV1,
     TeamGroupV1,
+    TeamGroupDetailV1,
     TeamGroupsListBatchItemInputV1,
     TeamGroupsListBatchResultV1,
     TeamGroupsPageV1,
@@ -686,7 +687,7 @@ export async function listTeamMemberGroupsForActorInTx(
 export async function getTeamGroupForActorInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; actorAccountId: string; groupId: string; authentication?: TeamOperationAuthenticationContext }>,
-): Promise<TeamGroupServiceResult<TeamGroupV1>> {
+): Promise<TeamGroupServiceResult<TeamGroupDetailV1>> {
     const authorized = await resolveTeamViewerContextInTx(tx, input);
     if (!authorized.ok) return authorized;
     const qualified = await qualifyTeamViewerInTx(tx, {
@@ -698,7 +699,16 @@ export async function getTeamGroupForActorInTx(
 
     const row = await readGroupRowInTx(tx, input);
     if (!row) return denied("group_not_found");
-    return { ok: true, value: await projectGroupInTx(tx, { context: qualified.value, row }) };
+    const guest = await tx.teamGroupMembership.findFirst({
+        where: {
+            teamGroupId: row.id,
+            ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+            teamMembership: { ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE.teamMembership, role: "guest" },
+        },
+        select: { teamMembershipId: true },
+    });
+    const group = await projectGroupInTx(tx, { context: qualified.value, row });
+    return { ok: true, value: { ...group, hasGuests: guest !== null } };
 }
 
 function groupCreatePayloadDigest(input: Readonly<{

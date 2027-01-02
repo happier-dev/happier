@@ -60,6 +60,7 @@ type StoredSecret = {
   value: string;
   ownerAccountId: string;
   teamGrants: readonly string[];
+  groupGrants?: readonly string[];
 };
 
 /**
@@ -73,6 +74,8 @@ function createTeamWorld() {
     ['supporter', ['support']],
     ['owner', [teamId]],
   ]);
+  const groupReaders = new Map<string, readonly string[]>();
+  const groups = new Map<string, { kind: 'group'; groupId: string; teamId: string }>();
   const grants = new Map<string, Set<string>>();
   const { collection: ownerCollection } =
     createWorkbenchAccountCollectionFixture({
@@ -84,12 +87,11 @@ function createTeamWorld() {
   const sharing: ConnectionCollection['sharing'] = {
     ...ownerCollection.sharing,
     async setGrant(rowId, request) {
-      if (request.principal.kind !== 'team')
-        throw new Error('Workbench grants Teams only');
-      grants.set(
-        rowId,
-        new Set([...(grants.get(rowId) ?? []), request.principal.teamId]),
-      );
+      const principal = request.principal;
+      if (principal.kind === 'account') throw new Error('Unexpected Account grant');
+      if (principal.kind === 'group') groups.set(principal.groupId, principal);
+      const id = principal.kind === 'group' ? principal.groupId : principal.teamId;
+      grants.set(rowId, new Set([...(grants.get(rowId) ?? []), id]));
       return { changed: true };
     },
     async listGrants(rowId) {
@@ -97,7 +99,7 @@ function createTeamWorld() {
         ownerAccountId: 'owner',
         access: 'owner',
         grants: [...(grants.get(rowId) ?? [])].map((id) => ({
-          principal: { kind: 'team', teamId: id },
+          principal: groups.get(id) ?? { kind: 'team', teamId: id },
           accessLevel: 'view',
           createdByAccountId: 'owner',
           createdAt: 1,
@@ -130,7 +132,7 @@ function createTeamWorld() {
             ? await ownerCollection.get(address.rowId)
             : null;
         const granted = [...(grants.get(address.rowId) ?? [])].some((id) =>
-          teams.get(accountId)?.includes(id),
+          teams.get(accountId)?.includes(id) || groupReaders.get(accountId)?.includes(id),
         );
         if (!row || !granted) throw unavailable();
         return { ...row, ownerAccountId: 'owner', access: 'view' } as Awaited<
@@ -166,7 +168,8 @@ function createTeamWorld() {
         if (
           !stored ||
           (stored.ownerAccountId !== accountId &&
-            !stored.teamGrants.some((id) => memberOf.includes(id)))
+            !stored.teamGrants.some((id) => memberOf.includes(id)) &&
+            !stored.groupGrants?.some((id) => groupReaders.get(accountId)?.includes(id)))
         ) {
           throw new PluginError({ code: 'saved_secret_unavailable' });
         }
@@ -179,6 +182,7 @@ function createTeamWorld() {
           value: new TextDecoder().decode(input.bytes),
           ownerAccountId: accountId,
           teamGrants: input.audience.teamGrants ?? [],
+          ...(input.audience.groupGrants?.length ? { groupGrants: input.audience.groupGrants } : {}),
         });
         return { ref, resourceRevision: 1 };
       },
@@ -188,7 +192,7 @@ function createTeamWorld() {
       delete: refuse,
     };
   }
-  return { secrets, grants, owner, accountStorage, secretsFor };
+  return { secrets, grants, owner, accountStorage, secretsFor, groupReaders };
 }
 
 function resolution(
@@ -499,6 +503,49 @@ describe('read-only Team sharing enforced by the database', () => {
     // The member still holds the Saved Secret until the owner deletes it; the database refuses the login.
     await expect(loginWorks(shared.value)).resolves.toBe(false);
     await expect(loginWorks(ownerUrl)).resolves.toBe(true);
+  });
+
+  it('adds a Group to the PostgreSQL reader login and stops both audiences', async () => {
+    const world = createTeamWorld();
+    const { ref } = await seed(world, 'shared-with-group', ownerUrl);
+    const kit = await ownerKit(world);
+    const groupId = 'design-group';
+    const group = { kind: 'group', groupId, teamId: 'another-team' } as const;
+    const target = { kind: 'connection', ...ref } as const;
+    try {
+      expect(await kit.invokeAction(DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, shareInput(ref), owner))
+        .toEqual({ ok: true });
+      const firstRef = (await world.owner.get(ref.connectionId))!.value.teamReadSecretRef!;
+      const firstLogin = world.secrets.get(firstRef)!.value;
+      expect(await kit.invokeAction(DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, {
+        ...shareInput(ref), audience: { principals: [{ kind: 'team', teamId }, group] },
+      }, owner)).toEqual({ ok: true });
+      const combinedRef = (await world.owner.get(ref.connectionId))!.value.teamReadSecretRef!;
+      expect(world.secrets.get(combinedRef)).toMatchObject({ value: firstLogin, teamGrants: [teamId], groupGrants: [groupId] });
+      expect(world.grants.get(ref.connectionId)).toEqual(new Set([teamId, groupId]));
+
+      const rejectRead = (accountId: string) => expect(resolveConnection(target, 'read', resolution(world, accountId)))
+        .rejects.toMatchObject({ code: 'collection_content_unavailable' });
+      await rejectRead('group-guest');
+      world.groupReaders.set('group-guest', [groupId]);
+      for (const accountId of ['member', 'group-guest']) {
+        const { connection } = await resolveConnection(target, 'read', resolution(world, accountId));
+        try {
+          expect(await connection.execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT note FROM items WHERE id = 1', parameters: [] } }))
+            .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'kept' }] }] }] });
+        } finally { await connection.close(); }
+      }
+      world.groupReaders.delete('group-guest');
+      await rejectRead('group-guest');
+      world.groupReaders.set('group-guest', [groupId]);
+      expect(await kit.invokeAction(DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, { target: ref }, owner))
+        .toEqual({ ok: true, sharedSecretRef: combinedRef, teamLogin: { status: 'disabled' } });
+      await rejectRead('member');
+      await rejectRead('group-guest');
+      await expect(loginWorks(firstLogin)).resolves.toBe(false);
+      await expect(loginWorks(ownerUrl)).resolves.toBe(true);
+    } finally { await kit.dispose(); }
   });
 
   it('revokes Team access while the database is unreachable and retires the linked login on a second Stop', async () => {

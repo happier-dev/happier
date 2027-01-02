@@ -1,4 +1,4 @@
-import { type ProtocolSchemaOutput, defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { type ProtocolSchemaOutput, defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, GroupPrincipalRefV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import {
     DatabaseAgentAccessV1Schema,
@@ -32,6 +32,7 @@ export const DatabaseConnectionSavedSecretReadResultV1Schema = defineProtocolObj
     teamReadSecretRef: defineProtocolString({ minLength: 1 }).optional(),
     /** The Teams the owner shared this connection with. */
     teamIds: defineProtocolArray(defineProtocolString({ minLength: 1 })),
+    groups: defineProtocolArray(GroupPrincipalRefV1ProtocolSchema).optional(),
 }, { policy: 'closed' });
 
 /** Whether the database now refuses a connection's Team read-only login; the shared Saved Secret is retired separately. */

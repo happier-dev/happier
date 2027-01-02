@@ -77,6 +77,23 @@ describe("Team Groups (SQLite integration)", () => {
         return result.value;
     }
 
+    it("reports guest presence on Group detail as guests join and leave", async () => {
+        const { team, ownerAccountId } = await teamWithOwner("Group detail guests");
+        const group = await createGroup(team.id, ownerAccountId, "Design");
+        const guest = await memberOf(team.id, "guest");
+        const input = { teamId: team.id, actorAccountId: ownerAccountId, groupId: group.id };
+        const detail = () => inReadSnapshot(tx => getTeamGroupForActorInTx(tx, input));
+        expect(await detail()).toMatchObject({ ok: true, value: { hasGuests: false } });
+        expect(await inTx(tx => addTeamGroupMemberForActorInTx(tx, {
+            ...input, accountId: guest.accountId, historyAccess: "from_membership",
+        }))).toMatchObject({ ok: true });
+        expect(await detail()).toMatchObject({ ok: true, value: { hasGuests: true } });
+        expect(await inTx(tx => removeTeamGroupMemberForActorInTx(tx, {
+            ...input, accountId: guest.accountId,
+        }))).toMatchObject({ ok: true });
+        expect(await detail()).toMatchObject({ ok: true, value: { hasGuests: false } });
+    });
+
     it("publishes only a changed Group label after authorizing each save", async () => {
         const { team, ownerAccountId } = await teamWithOwner("Quiet Group edits");
         const group = await createGroup(team.id, ownerAccountId, "Original");

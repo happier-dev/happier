@@ -9,11 +9,15 @@ import {
     DatabaseConnectionShareReadOnlyInAppInputV1Schema,
     databasePreparedReadOnlySecretDigestV1,
     databasePreparedReadOnlySecretResourceIdV1,
+    databaseConnectionReadSharePrincipals,
+    sameDatabaseConnectionSharePrincipal,
+    type DatabaseConnectionSharePrincipalV1,
 } from '@happier-dev/database-protocol';
 import { parseDatabaseConnectionUrl, withDatabaseConnectionLogin } from '@happier-dev/databases/connection';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { savedSecretGrantIdsFromPrincipals } from '@happier-dev/protocol/teams/principal';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { fingerprintPluginAccountActionConfirmation } from '@happier-dev/protocol/plugins/actions/invocation';
 
@@ -25,16 +29,15 @@ import { createSavedSecretResource, deleteSavedSecretResource,
 import { executeContributedActionAtRuntimeHost } from './accountActionPlacement';
 import { databaseSharedLoginAddress, executeReviewedDatabaseSecretMutation, failReviewedDatabaseSecretMutation,
     findReviewedDatabaseSecret, matchesReviewedDatabaseSecret, openReviewedDatabaseSecretValue,
-    readReviewedDatabasePublicationAudience, readReviewedDatabaseSecret, type ReviewedDatabaseSecret } from './reviewedDatabaseLoginShare';
+    readReviewedDatabaseSecret, type ReviewedDatabaseSecret } from './reviewedDatabaseLoginShare';
 
 type ReadOnlyShare = NonNullable<SecretsService['databaseReadOnlyShare']>;
 type CandidateInput = Parameters<ReadOnlyShare['prepare']>[0];
-const teamsInOrder = (teams: readonly string[]) => [...new Set(teams)].sort();
 
 export type ReviewedDatabaseReadOnlyShare = Readonly<{
     target: Readonly<{ ownerAccountId: string; connectionId: string }>;
     machineId: string;
-    teams: readonly string[];
+    principals: readonly DatabaseConnectionSharePrincipalV1[];
     stop?: true;
 }>;
 
@@ -43,13 +46,13 @@ export function readReviewedDatabaseReadOnlyShare(identity: Readonly<{ pluginId:
     if (identity.pluginId !== action.pluginId || !sameStrictJsonValue(reviewed, { action: identity, input })) return undefined;
     if (identity.localId === stopAction.localId) {
         const parsed = DatabaseConnectionUnshareInAppInputV1Schema.safeParse(input);
-        return parsed.success && parsed.data.target.ownerAccountId === accountId ? { ...parsed.data, teams: [], stop: true } : undefined;
+        return parsed.success && parsed.data.target.ownerAccountId === accountId ? { ...parsed.data, principals: [], stop: true } : undefined;
     }
     if (identity.localId !== action.localId) return undefined;
     const parsed = DatabaseConnectionShareReadOnlyInAppInputV1Schema.safeParse(input);
     if (!parsed.success || parsed.data.target.ownerAccountId !== accountId) return undefined;
     const { target, machineId, audience } = parsed.data;
-    return { target, machineId, teams: teamsInOrder(audience.teamGrants) };
+    return { target, machineId, principals: databaseConnectionReadSharePrincipals(audience) };
 }
 
 const refuse = (code = 'plugin_secret_custody_unavailable'): never => { throw new PluginError({ code }); };
@@ -62,10 +65,10 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
     };
     // An interrupted Share keeps its private revision-1 candidate. Stop advances the
     // revision even when it takes back an empty Team audience.
-    const isWithdrawn = ({ revision, teams }: ReviewedDatabaseSecret) => revision > 1 && teams.length === 0;
+    const isWithdrawn = ({ revision, teams, groups }: ReviewedDatabaseSecret) => revision > 1 && teams.length === 0 && groups.length === 0;
 
     const deletePrivateCandidate = async (account: LazyActionAccountContext, saved: ReviewedDatabaseSecret, signal: AbortSignal) => {
-        if (saved.teams.length) return refuse();
+        if (saved.teams.length || saved.groups.length) return refuse();
         const deleted = await deleteSavedSecretResource({ scope: account.accountLifetime.scope, resourceId: saved.resourceId,
             expectedRevision: saved.revision, onlyIfUnshared: true, confirmedByPresentUser: true,
             executeAdmittedMutation: executeReviewedDatabaseSecretMutation(account, signal, 'secrets.shared.delete') });
@@ -109,7 +112,7 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
         },
         async finishWithdrawal(account: LazyActionAccountContext, savedRef: string, signal: AbortSignal) {
             if (review.stop) return refuse('plugin_secret_save_not_admitted');
-            const saved = await readReviewedDatabaseSecret(account, savedRef, signal);
+            const saved = await readReviewedDatabaseSecret(account, savedRef, signal, { allowGroups: true });
             if (!saved) return refuse('resource_not_found');
             if (!isWithdrawn(saved)) return false;
             await relayProvision(account, savedRef, true, signal);
@@ -118,7 +121,7 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
         async prepare(account: LazyActionAccountContext, input: CandidateInput, register: (value: string) => void, signal: AbortSignal) {
             register(input.connectionString);
             if (review.stop) return refuse('plugin_secret_save_not_admitted');
-            const { ref, resourceId, saved } = await findReviewedDatabaseSecret(account, address, signal);
+            const { ref, resourceId, saved } = await findReviewedDatabaseSecret(account, address, signal, true);
             const withCandidate = async (revision: number) => {
                 const value = await openReviewedDatabaseSecretValue(account, ref, revision, signal);
                 const login = parseDatabaseConnectionUrl(value);
@@ -145,7 +148,7 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
         },
         async discard(account: LazyActionAccountContext, ref: string, signal: AbortSignal) {
             if (review.stop || !await matchesReviewedDatabaseSecret(account, address, ref, signal)) return refuse('plugin_secret_save_not_admitted');
-            const saved = await readReviewedDatabaseSecret(account, ref, signal);
+            const saved = await readReviewedDatabaseSecret(account, ref, signal, { allowGroups: true });
             if (saved) await deletePrivateCandidate(account, saved, signal);
         },
         async withdraw(account: LazyActionAccountContext, { ref, ifManagedLogin }: Parameters<ReadOnlyShare['withdraw']>[0], signal: AbortSignal) {
@@ -155,21 +158,24 @@ export function bindReviewedDatabaseReadOnlyShare(review: ReviewedDatabaseReadOn
                 if (ref !== formatSharedSavedSecretRefV1(login.legacyId)
                     && !await matchesReviewedDatabaseSecret(account, login, ref, signal)) return false;
             }
-            await setTeams(account, ref, [], signal);
+            await setAudience(account, ref, [], signal);
             return true;
         },
-        setTeams,
+        setAudience,
     };
 
-    async function setTeams(account: LazyActionAccountContext, savedRef: string, teams: readonly string[], signal: AbortSignal) {
-        if (Boolean(teams.length) === Boolean(review.stop)) return refuse('plugin_secret_save_not_admitted');
-        const teamGrants = review.stop ? [] : readReviewedDatabasePublicationAudience(teams, review.teams);
-        const saved = await readReviewedDatabaseSecret(account, savedRef, signal, review.stop);
+    async function setAudience(account: LazyActionAccountContext, savedRef: string, principals: readonly DatabaseConnectionSharePrincipalV1[], signal: AbortSignal) {
+        if (Boolean(principals.length) === Boolean(review.stop)
+            || principals.some(principal => !review.principals.some(approved => sameDatabaseConnectionSharePrincipal(principal, approved)))) {
+            return refuse('plugin_secret_save_not_admitted');
+        }
+        const { teamGrants, groupGrants } = savedSecretGrantIdsFromPrincipals(principals);
+        const saved = await readReviewedDatabaseSecret(account, savedRef, signal, { allowGroups: true, forWithdrawal: review.stop });
         if (!saved) return refuse('resource_not_found');
         if (!review.stop && isWithdrawn(saved)) return refuse('resource_changed');
         const result = await setSavedSecretResourceGrants({
             scope: account.accountLifetime.scope, resourceId: saved.resourceId, expectedRevision: saved.revision,
-            encryptionMode: saved.encryptionMode, accountGrants: [], teamGrants, groupGrants: [],
+            encryptionMode: saved.encryptionMode, accountGrants: [], teamGrants, groupGrants,
             signal, executeAdmittedMutation: executeReviewedDatabaseSecretMutation(account, signal, 'secrets.shared.grants.set'),
         });
         if (!result.ok) return failReviewedDatabaseSecretMutation(result);

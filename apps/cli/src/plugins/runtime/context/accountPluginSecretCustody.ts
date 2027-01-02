@@ -1,3 +1,4 @@
+import type { PluginSharedSaveAdmission } from './secrets';
 import { createHash } from 'node:crypto';
 
 import { AccountSettingsSavedSecretMutationError, applyAccountSettingsSavedSecretMutation, resolveAccountSettingsPluginSecretBinding, resolveAccountSettingsPluginSecret, listUnreferencedPluginCreatedSecretResources } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
@@ -203,6 +204,7 @@ type AccountPluginSecretCustodyOptions = Readonly<{
     resources?: Readonly<{
         create(input: Readonly<{ name: string; value: string; assertCurrent(): void }>): Promise<string>;
         createShared?(input: Readonly<{ name: string; value: string; audience: SharedSecretAudience;
+            groupPrincipals?: PluginSharedSaveAdmission['groupPrincipals'];
             createdByPlugin: Readonly<{ pluginId: string; secretId: string }>;
             signal: AbortSignal; assertCurrent(): void }>): Promise<SharedSecretSaveResult>;
         delete(input: Readonly<{ ref: string; assertCurrent(): void }>): Promise<void>;
@@ -362,6 +364,7 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
             }) };
         },
         async createShared(input: Readonly<{ name: string; value: string; audience: SharedSecretAudience;
+            groupPrincipals?: PluginSharedSaveAdmission['groupPrincipals'];
             createdByPlugin: Readonly<{ pluginId: string; secretId: string }>;
             signal: AbortSignal; assertCurrent(): void }>) {
             return await createSharedSavedSecretForPlugin({ ...input, readCredentials,
@@ -679,6 +682,7 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
                 const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input.input.bytes);
                 assertCurrent();
                 const result = await resources.createShared({ name: input.input.label, value, audience,
+                    ...(input.admission.groupPrincipals ? { groupPrincipals: input.admission.groupPrincipals } : {}),
                     createdByPlugin: { pluginId, secretId: input.secretId }, signal: input.signal, assertCurrent });
                 const ref = parseSavedSecretRefV1(result.ref);
                 if (ref.kind !== 'shared_resource' || !Number.isSafeInteger(result.resourceRevision) || result.resourceRevision <= 0) {

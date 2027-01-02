@@ -1,5 +1,5 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
-import { TeamGroupV1Schema } from '../../teams/group.js';
+import { TeamGroupDetailV1Schema } from '../../teams/group.js';
 import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '../../teams/projections.js';
@@ -67,7 +67,7 @@ export async function executeLeveledTeamSettingDeclaration(params: LeveledSettin
       if (!group.ok) return group;
       const pendingGroup = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(group.result);
       if (pendingGroup.success) return pendingGroup.data;
-      const found = TeamGroupV1Schema.parse(group.result);
+      const found = TeamGroupDetailV1Schema.parse(group.result);
       if (found.id !== target.groupId || found.teamId !== target.teamId) return unavailable;
     }
     return describeTeamSetting(setting, team, target, memberSettings, memberReadFailure);

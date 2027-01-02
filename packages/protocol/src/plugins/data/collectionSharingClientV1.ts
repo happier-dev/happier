@@ -458,7 +458,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       return withdraw(itemShareRemovalV1(record => removeItemTeamAudiencesV1(record, ids)), paths.revokeTeamGrants,
         { ...identity, ownerAccountId: options.accountId, rowIds });
     },
-    setGrant: async (rowId: string, input: Readonly<{ principal: PrincipalRefV1; accessLevel: 'view' | 'edit'; expectedRevision: number }>) => {
+    setGrant: async (rowId: string, input: Readonly<{ principal: PrincipalRefV1; accessLevel: 'view' | 'edit'; expectedRevision: number; preserveHigherAccess?: true }>) => {
       const target = address(options.accountId, rowId);
       const current = await readForWrite(target);
       const edit = shareItemEditV1(recordId(rowId), input.principal);
@@ -466,7 +466,8 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       return press(current.dataKey ? edit : { ...edit,
         narrow: record => editItemShareV1(record, recordId(rowId), () => ({ audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 })) }, async shares => {
         const body: PluginCollectionSharingSetGrantRequestV1 = { ...target, principal: input.principal,
-          accessLevel: input.accessLevel, expectedRevision: input.expectedRevision };
+          accessLevel: input.accessLevel, expectedRevision: input.expectedRevision,
+          ...(input.preserveHigherAccess ? { preserveHigherAccess: true } : {}) };
         if (current.resource.encryptionMode === 'e2ee') {
           const census = parse(PluginCollectionSharingCensusResponseV1Schema,
             await request(paths.census, { ...target, principal: input.principal }));

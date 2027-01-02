@@ -1,6 +1,8 @@
 import { PluginDirectSecretDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
+import { PrincipalRefV1Schema, savedSecretGrantIdsFromPrincipals, type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+
 import type { PluginSharedSaveAdmission } from '../context/secrets';
 
 /**
@@ -18,9 +20,20 @@ export function readReviewedSharedSaveAdmission(
     const declaration = PluginDirectSecretDeclarationV1Schema.safeParse({ id: operands.id });
     if (!declaration.success) return undefined;
     const audience = operands.audience;
-    if (audience === null || typeof audience !== 'object' || Array.isArray(audience)
-        || Object.keys(audience).some(key => !['accountGrants', 'teamGrants', 'groupGrants'].includes(key))) return undefined;
-    const grants = audience as Readonly<Record<string, unknown>>;
+    if (audience === null || typeof audience !== 'object' || Array.isArray(audience)) return undefined;
+    let grants: Readonly<Record<string, unknown>> = audience as Readonly<Record<string, unknown>>;
+    let groupPrincipals: readonly Extract<PrincipalRefV1, { kind: 'group' }>[] = [];
+    if (Object.hasOwn(grants, 'principals')) {
+        if (Object.keys(grants).some(key => key !== 'principals') || !Array.isArray(grants.principals) || !grants.principals.length) return undefined;
+        const principals: PrincipalRefV1[] = [];
+        for (const candidate of grants.principals) {
+            const parsed = PrincipalRefV1Schema.safeParse(candidate);
+            if (!parsed.success) return undefined;
+            principals.push(parsed.data);
+        }
+        groupPrincipals = Object.freeze(principals.filter(principal => principal.kind === 'group').map(principal => Object.freeze(principal)));
+        grants = savedSecretGrantIdsFromPrincipals(principals);
+    } else if (Object.keys(grants).some(key => !['accountGrants', 'teamGrants', 'groupGrants'].includes(key))) return undefined;
     const accountGrants = SharedSavedSecretCreateInputV1Schema.shape.accountGrants.safeParse(grants.accountGrants);
     const teamGrants = SharedSavedSecretCreateInputV1Schema.shape.teamGrants.safeParse(grants.teamGrants);
     const groupGrants = SharedSavedSecretCreateInputV1Schema.shape.groupGrants.safeParse(grants.groupGrants);
@@ -33,6 +46,7 @@ export function readReviewedSharedSaveAdmission(
     return Object.freeze({
         id: declaration.data.id,
         purpose: operands.purpose,
+        ...(groupPrincipals.length ? { groupPrincipals } : {}),
         audience: Object.freeze({
             ...(accountGrants.data === undefined ? {} : { accountGrants: accountGrants.data }),
             ...(teamGrants.data === undefined ? {} : { teamGrants: teamGrants.data }),

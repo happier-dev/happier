@@ -12,6 +12,7 @@ import {
     TeamGroupRefInputV1Schema,
     TeamGroupUpdateInputV1Schema,
     TeamGroupV1Schema,
+    TeamGroupDetailV1Schema,
     TEAM_GROUPS_LIST_BATCH_PATH_V1,
     TeamGroupsListBatchInputV1Schema,
     TeamGroupsListBatchResultV1Schema,
@@ -177,7 +178,7 @@ export function registerTeamGroupRoutes(app: Fastify) {
     teamsApp.post(homeDomainActionPathForMethod("teams.groups.get", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: TeamGroupRefInputV1Schema, response: { 200: TeamGroupV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamGroupRefInputV1Schema, response: { 200: TeamGroupDetailV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
         // this the framework's own validation body would be serialized against the

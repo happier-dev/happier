@@ -18,6 +18,8 @@ export type WorktreeServiceDatabaseTarget = Extract<DatabaseTargetV1, { kind: 'w
 type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'environment' }>;
 
 export type HostDatabaseWorkbench = Readonly<{
+  readShareGroupGuests?(teamId: string, groupId: string, signal: AbortSignal): Promise<boolean | undefined>;
+  readShareGroups?(teamId: string, signal: AbortSignal): Promise<readonly Readonly<{ id: string; name: string }>[]>;
   /** The addressed Window's same-page Back location, whether or not its chrome draws a Back control. */
   readBackLocation?: () => string | undefined;
   /** The computer the host selected to serve the addressed page. */

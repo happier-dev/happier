@@ -102,9 +102,10 @@ export function requireDatabaseConnectionCollection(context: AccountDataContext)
     return requireAccountStorage(context, { code: 'database_target_unavailable', message: 'Database connection storage is unavailable.' }).collection(databaseConnections);
 }
 
-export function sharedTeamIds({ grants }: Awaited<ReturnType<ConnectionCollection['sharing']['listGrants']>>): string[] {
-    return grants.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []);
+export function sharedConnectionPrincipals({ grants }: Awaited<ReturnType<ConnectionCollection['sharing']['listGrants']>>) {
+    return grants.flatMap(({ principal }) => principal.kind === 'account' ? [] : [principal]);
 }
+
 
 export async function ownedConnection(ref: DatabaseConnectionRefV1, context: AccountDataContext) {
     const collection = requireDatabaseConnectionCollection(context);
@@ -126,11 +127,13 @@ export const readConnectionSavedSecretAction = {
     async run(input: JsonValue, context: AccountDataContext) {
         const { collection, row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
         const { label, engine, savedSecretRef, teamReadSecretRef } = row.value;
-        const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal: context.signal }));
+        const principals = sharedConnectionPrincipals(await collection.sharing.listGrants(row.rowId, { signal: context.signal }));
+        const teamIds = principals.filter(principal => principal.kind === 'team').map(principal => principal.teamId);
+        const groups = principals.filter(principal => principal.kind === 'group');
         const ref = parseSavedSecretRefV1(savedSecretRef);
         return { label, engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
             ...(teamReadSecretRef ? { teamReadSecretRef } : {}),
-            teamIds };
+            teamIds, ...(groups.length ? { groups } : {}) };
     },
 } satisfies PluginActionDefinition;
 

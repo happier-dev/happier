@@ -3,6 +3,8 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { TeamGroupDetailV1Schema } from '@happier-dev/protocol/teams';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SharedSecretAudience, SharedSecretSaveResult } from '@happier-dev/plugin-sdk/secrets';
 
@@ -20,6 +22,7 @@ import { repairSavedSecretResourceEnvelopesForOperation } from './repairSavedSec
 /** Shared host resource creation; sealing, audience and storage retain their existing owners. */
 export async function createSharedSavedSecretForOperation(input: Readonly<{
     name: string; value: string; audience: SharedSecretAudience; expectedScopeKey: string;
+    groupPrincipals?: readonly Extract<PrincipalRefV1, { kind: 'group' }>[];
     createdByPlugin?: Readonly<{ pluginId: string; secretId: string }>;
     signal: AbortSignal; assertCurrent(): void | Promise<void>;
     readCredentials(): Promise<StoredCredentials | null>;
@@ -52,16 +55,26 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
         if (storage.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(credentials)) {
             throw new PluginError({ code: 'secret_save_client_required', message: 'Shared save requires authorized Account encryption custody' });
         }
+        const context = { surface: 'cli' as const, signal: input.signal };
+        const { homeDomainAction: home, itemShareRecord } = createAccountServerActionDeps({ credentials, token: credentials.token,
+            isCredentialCurrent: async () => { await assertCurrent(); return true; } });
+        if (!home) throw new PluginError({ code: 'plugin_secret_custody_unavailable', message: 'Resource creation is unavailable' });
+        for (const { teamId, groupId } of input.groupPrincipals ?? []) {
+            const group = await home({ actionId: 'teams.groups.get', input: { v: 1, teamId, groupId }, context, signal: input.signal });
+            const failure = ActionExecuteFailureSchema.safeParse(group);
+            if (failure.success) throw new PluginError({ code: failure.data.errorCode, message: failure.data.error, effectAttempted: false });
+            const detail = TeamGroupDetailV1Schema.safeParse(group);
+            if (!detail.success || detail.data.teamId !== teamId || detail.data.id !== groupId || detail.data.archivedAt !== null) {
+                throw new PluginError({ code: 'group_not_found', effectAttempted: false });
+            }
+        }
+        await assertCurrent();
         const prepared = await prepareSavedSecretResourceCreateForOperation({ credentials, accountId,
             ...(input.createdByPlugin ? { createdByPlugin: input.createdByPlugin } : {}),
             accountMode: storage.mode, displayName: input.name, kind: 'other', value: input.value,
             serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal });
-        const { homeDomainAction: home, itemShareRecord } = createAccountServerActionDeps({ credentials, token: credentials.token,
-            isCredentialCurrent: async () => { await assertCurrent(); return true; } });
-        if (!home) throw new PluginError({ code: 'plugin_secret_custody_unavailable', message: 'Resource creation is unavailable' });
         await assertCurrent();
         const actionId = 'secrets.shared.create' as const;
-        const context = { surface: 'cli' as const, signal: input.signal };
         const createInput = { ...prepared, ...input.audience };
         // This runs below Action admission, so it keeps the sharer's record itself.
         const result = await executeItemShareActionV1({ actionId, input: createInput,

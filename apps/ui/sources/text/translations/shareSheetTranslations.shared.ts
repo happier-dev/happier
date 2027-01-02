@@ -192,6 +192,8 @@ export type ShareSheetTranslations = Readonly<{
             databaseBelongsTo: (params: Readonly<{ name: string }>) => string;
             databaseBelongsToOther: string;
             teamsOnly: (params: Readonly<{ names: string }>) => string;
+            groupGuests: (params: Readonly<{ name: string }>) => string;
+            groupGuestsUnknown: (params: Readonly<{ name: string }>) => string;
             file: (params: Readonly<{ database: string }>) => string;
             fileAndQuery: (params: Readonly<{ query: string }>) => string;
             ownPage: string;
@@ -407,7 +409,9 @@ export const shareSheetTranslationsEnglish = { en: {
                 queryBelongsToOther: 'The query belongs to somebody else, who can share it.',
                 databaseBelongsTo: ({ name }) => `The database belongs to ${name}, who can share it.`,
                 databaseBelongsToOther: 'The database belongs to somebody else, who can share it.',
-                teamsOnly: ({ names }) => `Only whole Teams can get read access to the database, not ${names}.`,
+                teamsOnly: ({ names }) => `Only a Team or Group can get read access to the database, not ${names}.`,
+                groupGuests: ({ name }) => `Guests in ${name} can read it too.`,
+                groupGuestsUnknown: ({ name }) => `${name} may include guests, who can read it too.`,
                 file: ({ database }) => `The database${database} is a file on a computer, so it can’t be shared.`,
                 fileAndQuery: ({ query }) => `They don’t have the query${query} either.`,
                 ownPage: 'Share the database from its own page.',

@@ -2,6 +2,8 @@ import {
     TeamGroupMemberMutationResultV1Schema,
     TeamGroupMembersPageV1Schema,
     TeamGroupV1Schema,
+    TeamGroupDetailV1Schema,
+    type TeamGroupDetailV1,
     TeamGroupsPageV1Schema,
     type SessionHistoryAccessV1,
     type TeamActionIdV1,
@@ -71,13 +73,13 @@ export async function getTeamGroup(params: Readonly<{
     address: TeamAddress;
     groupId: string;
     signal?: AbortSignal;
-}>): Promise<TeamGroupOutcome<TeamGroupV1>> {
+}>): Promise<TeamGroupOutcome<TeamGroupDetailV1>> {
     const outcome = await runTeamAction({
         scope: params.scope,
         actionId: 'teams.groups.get',
         signal: params.signal,
         input: { v: 1, teamId: params.address.teamId, groupId: params.groupId },
-        parse: (value) => TeamGroupV1Schema.parse(value),
+        parse: (value) => TeamGroupDetailV1Schema.parse(value),
     });
     return outcome.kind === 'succeeded' ? succeeded(outcome.value) : failed(outcome.failure);
 }

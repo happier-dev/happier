@@ -4,11 +4,11 @@ import type { AccountDataContext } from './accountDataContext.js';
 import { connectionPlacement, ownedConnection } from './connectionRecords.js';
 
 export const readOnlyTeamShareReview = {
-    title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' },
+    title: { key: 'plugins.database.connect.readOnlyShareAction', fallback: 'Share read-only database access' },
     dangerLevel: 'writesRemote',
     confirmation: {
-        title: { key: 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion', fallback: 'Create a read-only database login and share it with the Team?' }, mountedReview: 'exact_input',
-        body: { key: 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe', fallback: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. This login also reads tables your login creates later. Your own login stays private.' },
+        title: { key: 'plugins.database.connect.readOnlyShareReviewTitle', fallback: 'Share read-only database access?' }, mountedReview: 'exact_input',
+        body: { key: 'plugins.database.connect.readOnlyShareReviewBody', fallback: 'Workbench shares a login that the database limits to reading. It can also read tables your login creates later. Your own login stays private.' },
         inputFields: [{ path: 'audience.teamGrants.[]', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
 } as const;
