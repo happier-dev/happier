@@ -1522,6 +1522,8 @@ describe('workflow Run startup/reconnect recovery', () => {
         sequence: root ? '0' : '1', parentRecordId: root ? null : rootId, memberOrdinal: '0', attempt: '0' },
       progress: { kind: 'happier.workflow-progress.v1', blockKind: root ? 'root' : 'step',
         invocationPath: { blockId: root ? '$root' : 'step', scope: [] }, attempt: '0', logicalInvocationRecordId: id,
+        // Admission records the start of every step that began, also of one whose launch is unknown.
+        ...(root ? {} : { timing: { startedAt: new Date(1).toISOString() } }),
         ...(!root && scenario !== 'unknown_launch' ? { workspace: { descriptor: { machineId: sessionMachineId, directory: '/repo', checkoutRootPath: '/repo' },
           ...(remote ? { sessionCreationKey: creationKey } : {}) },
           execution: startup ? { kind: 'action' as const, actionId: 'session.spawn_new', actionRequestId: creationKey,
