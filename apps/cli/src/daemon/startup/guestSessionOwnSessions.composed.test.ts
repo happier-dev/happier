@@ -2003,9 +2003,9 @@ it.each(['running', 'stopped by itself', 'stopped by its person'] as const)("let
   const send = (sessionId: string, localId: string) => agent.act('session.message.send', { sessionId, localId, message: 'It is done.', reply: 'none' });
 
   const sent = await send(other.sessionId, 'told');
-  expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
-  // A message nobody reads yet is never only "accepted".
-  expect(JSON.stringify(sent).includes('Its person stopped this Session'), JSON.stringify(sent)).toBe(state === 'stopped by its person');
+  // A message nobody reads yet is never "accepted": it waits, and the Agent reads why.
+  expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: state === 'stopped by its person'
+    ? { status: 'held', localId: 'told', failureCause: { errorCode: 'held_by_person' } } : { status: 'accepted' } });
   // The Home asks this computer for the start only when the person left the Session to end by itself.
   const startedFor: Array<string | undefined> = [];
   const start = () => reopenWaitingScopedSessions({ token: fixture.ownerCredentials.token, serverId: fixture.serverId, machineId: fixture.home.machineId,

@@ -3039,14 +3039,9 @@ export async function sendSessionMessage(
   }
 
   if (heldExplicitSend) {
-    if (params.targetRunsHere) {
-      const message = 'Its person stopped this Session. The message is read when they resume it or write to it';
-      return { ...projectHeldExplicitSend(localId, 'held_by_person'), admissionResult, message,
-        startFailure: { kind: 'launch_error', code: 'held_by_person', message } };
-    }
     // A managing Session's Stop holds the Session for that manager. Only its Resume restarts it.
     const managerSessionId = stop !== null && !('status' in stop) ? stop.managerSessionId : undefined;
-    const code = readSessionStopHoldCauseV1(decryptedMetadata) ?? 'held_by_person';
+    const code = params.targetRunsHere ? 'held_by_person' : readSessionStopHoldCauseV1(decryptedMetadata) ?? 'held_by_person';
     const recovery = managerSessionId !== undefined && managerSessionId === params.callerSessionId
       ? { actionId: SESSION_OPEN_ACTION_ID_V1, input: { sessionId, intent: 'resume' as const } } : undefined;
     return { ...projectHeldExplicitSend(localId, code, recovery), admissionResult };
