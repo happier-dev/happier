@@ -3851,7 +3851,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     share: null,
                 } });
             }
-            if (url.pathname === `/v1/sessions/${sessionId}/turns`) return emptySessionTurnsResponse(sessionId);
             return new Response(null, { status: 404 });
         });
 
@@ -3875,9 +3874,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(requestMock).not.toHaveBeenCalled();
         expect(storage.getState()).toBe(stateBeforeRefresh);
         expect(storage.getState().sessions[sessionId]).toBe(activeProjectionBeforeRefresh);
-        // One batch read: its detail and turns parts are the only external facts consulted.
+        // Submit refresh needs the Session detail alone and must stop at retirement.
         expect(runtimeFetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname))
-            .toEqual([`/v2/sessions/${sessionId}`, `/v1/sessions/${sessionId}/turns`]);
+            .toEqual([`/v2/sessions/${sessionId}`]);
         const [requestUrl, requestInit] = runtimeFetchMock.mock.calls[0]!;
         expect(new URL(String(requestUrl)).origin).toBe('https://home-b-refresh.example');
         expectHeaderValue(requestInit?.headers, 'Authorization', `Bearer ${mountedToken}`);
