@@ -14,6 +14,13 @@ import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { createPythonPtyRelayProvider } from '@/terminal/pty/pythonRelay';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import type { Disposable } from '@happier-dev/plugin-sdk';
+import type {
+    ManagedServiceNativeInstanceV1,
+    ManagedServiceNativeLogReadV1,
+    ManagedServiceNativeLogResultV1,
+    ManagedServiceNativeLogWatchV1,
+} from '@happier-dev/plugin-sdk/managed-services';
 
 describe('workspace service log visibility', () => {
     it('allows the starter but refuses another Machine-Use Account at approval and page read', async () => {
@@ -23,6 +30,18 @@ describe('workspace service log visibility', () => {
         const target = { serverId: 'home', machineId: 'machine' };
         const workspace = { ...target, id: 'alice-workspace', rootPath: fixture.happyHomeDir, createdAtMs: 1 };
         let nativeLogReads = 0;
+        function readNativeLogs(instance: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogReadV1): Promise<ManagedServiceNativeLogResultV1>;
+        function readNativeLogs(instance: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogWatchV1): Promise<Disposable>;
+        async function readNativeLogs(
+            _instance: ManagedServiceNativeInstanceV1,
+            request: ManagedServiceNativeLogReadV1 | ManagedServiceNativeLogWatchV1,
+        ): Promise<ManagedServiceNativeLogResultV1 | Disposable> {
+            if (request.kind === 'watch') throw new Error('The Logs page must read without subscribing');
+            nativeLogReads++;
+            return { kind: 'page', page: {
+                sourceRevision: 'alice-web-output', text: 'alice service output', nextCursor: null, truncated: false,
+            } };
+        }
         try {
             const service = await owner.superviseProject({ kind: 'workspace', workspace,
                 declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest', name: 'web' } },
@@ -35,9 +54,7 @@ describe('workspace service log visibility', () => {
                     lifecycle: {
                         async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
                         async stop() { return { status: 'stopped' }; },
-                        async logs() { nativeLogReads++; return { kind: 'page', page: {
-                            sourceRevision: 'alice-web-output', text: 'alice service output', nextCursor: null, truncated: false,
-                        } }; },
+                        logs: readNativeLogs,
                     } } },
                 authorizeLaunch: async () => ({ command: process.execPath, args: [], env: {}, release: async () => {} }),
             });
