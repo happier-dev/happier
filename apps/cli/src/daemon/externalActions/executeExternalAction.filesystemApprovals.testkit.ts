@@ -6,6 +6,7 @@ import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -14,10 +15,12 @@ import { expect, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import * as syncClient from '@happier-dev/sync-client/socket/createHappierSocket';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -107,7 +110,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { readStoredCredentialsForServerId, sameStoredCredentials, updateSettings, writeStoredCredentialsForServerId, encodeStoredCredentials, writeDaemonState, type StoredCredentials } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createExternalActionSourceMachineRpcExecution, projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -884,12 +887,14 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const nativeIo = createProjectNativeIo();
   const spawned: SetupBoundaryPty[] = [];
   const spawnWaiters = new Map<number, (pty: SetupBoundaryPty) => void>();
+  const spawnCommands: Parameters<ptyBoundary.PtyProvider['spawn']>[0][] = [];
   let setupTerminals: TerminalPtySessionManager | undefined;
   if (setup || worker || actionId === 'machines.terminal.open' || Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)) {
     // Substitute the OS boundary, preserving one installed terminal store for
     // both the finite producer and the authenticated output RPC consumer.
     vi.spyOn(ptyBoundary, 'createNodePtyProvider').mockReturnValue({ spawn(params) {
       const index = spawned.length;
+      spawnCommands.push(params);
       const pty = new SetupBoundaryPty(3456 + index, params.options.cwd);
       spawned.push(pty); spawnWaiters.get(index)?.(pty); spawnWaiters.delete(index);
       return pty;
@@ -2388,6 +2393,56 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       return { machineId: target.machineId,
         targetId: declaration.id, workspace: { serverId: 'srv_n2', workspaceId: ref.id, machineId: target.machineId, rootPath },
         declaration: declaration.declaration };
+    },
+    async runScopedProjectScriptAction(requestedActionId: 'projects.inspect' | 'projects.script.run', input: unknown) {
+      // The Home boundary vouches for the execution target. The installed daemon opens and checks the actual invocation.
+      const projectTarget = { kind: 'machine', machineId: ref.machineId, project: { machineId: ref.machineId,
+        directory: RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1, workspaceRefId: ref.id } } as const;
+      const authentication = { kind: 'account', tokenEpoch: 1 } as const;
+      const requestId = randomUUID();
+      const binding = { serverIdentityId: homeId, accountId: 'account', authentication,
+        actionId: requestedActionId, requestId, target: projectTarget };
+      const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+      const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, material,
+        randomBytes: tweetnacl.randomBytes, input, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'synthetic-home-root',
+        binding: { ...binding, installationId: installation.installationId, machineId: ref.machineId,
+          restrictedTarget: true, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
+          custodianAccountId: cliPolicy?.machineCustodianAccountId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+        installationRecipient: installationRecipientAnswerFixture(installation, installation.installationId) });
+      const invocation = projectExternalActionRequesterInvocationV1({ actionId: requestedActionId,
+        account: { accountId: 'account', serverId: homeId }, target: projectTarget, authentication,
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+        requesterPolicy: { requestId, input, settings: normalizeActionsSettingsV1(accountSettings.actionsSettingsV1),
+          settingsWithheld: true, settingsVersion: 1, projectRows: { workspaceRefs: [ref] } } });
+      if (!invocation || 'ok' in invocation) throw new Error('The scoped script invocation could not be prepared');
+      const executionAuthorization = sealManagedControllerActionCodecV1({ authorization, invocation, material,
+        ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes });
+      const result = await deliverExternalAction({ actionId: requestedActionId, envelope, executionAuthorization, surface: 'ui',
+        principal: { accountId: 'account', authority: 'present_user', authentication },
+        machineAdmission: admission });
+      if (result.kind !== 'response' || result.response.v !== 2) throw new Error(`The daemon refused ${requestedActionId}: ${result.kind}`, {
+        cause: 'failureCause' in result ? result.failureCause : undefined,
+      });
+      const execution = openExternalActionResponseV2({ envelope: result.response, binding, material, request: envelope });
+      if (!execution) throw new Error('The scoped script response could not be opened');
+      if (execution.ok) retainOperation(execution.result);
+      return execution;
+    },
+    guestTerminals: () => (setupTerminals?.list() ?? []).filter(terminal =>
+      setupTerminals?.getCustody(terminal.terminalId)?.requesterAccountId === 'account'),
+    async executeFixturePackageScript(index: number) {
+      const command = spawnCommands[index];
+      const pty = spawned[index];
+      // The test tool resolver supplies a stand-in absolute path. Run the observed package command
+      // at the OS boundary against the fixture, preserving the selected arguments and checkout.
+      expect(command.file).toBe('/managed/npm');
+      if (!Array.isArray(command.args)) throw new Error('Expected the package manager argument vector');
+      const result = await promisify(execFile)(basename(command.file), [...command.args], { cwd: command.options.cwd });
+      pty.emitBytes(Buffer.from(result.stdout));
+      pty.exit(0);
     },
     async run(input: unknown, surface: 'ui' | 'cli', proposalAtIssuer: boolean | 'unsigned-ui' = false,
       authority: 'present_user' | 'account_automation' = 'account_automation', requestedActionId: ActionId = actionId,

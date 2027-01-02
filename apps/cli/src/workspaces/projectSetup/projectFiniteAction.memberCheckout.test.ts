@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -163,8 +164,9 @@ async function finiteHarness(
   directory: string,
   ref: WorkspaceRefV1,
   isolation: 'member' | 'off',
-  executeNativeScript?: (frame: AgentLaunchPayload) => Promise<number>,
+  executeNativeScript?: (frame: AgentLaunchPayload, output: (data: string) => void) => Promise<number>,
   workflowIngress?: 'inline' | 'replay',
+  packageManager?: string,
 ) {
   const rows = [createPlainProjectAccountRefRow(ref)];
   const accountRows = createProjectAccountRowsHttpBoundary(rows);
@@ -200,7 +202,7 @@ async function finiteHarness(
               void readAgentLaunchFrame(Readable.from([Buffer.from(data)], { objectMode: false }), 'terminal')
                 .then(async (frame) => {
                   receiveData?.(AGENT_LAUNCH_TERMINAL_ACCEPTED);
-                  const exitCode = await executeNativeScript(frame);
+                  const exitCode = await executeNativeScript(frame, data => receiveData?.(data));
                   receiveExit?.({ exitCode });
                 }).catch(() => receiveExit?.({ exitCode: 1 }));
             },
@@ -276,7 +278,7 @@ async function finiteHarness(
         mutate: async () => { throw new Error('Unexpected worker preference write'); },
       },
     }),
-    nativeIo: { resolveTool: async () => null },
+    nativeIo: { resolveTool: async tool => tool === 'npm' && packageManager ? { executablePath: packageManager, version: '1' } : null },
     environmentIo: createProjectNativeToolchainIoForHost({
       resolveTool: async () => null,
     }),
@@ -353,7 +355,7 @@ async function finiteHarness(
       { accountId: 'member', machineId: 'machine' },
       'operation',
     );
-  return { address, invoke, terminal, operationRuntime, post, spawned };
+  return { address, invoke, terminal, operationRuntime, post, spawned, terminalSessions };
 }
 
 it
@@ -602,3 +604,38 @@ it.skipIf(process.platform !== 'linux').each(['valid', 'malformed', 'undeclared 
     });
   },
 );
+
+it.skipIf(process.platform !== 'linux')('runs a package script in the member checkout and streams its output', async () => {
+  await withTempDir('member-finite-package-', async directory => {
+    const root = join(memberIdentity.workspaceRoot, 'accepted');
+    const checkout = join(directory, 'accepted');
+    await mkdir(checkout);
+    await writeFile(join(checkout, 'package.json'), JSON.stringify({ scripts: { check: 'echo MEMBER_NATIVE_OUTPUT' } }));
+    boundary.mounts = [{ path: memberIdentity.workspaceRoot, backing: directory, uid: 2401, gid: 2400, mode: 0o40710 }];
+    boundary.privateRoots = [root];
+    boundary.launch = async (input, output, signal) => {
+      await readAgentLaunchFrame(input);
+      await runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => memberIdentity.workspaceRoot });
+    };
+
+    const npm = execFileSync('which', ['npm'], { encoding: 'utf8' }).trim();
+    const h = await finiteHarness(directory, {
+      id: 'accepted', serverId: 'home', machineId: 'machine', rootPath: root, createdAtMs: 1, projectKey: 'project',
+    }, 'member', async (frame, output) => {
+      expect(frame).toMatchObject({ cwd: root, executable: npm, nativeIdentity: { agentUid: 2401 } });
+      output(execFileSync(frame.executable, [...frame.args], { cwd: checkout, encoding: 'utf8' }));
+      return 0;
+    }, undefined, npm);
+    expect(await h.invoke('projects.script.run', { workspace: h.address, selection: {
+      kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'check' },
+    } })).toMatchObject({ operation: { operationId: 'operation' } });
+    expect(await h.terminal()).toMatchObject({ state: 'succeeded' });
+    const [terminal] = h.terminalSessions.list();
+    expect(h.terminalSessions.getCustody(terminal.terminalId)).toMatchObject({ requesterAccountId: 'member' });
+    const bytes = h.terminalSessions.readBytes({ terminalId: terminal.terminalId, byteOffset: 0, maxBytes: 4096, maxChunks: 16 });
+    if (!bytes.ok || bytes.mode !== 'bytes') throw new Error('The member terminal did not expose a byte stream');
+    expect(Buffer.concat(bytes.chunks.map(chunk => chunk.bytes)).toString()).toContain('MEMBER_NATIVE_OUTPUT');
+    expect(boundary.phases).not.toContain('daemon_definition_read');
+    expect(boundary.childFailure).toBeUndefined();
+  });
+});

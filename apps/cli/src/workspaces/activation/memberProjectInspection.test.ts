@@ -190,8 +190,13 @@ it.skipIf(process.platform !== 'linux').each([PROJECT_DEFINITION_INSPECT_ACTION_
     });
 });
 
-it.skipIf(process.platform !== 'linux').each([PROJECT_DEFINITION_INSPECT_ACTION_ID, PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID])(
-    'keeps requester Account reads and native allocation around the installed %s action', async actionId => {
+it.skipIf(process.platform !== 'linux').each([
+    { actionId: PROJECT_DEFINITION_INSPECT_ACTION_ID, read: { kind: 'editor', target: 'repository' } },
+    { actionId: PROJECT_DEFINITION_INSPECT_ACTION_ID, read: { kind: 'placement' } },
+    { actionId: PROJECT_DEFINITION_INSPECT_ACTION_ID, read: { kind: 'overview', detectedRows: 6 } },
+    { actionId: PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID, read: undefined },
+] as const)(
+    'reads the accepted checkout as the member for $actionId $read', async ({ actionId, read }) => {
     await withTempDir('accepted-member-project-', async directory => {
         const requesterIdentity = { kind: 'isolated' as const, separationRequired: true,
             requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' } };
@@ -213,11 +218,15 @@ it.skipIf(process.platform !== 'linux').each([PROJECT_DEFINITION_INSPECT_ACTION_
         const rows = [createPlainProjectAccountRefRow({ id: 'accepted', serverId: 'home', machineId: 'machine', rootPath: root, createdAtMs: 1 })];
         const accountHttp = mockProjectAccountRowsHttpBoundary(rows);
         const signal = new AbortController().signal;
-        const ingress: RpcHandlerContext = { signal, transportRequestId: 'member-inspection' };
+        const ingress: RpcHandlerContext = { signal, transportRequestId: 'member-inspection',
+            machineAdmission: { actorAccountId: 'member', custodianAccountId: 'member', machineId: 'machine',
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        };
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature`, encryption: null };
         const snapshot = { enabled: true, memberProvisioning: 'linuxUsersV1' as const,
             status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [] };
-        const runtime = { credentials, serverId: 'home', serverHttpBaseUrl: 'https://member-home.test',
+        const runtime = { credentials, accountId: 'member', serverId: 'home', serverHttpBaseUrl: 'https://member-home.test',
             requesterIdentity, nativeOperationRuntime: { prepareNativeOperation: (input: Parameters<typeof prepareRequesterNativeOperation>[0]) => prepareRequesterNativeOperation(input, {
                 homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation',
                 machine: { read: () => snapshot, managedHappierBinaryPath: '/opt/happier/cli/current/happier',
@@ -248,9 +257,10 @@ it.skipIf(process.platform !== 'linux').each([PROJECT_DEFINITION_INSPECT_ACTION_
         });
         const result = await client.createProjectDefinitionAction('home', ingress)({ actionId,
             input: { workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'accepted', rootPath: root },
-                ...(actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID ? { read: { kind: 'editor', target: 'repository' } } : {}) }, context: {} });
+                ...(read ? { read } : {}) }, context: {} });
         if (actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID) {
-            expect(result).toMatchObject({ definition: { document: { bytes } } });
+            expect(result).toMatchObject({ definition: { document: { status: 'valid' } } });
+            if (read?.kind === 'editor') expect(result).toMatchObject({ definition: { document: { bytes } } });
             expect(boundary.phases).toContain('member_definition_read');
         } else expect(result).toMatchObject({ kind: 'unavailable', code: 'project_worktree_ports_active', reason: 'active' });
         expect(boundary.phases).not.toContain('daemon_definition_read');

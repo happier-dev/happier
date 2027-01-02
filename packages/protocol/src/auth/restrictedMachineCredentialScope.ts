@@ -1,5 +1,5 @@
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '../actions/projectDefinitionActionIdsV1.js';
-import { ProjectDefinitionInspectInputSchema } from '../actions/projectDefinitionActionFamily.js';
+import { ProjectDefinitionInspectInputSchema, type ProjectDefinitionWorkspace } from '../actions/projectDefinitionActionFamily.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { ProjectScriptRunInputV1Schema } from '../actions/projectScriptRunInputV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
@@ -132,17 +132,18 @@ export function isRestrictedProjectScriptBindingV1(binding: ScopedRunBindingFact
     && (binding.actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID || binding.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1);
 }
 
-/** The Script card reads declarations and runs a name from those declarations on this checkout. */
-export function readRestrictedProjectScriptWorkspaceV1(actionId: string, input: unknown) {
+/** The Scripts views and placement lookup read from the same checkout that runs the selected script. */
+export function readRestrictedProjectScriptWorkspaceV1(actionId: string, input: unknown): ProjectDefinitionWorkspace | undefined {
   if (actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID) {
     const { data } = ProjectDefinitionInspectInputSchema.safeParse(input);
     if (!data || data.reviewSetupConsent || data.reviewSharedSetup) return;
     const read = data.read;
-    if (read?.kind === 'scripts' || read?.kind === 'execution' && read.command?.usage === 'script') return data.workspace;
+    if (read?.kind === 'scripts' || read?.kind === 'placement' || read?.kind === 'overview' || read?.kind === 'rail'
+        || read?.kind === 'execution' && read.command?.usage === 'script') return data.workspace;
   }
   if (actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1) {
     const { data } = ProjectScriptRunInputV1Schema.safeParse(input);
-    if (data?.selection.kind === 'named' && (!data.choice || data.choice.kind === 'primary')
+    if (data && (data.selection.kind === 'named' || data.selection.source.kind === 'native') && (!data.choice || data.choice.kind === 'primary')
         && !data.environmentBindings && !data.scriptInput && !data.report && !data.expectedReading
         && !data.memoryDemand && !data.successExitCodes) return data.workspace;
   }

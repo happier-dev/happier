@@ -70,6 +70,40 @@ function nativeReviewDigest(result: unknown): string {
 }
 
 describe('Machine filesystem approval continuity from UI and paired terminal', () => {
+  it.skipIf(process.platform === 'win32')('inspects and runs an accepted Restricted guest package script on the daemon', async () => {
+    const h = await createHarness('projects.script.run', 'allowed', false, 'srv_n2', undefined, false, false, {
+      authentication: 'account', machineCustodianAccountId: 'owner', machineRole: 'use', additionalActionIds: ['projects.inspect'],
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    });
+    try {
+      const { id: workspaceId, serverId, machineId, rootPath } = h.ref;
+      const workspace = { workspaceId, serverId, machineId, rootPath };
+      const source = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'check' } as const;
+      await writeFile(join(rootPath, 'package.json'), JSON.stringify({ scripts: { check: 'echo RESTRICTED_NATIVE_OUTPUT' } }));
+      for (const read of [{ kind: 'placement' }, { kind: 'overview', detectedRows: 6 }] as const) {
+        expect(await h.runScopedProjectScriptAction('projects.inspect', { workspace, read })).toMatchObject({
+          ok: true, result: { definition: { document: expect.objectContaining({ status: 'valid' }) } },
+        });
+      }
+      const result = await h.runScopedProjectScriptAction('projects.script.run', { workspace, selection: { kind: 'native', source } });
+      expect(result).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error(result.errorCode);
+      const { operation } = ProjectCommandActionOutputV1Schema.parse(result.result);
+      const pty = await Promise.race([h.waitForSpawn(0), h.terminalPressAs({ accountId: 'account', role: 'use' },
+        ACTION_OPERATION_RPC_METHODS_V2.get, { operationId: operation.operationId, waitForTerminal: true })]);
+      expect(pty).toMatchObject({ cwd: rootPath });
+      expect(h.guestTerminals()).toHaveLength(1);
+      const { terminalId } = h.guestTerminals()[0];
+      await h.executeFixturePackageScript(0);
+      const stream = TerminalStreamReadResponseSchema.parse(await h.readTerminalAs(terminalId, 'account'));
+      if (!stream.ok) throw new Error('The guest could not read their own script output');
+      const output = Buffer.concat(stream.frames.flatMap(frame => frame.t === 'bytes'
+        ? [Buffer.from(decodeTerminalStreamBytesFrame(frame))] : [])).toString();
+      expect(output).toContain('RESTRICTED_NATIVE_OUTPUT');
+      expect(await h.readTerminalAs(terminalId, 'owner')).toMatchObject({ ok: false, code: 'terminal_forbidden' });
+    } finally { await h.close(); }
+  });
+
   it('keeps the normal CLI Run lookup reply on another person’s computer', async () => {
     const actionId = 'execution.run.get';
     const h = await createHarness(actionId, 'allowed', false, 'srv_n2', undefined, false, false,

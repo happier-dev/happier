@@ -1,3 +1,6 @@
+import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '../actions/projectDefinitionActionIdsV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { readRestrictedProjectScriptWorkspaceV1 } from './restrictedMachineCredentialScope.js';
 import { describe, expect, it } from 'vitest';
 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
@@ -127,5 +130,48 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
   it('lets a scoped start travel with its own codec', () => {
     expect(readRestrictedRequesterAccountRefusalV1({ restrictedSessionSpawnCodec: true, actionId: 'session.spawn_new' },
       'forwarded_context')).toBeNull();
+  });
+});
+
+describe('the Restricted Project Scripts scope', () => {
+  const workspace = { serverId: 'home', workspaceId: 'checkout', machineId: 'shared', rootPath: '/project' };
+  const named = { kind: 'named', name: 'check' } as const;
+  const native = { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'check' } } as const;
+
+  it.each([
+    { kind: 'placement' }, { kind: 'overview', detectedRows: 6 }, { kind: 'rail', detectedRows: 12 }, { kind: 'scripts' },
+    { kind: 'execution', command: { usage: 'script', name: 'check' } },
+  ])('admits the $kind inspection on the requested checkout', read => {
+    expect(readRestrictedProjectScriptWorkspaceV1(PROJECT_DEFINITION_INSPECT_ACTION_ID, { workspace, read })).toEqual(workspace);
+  });
+
+  it.each([named, native])('admits a $kind script on the primary checkout', selection => {
+    for (const choice of [undefined, { kind: 'primary' }]) {
+      expect(readRestrictedProjectScriptWorkspaceV1(PROJECT_SCRIPT_RUN_ACTION_ID_V1, { workspace, selection, choice })).toEqual(workspace);
+    }
+  });
+
+  it.each([
+    { read: { kind: 'detail', sources: [] } }, { reviewSetupConsent: true }, { reviewSharedSetup: { sourceId: 'source' } },
+    { read: { kind: 'execution', command: { usage: 'service', name: 'check' } } },
+  ])('refuses inspections outside the Scripts scope (%j)', input => {
+    expect(readRestrictedProjectScriptWorkspaceV1(PROJECT_DEFINITION_INSPECT_ACTION_ID, {
+      workspace, read: { kind: 'scripts' }, ...input,
+    })).toBeUndefined();
+  });
+
+  it('refuses a plug-in native selection', () => {
+    const selection = { kind: 'native', source: { kind: 'pluginNative', adapter: { pluginId: 'acme.tasks', localId: 'runner' },
+      file: 'tasks.yml', target: 'verify' } };
+    expect(readRestrictedProjectScriptWorkspaceV1(PROJECT_SCRIPT_RUN_ACTION_ID_V1, { workspace, selection })).toBeUndefined();
+  });
+
+  it.each([named, native])('refuses environment bindings and worker placement for a $kind script', selection => {
+    for (const input of [
+      { environmentBindings: { v: 1, bindings: { CHECK_TOKEN: { ref: 'fixture-token' } } } },
+      { choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } } },
+    ]) {
+      expect(readRestrictedProjectScriptWorkspaceV1(PROJECT_SCRIPT_RUN_ACTION_ID_V1, { workspace, selection, ...input })).toBeUndefined();
+    }
   });
 });
