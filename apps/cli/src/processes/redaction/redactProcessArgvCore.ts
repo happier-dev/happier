@@ -3,14 +3,15 @@ import { isSensitiveCliValueFlag, SENSITIVE_CLI_VALUE_FLAG_NAMES } from '@/auth/
 
 // A shell word may join quoted/unquoted fragments or contain escaped whitespace.
 const SECRET_VALUE_SOURCE = String.raw`(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]|[^\s"'\\])*`;
-const SECRET_FLAG_PATTERN = new RegExp(String.raw`((?:--?|\/)(?:api[-_]?key|auth|bearer|password|passwd|pwd|secret|token)(?:=|\s+))(${SECRET_VALUE_SOURCE})`, 'gi');
+const SECRET_FLAG_PATTERN = new RegExp(String.raw`((?:--?|\/)(?:api[-_]?key|auth|bearer|passphrase|password|passwd|pwd|secret|token)(?:=|\s+))(${SECRET_VALUE_SOURCE})`, 'gi');
 // Happier's own secret flags come from their CLI owner; the generic list above covers other tools.
 const HAPPIER_SECRET_FLAG_SOURCE = SENSITIVE_CLI_VALUE_FLAG_NAMES.join('|');
 const HAPPIER_SECRET_FLAG_PATTERN = new RegExp(String.raw`(^|\s)(?:"(${HAPPIER_SECRET_FLAG_SOURCE})=(?:\\[\s\S]|[^"\\])*(?:"|$)${SECRET_VALUE_SOURCE}|'(${HAPPIER_SECRET_FLAG_SOURCE})=[^']*(?:'|$)${SECRET_VALUE_SOURCE}|((?:${HAPPIER_SECRET_FLAG_SOURCE})(?:=|\s+))${SECRET_VALUE_SOURCE})`, 'g');
-const SECRET_ENV_NAME_SOURCE = '(?=[A-Za-z_])[A-Za-z0-9_]*(?:api[-_]?key|auth|bearer|password|passwd|pwd|secret|token)[A-Za-z0-9_]*';
-const QUOTED_SECRET_ENV_ASSIGNMENT_PATTERN = new RegExp(String.raw`(^|\s)(?:"(${SECRET_ENV_NAME_SOURCE})=(?:\\[\s\S]|[^"\\])*(?:"|$)|'(${SECRET_ENV_NAME_SOURCE})=[^']*(?:'|$))`, 'gi');
-const SECRET_ENV_ASSIGNMENT_PATTERN = new RegExp(`((?:^|[\\s{,])${SECRET_ENV_NAME_SOURCE}=)(${SECRET_VALUE_SOURCE})`, 'gi');
+const SECRET_ENV_NAME_SOURCE = '(?=[A-Za-z_])[A-Za-z0-9_]*(?:api[-_]?key|auth|bearer|passphrase|password|passwd|pwd|secret|token|_pass(?![A-Za-z0-9_]))[A-Za-z0-9_]*';
+const QUOTED_SECRET_ENV_ASSIGNMENT_PATTERN = new RegExp(String.raw`(^|[\s=])(?:"((?:--env=)?${SECRET_ENV_NAME_SOURCE})=(?:\\[\s\S]|[^"\\])*(?:"|$)|'((?:--env=)?${SECRET_ENV_NAME_SOURCE})=[^']*(?:'|$))`, 'gi');
+const SECRET_ENV_ASSIGNMENT_PATTERN = new RegExp(`((?:^|[\\s{,=])${SECRET_ENV_NAME_SOURCE}=)(${SECRET_VALUE_SOURCE})`, 'gi');
 const URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s\/?#"'<>]*@/gu;
+const URL_PARAMETER_PATTERN = /([?&#]([^\s"'?&#=]+)=)[^\s"'&#]+/gu;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const PROVIDER_KEY_PATTERN = /\b(?:sk|pk|rk|ghp|github_pat|glpat|xox[baprs])[-_][A-Za-z0-9._-]{8,}\b/g;
 const AWS_ACCESS_KEY_ID_PATTERN = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
@@ -59,7 +60,7 @@ const REGISTRY_LOGIN: ProgramSecretOptions = { letters: 'p', switches: 'v', subc
 
 /**
  * Programs with their own option for a secret, each as its manual describes it. Only these are known: another
- * program's own form, a secret in a request body or address, or one printed by `echo` still gets through.
+ * program's own form, a secret in a request body, or one printed by `echo` still gets through.
  */
 const PROGRAM_SECRET_OPTIONS: ReadonlyMap<string, ProgramSecretOptions> = new Map(Object.entries({
   // https://dev.mysql.com/doc/refman/8.4/en/mysql-command-options.html and mariadb(1): -p[password], "no space"
@@ -94,8 +95,13 @@ const PROGRAM_SECRET_OPTIONS: ReadonlyMap<string, ProgramSecretOptions> = new Ma
 
 const KNOWN_PROGRAM = new RegExp([...PROGRAM_SECRET_OPTIONS.keys()].join('|'), 'i');
 const SECRET_HEADER = /^([\w-]*(?:auth|cookie|credential|key|password|secret|session|token)[\w-]*:)\s*\S/iu;
-/** One word of a command with its quotes, or signs that can stand between two commands. */
-const SHELL_WORD = /(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]|[<>]&|&>|[^\s"'\\;|&()`])+|[;|&()`]+|[\r\n]+/gu;
+/**
+ * One word of a command with its quotes, or signs that can stand between two commands. In raw Windows text a path can
+ * end in a backslash and an apostrophe is a letter: a space ends the word also after `\`, and a lone `'` opens no quote.
+ */
+const SHELL_WORD = /(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'[^']*'|'(?![^']*')|\\[^ \t]?|[<>]&|&>|[^\s"'\\;|&()`])+|[;|&()`]+|[\r\n]+/gu;
+const CLOSED_QUOTE = /"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]/gu;
+const opensQuote = (word: string): boolean => word.replace(CLOSED_QUOTE, '').includes("'");
 /** The quoted texts in a word: `"mysql -pX"`, `--command='mysql -pX'`. */
 const QUOTED_TEXT = /"((?:\\[\s\S]|[^"\\])*)(?:"|$)|'((?:[^']|'\\'')*)(?:'|$)/gu;
 
@@ -121,7 +127,8 @@ function createProgramSecretHider() {
     if (known) (known.subcommand === undefined ? inForce : beforeSubcommand).add(known);
   };
   const hideHeader = (word: string, option: string): string => {
-    const name = SECRET_HEADER.exec(word.replace(/["']/gu, '').slice(option.length))?.[1];
+    // The value of `'X-Api-Key: X` without its closing quote stands in the next word.
+    const name = SECRET_HEADER.exec(word.replace(/["']/gu, '').slice(option.length) + (opensQuote(word) ? 'X' : ''))?.[1];
     const quote = /^["']/u.exec(word)?.[0] ?? '';
     return name === undefined ? word : `${quote}${option}${name} [REDACTED]${quote}`;
   };
@@ -178,19 +185,23 @@ function hideProgramSecrets(command: string): string {
   const hider = createProgramSecretHider();
   let previousEnd = -1;
   let inSecret = false;
+  let inOpenQuote = false;
   return command.replace(SHELL_WORD, (word, offset: number) => {
     const end = offset + word.length;
     const attached = offset === previousEnd;
+    // In a shell a secret also goes on after `\ ` and up to the end of an open quote.
+    const continued = attached || inOpenQuote || (offset === previousEnd + 1 && command[previousEnd - 1] === '\\');
     previousEnd = end;
-    if (/^[\r\n]/u.test(word)) {
+    if (/^[\r\n]/u.test(word) && !inOpenQuote) {
       hider.endCommand();
       inSecret = false;
       return word;
     }
     // Windows reports one raw text, in which these signs are ordinary characters: a secret runs to the next space.
-    if (attached && inSecret) {
+    if (continued && inSecret) {
       // In a shell it can name the next program, whose own secret follows: `mysql -pX&&curl -u a:X`.
       hider.hide(word);
+      inOpenQuote ||= opensQuote(word);
       return '';
     }
     if (/^[;|&()`]/u.test(word) && !word.startsWith('&>')) {
@@ -202,16 +213,18 @@ function hideProgramSecrets(command: string): string {
       if (/^[;|&]/u.test(word) && !(attached && /\S/u.test(command.charAt(end)))) hider.endCommand();
       return word;
     }
-    const shown = hider.hide(word);
-    inSecret = shown.endsWith('[REDACTED]');
-    if (shown !== word || !/\s/u.test(word)) return shown;
+    const read = hider.hide(word);
     // Quoted text with spaces may itself be a command: `bash -lc "mysql -pX"`.
-    return word.replace(QUOTED_TEXT, (quoted, double: string | undefined, single: string | undefined) => {
+    const shown = read !== word || !/\s/u.test(word) ? read : word.replace(QUOTED_TEXT, (quoted, double: string | undefined, single: string | undefined) => {
       const inner = double?.replace(/\\(["\\])/gu, '$1') ?? (single ?? '').replaceAll(`'\\''`, `'`);
       const hidden = hideProgramSecrets(inner);
       if (hidden === inner) return quoted;
       return double === undefined ? `'${hidden.replaceAll(`'`, `'\\''`)}'` : `"${hidden.replaceAll('"', '\\"')}"`;
     });
+    const goesOn = opensQuote(word) || word.endsWith('\\');
+    inSecret = shown.endsWith('[REDACTED]') || (goesOn && shown !== word);
+    inOpenQuote = inSecret && opensQuote(word);
+    return shown;
   });
 }
 
@@ -239,6 +252,7 @@ export function redactProcessTextWith(command: string, isPrivateContainer: Priva
       `${prefix}${doubleQuotedName ?? singleQuotedName}=[REDACTED]`)
     .replace(SECRET_ENV_ASSIGNMENT_PATTERN, (_match, prefix: string) => `${prefix}[REDACTED]`)
     .replace(URL_USERINFO_PATTERN, (_match, scheme: string) => `${scheme}[REDACTED]@`)
+    .replace(URL_PARAMETER_PATTERN, (match, prefix: string, name: string) => isSensitiveProcessDiagnosticKey(name) ? `${prefix}[REDACTED]` : match)
     .replace(HAPPIER_SECRET_FLAG_PATTERN, (_match, boundary: string, doubleFlag: string | undefined, singleFlag: string | undefined, prefix: string | undefined) =>
       `${boundary}${prefix ?? `${doubleFlag ?? singleFlag}=`}[REDACTED]`)
     .replace(SECRET_FLAG_PATTERN, (_match, prefix: string) => `${prefix}[REDACTED]`)
@@ -265,6 +279,9 @@ export function redactProcessArgvWith(
         && isSensitiveProcessDiagnosticKey(argument.trim().replace(/^-+/u, '')));
     if (hideValue) return '[REDACTED]';
     if (containerValue) { containerValue = false; if (isPrivateContainer(argument)) return '[REDACTED]'; }
+    // Its value is read like the separate argument `NAME=X`.
+    const env = /^(?:--env=)+/u.exec(argument)?.[0];
+    if (env) return `${env}${redactProcessArgvWith([argument.slice(env.length)], isPrivateContainer)[0]}`;
     const assignmentIndex = argument.indexOf('=');
     if (assignmentIndex >= 0 && /^--(?:unit|job)$/u.test(argument.slice(0, assignmentIndex))
       && isPrivateContainer(argument.slice(assignmentIndex + 1))) return `${argument.slice(0, assignmentIndex + 1)}[REDACTED]`;
@@ -273,7 +290,8 @@ export function redactProcessArgvWith(
       || isSensitiveCliValueFlag(argument.slice(0, assignmentIndex))
       || isSensitiveProcessDiagnosticKey(argument.slice(0, assignmentIndex).replace(/^-+/u, ''))
       || SECRET_ENV_ARGUMENT_NAME.test(argument.slice(0, assignmentIndex)))) {
-      return `${argument.slice(0, assignmentIndex + 1)}[REDACTED]`;
+      // A whole shell command or an address also stands before this `=`, with its own secrets.
+      return `${redactProcessTextWith(argument.slice(0, assignmentIndex), isPrivateContainer)}=[REDACTED]`;
     }
     containerValue = argument === '--unit' || argument === '--job';
     return redactProcessTextWith(argument, isPrivateContainer);

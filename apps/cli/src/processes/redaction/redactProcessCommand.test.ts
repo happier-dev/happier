@@ -97,6 +97,77 @@ describe('programs with their own option for a secret', () => {
     });
 });
 
+describe('secrets in raw Windows text, addresses, assignments and whole shell commands', () => {
+    it.each([
+        [String.raw`curl.exe --output-dir C:\tmp\ -u me:abc123 h`, String.raw`curl.exe --output-dir C:\tmp\ -u [REDACTED] h`],
+        [String.raw`docker.exe --config C:\d\ login -p abc123 h`, String.raw`docker.exe --config C:\d\ login -p [REDACTED] h`],
+        [`curl.exe -o it's -u me:abc123 h`, `curl.exe -o it's -u [REDACTED] h`],
+        [`mysqldump.exe -r it's.sql -pabc123 shop`, `mysqldump.exe -r it's.sql -p[REDACTED] shop`],
+    ])('reads the option after a closing backslash or a single apostrophe in the raw Windows text %s', (command, shown) => {
+        expect(redactProcessCommand(command)).toBe(shown);
+    });
+    it.each([String.raw`x\ abc123`, String.raw`x\ y\ abc123`, `'x abc123`, `x'y abc123`, `'x\n abc123`, String.raw`x\ 'y abc123`, `x;'y abc123`])('still hides the whole shell secret %s', secret => {
+        for (const option of ['mysql -p', 'redis-cli -a ', 'curl -u me:']) expect(redactProcessCommand(option + secret)).not.toContain('abc123');
+    });
+    it.each([
+        ['curl https://x.test/?token=abc123', 'curl https://x.test/?token=[REDACTED]'],
+        ['curl https://x.test/?page=2&access_token=abc123&sort=name', 'curl https://x.test/?page=2&access_token=[REDACTED]&sort=name'],
+        ['curl "https://x.test/?page=2&token=abc123" -o out', 'curl "https://x.test/?page=2&token=[REDACTED]" -o out'],
+        ['psql postgres://db/shop?user=app&password=abc123', 'psql postgres://db/shop?user=app&password=[REDACTED]'],
+        ['DB_PASS=abc123 node a.js', 'DB_PASS=[REDACTED] node a.js'],
+        ['docker run -e SMTP_PASS=abc123 mail', 'docker run -e SMTP_PASS=[REDACTED] mail'],
+        ['docker run --env=DB_PASSWORD=abc123 mail', 'docker run --env=DB_PASSWORD=[REDACTED] mail'],
+        ['docker run --env=DB_PASS="abc 123" mail', 'docker run --env=DB_PASS=[REDACTED] mail'],
+        ['docker.exe run "--env=DB_PASS=abc 123" mail', 'docker.exe run --env=DB_PASS=[REDACTED] mail'],
+        ['open https://x.test/done#access_token=abc123&state=5', 'open https://x.test/done#access_token=[REDACTED]&state=5'],
+        [`curl -H 'X-Api-Key: abc123'|tail -5`, `curl -H 'X-Api-Key: [REDACTED]'|tail -5`],
+        ['GPG_PASSPHRASE=abc123 node a.js', 'GPG_PASSPHRASE=[REDACTED] node a.js'],
+        ['node a.js --passphrase abc123 --port=3000', 'node a.js --passphrase [REDACTED] --port=3000'],
+    ])('hides the secret of %s and keeps the rest', (command, shown) => {
+        expect(redactProcessCommand(command)).toBe(shown);
+        expect(redactProcessCommand(['bash', '-lc', command])).not.toContain('abc123');
+    });
+    it.each([
+        `curl -H 'X-Api-Key: abc123`, String.raw`curl -H "X-Api-Key:"\ abc123`, String.raw`bash -c 'curl -H '\''X-Api-Key: abc123`, String.raw`bash -c 'mysql -p'\''x abc123`,
+    ])('hides the secret in the next word of %s', command => {
+        expect(redactProcessCommand(command)).not.toContain('abc123');
+    });
+    it.each([
+        `curl -H 'X-Api-Key: abc123==' h`, `curl -H "X-Api-Key: abc123==" h`, `bash -c "curl -H 'X-Api-Key: abc123==' h"`, String.raw`bash -c 'curl -H '\''X-Api-Key: abc123=='\'' h'`,
+    ])('hides the key that ends in = in the one argument %s', argument => {
+        expect(redactProcessCommand(['sh', '-c', argument])).not.toContain('abc123');
+    });
+    it('reads the name of an address parameter only from the last # on', () => {
+        expect(redactProcessCommand('open https://x.test/reset?password#page=2')).toBe('open https://x.test/reset?password#page=2');
+    });
+    it('reads an argument with very many --env=', () => {
+        expect(redactProcessCommand(['docker', `${'--env='.repeat(20_000)}DB_PASS=abc123`])).toMatch(/--env=DB_PASS=\[REDACTED\]$/u);
+    });
+    it('hides a secret address parameter and DB_PASS as arguments', () => {
+        expect(redactProcessCommand(['curl', 'https://x.test/?page=2&token=abc123'])).toBe('curl https://x.test/?page=2&token=[REDACTED]');
+        expect(redactProcessCommand(['env', 'DB_PASS=abc123', 'node'])).toBe('env DB_PASS=[REDACTED] node');
+        for (const name of ['DB_PASSWORD', 'DB_PASS']) {
+            expect(redactProcessCommand(['docker', 'run', `--env=${name}=abc 123`, 'mail'])).toBe(`docker run --env=${name}=[REDACTED] mail`);
+            expect(redactProcessCommand(['docker', 'run', '--env', `${name}=abc 123`, 'mail'])).toBe(`docker run --env ${name}=[REDACTED] mail`);
+        }
+    });
+    it.each([
+        ['node a.js --password abc123 && A=1 make', 'node a.js --password [REDACTED] && A=[REDACTED]'],
+        ['node a.js --passphrase abc123 && A=1 make', 'node a.js --passphrase [REDACTED] && A=[REDACTED]'],
+        ['gpg --passphrase abc123 -d f --output=x', 'gpg --passphrase [REDACTED] -d f --output=[REDACTED]'],
+        ['https://me:abc123@x.test/?token=x', 'https://[REDACTED]@x.test/?token=[REDACTED]'],
+    ])('hides the secret before the first = of the one argument %s', (argument, shown) => {
+        expect(redactProcessCommand(['bash', '-lc', argument])).toBe(`bash -lc ${/\s/u.test(shown) ? JSON.stringify(shown) : shown}`);
+    });
+    it.each([
+        'curl https://x.test/?page=2&sort=name&key=size', 'curl https://x.test/?author=me&tokenCount=5', 'BYPASS=1 COMPASS=x PASSTHROUGH=1 make',
+        'docker run --env=MODE=test --env=PORT=3000 mail', 'open https://x.test/docs#page=2', 'gpg --passphrase-fd 0 -d f', 'ffmpeg -i a.mp4 -pass 1 b.mp4', String.raw`cp my\ file.txt other\ file.txt`, String.raw`zip -r C:\out\ dir`, `echo don't | mysql shop -e x`,
+    ])('keeps %s readable', command => {
+        expect(redactProcessCommand(command)).toBe(command);
+        expect(redactProcessCommand(['bash', '-lc', command])).toBe(`bash -lc ${JSON.stringify(command)}`);
+    });
+});
+
 describe('redactProcessCommand', () => {
     it.each([
         '--key=fixture-key',
