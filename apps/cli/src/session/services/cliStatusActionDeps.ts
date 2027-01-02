@@ -275,7 +275,7 @@ export function createCliSessionStatusActionDeps(
       try {
         return await withProjectHome(read);
       } finally {
-        scopedSession?.material.dataEncryptionKey.fill(0);
+        if (scopedSession?.material.mode === 'e2ee') scopedSession.material.dataEncryptionKey.fill(0);
       }
     },
 

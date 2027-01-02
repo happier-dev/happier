@@ -38,10 +38,6 @@ export function readReviewEngineRunSelectionV1(engineId: string, input: EngineRu
   };
 }
 
-export function readInitialDetachedReviewEngineRunSelectionV1(input: unknown) {
-  return readInitialReviewEngineRunSelectionV1(input);
-}
-
 /** Resolve the first direct runner's choices. A scoped attached Review names its Session. */
 export function readInitialReviewEngineRunSelectionV1(input: unknown, { allowAttached = false } = {}) {
   const review = ReviewStartInputSchema.safeParse(input);
@@ -83,16 +79,16 @@ export async function prepareBorrowedInitialReviewModelV1(input: unknown, { allo
 }
 
 /** What this direct Run or Review explicitly asks the requester to bring. */
-export function readDetachedStartSignInSelectionV1(actionId: string, input: unknown) {
+export function readDirectStartSignInSelectionV1(actionId: string, input: unknown, { allowAttached = false } = {}) {
   const run = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? input
-    : actionId === REVIEW_START_ACTION_ID_V1 ? readInitialDetachedReviewEngineRunSelectionV1(input)?.selection : undefined;
+    : actionId === REVIEW_START_ACTION_ID_V1 ? readInitialReviewEngineRunSelectionV1(input, { allowAttached })?.selection : undefined;
   const needs = readBackgroundRunSignInNeedsV1(run);
   return { providerConnectionIds: needs.providerConnectionIds,
     needsConnectedAccount: needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok) };
 }
 
 /** A start without a sealed requester grant can only bring the selected Providers. */
-export function readDetachedStartProviderConnectionIdsV1(selection: ReturnType<typeof readDetachedStartSignInSelectionV1>) {
+export function readDetachedStartProviderConnectionIdsV1(selection: ReturnType<typeof readDirectStartSignInSelectionV1>) {
   if (selection.needsConnectedAccount) {
     throw createActionExecuteFailureError({
       ok: false,

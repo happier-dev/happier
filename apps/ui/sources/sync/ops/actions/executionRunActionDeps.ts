@@ -6,6 +6,8 @@ import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/executi
 import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1,
     EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1,
     isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { bringsPersonSignInToFullMachineV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -197,11 +199,13 @@ export function createUiExecutionRunActionDeps(
         ...(account ? { account, scope: account.accountLifetime.scope, context: { ...opts,
             serverId: opts.serverId ?? undefined, callerPermissionMode: opts.effectiveCallerPermissionMode } } : {}),
     });
+    type ReadPlainReviewSelection = NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['readPlainReviewContinuationSelection']>;
     const createRequesterAction = (
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
         reviewNewRoundChoicesReceipt?: string,
         runResumeModelSelection?: NonNullable<ExecutionRunGetResponse['run']['resolvedSelection']>['modelSelection'],
         sentRequest?: UiActionSentRequest,
+        readPlainReviewContinuationSelection?: ReadPlainReviewSelection,
     ) =>
         account ? createUiAccountActionTransport({ account, resolveFallbackMachineId: () => null,
         transport: async request => await executeOriginalAccountMachineAction({ account, actionId: request.actionId,
@@ -211,6 +215,7 @@ export function createUiExecutionRunActionDeps(
             ...(runResumeReceipt ? { runResumeReceipt } : {}),
             ...(runResumeModelSelection ? { runResumeModelSelection } : {}),
             ...(sentRequest ? { sentRequest } : {}),
+            ...(readPlainReviewContinuationSelection ? { readPlainReviewContinuationSelection } : {}),
             ...(reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt } : {}),
             ...(request.onTransportIssued ? { onTransportIssued: request.onTransportIssued } : {}),
             ...(request.signal ? { signal: request.signal } : {}) }),
@@ -269,9 +274,32 @@ export function createUiExecutionRunActionDeps(
                 if (model && readSessionModelRefProviderConnectionId(model)) resumeModelSelection = model;
             }
         }
+        const runId = typeof request.runId === 'string' ? request.runId : undefined;
+        const readPlainReviewContinuationSelection: ReadPlainReviewSelection | undefined =
+            sessionId === null && actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1 && runId
+            && (request.actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1 || request.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) && isPresentUserHostInvocation(opts)
+                ? async () => {
+                    const reviewer = request.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+                        ? ReviewNativeNewRoundInputV1Schema.safeParse(request.input).data?.reviewer : undefined;
+                    if (reviewer) {
+                        return readReviewEngineRunSelectionV1(reviewer.engineId, reviewer)
+                            ?? refuse('execution_run_invalid_action_input');
+                    }
+                    const result = await requesterRunAction(EXECUTION_RUN_GET_ACTION_ID_V1,
+                        { sessionId: null, runId, includeLatestToolResult: false },
+                        { ...opts, actionRequestId: undefined, onTransportIssued: undefined });
+                    const failure = readActionFailureEnvelope(result);
+                    if (failure) return failure;
+                    const run = ExecutionRunGetResponseAnswerSchema.safeParse(result).data?.run;
+                    if (!run || run.runId !== runId || run.intent !== 'review') {
+                        return refuse('execution_run_not_found');
+                    }
+                    return run.resolvedSelection ?? {};
+                } : undefined;
         const runtimeContext: (typeof opts.runtimeAccountContext & Pick<UiActionExecutorContext, 'executionRunSentRequest'>) | undefined = opts.runtimeAccountContext;
         const requesterAction = createRequesterAction(runResumeReceipt, opts.runtimeAccountContext?.reviewNewRoundChoicesReceipt,
-            resumeModelSelection, actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? runtimeContext?.executionRunSentRequest : undefined);
+            resumeModelSelection, actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? runtimeContext?.executionRunSentRequest : undefined,
+            readPlainReviewContinuationSelection);
         if (!requesterAction) return refuse('admission_unavailable');
         let issued = false;
         const context: ActionExecutorContext = {

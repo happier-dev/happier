@@ -66,7 +66,7 @@ export function createCliSessionLifecycleActionDeps(
         // A guest's scoped start already gives this installation the key and directory kind of its exact Session.
         const kept = await (context as RpcActionExecutorContext).openRequesterSessionHere?.(sessionId, context.signal);
         if (kept) {
-          kept.material.dataEncryptionKey.fill(0);
+          if (kept.material.mode === 'e2ee') kept.material.dataEncryptionKey.fill(0);
           return direct.sessionDelete({ input: { ...input, sessionId }, context, deleteFromHome,
             sessionMetadata: kept.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : undefined });
         }

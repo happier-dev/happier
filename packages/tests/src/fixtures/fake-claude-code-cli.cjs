@@ -953,7 +953,7 @@ async function runSdkStreamUntilEof() {
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once' || scenario === 'usage-limit-on-pool-account'
         || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || scenario === 'voice-resume'
-        || scenario === 'organise-nested-return'
+        || scenario === 'organise-nested-return' || scenario === 'review-json'
         || echoesAndDrivesSessionMcp) await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
@@ -1743,6 +1743,12 @@ async function runSdkStreamUntilEof() {
     }
 
     if ((scenario === 'review-json' && sessionActionIndex < 0) || scenario === 'incident-workflow') {
+      if (scenario === 'review-json' && promptText.includes('You are continuing an existing code review conversation.')) {
+        const answerMarkdown = 'The finding explains the consequence of the changed line.';
+        emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({ answerMarkdown }) }]));
+        emitSdk(createResultSuccess());
+        continue;
+      }
       if (promptText.includes('Question for the guest conversation:')) {
         emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(promptText) }]));
         emitSdk(createResultSuccess());

@@ -645,7 +645,9 @@ async function startAdmittedExecutionRunInWorkspace(
     ?? args.params.requesterWorkAttributionV1?.accountId;
   // The captured Session/Machine reader is the local requester's source only
   // when the admission did not identify a different Account.
-  const scoped = args.params.sessionId === null && isScopedDetachedRunAuthorization(executionAuthorization);
+  const scoped = isScopedDetachedRunAuthorization(executionAuthorization)
+    && (args.params.sessionId === null || (args.params.attachedReviewUsesRunSignIns === true
+      && executionAuthorization?.binding.accountEncryptionMode === 'plain'));
   const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
   const resolveSnapshot = args.resolveAccountSettingsSnapshot;
   const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;

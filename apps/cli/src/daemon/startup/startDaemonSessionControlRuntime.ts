@@ -14348,7 +14348,7 @@ export async function startDaemonSessionControlRuntime(
           openRetainedSession: async (binding, sessionId, signal) => {
             const { openOwnSessionHere } = await import('../spawn/resolveRestrictedDaemonSessionAttach');
             const { serverId, serverBaseUrl, credentials } = params;
-            return await openOwnSessionHere({ sessionId, signal,
+            return await openOwnSessionHere({ sessionId, signal, accountEncryptionMode: binding.accountEncryptionMode,
               person: { homeServerIdentityId: binding.serverIdentityId, attribution: {
                 serverId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId } },
               home: { token: credentials.token, serverId, serverHttpBaseUrl: serverBaseUrl },

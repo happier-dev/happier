@@ -2396,7 +2396,7 @@ function isPresentPersonOnMachine(request: SessionMachineRequester): boolean {
 /** The person's device can request the existing scoped admission for an attached Review. */
 export function requestsRestrictedAttachedReviewStartV1(request: SessionMachineRequester): boolean {
   if (request.actionId !== REVIEW_START_ACTION_ID_V1 || request.accessClass !== 'restricted'
-    || request.accountEncryptionMode !== 'e2ee' || request.credential !== 'account' || !isPresentPersonOnMachine(request)) return false;
+    || request.accountEncryptionMode === undefined || request.credential !== 'account' || !isPresentPersonOnMachine(request)) return false;
   const input = readRecord(request.input);
   return typeof input.sessionId === 'string' && readRecord(input.target).kind !== 'detached'
     && !requiresReviewWorkflowCompositionV1(input);

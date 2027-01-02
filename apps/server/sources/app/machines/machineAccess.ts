@@ -23,7 +23,7 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -722,7 +722,7 @@ type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: Re
 type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token'; startsWithoutSignIn?: true }>
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string; effectiveAccessClass: MachineAccessClassV1 }>
     /** A background Run request whose sender seals what an encrypted Account's Run needs. */
-    | Readonly<{ kind: 'background_run'; restrictedOnly?: true }>
+    | Readonly<{ kind: 'background_run'; restrictedOnly?: true; plainReviewNewRound?: true }>
     /** An Automation's due Run: the computer keeps the sign-in and the sealed Workflow its person saved there. */
     | Readonly<{ kind: 'kept_workflow' }>
     | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
@@ -1416,7 +1416,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     const start = input.requesterStart;
     const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
         && start.installationId === row.installationId ? start : undefined;
-    const directRunAction = input.actionId !== undefined && isScopedDetachedRunActionIdV1(input.actionId)
+    const plainReviewNewRound = input.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+        && (start?.kind === 'background_run' && start.plainReviewNewRound === true
+            || signedStart?.placement === 'scoped');
+    const directRunAction = input.actionId !== undefined
+        && (plainReviewNewRound || isScopedDetachedRunActionIdV1(input.actionId))
         && method === undefined && input.operationRpcMethod === undefined;
     const directReviewStart = input.actionId === REVIEW_START_ACTION_ID_V1 && method === undefined && input.operationRpcMethod === undefined;
     // Only another person's comparison is placed; the owner's own stays an Action of theirs, also on a Restricted computer.

@@ -2203,6 +2203,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     /** Home admitted a foreign E2EE native detached Review start sealed to this exact installation. */
     restrictedReviewStartCodec: z.optional(z.literal(true)),
+    plainRestrictedReviewFollowUp: z.optional(z.literal(true)),
     /** Home admitted this start to the foreign Full installation: a reviewed Workflow, or a background Run of an encrypted Account. */
     fullRequesterStart: z.optional(z.literal(true)),
     /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */

@@ -1,6 +1,6 @@
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isPlainRestrictedReviewNewRoundBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { loadManagedSessionDefaultsContextV1, SCOPED_RUN_DEFAULTS_UNAVAILABLE } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
@@ -90,8 +90,10 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
     }, signIns);
     // Reviews use their own admitted runner rather than the detached Run's requester choices.
-    if (isScopedReviewStartBindingV1(authorization.binding)) return { scoped: true as const, connectedServices,
-      leveledSettingsContext: { policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy) } };
+    if (isScopedReviewStartBindingV1(authorization.binding) || isPlainRestrictedReviewNewRoundBindingV1(authorization.binding)) {
+      return { scoped: true as const, connectedServices,
+        leveledSettingsContext: { policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy) } };
+    }
     if (!signIns?.managedDefaults) throw defaultsUnavailable();
     const resolved = await resolveSessionSpawnManagedDefaults({
       ...spawnSelections, executionTarget: { serverId: authorization.binding.serverIdentityId, machineId: authorization.binding.machineId },

@@ -1,5 +1,5 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
@@ -98,7 +98,7 @@ export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecut
 
 type ScopedRunBindingFactsV1 = Parameters<typeof isDelegatedPresetStartV1>[0]
   & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'target' | 'machineId' | 'fullRequesterStart'
-    | 'sessionActionOrigin' | 'sessionActionSource' | 'workflowActionOrigin' | 'enrolledWorkflowRunStep'
+    | 'sessionActionOrigin' | 'sessionActionSource' | 'workflowActionOrigin' | 'enrolledWorkflowRunStep' | 'reviewNewRound'
     | 'managedContinuation' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>>
   & Readonly<{ managedAdmission?: unknown; nativeCredentialSpawnChild?: unknown }>;
 
@@ -116,8 +116,17 @@ function isDirectRunRequesterV1(binding: ScopedRunBindingFactsV1): boolean {
 
 /** An exact machine-targeted Run invocation admitted without Account custody. */
 export function isScopedDetachedRunBindingV1(binding: ScopedRunBindingFactsV1): boolean {
-  return binding.restrictedTarget === true && binding.actionId !== undefined && isScopedDetachedRunActionIdV1(binding.actionId)
-    && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+  return isPlainRestrictedReviewNewRoundBindingV1(binding) || (
+    binding.restrictedTarget === true && binding.actionId !== undefined && isScopedDetachedRunActionIdV1(binding.actionId)
+    && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding));
+}
+
+/** The review and ordinal Home admitted for a plain guest's detached New round. */
+export function isPlainRestrictedReviewNewRoundBindingV1(binding: ScopedRunBindingFactsV1):
+  binding is ScopedRunBindingFactsV1 & { reviewNewRound: NonNullable<ScopedRunBindingFactsV1['reviewNewRound']> } {
+  return binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && binding.accountEncryptionMode === 'plain'
+    && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
+    && binding.reviewNewRound !== undefined && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
 }
 
 /** Which reviewers another person's Restricted computer offers, read before a Review without a Session starts there. */
@@ -159,13 +168,16 @@ export function isAdmittedReviewStartBindingV1(binding: ExternalActionExecutionA
 /** The exact plain guest starts that can bring launch content without a sign-in. */
 export function isPlainRestrictedBackgroundStartBindingV1(binding: ScopedRunBindingFactsV1 & Readonly<{
   restrictedWorkflowStart?: true;
+  plainRestrictedReviewFollowUp?: true;
 }>): boolean {
   return binding.accountEncryptionMode === 'plain' && binding.restrictedTarget === true
     && binding.accountId !== undefined && binding.custodianAccountId !== undefined
     && binding.accountId !== binding.custodianAccountId
     && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding)
     && (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1
-      || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && binding.restrictedWorkflowStart === true);
+      || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && binding.restrictedWorkflowStart === true
+      || binding.actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1 && binding.plainRestrictedReviewFollowUp === true
+      || isPlainRestrictedReviewNewRoundBindingV1(binding));
 }
 
 /** Signed scoped codecs carry only installation-specific Action material. */
@@ -174,6 +186,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     restrictedTarget?: true;
     restrictedSessionSpawnCodec?: true;
     restrictedReviewStartCodec?: true;
+    plainRestrictedReviewFollowUp?: true;
     restrictedWorkflowStart?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;

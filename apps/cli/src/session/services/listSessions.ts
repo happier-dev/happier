@@ -267,7 +267,7 @@ type ListSessionsParams = SessionListRegistryOptions & Readonly<{
   /** The Session whose Agent asks. Its own key names it where the requester's sign-in brought none; the reader clears the key. */
   callerSession?: Readonly<{
     sessionId: string;
-    open: () => Promise<Readonly<{ material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }> }> | undefined>;
+    open: () => Promise<Readonly<{ material: SessionTransportEncryptionMaterial }> | undefined>;
   }>;
   /** Host-admitted corpus; applied before any row, awareness, or preview projection. */
   allowedSessionIds?: readonly string[];
@@ -455,7 +455,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         });
         const own = !crypto && rawRow.id === params.callerSession?.sessionId ? await params.callerSession.open() : undefined;
         const presentation = own ? readSessionPresentationContentFromMaterial({ rawSession: rawRow, material: own.material }) : accountPresentation;
-        own?.material.dataEncryptionKey.fill(0);
+        if (own?.material.mode === 'e2ee') own.material.dataEncryptionKey.fill(0);
         params.signal?.throwIfAborted();
         if (projectScope) {
           const projectSourceId = canMatchSource && typeof metadata?.projectSourceId === 'string' ? metadata.projectSourceId : undefined;

@@ -83,7 +83,7 @@ import { createRunSignInRequiredFailure, matchesScopedWorkProof, readClaimedWork
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isAdmittedReviewStartBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1, isPlainRestrictedReviewNewRoundBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
   executionRunChildSelectionParentRead, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
@@ -3338,7 +3338,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     // Cold detached recovery has the same requester custody requirement as Start.
     const capture = resolveAccountSettingsSnapshot?.captureForDetachedRun;
-    const requester = readRequesterAccountActionContext(readRunRequesterAuthorization(launch?.ingress));
+    const authorization = readRunRequesterAuthorization(launch?.ingress);
+    if (authorization?.binding.plainRestrictedReviewFollowUp === true && authorization.binding.accountId === runAccountId
+      && readScopedRunSignIns(authorization)) {
+      return createRuntime(bindRetainedRunProjectLaunch(launch, authorization), resolveAccountSettingsSnapshot);
+    }
+    const requester = readRequesterAccountActionContext(authorization);
     // A claimed Workflow lends its own requester for as long as it holds the Run, as it does at Start.
     if (!requester && launch?.ingress?.requesterSessionBootstrap?.attribution.accountId === runAccountId) {
       return createRuntime(launch, resolveAccountSettingsSnapshot);
@@ -7931,8 +7936,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
           }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
           const continuedRequester = readRequesterAccountActionContext(readRunRequesterAuthorization(opts?.projectLaunchContext?.ingress));
+          const authorization = startParams.requesterExecutionAuthorization;
           // A separate press lends its own runner inputs and never resumes the former sign-in or Role.
-          if (newRound && (startParams.resumeHandle === null || continuedRequester?.reviewRoles)) return await startFresh();
+          if (newRound && (startParams.resumeHandle === null || continuedRequester?.reviewRoles
+            || authorization && isPlainRestrictedReviewNewRoundBindingV1(authorization.binding))) return await startFresh();
           const parentId = runId;
           // Establish the retained occurrence even for a finished reviewer. Its
           // controller is the one input authority while a child borrows the native conversation.

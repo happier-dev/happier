@@ -1952,8 +1952,8 @@ it('opens the kept key of a stopped encrypted Session after its owner receives F
     home: { token: ownerCredentials.token, serverId, serverHttpBaseUrl: home.baseUrl },
   });
   const opened = await read(guest.accountId);
-  expect(opened?.material.dataEncryptionKey).toEqual(new Uint8Array(key));
-  opened?.material.dataEncryptionKey.fill(0);
+  expect(opened?.material).toMatchObject({ mode: 'e2ee', dataEncryptionKey: new Uint8Array(key) });
+  if (opened?.material.mode === 'e2ee') opened.material.dataEncryptionKey.fill(0);
   expect(await read(home.accountId)).toBeUndefined();
 
   const identity = readInstallationIdentityIfExistsSync()!;

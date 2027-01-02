@@ -1029,7 +1029,9 @@ export function createCliMessageActionDeps(
           ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
           ...sendModelSelection,
           ...(signal ? { signal } : {}),
-        }).finally(() => ownSessionHere?.material.dataEncryptionKey.fill(0));
+        }).finally(() => {
+          if (ownSessionHere?.material.mode === 'e2ee') ownSessionHere.material.dataEncryptionKey.fill(0);
+        });
         if (!protectedResult.ok && (protectedResult.code === 'machine_admission_transport_unavailable'
           || protectedResult.code === 'session_reply_return_unavailable'
           || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'encryption_material_unavailable'

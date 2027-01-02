@@ -5677,7 +5677,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? async () => {
                 const session = await openSessionHere(sourceSessionId, seed.signal);
                 if (!session) return undefined;
-                session.material.dataEncryptionKey.fill(0);
+                if (session.material.mode === 'e2ee') session.material.dataEncryptionKey.fill(0);
                 return await session.readProjectWorkspace();
             } : undefined;
         let scopedProject: ReturnType<NonNullable<typeof readScopedProject>> | undefined;

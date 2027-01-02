@@ -440,7 +440,7 @@ import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverA
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { isPlainSharedReviewStartBindingV1, isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isPlainRestrictedReviewNewRoundBindingV1, isPlainSharedReviewStartBindingV1, isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 export type VerifiedExternalActionPrincipal = VerifiedApiTokenPrincipal
     | (Extract<ExternalActionServerPrincipalV1, { authentication: unknown }>
@@ -6886,6 +6886,17 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                 artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', ...(roundOrdinal === undefined ? {} : { currentRoundOrdinal: roundOrdinal }), state: 'running',
             }, select: { artifactId: true } });
             return activeRound ? { machineId, installationId } : false;
+        }
+        if (signedNewRound && isPlainRestrictedReviewNewRoundBindingV1(verified.binding)) {
+            if (!verified.boundMachineSigned) return false;
+            const { reviewId, roundOrdinal } = signedNewRound;
+            if (isKeptReviewCommentHttpPurpose(verified.binding.accountId, reviewId, proof)) return true;
+            if (proof.path !== `/v1/artifacts/${encodeURIComponent(reviewId)}`) return false;
+            if (readArtifactGetHttpPurpose(proof) === reviewId) return true;
+            const write = readArtifactJsonUpdateHttpPurpose(proof, false);
+            return write?.update.reviewMetadata?.currentRoundOrdinal === roundOrdinal
+                && write.update.approvalState === undefined && write.update.approvalSessionId === undefined
+                && write.update.transcriptVisualPublication === undefined;
         }
         // Scoped native detached Review starts confine Artifact storage strictly to the single
         // deterministic Review ID bound to the signed invocation.

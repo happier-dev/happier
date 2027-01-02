@@ -135,7 +135,7 @@ export async function openOwnScopedSessionHere(input: Readonly<{
 }
 
 export type OwnSessionHere = Readonly<{
-  material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>;
+  material: SessionTransportEncryptionMaterial;
   stoppedByPerson: boolean;
   directory: string;
   directoryKind?: 'path' | 'managed';
@@ -146,16 +146,20 @@ export type OwnSessionHere = Readonly<{
 }>;
 
 /**
- * Open the key and retained placement for an encrypted Session that runs here for this requester.
+ * Open the retained placement and transport material for a Session that runs here for this requester.
  * It opens as that Session's own start here opens it. Undefined for everybody else's Session, and for one that isn't here.
  * The person's Stop stands in what doesn't open here, so the Machine's own mark says it.
  */
-export async function openOwnSessionHere(input: Parameters<typeof openOwnScopedSessionHere>[0]): Promise<OwnSessionHere | undefined> {
+export async function openOwnSessionHere(input: Parameters<typeof openOwnScopedSessionHere>[0]
+  & Readonly<{ accountEncryptionMode?: 'plain' | 'e2ee' }>): Promise<OwnSessionHere | undefined> {
   const { sessionId, home, signal } = input;
   const own = await openOwnScopedSessionHere(input);
-  const material = own?.opened.material;
-  if (!own || material?.mode !== 'e2ee') return undefined;
-  const { kept } = own;
+  if (!own) return undefined;
+  const { kept, opened: { material } } = own;
+  if (material.mode !== (input.accountEncryptionMode ?? 'e2ee')) {
+    if (material.mode === 'e2ee') material.dataEncryptionKey.fill(0);
+    return undefined;
+  }
   const runsFor = kept.scopedSessionRequester;
   return { material, stoppedByPerson: kept.personStoppedAt !== undefined,
     directory: kept.respawn.directory, directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {

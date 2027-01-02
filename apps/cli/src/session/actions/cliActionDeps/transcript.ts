@@ -52,7 +52,7 @@ export function createCliTranscriptActionDeps(
     try {
       return await read(here ? { sessionId, material: here.material } : undefined);
     } finally {
-      here?.material.dataEncryptionKey.fill(0);
+      if (here?.material.mode === 'e2ee') here.material.dataEncryptionKey.fill(0);
     }
   };
   return {

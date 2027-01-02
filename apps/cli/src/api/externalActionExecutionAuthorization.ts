@@ -2515,7 +2515,14 @@ async function prepareOriginalAccountAction(
   const scopedDetachedMachineAction = directMachineRunOrReview && !scopedController && detachedMachine?.access?.sessionStart === 'scoped'
     && (!foreign || detachedMachine.accessClass !== 'full' || input.startsWithoutSignIn === true);
   const scopedDetachedRun = scopedDetachedMachineAction && isScopedDetachedRunActionIdV1(input.actionId);
-  const scopedReview = scopedDetachedMachineAction && input.actionId === REVIEW_START_ACTION_ID_V1;
+  const requestedRestrictedAttachedReview = foreign && !workflow && !scopedController && input.target.kind === 'machine'
+    && detachedMachine?.access?.sessionStart === 'scoped'
+    && input.credentials.credentialProvenance !== 'api_token' && !input.invocation?.reviewedParent
+    && requestsRestrictedAttachedReviewStartV1({ actionId: input.actionId, input: input.input,
+      accessClass: detachedMachine.accessClass, accountEncryptionMode: mode.mode, credential: authentication.data.kind,
+      authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority,
+      caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
+  const scopedReview = requestedRestrictedAttachedReview || scopedDetachedMachineAction && input.actionId === REVIEW_START_ACTION_ID_V1;
   const encryptedScopedRun = scopedDetachedRun && mode.mode === 'e2ee';
   const encryptedReview = (foreign || scopedReview) && mode.mode === 'e2ee' && input.actionId === REVIEW_START_ACTION_ID_V1;
   if (input.scopedSessionSource && (!encryptedRestrictedSpawn || !foreign || !input.startsWithoutSignIn
@@ -2554,7 +2561,7 @@ async function prepareOriginalAccountAction(
     && mode.mode === 'plain' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
   // An attached start can bring its work key once admitted. The key does not select the Machine route.
   const provesDirectMachineRunWork = machineRunOrReviewKind !== undefined && provesScopedRunWork;
-  if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !namedFollowUp && !bringsAccount
+  if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !requestedRestrictedAttachedReview && !reviewRun && !namedFollowUp && !bringsAccount
     && !resumesRun && !requesterRunTeamCredential && !provesDirectMachineRunWork && !readsPlainRequester) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedReview || reviewRun || fullAttachedRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
@@ -3000,8 +3007,8 @@ async function prepareOriginalAccountAction(
     && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
     try {
       const { readPlainDetachedStartProviderSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-      const { readDetachedStartSignInSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-      const selected = readDetachedStartSignInSelectionV1(actionId, startInput);
+      const { readDirectStartSignInSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+      const selected = readDirectStartSignInSelectionV1(actionId, startInput, { allowAttached: requestedRestrictedAttachedReview });
       plainDetachedNeedsRecipient = foreign && selected.needsConnectedAccount;
       if (!plainDetachedNeedsRecipient) {
         plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
@@ -3220,11 +3227,6 @@ async function prepareOriginalAccountAction(
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
     const caller = workflow?.context.actionCaller ?? input.invocation?.caller;
     const surface = workflow?.context.surface ?? input.invocation?.surface ?? 'cli';
-    const requestedRestrictedAttachedReview = foreign && !workflow && !scopedController && input.target.kind === 'machine'
-      && input.credentials.credentialProvenance !== 'api_token' && !input.invocation?.reviewedParent
-      && requestsRestrictedAttachedReviewStartV1({ actionId: input.actionId, input: input.input,
-        accessClass: installedPublication?.accessClass, accountEncryptionMode: mode.mode, credential: kind,
-        authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface });
     if (startsWithoutKey && !scopedDetachedMachineAction && !requestedRestrictedAttachedReview && (!controllerMaterial || encryptedReview)
       && installedPublication?.access?.sessionStart === 'scoped'
       && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target, caller, surface })
@@ -3788,8 +3790,8 @@ async function prepareOriginalAccountAction(
                 ...(workflowChoices?.jobPresetWorkSettings ? { jobPresetWorkSettings: workflowChoices.jobPresetWorkSettings } : {}),
                 ...(workflowChoices?.sessionStartRules ? { sessionStartRules: workflowChoices.sessionStartRules } : {}) };
             } else if (root.actionId === REVIEW_START_ACTION_ID_V1) {
-              const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-              const choice = readInitialDetachedReviewEngineRunSelectionV1(startInput);
+              const { readInitialReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+              const choice = readInitialReviewEngineRunSelectionV1(startInput, { allowAttached: requestedRestrictedAttachedReview });
               const { prepareCliRestrictedRunStartContent } = await import('@/session/creation/restrictedSessionStart');
               const prepared = choice && await prepareCliRestrictedRunStartContent(startReads, createRequesterAgentReads(startReads), choice.selection);
               const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');

@@ -2090,6 +2090,7 @@ describe('captured Account Action response decoding', () => {
             cwd: '/repo', scope: 'repository', instructions: 'Review the repository.',
             reviewers: [{ kind: 'engine', engineId: 'claude' }],
         } as const;
+        const attachedReview = [REVIEW_START_ACTION_ID_V1, { ...reviewInput, sessionId }] as const;
         const detachedReview = [REVIEW_START_ACTION_ID_V1, { ...reviewInput, target: { kind: 'detached' } }] as const;
         const detachedRun = [EXECUTION_RUN_START_ACTION_ID_V1, {
             intent: 'delegate', sessionId: null, instructions: 'Summarize.',
@@ -2102,7 +2103,6 @@ describe('captured Account Action response decoding', () => {
             ['session.goal.set', { sessionId, objective: 'Ship it' }], ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }],
             ['session.fork', { sessionId }], ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }],
             ['session.delete', { sessionId }],
-            [REVIEW_START_ACTION_ID_V1, { ...reviewInput, sessionId }],
             [EXECUTION_RUN_START_ACTION_ID_V1, { ...detachedRun[1], sessionId }],
         ] as const;
         const onMachine = ['agents.models.list', { agentId: 'codex', machineId }] as const;
@@ -2111,10 +2111,10 @@ describe('captured Account Action response decoding', () => {
         // Reading their own kept Runs needs no sign-in on that Machine.
         const listRuns = ['execution.run.list', { sessionId }] as const;
         const deleteSession = ['session.delete', { sessionId }] as const;
-        for (const [actionId] of [...aboutSession, onMachine, decide, listRuns]) {
+        for (const [actionId] of [...aboutSession, onMachine, decide, listRuns, attachedReview]) {
             homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { status: 403, body: { error: 'credential_scope_denied' } });
         }
-        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide | typeof listRuns | typeof detachedReview | typeof detachedRun,
+        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide | typeof listRuns | typeof attachedReview | typeof detachedReview | typeof detachedRun,
             sessionTarget?: { kind: 'session'; sessionId: string }) => executeOriginalAccountMachineAction({
             account: account!, actionId, requestId: `request-${actionId}`, authority: 'present_user', machineId, input, sessionTarget });
         const asked = () => homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path);
@@ -2158,6 +2158,18 @@ describe('captured Account Action response decoding', () => {
             `/v1/actions/${listRuns[0]}/execution-authorization`,
             '/v1/actions/session.goal.set/execution-authorization',
         ]);
+
+        accessClass = 'restricted';
+        runsWithoutSignIn = true;
+        answerFeatures(true);
+        await expect(run(attachedReview)).resolves.toMatchObject({
+            ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
+        });
+        const reviewPath = bindExternalActionExecutionAuthorizationHttpPathV1(REVIEW_START_ACTION_ID_V1);
+        const attachedRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(reviewPath).at(-1)?.input);
+        expect(attachedRequest).toMatchObject({
+            machineId, startsWithoutSignIn: true, envelope: { v: 1, input: { sessionId } },
+        });
     });
 
     /** The person's own Codex sign-in right after a page load: the app has listed the plugin and not opened it yet. */

@@ -1,6 +1,8 @@
 import type { output } from 'zod/mini';
 import { BROKER_JOBS_PATH_V1, BrokerApiKeyPressDetailsV1Schema, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readBotSettingActionTargetV1 } from '@happier-dev/protocol/actions/settingsDeclarationGetInputV1';
 import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
@@ -1442,6 +1444,12 @@ export function registerExternalActionRoutes(
                 && workflowConfirmation && requestId && readWorkflowStartRunIdV1({
                 actionId: actionId.data, accountId: principal.accountId, serverIdentityId: homeId, requestId,
             }, workflowConfirmation.runId) === workflowConfirmation.runId;
+            const requestedPlainRound = actionId.data === REVIEW_NEW_ROUND_ACTION_ID_V1 && requesterMode?.mode === 'plain'
+                && body.data.envelope.v === 1 && body.data.reviewNewRoundId && body.data.envelope.requestId
+                ? ReviewNewRoundInputV1Schema.safeParse(body.data.envelope.input).data : undefined;
+            const plainRoundRequest = requestedPlainRound !== undefined && 'target' in requestedPlainRound
+                && isVerifiedPresentPersonRequest(request) && signIn === 'account' && principal === requestPrincipal
+                && !request.authOtherComputer && !body.data.sessionActionSource && !body.data.startsWithoutSignIn;
             const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
             const fullRunRequest = isBackgroundRunRequestV1(actionId.data)
                 && (requesterMode?.mode === 'e2ee' || requesterMode?.mode === 'plain' && (continuesRun || runTeamSelection));
@@ -1456,11 +1464,12 @@ export function registerExternalActionRoutes(
                     ? { kind: 'workflow_review' as const, ...workflowDisclosure }
                 // An Agent's call from inside a Session seals nothing for that computer, so it stays refused.
                 : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined
-                    && (fullRunRequest || isScopedDetachedRunActionIdV1(actionId.data) && requesterMode?.mode !== undefined)
+                    && (fullRunRequest || plainRoundRequest || isScopedDetachedRunActionIdV1(actionId.data) && requesterMode?.mode !== undefined)
                     && (!continuesRun || !body.data.sessionActionSource
                         && (signIn === 'account' && principal.authority === 'present_user'
                             || signIn === 'terminal' && isMachineCliSignIn(request)))
-                    ? { kind: 'background_run' as const, ...(fullRunRequest ? {} : { restrictedOnly: true as const }) }
+                    ? { kind: 'background_run' as const, ...(fullRunRequest ? {} : { restrictedOnly: true as const }),
+                        ...(plainRoundRequest ? { plainReviewNewRound: true as const } : {}) }
                     : undefined;
             const recapPeer = recapRoot && await readAdmittedExternalActionHandoffMachineInTx(db, recapRoot, receivingMachineId);
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = recapRoot
@@ -1605,7 +1614,10 @@ export function registerExternalActionRoutes(
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && withoutAccountKey;
                 const scopedDetachedRun = requesterStart?.kind === 'background_run'
-                    && admission.requesterStart?.placement === 'scoped' && isScopedDetachedRunActionIdV1(actionId.data);
+                    && admission.requesterStart?.placement === 'scoped'
+                    && (isScopedDetachedRunActionIdV1(actionId.data) || plainRoundRequest);
+                const plainRestrictedReviewNewRound = plainRoundRequest && scopedDetachedRun
+                    && principal.accountId !== admission.custodianAccountId;
                 const restrictedReviewTarget = restrictedReviewStartCodec && readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass);
                 const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                     && requesterMode?.mode === 'e2ee';
@@ -1617,9 +1629,16 @@ export function registerExternalActionRoutes(
                 // Encrypted Runs carry their requester inputs sealed to the admitted installation.
                 const sealedRunStart = (fullRequesterStart || restrictedWorkflowStart || scopedDetachedRun) && requesterMode?.mode === 'e2ee';
                 const sealsStartKey = scopedStartCodec || sealedRunStart;
+                const plainReviewRequest = requesterMode?.mode === 'plain' && scopedDetachedRun && body.data.envelope.v === 1
+                    && readRecord(body.data.envelope.input).sessionId === null
+                    ? readReviewRunRequestV1(actionId.data, body.data.envelope.input) : null;
+                const plainRestrictedReviewFollowUp = plainReviewRequest?.kind === 'follow_up' && Boolean(plainReviewRequest.runId)
+                    && principal.accountId !== admission.custodianAccountId && signIn === 'account' && principal === requestPrincipal
+                    && isVerifiedPresentPersonRequest(request) && !request.authOtherComputer && !body.data.sessionActionSource;
                 const plainScopedBackgroundStart = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
                     && admission.requesterStart?.placement === 'scoped' && (restrictedWorkflowStart
                         || actionId.data === REVIEW_START_ACTION_ID_V1
+                        || plainRestrictedReviewFollowUp || plainRestrictedReviewNewRound
                         || scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1);
                 const { envelope } = body.data;
                 if (envelope.v === 1 && envelope.workspaceSyncAdmission
@@ -1725,9 +1744,10 @@ export function registerExternalActionRoutes(
                         workflowActionOrigin: body.data.workflowActionOrigin, nativeCredentialSpawnChild }) === 'present_user';
                 let reviewNewRound: { reviewId: string; roundOrdinal: number } | undefined;
                 if (body.data.reviewNewRoundId !== undefined) {
-                    if (actionId.data !== REVIEW_NEW_ROUND_ACTION_ID_V1 || !directMachineRoot || !fullRequesterStart
+                    if (actionId.data !== REVIEW_NEW_ROUND_ACTION_ID_V1 || !directMachineRoot
+                        || !(plainRestrictedReviewNewRound || fullRequesterStart && requesterMode?.mode === 'e2ee')
                         || principal !== requestPrincipal || signIn !== 'account' || !isVerifiedPresentPersonRequest(request)
-                        || request.authOtherComputer !== undefined || !withoutAccountKey || requesterMode?.mode !== 'e2ee'
+                        || request.authOtherComputer !== undefined || !withoutAccountKey
                         || principal.accountId === admission.custodianAccountId || body.data.sessionActionOrigin || body.data.sessionActionSource
                         || body.data.workflowActionOrigin || body.data.startsWithoutSignIn) {
                         return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
@@ -1780,6 +1800,7 @@ export function registerExternalActionRoutes(
                     ...(movesSession ? { movesSession } : {}),
                     ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),
+                    ...(plainRestrictedReviewFollowUp ? { plainRestrictedReviewFollowUp: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,
                     } } : {}),

@@ -153,7 +153,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; inferenceUrl?: string; captureReviewSignIn?: true }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; inferenceUrl?: string; captureReviewSignIn?: true; ownerClaudeKey?: string }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
@@ -238,7 +238,9 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
     }
   }
   const agent = await createIsolatedFakeClaudeControlShim({ testDir,
-    captureEnvironmentKeys: scenario === 'auth-refused-while-stale-key' || guestJourney?.captureReviewSignIn ? ['ANTHROPIC_API_KEY'] : SHOP_NAMES,
+    captureEnvironmentKeys: scenario === 'auth-refused-while-stale-key' ? ['ANTHROPIC_API_KEY']
+      : guestJourney?.ownerClaudeKey ? ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']
+      : guestJourney?.captureReviewSignIn ? ['ANTHROPIC_API_KEY'] : SHOP_NAMES,
     logFullStdin: true, scenario, keepLaunchConfigDir: true, inferenceUrl: guestJourney?.inferenceUrl,
     ...(guestJourney?.holdProviderReceipt ? { runtimeContinuityReleaseFile: releaseProviderReceipt } : {}),
     captureStartupInstructions: true });
@@ -266,7 +268,9 @@ syncBuiltinESMExports();
   const approver = guestJourney?.approveInstallationWithRecoveryKey
     ? { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) }
     : owner;
-  const machine = await fixture.enrollDaemon(approver, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath, ...policyEnv } });
+  const machine = await fixture.enrollDaemon(approver, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath, ...policyEnv,
+    ...(guestJourney?.ownerClaudeKey ? { ANTHROPIC_API_KEY: guestJourney.ownerClaudeKey } : {}),
+  } });
   if (guest !== owner) {
     expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
       principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
@@ -2107,6 +2111,172 @@ it("saves an encrypted guest's Review from somebody else's computer where the gu
   expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
 }, 900_000);
 
+it.each([
+  { name: 'plain Restricted guest with a selected sign-in', mode: 'plain', selected: true },
+  { name: 'encrypted Restricted guest with a selected sign-in', mode: 'e2ee', selected: true },
+  { name: 'plain Restricted guest without a selected sign-in', mode: 'plain', selected: false },
+] as const)('starts an attached Review for a $name', async ({ mode, selected }) => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`plain-guest-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const ownerClaudeKey = selected ? undefined : `sk-ant-synthetic-owner-${randomUUID()}`;
+  const shared = await shareComputer('review-json', workspaceDir, {
+    mode, ownerClaudeKey, ...(mode === 'e2ee' ? { approveInstallationWithRecoveryKey: true } : {}),
+  });
+  const { fixture, owner, guest, machine, agent } = shared;
+  const sessionClaudeKey = `sk-ant-synthetic-session-${randomUUID()}`;
+  const connectedServices = mode === 'plain'
+    ? await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, sessionClaudeKey, mode)
+    : shared.connectedServices;
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+  const reviewers = [{ kind: 'engine' as const, engineId: 'claude',
+    connectedServices: selected ? connectedServices : { v: 2 as const, bindingsByServiceId: {} },
+  }];
+  const machineId = machine.target.machineId;
+  const machineContext = { executionRunTargetMachineId: machineId };
+  const options = { surface: 'coreAction', confirmation: 'direct' } as const;
+  await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, { ...shared, connectedServices });
+    const sessionId = await start({ creationKey: randomUUID() }, true);
+    const vendorEnvironment = async (prompt: string) => {
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt));
+      const events = await readFakeClaudeLogEvents(agent.logPath);
+      const input = events.find(event => event.type === 'sdk_stdin'
+        && typeof event.userText === 'string' && event.userText.includes(prompt));
+      return events.find(event => event.type === 'invocation' && event.invocationId === input?.invocationId)?.environmentAttestation;
+    };
+    if (!selected) {
+      const sessionPrompt = `Read the changed line in my Session. ${randomUUID()}`;
+      await act('session.message.send', { sessionId, message: sessionPrompt, reply: 'none' });
+      expect(await vendorEnvironment(sessionPrompt)).toMatchObject({
+        ANTHROPIC_API_KEY: { present: true, sha256: createHash('sha256').update(sessionClaudeKey).digest('hex') },
+      });
+    }
+    const instructions = `Review the changed line. ${randomUUID()}`;
+    const receipt = await execute('review.start', {
+      sessionId, reviewers, instructions, changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+    });
+    if (!selected && !receipt.ok) {
+      const cause = receipt.failureCause;
+      if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return;
+    }
+    if (!receipt.ok) throw new Error('Review Start refused: ' + receipt.errorCode);
+    const reviewed = readReviewStartActionResultV1(receipt.result, { reviewers });
+    if (reviewed.kind !== 'native' || !reviewed.reviewRound || !reviewed.runs[0]) {
+      const refusal = reviewed.kind === 'native' && (reviewed.startRefusal?.errorCode ?? reviewed.failed[0]?.errorCode);
+      if (!selected && refusal === 'requester_session_custody_unavailable') return;
+      throw new Error('Review Start omitted the reviewer: ' + (refusal || reviewed.kind));
+    }
+    const { runId } = reviewed.runs[0];
+    const { reviewId } = reviewed.reviewRound;
+    const completed = await execute('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 120 }, machineContext);
+    expect(completed).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    if (!selected) {
+      expect(await vendorEnvironment(instructions)).toMatchObject({
+        ANTHROPIC_API_KEY: { present: false }, CLAUDE_CODE_OAUTH_TOKEN: { present: false },
+      });
+    }
+    const stored = await execute('reviews.comments.list', { reviewId });
+    if (!stored.ok) throw new Error('Reading the Review refused: ' + stored.errorCode);
+    const finding = ReviewCommentListResponseV1Schema.parse(stored.result).items.find(comment => comment.findingId);
+    if (!finding?.findingId) throw new Error('The reviewer did not save its finding');
+    const heldSignIns = await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []);
+    expect(heldSignIns.some(path => path.endsWith('session-' + encodeURIComponent(sessionId) + '.json'))).toBe(false);
+  }, options);
+}, 480_000);
+
+it.each(['plain', 'e2ee'] as const)('starts and answers an attached Review for a %s Restricted guest', async mode => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`plain-guest-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const shared = await shareComputer('review-json', workspaceDir, { mode, ...(mode === 'e2ee' ? { approveInstallationWithRecoveryKey: true } : {}) });
+  const { fixture, owner, guest, machine, agent } = shared;
+  const connectedServices = mode === 'e2ee' ? shared.connectedServices
+    : await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, undefined, 'plain');
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+  const reviewers = [{ kind: 'engine' as const, engineId: 'claude', connectedServices }];
+  const machineId = machine.target.machineId;
+  const machineContext = { executionRunTargetMachineId: machineId };
+  const options = { surface: 'coreAction', confirmation: 'direct' } as const;
+  const { readReviewRunActionPayload } = await import('@happier-dev/protocol/actions/executor/executionRuns');
+  await guest.withPersonActionClient(async execute => {
+    const { start } = guestCalls(execute, { ...shared, connectedServices });
+    const sessionId = await start({ creationKey: randomUUID() }, true);
+    const receipt = await execute('review.start', {
+      sessionId, reviewers, instructions: 'Review the changed line.', changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+    });
+    if (!receipt.ok) throw new Error('Review Start refused: ' + receipt.errorCode);
+    const reviewed = readReviewStartActionResultV1(receipt.result, { reviewers });
+    if (reviewed.kind !== 'native' || !reviewed.reviewRound || !reviewed.runs[0]) {
+      const refusal = reviewed.kind === 'native' && (reviewed.startRefusal?.errorCode ?? reviewed.failed[0]?.errorCode);
+      throw new Error('Review Start omitted the reviewer: ' + (refusal || reviewed.kind));
+    }
+    const { runId } = reviewed.runs[0];
+    const { reviewId } = reviewed.reviewRound;
+    const completed = await execute('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 120 }, machineContext);
+    expect(completed).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    const stored = await execute('reviews.comments.list', { reviewId });
+    if (!stored.ok) throw new Error('Reading the Review refused: ' + stored.errorCode);
+    const finding = ReviewCommentListResponseV1Schema.parse(stored.result).items.find(comment => comment.findingId);
+    if (!finding?.findingId) throw new Error('The reviewer did not save its finding');
+    const heldSignIns = await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []);
+    expect(heldSignIns.some(path => path.endsWith('session-' + encodeURIComponent(sessionId) + '.json'))).toBe(false);
+    let state: { lifecycle?: string; checkpoint: string | null; error: string | null; runClass: string; retention: string } | undefined;
+    await waitFor(async () => {
+      const current = await execute('execution.run.get', { sessionId, runId }, machineContext);
+      if (!current.ok) throw new Error('Review status refused: ' + current.errorCode);
+      const run = ExecutionRunGetResponseSchema.parse(current.result).run;
+      state = { lifecycle: run.lifecycle?.state, checkpoint: run.resumeHandle?.kind ?? null,
+        error: run.error?.code ?? null, runClass: run.runClass, retention: run.retentionPolicy };
+      return state.lifecycle !== 'recovering';
+    }, { timeoutMs: 30_000, intervalMs: 250, context: 'the finished reviewer releases its controller' });
+    expect.soft(state, 'the finished Review checkpoint').toMatchObject({
+      lifecycle: 'recoverable_with_input', checkpoint: 'provider_session.v1',
+    });
+    const question = 'Question for the guest conversation: Why does this finding matter?';
+    const sent = await execute('execution.run.action', {
+      sessionId, runId, actionId: 'review.follow_up',
+      input: { findingIds: [finding.findingId], continuedReviewId: reviewId, messageMarkdown: question },
+    });
+    const answer = sent.ok ? readReviewRunActionPayload(sent.result) : sent;
+    if (!answer || typeof answer !== 'object' || !('runId' in answer) || typeof answer.runId !== 'string') {
+      const code = answer && typeof answer === 'object' && 'errorCode' in answer ? answer.errorCode : 'no answer Run';
+      throw new Error('Question refused: ' + String(code));
+    }
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(question));
+    const finished = await execute('execution.run.wait', {
+      sessionId, runId: answer.runId, condition: 'terminal', timeoutSeconds: 120,
+    }, machineContext);
+    if (!finished.ok) throw new Error('Waiting for answer refused: ' + finished.errorCode);
+    const current = await execute('execution.run.get', { sessionId, runId: answer.runId, includeStructured: true }, machineContext);
+    if (!current.ok) throw new Error('Reading the answer refused: ' + current.errorCode);
+    expect(ExecutionRunGetResponseSchema.parse(current.result)).toMatchObject({
+      run: { status: 'succeeded' },
+      structuredMeta: {
+        kind: 'review_follow_up.v1',
+        payload: {
+          parentRunRef: { runId },
+          findingIds: [finding.findingId],
+          requestMarkdown: question,
+          answerMarkdown: 'The finding explains the consequence of the changed line.',
+        },
+      },
+    });
+  }, options);
+}, 480_000);
+
 it("gives a template Bot of an encrypted guest its memory rule, its Skill and its greeting on somebody else's computer", async () => {
   const shared = await shareComputer('echo-user-text');
   const { guest, agent, machine, connectedServices } = shared;
@@ -3093,3 +3263,82 @@ it.each(['plain', 'e2ee'] as const)('settles a %s guest CLI Review on a Restrict
     runId: second.workflow.runId, conditions: ['terminal'], timeoutSeconds: 120,
   })).toMatchObject({ ok: true, result: { run: { id: second.workflow.runId, state: 'cancelled' } } });
 }, 900_000);
+
+it('continues a detached Review for a plain Restricted guest', async () => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`plain-guest-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const shared = await shareComputer('review-json', workspaceDir, { mode: 'plain' });
+  const { fixture, owner, guest, machine, agent } = shared;
+  const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, undefined, 'plain');
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+  const reviewers = [{ kind: 'engine' as const, engineId: 'claude', connectedServices }];
+  const machineId = machine.target.machineId;
+  const machineContext = { executionRunTargetMachineId: machineId };
+  const options = { surface: 'coreAction', confirmation: 'direct' } as const;
+  const { readReviewRunActionPayload } = await import('@happier-dev/protocol/actions/executor/executionRuns');
+  await guest.withPersonActionClient(async execute => {
+    const receipt = await execute('review.start', {
+      target: { kind: 'detached' }, cwd: workspaceDir,
+      reviewers, instructions: 'Review the changed line.', changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+    }, { ...machineContext, externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: workspaceDir } } });
+    if (!receipt.ok) throw new Error('Review Start refused: ' + receipt.errorCode);
+    const reviewed = readReviewStartActionResultV1(receipt.result, { reviewers });
+    if (reviewed.kind !== 'native' || !reviewed.reviewRound || !reviewed.runs[0]) {
+      const refusal = reviewed.kind === 'native' && (reviewed.startRefusal?.errorCode ?? reviewed.failed[0]?.errorCode);
+      throw new Error('Review Start omitted the reviewer: ' + (refusal || reviewed.kind));
+    }
+    const { runId } = reviewed.runs[0];
+    const { reviewId } = reviewed.reviewRound;
+    const completed = await execute('execution.run.wait', { runId, condition: 'terminal', timeoutSeconds: 120 }, machineContext);
+    expect(completed).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    const stored = await execute('reviews.comments.list', { reviewId });
+    if (!stored.ok) throw new Error('Reading the Review refused: ' + stored.errorCode);
+    const finding = ReviewCommentListResponseV1Schema.parse(stored.result).items.find(comment => comment.findingId);
+    if (!finding?.findingId) throw new Error('The reviewer did not save its finding');
+    const question = 'Why does this finding matter?';
+    const sent = await execute('execution.run.action', {
+      sessionId: null, runId, actionId: 'review.follow_up',
+      input: { findingIds: [finding.findingId], continuedReviewId: reviewId, messageMarkdown: question },
+    }, machineContext);
+    const answer = sent.ok ? readReviewRunActionPayload(sent.result) : sent;
+    if (!answer || typeof answer !== 'object' || !('runId' in answer) || typeof answer.runId !== 'string') {
+      const code = answer && typeof answer === 'object' && 'errorCode' in answer ? answer.errorCode : 'no answer Run';
+      throw new Error('Question refused: ' + String(code));
+    }
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(question));
+    expect(await execute('execution.run.wait', {
+      runId: answer.runId, condition: 'terminal', timeoutSeconds: 120,
+    }, machineContext)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    const current = await execute('execution.run.get', { runId: answer.runId, includeStructured: true }, machineContext);
+    if (!current.ok) throw new Error('Reading the answer refused: ' + current.errorCode);
+    expect(ExecutionRunGetResponseSchema.parse(current.result)).toMatchObject({
+      run: { status: 'succeeded' },
+      structuredMeta: { kind: 'review_follow_up.v1', payload: {
+        parentRunRef: { runId }, findingIds: [finding.findingId], requestMarkdown: question,
+        answerMarkdown: 'The finding explains the consequence of the changed line.',
+      } },
+    });
+    const newRoundOperand = { runId, target: { kind: 'detached' }, continuedReviewId: reviewId } as const;
+    const differentReview = await execute('review.new_round', {
+      ...newRoundOperand, continuedReviewId: randomUUID(),
+    }, machineContext);
+    expect(differentReview).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    const next = await execute('review.new_round', newRoundOperand, machineContext);
+    if (!next.ok) throw new Error('New round refused: ' + JSON.stringify({
+      code: next.errorCode, message: next.error, cause: next.failureCause,
+    }));
+    const round = ReviewNativeNewRoundResultV1Schema.parse(next.result);
+    expect(round.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
+    expect(round.runId).not.toBe(runId);
+    expect(await execute('execution.run.wait', {
+      runId: round.runId, condition: 'terminal', timeoutSeconds: 120,
+    }, machineContext)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+  }, options);
+}, 480_000);

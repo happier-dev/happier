@@ -20,7 +20,7 @@ import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/exec
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1, isPlainRestrictedReviewNewRoundBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { bindReviewRoundTaskReturnV1, readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
@@ -112,7 +112,7 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { takeRunStartHandoverForSession, type HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readReviewRunRequestV1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   createActionSettingsProvider,
@@ -1889,7 +1889,18 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const bringsScopedReviewer = scopedRoundRequester?.reviewRoles !== undefined
         && (runState?.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')) === resolveExecutionRunImplicitRoleIdV1('review');
       const keptReview = readRunInvocation(opts?.runtimeAccountContext)?.keptReviewAdmission;
-      const childContext = runState && startsReview && !bringsScopedReviewer && !keptReview
+      const scopedAuthorization = (opts?.runtimeAccountContext as RpcActionExecutorContext | undefined)?.callerInputAuthorization
+        ?? opts?.externalActionExecutionAuthorization;
+      const scopedRound = scopedAuthorization && isPlainRestrictedReviewNewRoundBindingV1(scopedAuthorization.binding)
+        ? scopedAuthorization.binding.reviewNewRound : undefined;
+      if (scopedRound) {
+        const retained = ReviewRoundBindingV1Schema.safeParse(readRecord(runState?.intentInput).reviewRound);
+        if (!newRound?.success || sessionId !== null || !retained.success || retained.data.reviewId !== scopedRound.reviewId) {
+          return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+        }
+        if (!readScopedRunSignIns(scopedAuthorization)) return refuseActionOnSessionWithoutRequesterSignInV1();
+      }
+      const childContext = runState && startsReview && !bringsScopedReviewer && !keptReview && !scopedRound
         // The Role is prepared for the request that asked for this Run, as a start's is.
         ? await prepareRoleStartContext({ ...opts, ...opts?.runtimeAccountContext }, {
             roleId: runState.roleId, intent: runState.intent, sessionId: runState.sessionId,
@@ -1916,6 +1927,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           requesterWorkAttributionV1: callingRunRequester.requesterWorkAttributionV1,
           admittedAccountId: callingRunRequester.admittedAccountId,
           admittedWithoutAccount: callingRunRequester.admittedWithoutAccount,
+        };
+      } else if (scopedRound && scopedAuthorization) {
+        reviewRoundCustody = {
+          requesterReviewPorts: bindAdmittedReviewRunPorts(scopedAuthorization),
+          installedReviewCustody: 'refused',
+          requesterExecutionAuthorization: scopedAuthorization,
+          requesterWorkAttributionV1: projectRpcRequesterWorkAttribution({ callerInputAuthorization: scopedAuthorization }, params.context.serverId),
+          admittedAccountId: scopedAuthorization.binding.accountId,
         };
       } else if (startsReview && keptReview) {
         reviewRoundCustody = {
@@ -2292,8 +2311,12 @@ export function createExecutionRunRpcActionExecutor(
       const guestRequester = host.guestSessionRequesterAccountId;
       // The private Session channel restored this Review's scoped loan for the guest.
       // The Session has no signed-in runtime Account to match in that case.
+      const reviewStartAuthorization = callerContext?.externalActionExecutionAuthorization;
+      const reviewStartBinding = reviewStartAuthorization?.binding;
       const scopedReviewStart = guestRequester !== undefined && readRecord(input).intent === 'review'
-        && readRequesterReviewKey(callerContext?.externalActionExecutionAuthorization)?.runSignIns !== undefined;
+        && reviewStartBinding !== undefined && isScopedReviewStartBindingV1(reviewStartBinding)
+        && (reviewStartBinding.accountEncryptionMode === 'plain'
+          || readRequesterReviewKey(reviewStartAuthorization)?.runSignIns !== undefined);
       const admittedGuestStart = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext?.bypassApprovals === true
         && !callerContext.agentAuthoredContent && (!callerContext.actionCaller || callerContext.actionCaller.kind === 'host')
         && starter && !starter.useSessionSelection && starter.sessionId === host.sessionId

@@ -812,7 +812,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     let resolveEncryption: ResolveExternalActionEncryption | undefined;
     if (retainedTranscript && executionAuthorization?.success) {
       const { binding } = executionAuthorization.data;
-      retainedSessionKey = (await input.openRetainedSession?.(binding, retainedTranscript.sessionId, input.signal))?.material.dataEncryptionKey;
+      const kept = await input.openRetainedSession?.(binding, retainedTranscript.sessionId, input.signal);
+      if (kept?.material.mode === 'e2ee') retainedSessionKey = kept.material.dataEncryptionKey;
       if (input.signal?.aborted) return cancelledBeforeOpen();
       if (!retainedSessionKey) return refuseExternalActionEnvelope(request, 'reviewed_input_unavailable');
       const material = { type: 'dataKey' as const, machineKey: retainedSessionKey };
@@ -1380,10 +1381,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   trace('target_resolution.begin');
   try {
     // The Home hides another person's Session from this computer's Account. The start kept here for that person names it.
-    if (managedControllerCodec && root?.restrictedReviewStartCodec && reconciliation.target?.kind === 'session') {
+    if (managedControllerCodec && root && isScopedReviewStartBindingV1(root) && reconciliation.target?.kind === 'session') {
       const kept = await input.openRetainedSession?.(root, reconciliation.target.sessionId, input.signal);
       if (kept) keptReviewSession = reconciliation.target;
-      kept?.material.dataEncryptionKey.fill(0);
+      if (kept?.material.mode === 'e2ee') kept.material.dataEncryptionKey.fill(0);
     }
     // A verified, reconciled keyless Status reads existence and state through the signed Home effect.
     // Do not reopen this exact Session under the daemon's installed login to check that it exists.
@@ -1770,11 +1771,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
     if (!pressedWorkflowStart && plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
     else if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
-    else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
+    else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1
+      && !rootBinding.plainRestrictedReviewFollowUp && !rootBinding.reviewNewRound) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
         ? envelope.data.workflowRunProviderSignIns : undefined;
       const managedDefaults = scopedRunStart || plainPressedStart ? envelope.data.runManagedDefaults : undefined;
-      const omissions = plainRestrictedStart && !pressedWorkflowStart ? UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 : undefined;
+      const omissions = plainRestrictedStart && !pressedWorkflowStart
+        ? UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 : undefined;
       if (providerSignIns || managedDefaults || omissions) {
         retainScopedRunSignIns(admittedAuthorization, {
           defaultsByAgentTargetKey: {}, accounts: [],
