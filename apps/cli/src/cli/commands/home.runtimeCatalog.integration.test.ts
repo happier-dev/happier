@@ -451,11 +451,11 @@ describe('handleHomeCommand', () => {
     }
   });
 
-  it.each(['account mode', 'kept Home address'])('reports the %s refusal for explicit linking and keeps Home creation successful', async (cause) => {
+  it.each(['account mode', 'redirected request'])('reports the %s refusal for explicit linking and keeps Home creation successful', async (cause) => {
     const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
-    const { KeptHomeEnrollmentDestinationError } = await import('@/auth/terminalAuthEnrollmentClient');
+    const { CredentialRequestRedirectError } = await import('@happier-dev/cli-common/homeTarget');
     const refusal = cause === 'account mode' ? new CliAccountModeDowngradeUnverifiedError('account_service')
-      : new KeptHomeEnrollmentDestinationError('https://gateway.example.test');
+      : new CredentialRequestRedirectError(307);
     const { code, message } = refusal;
     const { deps } = createDeps([], {
       linkAccount: async () => ({ kind: 'failed', refusal }),
