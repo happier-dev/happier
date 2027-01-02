@@ -345,10 +345,12 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     const otherPermission = { ...pendingPermission, requestId: 'other-req' };
     const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
     const output = (blockId: string, ...path: string[]) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path } as const);
-    const originalField = (field: string) => ({
-      ...output('status', 'triggeringPendingRequest', field),
-      producer: { blockId: 'status', scope: use === 'untaken' ? { kind: 'outer', levels: 1 } : { kind: 'current' } },
-    } satisfies ReturnType<typeof output> | { kind: 'result'; producer: { blockId: string; scope: { kind: 'outer'; levels: number } }; path: string[] });
+    const originalField = (field: string) => {
+      const reference = output('status', 'triggeringPendingRequest', field);
+      return use === 'untaken'
+        ? { ...reference, producer: { blockId: 'status', scope: { kind: 'outer', levels: 1 } } } as const
+        : reference;
+    };
     const reply = {
       kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
         sessionId: sourceSession,
