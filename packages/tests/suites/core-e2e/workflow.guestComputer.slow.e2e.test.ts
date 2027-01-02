@@ -1983,7 +1983,7 @@ it('applies the Team fixed quiet setting to both leaves of a Full encrypted kept
       await waitForAccepted(execute, sessionOnly.automationId, sessionRun);
       expect(await act(execute, 'workflow.run.wait', { runId: sessionRun, timeoutSeconds: 180, conditions: ['terminal'] }))
         .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
-      await assertChoice(execute, sessionRun, { status: 'unavailable', source: 'project' }, false);
+      await assertChoice(execute, sessionRun, { status: 'unavailable', source: 'team' }, false);
     });
     expect(await askedFor(heldSessionPrompt)).toHaveLength(1);
     const refused = await due(mixed);
