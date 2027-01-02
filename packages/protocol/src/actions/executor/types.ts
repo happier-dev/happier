@@ -12,7 +12,7 @@ import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership
 import type { SessionAgentReadinessActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '../../sessions/control/sessionRunnerRestartV2.js';
 import type { QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
-import type { BrowserRequestRulesV1, BrowserUnansweredRequestV1 } from '../../browser/requestRules/v1.js';
+import type { BrowserRequestRulesV1 } from '../../browser/requestRules/v1.js';
 import type { BrowserProfileLoginsImportV1, BrowserProfileLoginsImportResultV1 } from '../../browser/profile/loginsV1.js';
 import type { MediaAnnotationActionRequestV1 } from '../mediaAnnotationAction.js';
 import type { AgentStartContextRefusalV1 } from './actionStartDiagnostics.js';
@@ -723,11 +723,14 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
   authority: ActionRequiredAuthority;
 }>;
 
-type WorkflowPreparedBrowserMiss = BrowserUnansweredRequestV1 & { serviceName: string };
+type WorkflowPreparedBrowserFailure = Readonly<{
+  reason: 'browser_request_unanswered' | 'browser_request_rules_unsupported';
+  reasonMessage: string;
+}>;
 
 export type RetainWorkflowBrowserRules = (
-  finish: () => Promise<WorkflowPreparedBrowserMiss | undefined>,
-  read: () => WorkflowPreparedBrowserMiss | undefined,
+  finish: () => Promise<WorkflowPreparedBrowserFailure | undefined>,
+  read: () => WorkflowPreparedBrowserFailure | undefined,
   browserSessionId: string,
   inherit: (childBrowserSessionId: string, expected: BrowserRequestRulesV1, retain: RetainWorkflowBrowserRules, owner: object) => boolean,
 ) => void;

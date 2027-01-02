@@ -23,6 +23,9 @@ const HarEntrySchema = z.object({
 });
 const HarSchema = z.object({ log: z.object({ version: z.literal('1.2'), entries: z.array(HarEntrySchema) }) });
 
+export const BROWSER_REQUEST_RULES_UNSUPPORTED = 'browser_request_rules_unsupported';
+export const BROWSER_REQUEST_UNANSWERED = 'browser_request_unanswered';
+
 type RecordedQuery = readonly (readonly [string, string | null])[];
 type Service = BrowserRequestRulesV1['services'][number];
 
@@ -121,6 +124,7 @@ export function createPreparedBrowserRequests(rules: BrowserRequestRulesV1) {
         return service.unanswered !== 'pass' || (path !== undefined && sequences.get(service.id)?.preparedPaths?.has(path) === true);
     }
     const unanswered = new Map<string, BrowserUnansweredRequestV1>();
+    let setupFailure: { reason: typeof BROWSER_REQUEST_RULES_UNSUPPORTED; reasonMessage: string } | undefined;
     const read = () => ({ services: [...stats.values()].map(item => ({ ...item })), unanswered: [...unanswered.values()] });
     const assignUnanswered = (serviceId: string, method: string, url: URL) => {
         // URL.origin excludes credentials. Search and fragment never leave the request owner.
@@ -130,6 +134,10 @@ export function createPreparedBrowserRequests(rules: BrowserRequestRulesV1) {
     };
     return {
         read,
+        readSetupFailure: () => setupFailure,
+        recordSetupFailure(reasonMessage: string) {
+            setupFailure ??= { reason: BROWSER_REQUEST_RULES_UNSUPPORTED, reasonMessage };
+        },
         recordsAddress: (address: string, serviceId: string) => {
             const service = originDecision(address);
             return service?.id === serviceId && service.mode === 'passThrough';

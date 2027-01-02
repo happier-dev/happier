@@ -6,6 +6,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -14,7 +16,8 @@ import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actio
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { WorkflowActionLeafV1, WorkflowAgentLeafV1, WorkflowDefinitionV1, WorkflowNestedLeafV1, WorkflowWaitLeafV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowTestOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { readWorkflowTestOutcomeV1, WorkflowRunInvocationIndexV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
@@ -41,6 +44,7 @@ import {
 } from '@happier-dev/protocol';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
+import { connectBrowserSidecarCdpTransport } from './cdpTransport';
 import { createPreparedBrowserRequests, projectBrowserHarAnswers, readBrowserHar } from './preparedRequests';
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
@@ -77,7 +81,7 @@ const recordingCredentials = {
 type Recording = Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0];
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across Workflow dispatches', () => {
-  async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission'], outsideServices = false) {
+  async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission'], outsideServices = false, refuseLateSetup = false) {
     const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
     if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
     const leaked: string[] = [];
@@ -160,13 +164,53 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const address = 'http://localhost:' + (sealed.address() as AddressInfo).port;
     const profileStore = createBrowserProfileStore({ storageRootDirectory: root, partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
     let chromium: ReturnType<typeof spawn> | undefined;
+    let lateSetupRefusal = 'No late Fetch.enable sent';
+    let createLateTarget: (() => Promise<unknown>) | undefined;
+    let chromiumExited: Promise<unknown> | undefined;
     const startRuntime = () => createProductBrowserSidecarControlAdapterFactory({ profileStore,
       resolveManagedCandidate: resolvePreparedRequestsChromium,
       createLaunchOwnerFactory: options => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...options,
+        ...(refuseLateSetup ? { connectTransport: async (pipe, scope) => {
+          let refusedCommandId: number | undefined;
+          let initialFetchEnabled = false;
+          const decoder = new StringDecoder();
+          let fragments = '';
+          const transport = await connectBrowserSidecarCdpTransport({ pipe: { readable: pipe.readable, writable: new Writable({
+            write(bytes: Buffer, _encoding, callback) {
+              const command = JSON.parse(bytes.toString('utf8').slice(0, -1)) as { method: string; id: number };
+              if (command.method === 'Fetch.enable') {
+                if (initialFetchEnabled) {
+                  lateSetupRefusal = 'Sent the refused CDP command';
+                  refusedCommandId = command.id;
+                  // Let Chromium return its actual unsupported-method reply on the popup session.
+                  command.method = 'Fetch.unsupportedFixtureCommand';
+                }
+                initialFetchEnabled = true;
+              }
+              pipe.writable.write(Buffer.from(JSON.stringify(command) + '\0'), callback);
+            },
+            destroy(error, callback) { pipe.writable.destroy(); callback(error); },
+          }) }, signal: scope?.signal });
+          pipe.readable.on('data', (bytes: Buffer) => {
+            const frames = (fragments + decoder.write(bytes)).split('\0');
+            fragments = frames.pop() ?? '';
+            for (const frame of frames) {
+              const message = JSON.parse(frame) as { id?: number; error?: { code: number } };
+              if (refusedCommandId !== undefined && message.id === refusedCommandId) {
+                lateSetupRefusal = message.error?.code === -32601 ? 'Chromium refused Fetch.enable' : JSON.stringify(message);
+              }
+            }
+          });
+          await transport.dispatchBrowserCommand({ method: 'Browser.getVersion', ...scope });
+          createLateTarget = () => transport.dispatchBrowserCommand({ method: 'Target.createTarget', params: { url: 'about:blank' } });
+          return { transport, dispose: () => transport.dispose() };
+        } } : {}),
         spawnProcess: (file, args) => {
           chromium = spawn(file, [...args, ...(outsideServices ? [
             '--no-proxy-server', '--host-resolver-rules=MAP *.suite-fixture.test 127.0.0.1',
           ] : [])], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+          chromiumExited = once(chromium, 'exit');
+          void chromiumExited.catch(() => {});
           return chromium;
         } }),
     })({ machineId: 'machine' });
@@ -333,6 +377,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         keepPassedTestFilms = keep;
       },
       beforeOpenView: (inspect: NonNullable<typeof beforeOpen>) => { beforeOpen = inspect; }, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
+      createLateTarget: async () => {
+        if (!createLateTarget) throw new Error('Expected the Chromium Browser connection');
+        return await createLateTarget();
+      },
+      readLateSetupRefusal: () => lateSetupRefusal, chromiumExit: () => chromiumExited,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
   }
@@ -2018,6 +2067,113 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       })));
       expect(t.leaked).toEqual([]);
       expect(t.sent).toEqual(['cleanup', 'cleanup']);
+    } finally { await t.close(); }
+  });
+
+  it.each(['refused', 'closes normally', 'prepared'] as const)('settles late popup setup in the saved Run (%s)', async kind => {
+    const refused = kind === 'refused';
+    const t = await setup(undefined, undefined, false, refused);
+    try {
+      const accountId = 'workflow-requester';
+      const machineId = 'machine';
+      const runId = randomUUID();
+      const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+      const rules = { ...t.rules, services: t.rules.services.map(service => ({ ...service, answers: [...service.answers, {
+        method: 'GET', path: '/late-popup', status: 200, headers: { 'content-type': 'text/html' },
+        body: { encoding: 'utf8', data: '<link rel="icon" href="data:,">prepared popup'
+          + (kind === 'closes normally' ? '<script>window.close()</script>' : '') },
+      }] })) };
+      t.inspectOpenView(async (browserId, viewId) => {
+        await t.readBody(browserId, viewId, 'prepared');
+        const capture = t.runtime.contextCapture!;
+        const page = capture.resolvePageHandle({ browserSessionId: browserId, viewId })!;
+        let stop = () => {};
+        const detached = Promise.withResolvers<void>();
+        if (kind === 'closes normally') {
+          stop = capture.subscribeCdpEvents!(event => {
+            if (event.method === 'Target.detachedFromTarget' && event.params?.sessionId !== page.sessionId) detached.resolve();
+          });
+        }
+        try {
+          if (refused) {
+            // Creating a fresh target over the browser connection does not wait on popup JS.
+            await t.createLateTarget();
+            await vi.waitFor(() => expect(t.readLateSetupRefusal()).toBe('Chromium refused Fetch.enable'), { timeout: 8000 });
+            return;
+          }
+          expect(await capture.transport.dispatchPageCommand({ ...page, method: 'Runtime.evaluate', params: {
+            expression: `Boolean(open(${JSON.stringify(t.address + '/late-popup')}))`, userGesture: true, returnByValue: true,
+          } })).toMatchObject({ result: { value: true } });
+          if (kind === 'closes normally') await detached.promise;
+          else {
+            const popup = await vi.waitFor(() => {
+              const view = t.runtime.adapter.listViews?.(browserId).find(candidate => candidate.viewId !== viewId);
+              if (!view) throw new Error('Expected the prepared popup');
+              return view;
+            }, { timeout: 8000 });
+            await t.readBody(browserId, popup.viewId, 'prepared popup');
+          }
+        } finally { stop(); }
+      });
+      const snapshot = await t.accept(t.def([
+        t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules }),
+        t.leaf('open', 'browser.view.open', t.open()),
+        t.leaf('observe', 'browser.view.list', { browserSessionId: 'b' }),
+        t.msg('check'),
+      ], { purpose: 'test', alwaysAtEnd: [t.msg('cleanup')] }));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot,
+      }));
+      const storage = createWorkflowRunStorageTestkit({ accountId, machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope });
+      const coordinate = createProductionWorkflowRunCoordinator({
+        token: 'token', accountId, machineId, storage,
+        execution: {
+          credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+          serverId: 'home', machineAdmissionTransport: vi.fn() as never,
+          resolveExistingSessionConversation: async () => null,
+          detachedRun: { actionExecutor: t.executor, resolveSessionConversation: async () => null } as never,
+          action: { executor: t.executor, buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+            observeRun: async () => { throw new Error('unexpected observation'); } },
+        },
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+        resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+        isAcceptedAuthorizationCurrent: async () => true,
+        workspaceScm: {
+          realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+          inspectLocation: async () => ({ canonicalPath: t.root,
+            inspection: { rootPath: t.root, isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' } }),
+          verifyRecordedWorkspace: async () => 'available',
+        },
+      });
+      await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness: witness });
+      if (refused) expect(t.readLateSetupRefusal()).toBe('Chromium refused Fetch.enable');
+      const run = storage.run();
+      expect.soft(run.state).toBe(refused ? 'failed' : 'succeeded');
+      expect.soft(t.sent).toEqual(refused ? ['cleanup'] : ['check', 'cleanup']);
+      expect.soft(t.leaked).toEqual([]);
+      expect.soft(t.runtime.adapter.listViews?.('b')).toEqual([]);
+      const exited = t.chromiumExit();
+      expect(exited).toBeDefined();
+      await exited;
+      if (refused) {
+        const failedRow = storage.rows().find(row => row.index.lifecycle === 'failed' && row.index.parentRecordId !== null)!;
+        expect(failedRow).toBeDefined();
+        const reopened = await storage.execute({ operation: 'invocations.get', runId, invocationId: failedRow.index.id });
+        expect(reopened).toHaveProperty('invocation.index.id', failedRow.index.id);
+        const row = isRecord(reopened) && isRecord(reopened.invocation) ? reopened.invocation : undefined;
+        if (typeof row?.contentEnvelope !== 'string') throw new Error('Expected the saved refusal');
+        const index = WorkflowRunInvocationIndexV1Reader.parse(row.index);
+        const progress = openWorkflowProgressSnapshotV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
+            sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+          destinationEnvelopes: row.destinationEnvelopes,
+        });
+        expect(progress).toMatchObject({ kind: 'available', content: { reason: {
+          code: 'browser_request_rules_unsupported', message: 'Browser request rules could not be installed on a new page.',
+        } } });
+        if (progress.kind !== 'available') throw new Error('Expected the saved Run progress');
+        expect(readWorkflowTestOutcomeV1([{ index, progress: progress.content }])).toBe('not_set_up');
+      }
     } finally { await t.close(); }
   });
 

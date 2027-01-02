@@ -1,3 +1,4 @@
+import { BROWSER_REQUEST_RULES_UNSUPPORTED } from './preparedRequests';
 import type { BrowserSidecarCdpEventCapableTransport } from './controlAdapter';
 import {
     createBrowserSidecarCdpControlAdapter,
@@ -61,7 +62,7 @@ export function createBrowserSidecarCdpControlAdapterFactory(input: Readonly<{
                 await connected.transport.installPreparedRequests(input.preparedRequests, { signal: input.signal, deadlineMs: input.deadlineMs });
             } catch {
                 await Promise.resolve().then(() => connected.dispose?.()).catch(() => {});
-                return { ok: false, errorCode: 'browser_request_rules_unsupported', disabledReason: 'Browser request rules could not be installed.' };
+                return { ok: false, errorCode: BROWSER_REQUEST_RULES_UNSUPPORTED, disabledReason: 'Browser request rules could not be installed.' };
             }
         }
         const adapter = createBrowserSidecarCdpControlAdapter({

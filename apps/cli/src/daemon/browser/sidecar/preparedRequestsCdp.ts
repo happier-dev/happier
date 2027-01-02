@@ -1,7 +1,7 @@
 import type { BrowserSidecarCdpCommandScope, BrowserSidecarCdpEventSubscriber } from './controlAdapter';
-import type { PreparedBrowserRequests } from './preparedRequests';
+import { BROWSER_REQUEST_RULES_UNSUPPORTED, type PreparedBrowserRequests } from './preparedRequests';
 
-type Command = BrowserSidecarCdpCommandScope & { method: string; params?: Record<string, unknown>; sessionId?: string };
+type Command = BrowserSidecarCdpCommandScope & { method: string; params?: Record<string, unknown>; sessionId?: string; targetId?: string };
 
 const childTargets = { autoAttach: true, flatten: true, waitForDebuggerOnStart: true,
     filter: ['page', 'iframe', 'worker', 'service_worker', 'shared_worker'].map(type => ({ type })) };
@@ -19,7 +19,7 @@ export async function attachPreparedBrowserRequests(input: {
 }) {
     const targets = new Map<string, { sessionId: string; ready: Promise<string> }>();
     const subscriptions = new Set<(targetId: string) => void>();
-    const unsupported = () => Object.assign(new Error('browser_request_rules_unsupported'), { code: 'browser_request_rules_unsupported' });
+    const unsupported = () => Object.assign(new Error(BROWSER_REQUEST_RULES_UNSUPPORTED), { code: BROWSER_REQUEST_RULES_UNSUPPORTED });
 
     const unsubscribe = input.subscribe(event => {
         if (event.method === 'Target.attachedToTarget') {
@@ -32,16 +32,23 @@ export async function attachPreparedBrowserRequests(input: {
                 void input.send({ method: 'Target.detachFromTarget', params: { sessionId }, sessionId: event.sessionId }).catch(() => {});
                 return;
             }
+            const target = { targetId, sessionId };
             const initialize = async () => {
-                await input.send({ method: 'Target.setAutoAttach', params: childTargets, sessionId });
+                await input.send({ ...target, method: 'Target.setAutoAttach', params: childTargets });
                 // Dedicated-worker requests use the parent page's Fetch agent in managed Chromium.
-                if (info?.type !== 'worker') await input.send({ method: 'Fetch.enable', sessionId });
-                await input.send({ method: 'Runtime.runIfWaitingForDebugger', sessionId });
+                if (info?.type !== 'worker') await input.send({ ...target, method: 'Fetch.enable' });
+                await input.send({ ...target, method: 'Runtime.runIfWaitingForDebugger' });
                 return sessionId;
             };
             const ready = initialize();
             targets.set(targetId, { sessionId, ready });
-            void ready.catch(() => {});
+            void ready.catch((error: unknown) => {
+                // Transport lifecycle ends preparation when a child closes or the Browser is disposed.
+                const code = error instanceof Error && 'code' in error ? error.code : undefined;
+                if (code === 'cdp_page_detached' || code === 'cdp_transport_disposed') return;
+                const subject = info?.type === 'iframe' ? 'frame' : info?.type === 'page' ? 'page' : 'worker';
+                input.policy.recordSetupFailure(`Browser request rules could not be installed on a new ${subject}.`);
+            });
             for (const listener of subscriptions) listener(targetId);
             return;
         }

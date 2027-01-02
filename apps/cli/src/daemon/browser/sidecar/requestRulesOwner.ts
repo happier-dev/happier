@@ -6,7 +6,7 @@ import { BrowserRequestRulesV1Schema, compileBrowserRequestOriginDecisionV1, has
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createWorkflowBrowserHarRecording } from './diagnostics/har';
 import { harFailure, type ReviewedHarFileInput, type SaveReviewedHar } from '../diagnostics/saveHar';
-import { createPreparedBrowserRequests, materializeBrowserRequestRules, projectBrowserHarAnswers, readBrowserHar, type PreparedBrowserRequests } from './preparedRequests';
+import { BROWSER_REQUEST_RULES_UNSUPPORTED, BROWSER_REQUEST_UNANSWERED, createPreparedBrowserRequests, materializeBrowserRequestRules, projectBrowserHarAnswers, readBrowserHar, type PreparedBrowserRequests } from './preparedRequests';
 
 export type BrowserRequestRulesOwner = ReturnType<typeof createBrowserRequestRulesOwner>;
 
@@ -35,7 +35,7 @@ export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecyc
         return entry && 'read' in entry ? entry : undefined;
     }
     const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
-    const unsupported = () => fail('browser_request_rules_unsupported');
+    const unsupported = () => fail(BROWSER_REQUEST_RULES_UNSUPPORTED);
     function readSuite(inheritance: NonNullable<Run['suiteRules']>) {
         const suite = active(inheritance.browserSessionId);
         return suite?.matchesRules(inheritance.rules) ? suite : undefined;
@@ -48,10 +48,16 @@ export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecyc
             matchesRules: (expected: BrowserRequestRulesV1) => sameStrictJsonValue(rules, expected),
         };
         policies.set(browserSessionId, policy);
-        const readMiss = () => {
+        const readFailure: Parameters<Run['retain']>[1] = () => {
+            const setupFailure = policy.readSetupFailure();
+            if (setupFailure) return setupFailure;
             const missed = policy.read().unanswered[0];
-            const service = missed && materialized.services.find(entry => entry.id === missed.serviceId);
-            return service && { ...missed, serviceName: service.name };
+            if (!missed) return undefined;
+            const service = materialized.services.find(entry => entry.id === missed.serviceId);
+            return service && {
+                reason: BROWSER_REQUEST_UNANSWERED,
+                reasonMessage: `${service.name} · ${missed.method} ${missed.address}`,
+            };
         };
         retain?.(async () => {
             if (active(browserSessionId) === policy) {
@@ -61,8 +67,8 @@ export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecyc
                     if (active(browserSessionId) === policy) policies.set(browserSessionId, policy.read());
                 }
             }
-            return readMiss();
-        }, readMiss, browserSessionId, (childBrowserId, expected, retainChild, owner) => {
+            return readFailure();
+        }, readFailure, browserSessionId, (childBrowserId, expected, retainChild, owner) => {
             if (active(browserSessionId) !== policy || !policy.matchesRules(expected)) return false;
             if (childBrowserId === browserSessionId) return true;
             const child = active(childBrowserId);
@@ -98,6 +104,8 @@ export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecyc
                     materialized: rules,
                     hasRules: true,
                     read: () => prepared.read(),
+                    readSetupFailure: () => prepared.readSetupFailure(),
+                    recordSetupFailure: reasonMessage => prepared.recordSetupFailure(reasonMessage),
                     answerRequest: request => prepared.answerRequest(request),
                     stopAtNetworkBoundary: request => prepared.stopAtNetworkBoundary(request),
                     recordsAddress: (address, serviceId) => prepared.recordsAddress(address, serviceId),
@@ -190,21 +198,15 @@ export type RetainedWorkflowBrowserRules = Map<string, {
   browserSessionId: RetainPreparedBrowser[2];
 }>;
 type RetainPreparedBrowser = Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>;
-export const BROWSER_REQUEST_UNANSWERED = 'browser_request_unanswered';
-
-export function browserMissFailure(miss: Awaited<ReturnType<RetainPreparedBrowser[0]>>) {
-  return miss && { reason: BROWSER_REQUEST_UNANSWERED, reasonMessage: miss.serviceName + ' · ' + miss.method + ' ' + miss.address };
-}
-
 export async function settlePreparedBrowserRules(retained: RetainedWorkflowBrowserRules) {
   const finishes = [...retained.values()];
   retained.clear();
-  const misses = await Promise.all(finishes.map(async ({ finish, read }) => {
+  const failures = await Promise.all(finishes.map(async ({ finish, read }) => {
     try { return await finish(); }
     catch {
       logger.warn('[workflows] Prepared Browser cleanup failed.');
       return read();
     }
   }));
-  return browserMissFailure(misses.find(miss => miss !== undefined));
+  return failures.find(failure => failure !== undefined);
 }

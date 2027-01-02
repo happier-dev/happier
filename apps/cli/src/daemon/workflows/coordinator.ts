@@ -70,9 +70,8 @@ import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } 
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
-import {
-  BROWSER_REQUEST_UNANSWERED, browserMissFailure, settlePreparedBrowserRules, type RetainedWorkflowBrowserRules,
-} from '../browser/sidecar/requestRulesOwner';
+import { settlePreparedBrowserRules, type RetainedWorkflowBrowserRules } from '../browser/sidecar/requestRulesOwner';
+import { BROWSER_REQUEST_RULES_UNSUPPORTED, BROWSER_REQUEST_UNANSWERED } from '../browser/sidecar/preparedRequests';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { readSessionWorkSuggestionRecipeV1, workSuggestionSourceReadV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
@@ -1486,7 +1485,7 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       }
       // A scheduled database refusal proves the provider was never invoked.
       if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large'
-        || code === BROWSER_REQUEST_UNANSWERED || code === BROWSER_REQUEST_RULES_UNSUPPORTED
+        || isPreparedBrowserFailure(code)
         || (record.blockKind === 'action' && code === 'code_step_timeout')) {
         return new WorkflowLeafFailure('failed', code, true, undefined, record.reasonMessage);
       }
@@ -1976,7 +1975,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         if (definition.purpose) settlePurposeFailure = facts => readWorkflowPurposeFailure(context, root, facts);
         else if (hasBrowserSet) {
-          settlePurposeFailure = async facts => facts.browserFailure ?? await readRecordedBrowserMiss(context, root);
+          settlePurposeFailure = async facts => facts.browserFailure ?? await readRecordedBrowserFailure(context, root);
         }
         if (cancelCleanup) {
           const reason = await unwindCancelledWorkflow(root, context);
@@ -2369,14 +2368,16 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun'], d
   return settlePreparedBrowserRules(browser.rulesFinishes);
 }
 
-const BROWSER_REQUEST_RULES_UNSUPPORTED = 'browser_request_rules_unsupported';
+function isPreparedBrowserFailure(reason: string | undefined) {
+  return reason === BROWSER_REQUEST_UNANSWERED || reason === BROWSER_REQUEST_RULES_UNSUPPORTED;
+}
 
-async function readUnrecordedBrowserMiss(context: ExecutionContext, frame: Frame, browserSessionId?: string) {
+async function readUnrecordedBrowserFailure(context: ExecutionContext, frame: Frame, browserSessionId?: string) {
   if (context.inWorkflowHandler || context.inCancelCleanup || context.signal?.aborted) return undefined;
   for (const entry of context.browserRun.rulesFinishes.values()) {
     if (browserSessionId && entry.browserSessionId !== browserSessionId) continue;
-    const failure = browserMissFailure(entry.read());
-    if (failure && !await readRecordedBrowserMiss(context, frame, failure.reasonMessage)) return failure;
+    const failure = entry.read();
+    if (failure && !await readRecordedBrowserFailure(context, frame, failure)) return failure;
   }
   return undefined;
 }
@@ -2447,15 +2448,18 @@ export async function* currentWorkflowRows(
   }
 }
 
-async function readRecordedBrowserMiss(context: ExecutionContext, frame: Frame, message?: string) {
+async function readRecordedBrowserFailure(context: ExecutionContext, frame: Frame, expected?: {
+  reason: string;
+  reasonMessage: string;
+}) {
   const invocationId = context.browserRun.invocationId;
   const owner = invocationId === context.runId ? undefined : await context.deps.store.readByLogicalInvocation(invocationId);
   const ownScopeLength = owner ? owner.path.scope.length + 1 : 0;
   for await (const { occurrence } of currentWorkflowRows(context, 'failed', owner?.key, true)) {
-    if (occurrence.reason !== BROWSER_REQUEST_UNANSWERED || (occurrence.blockKind === 'workflow' && occurrence.container)
-      || (message !== undefined && message !== occurrence.reasonMessage)
+    if (!isPreparedBrowserFailure(occurrence.reason) || (occurrence.blockKind === 'workflow' && occurrence.container)
+      || (expected && (expected.reason !== occurrence.reason || expected.reasonMessage !== occurrence.reasonMessage))
       || workflowCalledTestAncestors(occurrence.path, frame.resultContext.definition, context.frozenChildren).some(path => path.scope.length >= ownScopeLength)) continue;
-    return { reason: BROWSER_REQUEST_UNANSWERED, reasonMessage: occurrence.reasonMessage };
+    return { reason: occurrence.reason, reasonMessage: occurrence.reasonMessage };
   }
   return undefined;
 }
@@ -2517,8 +2521,8 @@ async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Fram
   const { thrownCode, browserFailure, ownerKey = frame.structuralKey } = facts;
   const failed = { ...browserFailure, reason: WORKFLOW_TESTS_FAILED };
   const ownsBrowser = frame.scope.length === 0 || frame.conversationOwnerKey === context.browserRun.invocationId;
-  const recordedMiss = ownsBrowser && context.hasBrowserSet ? await readRecordedBrowserMiss(context, frame) : undefined;
-  if (context.definition.purpose === 'test' && recordedMiss) return recordedMiss;
+  const recordedMiss = ownsBrowser && context.hasBrowserSet ? await readRecordedBrowserFailure(context, frame) : undefined;
+  if (context.definition.purpose === 'test' && recordedMiss?.reason === BROWSER_REQUEST_UNANSWERED) return recordedMiss;
   if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return failed;
   const ownMiss = browserFailure ?? recordedMiss;
   let setupFailed = thrownCode !== undefined || ownMiss !== undefined;
@@ -2533,7 +2537,7 @@ async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Fram
     else return failed;
   }
   return setupFailed ? {
-    reason: ownMiss?.reason ?? WORKFLOW_NOT_SET_UP,
+    reason: ownMiss?.reason === BROWSER_REQUEST_UNANSWERED ? ownMiss.reason : WORKFLOW_NOT_SET_UP,
     ...(reasonMessage === undefined ? {} : { reasonMessage }),
   } : undefined;
 }
@@ -3874,15 +3878,15 @@ async function executeBlock(
   }
   if (current?.lifecycle === 'completed' && current.containerResult) return;
   const execute = async (bodyContext: ExecutionContext) => {
-    if (current?.lifecycle === 'failed' && (current.reason === BROWSER_REQUEST_UNANSWERED || context.seed?.isSeeded(current.recordId))) {
+    if (current?.lifecycle === 'failed' && (isPreparedBrowserFailure(current.reason) || context.seed?.isSeeded(current.recordId))) {
       if (!current.reason) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
       throw new WorkflowLeafFailure('failed', current.reason, true, undefined,
-        current.reason === BROWSER_REQUEST_UNANSWERED ? current.reasonMessage : undefined);
+        isPreparedBrowserFailure(current.reason) ? current.reasonMessage : undefined);
     }
     if (isWorkflowBlockUnstarted(current) && !runsAfterWorkflowFailure(block)
       && !(block.kind === 'workflow'
         && workflowCallOwnsBrowser(bodyContext.definition.purpose, bodyContext.frozenChildren[block.workflowRef]?.purpose))) {
-      const miss = await readUnrecordedBrowserMiss(bodyContext, frame);
+      const miss = await readUnrecordedBrowserFailure(bodyContext, frame);
       if (miss) {
         assertWorkflowAbortSignal(bodyContext);
         throw await recordFailedLeaf(block, scope, bodyContext, parentKey, memberOrdinal, miss);
@@ -6659,7 +6663,7 @@ async function executeActionBlock(
   const settledBrowserId = row.execution?.kind === 'action' && completed.kind !== 'cancelled'
     ? projectExternalActionBrowserSessionIdV1(actionId, row.execution.input) : undefined;
   if (settledBrowserId && !runsAfterWorkflowFailure(leaf)) {
-    const miss = await readUnrecordedBrowserMiss(context, frame, settledBrowserId);
+    const miss = await readUnrecordedBrowserFailure(context, frame, settledBrowserId);
     if (miss) {
       assertWorkflowAbortSignal(context);
       return await fail(miss.reason, 'failed', true, undefined, undefined, miss.reasonMessage);
