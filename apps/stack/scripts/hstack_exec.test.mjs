@@ -1500,7 +1500,7 @@ test('a run that may not write into the waiting folder stops and names it', { sk
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
-  for (const [name, bytes] of [['disk', 19_400_000], ['taken', 500_000_000]]) {
+  for (const [name, bytes] of [['disk', 13_400_000], ['taken', 500_000_000]]) {
     mkdirSync(join(base, name));
     writeFileSync(join(base, name, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${bytes} 0% /\n`, { mode: 0o755 });
   }
@@ -1516,7 +1516,7 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
   t.after(() => waiting.kill());
   let said = '';
   await new Promise(resolve => waiting.stderr.on('data', chunk => { said += chunk; if (/taken: .*\n/.test(said)) resolve(); }));
-  assert.match(said, /full: 19 GB of disk free, needs 20\n/);
+  assert.match(said, /full: 13 GB of disk free, needs 14\n/);
   assert.match(said, /gone: no answer\n/);
   assert.match(said, /taken: all 1 places for large runs are taken\n/);
   // When a reason changes, it says so again; other numbers alone are no news.
@@ -1919,10 +1919,24 @@ test('a worker with too little disk for a run still removes what runs kept', { s
   mkdirSync(dirname(kept), { recursive: true });
   writeFileSync(kept, ''); truncateSync(kept, 5e9);
   rmSync(join(worker, '.happier-stack/run/trimmed-cache'), { force: true });
-  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 19000000 0% /\n', { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 13000000 0% /\n', { mode: 0o755 });
   const waiting = start('--worker', '--', 'true');
   t.after(() => waiting.kill());
   while (existsSync(kept)) await sleep(50, null, { signal: t.signal });
+});
+
+test('a worker needs more free disk the more runs are at work on it', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher, worker } = checkout(t);
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 17500000 0% /\n', { mode: 0o755 });
+  const places = join(worker, '.happier-stack/run/places');
+  for (let place = 2; place < 26; place += 1) mkdirSync(join(places, `small-${place}.list`), { recursive: true });
+  const waiting = spawn(launcher, ['--worker', '--', 'true'], { cwd: repo, env });
+  t.after(() => waiting.kill());
+  let said = '';
+  await new Promise(resolve => waiting.stderr.on('data', chunk => { said += chunk; if (/needs 18\n/.test(said)) resolve(); }));
+  // With only the last of them still at work it starts.
+  for (let place = 3; place < 26; place += 1) rmSync(join(places, `small-${place}.list`), { recursive: true });
+  assert.deepEqual(await once(waiting, 'close'), [0, null], said);
 });
 
 test('runs that come together to a worker without the files receive each content once', { skip, timeout: 90_000 }, async t => {

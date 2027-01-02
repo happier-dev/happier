@@ -455,7 +455,7 @@ trim_cache() { # mark bytes folders...
 # again when one needs it: two days later 8 such GB closed the places for large runs.
 trim_kept() {
   cd "$HOME/.happier-stack/run" 2>/dev/null || return 0
-  # The cache keeps 4 to 12 GB and leaves 24 free, because runs need 20 to start. Until 1 January 2027 it fell to 4 below
+  # The cache keeps 4 to 12 GB and leaves 24 free, because runs need 14 to 20 to start. Until 1 January 2027 it fell to 4 below
   # 40 free, where all workers stood: what an App journey had translated was gone after 20 minutes, and each took 10 again.
   local left most; left=$(free_disk_mb .); most=$((left - 24000)); [ "$most" -le 12000 ] || most=12000; [ "$most" -ge 4000 ] || most=4000
   if [ "$left" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
@@ -522,8 +522,9 @@ default_places() {
 # What stays free on a worker for emergencies, in GB. A small computer would then hardly ever take a run.
 emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}" -ge 100 ]; then echo 10; else echo 0; fi; }
 
-# What has to be free on the disk, in GB. Runs write up to 3, and what a worker keeps is trimmed below 60.
-needed_disk=20
+# What has to be free on the disk, in GB: 9 stay, the next run writes up to 5, and those at work write on. With the 36 runs of
+# the largest worker that is 20. Until 2 January 2027 it was 20 everywhere, and a small worker with 17 took no run at all.
+needed_disk() { echo $((14 + $(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name '*.list' 2>/dev/null | wc -l) / 6)); }
 
 # Places of this worker no run holds.
 free_here() { # size places
@@ -549,7 +550,7 @@ probe_worker() { # caller size needs places allow-self
   [ "$1" != "$(hostname)" ] || { [ "$5" = yes ] && [ -n "$4" ]; } || { echo 'this computer'; return; }
   command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
   trim_kept
-  disk=$(($(free_disk_mb "$HOME") / 1000)); [ "$disk" -ge "$needed_disk" ] || { echo "$disk GB of disk free, needs $needed_disk"; return; }
+  disk=$(($(free_disk_mb "$HOME") / 1000)) why=$(needed_disk); [ "$disk" -ge "$why" ] || { echo "$disk GB of disk free, needs $why"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   # Only against a collapse: more runs than cores still finish sooner than runs that wait.
   cpu_room || { echo "load $load, takes runs below $load_limit"; return; }
@@ -588,7 +589,7 @@ serve() { # checkout-id folder size places needs command...
   trim_kept
   places=${places:-$(default_places)}
   taken=''; free_memory "$(emergency_memory)"
-  if [ "${memory:-1}" -gt 0 ] && [ "$(free_disk_mb "$base")" -ge "${needed_disk}000" ]; then
+  if [ "${memory:-1}" -gt 0 ] && [ "$(free_disk_mb "$base")" -ge "$(needed_disk)000" ]; then
     for place in $(seq "$places"); do
       place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
       # The probe can be stale. Use actual pressure at admission, including other runs already growing.
@@ -883,7 +884,7 @@ run_there() {
   [ -w "$answers" ] || { say "cannot write into $answers, where runs wait for a worker; start this outside the sandbox that forbids it"; exit 73; }
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   tree=$base asked=$(date +%s)
-  functions=$(declare -p needed_disk test_files elsewhere tree asked; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p test_files elsewhere tree asked; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb needed_disk trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   # Those for a worker by name have a line of their own: without one they took every place there the moment it got free, and on
   # 2 January 2027 held 11 of 16 large ones while others waited six hours.
