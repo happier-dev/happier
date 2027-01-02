@@ -947,6 +947,9 @@ export function WorkflowStepIoFrame(props: Readonly<{
       {tabs && (hasInput || hasStepTab || hasOutput) ? (
         <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
           <SegmentedTabBar<WorkflowStepIoTab>
+            // Even parts while the longest name fits one; a longer name ("Einstellungen") takes its own width.
+            segmentSizing="equal-or-label"
+            overflow={{ label: t('common.more') }}
             tabs={[
               ...(hasInput ? [{ id: 'input' as const, label: t('workflows.run.stepIo.input') }] : []),
               ...(hasStepTab
