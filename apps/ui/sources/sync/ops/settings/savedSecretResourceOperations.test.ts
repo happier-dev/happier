@@ -198,7 +198,11 @@ function configureVaultRpc(socket: Parameters<typeof configureConnectedServerSoc
     vi.spyOn(socket, 'emitWithAck').mockImplementation(vaultRpc);
 }
 installDisconnectedServerSocketBoundary(socket => { vaultSocket = socket; configureVaultRpc(socket); });
-beforeAll(loadSyncSingletonForTests);
+beforeAll(async () => {
+    await loadSyncSingletonForTests();
+    // Load the real review before measuring how the editor responds to approval.
+    await import('@/components/approvals/ActionConfirmationReview');
+});
 beforeEach(() => { vaultRpc = undefined; resetSavedSecretCatalogEngineForTests(); resetSavedSecretCatalogSnapshotsForTests(); resetServerFeaturesClientForTests(); });
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 afterEach(async () => { await standardCleanup(); clearActiveUnsavedChangesGuard(); await connection?.dispose(); connection = null; resetTeamActionClientForTests(); });
