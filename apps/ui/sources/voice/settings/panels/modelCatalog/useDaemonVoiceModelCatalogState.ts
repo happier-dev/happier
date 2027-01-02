@@ -100,7 +100,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         () => providedClient ?? targetClient ?? new DaemonVoiceInferenceClient(),
         [providedClient, targetClient],
     );
-    const followsInventory = isLocalModels && client.followModelInventory !== undefined;
+    const followsInventory = client.followModelInventory !== undefined;
     const serverId = scope?.serverId ?? null;
     const { observation, observed } = useDaemonVoiceModelCatalogObservation(account, machineId, serverId, providedClient !== undefined);
     const machineScope = React.useMemo<DaemonVoiceInferenceModelMachineScope | undefined>(() => {
@@ -125,10 +125,11 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
 
     const refreshCatalog = React.useCallback(async (requireNewObservation = false) => {
         const signal = readLifetimeRef.current?.signal;
-        if (!signal || signal.aborted || (followsInventory && !requireNewObservation)) return;
+        if (!signal || signal.aborted) return;
         try {
-            if (followsInventory) await observation.refreshInventory();
-            else await observation.read({ client, requireNewObservation, signal });
+            const initial = followsInventory && requireNewObservation ? observation.refreshInventory() : undefined;
+            if (initial) await initial;
+            else if (!observation.hasLiveInventory()) await observation.read({ client, requireNewObservation, signal });
         } catch {
             // The shared observation retains the typed read failure.
         }
@@ -175,7 +176,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         // subscribing. Finite reads can share the next batched request.
         const retryInventory = followsInventory && daemonInferenceEnabled
             && observation.getSnapshot().errorCode === 'feature_disabled';
-        void refreshCatalog(retryInventory);
+        if (!followsInventory || retryInventory) void refreshCatalog(retryInventory);
     });
     const presentation = useLayoutPresentationSignal();
     const refreshPresentedCatalog = React.useCallback((requireNewObservation = false) => {
@@ -197,8 +198,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     }, [enabled, daemonInferenceEnabled, followsInventory, observation, refreshPresentedCatalog]);
 
     React.useEffect(() => {
-        if (enabled && observed.stale && !observed.loading && observed.errorCode === null) refreshPresentedCatalog();
-    }, [enabled, observed.stale, observed.loading, observed.errorCode, refreshPresentedCatalog]);
+        if (enabled && !followsInventory && observed.stale && !observed.loading && observed.errorCode === null) refreshPresentedCatalog();
+    }, [enabled, followsInventory, observed.stale, observed.loading, observed.errorCode, refreshPresentedCatalog]);
 
     const runAction = React.useCallback(async (
         packId: string,

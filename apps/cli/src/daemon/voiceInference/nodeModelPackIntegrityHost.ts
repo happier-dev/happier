@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { filePathParts } from '@happier-dev/protocol/modelPacks/pathSafety';
 import type { InstalledModelPackIntegrityHost } from '@happier-dev/model-packs';
 
@@ -26,4 +27,17 @@ export function createNodeInstalledModelPackIntegrityHost(
       return streamed;
     },
   });
+}
+
+export async function hasMissingInstalledModelFile(packDir: string, manifest: ModelPackManifest): Promise<boolean> {
+  for (const file of manifest.files) {
+    try {
+      await lstat(join(packDir, ...filePathParts(file.path)));
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

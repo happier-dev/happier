@@ -41,7 +41,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 
-import { buildLocalModelRows, type LocalModelRow } from './buildLocalModelRows';
+import { buildLocalModelRows, sumInstalledLocalModelBytes, type LocalModelRow } from './buildLocalModelRows';
 import { useDeviceLocalModelCatalogState } from './useDeviceLocalModelCatalogState';
 
 const TASK_ICON: Readonly<Record<ModelPackTask, 'image' | 'microphone' | 'speaker-high' | 'magnifying-glass'>> = {
@@ -140,7 +140,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
         return {
             destination,
             displayName: model.row.displayName,
-            downloadBytes: model.sizeBytes,
+            downloadBytes: model.downloadBytes,
             removalBytes: model.removalBytes,
         };
     }, [destination]);
@@ -151,18 +151,18 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
         activeCatalog.remove(model.row.packId, confirmation(model))
     ), [activeCatalog, confirmation]);
 
+    const targetGroups = React.useMemo(() => buildLocalModelRows({
+        statuses: hasTarget ? activeCatalog.state.statuses : [],
+        statusUnavailable: !targetOnline || activeCatalog.state.errorCode !== null,
+        actionError: activeCatalog.state.actionError,
+        catalogOnly: !hasTarget || (!targetOnline && activeCatalog.state.statuses.length === 0),
+    }), [activeCatalog.state.actionError, activeCatalog.state.errorCode, activeCatalog.state.statuses, hasTarget, targetOnline]);
     const groups = React.useMemo(() => {
-        const built = buildLocalModelRows({
-            statuses: hasTarget ? activeCatalog.state.statuses : [],
-            statusUnavailable: !targetOnline || activeCatalog.state.errorCode !== null,
-            actionError: activeCatalog.state.actionError,
-            catalogOnly: !hasTarget || (!targetOnline && activeCatalog.state.statuses.length === 0),
-        });
-        if (!speechOnly) return built;
-        const installed = built.installed.filter((item) => item.task !== null && SPEECH_TASKS.has(item.task));
-        const available = built.available.filter((item) => item.task !== null && SPEECH_TASKS.has(item.task));
-        return { ...built, installed, available };
-    }, [activeCatalog.state.actionError, activeCatalog.state.errorCode, activeCatalog.state.statuses, hasTarget, speechOnly, targetOnline]);
+        if (!speechOnly) return targetGroups;
+        const installed = targetGroups.installed.filter((item) => item.task !== null && SPEECH_TASKS.has(item.task));
+        const available = targetGroups.available.filter((item) => item.task !== null && SPEECH_TASKS.has(item.task));
+        return { ...targetGroups, installed, available, installedBytes: sumInstalledLocalModelBytes(installed) };
+    }, [speechOnly, targetGroups]);
 
     const readFailure = targetOnline ? presentReadFailure(activeCatalog.state.errorCode) : null;
     const compact = useViewportClass() === 'compact';
@@ -178,14 +178,14 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
         if (!chipOpen || inventoryAsOf === undefined) return null;
         return usingDevice
             ? buildLocalModelRows({ statuses: daemonCatalog.state.statuses }).installedBytes
-            : groups.installedBytes;
-    }, [chipOpen, daemonCatalog.state.statuses, groups.installedBytes, inventoryAsOf, usingDevice]);
+            : targetGroups.installedBytes;
+    }, [chipOpen, daemonCatalog.state.statuses, targetGroups.installedBytes, inventoryAsOf, usingDevice]);
     const deviceModelBytes = React.useMemo(() => {
         if (!chipOpen || deviceCatalog.state.statuses.length === 0) return null;
         return usingDevice
-            ? groups.installedBytes
+            ? targetGroups.installedBytes
             : buildLocalModelRows({ statuses: deviceCatalog.state.statuses }).installedBytes;
-    }, [chipOpen, deviceCatalog.state.statuses, groups.installedBytes, usingDevice]);
+    }, [chipOpen, deviceCatalog.state.statuses, targetGroups.installedBytes, usingDevice]);
     const resolveCandidatePresentation = React.useCallback<NonNullable<MachineAdministrationTargetSelectorProps['resolveCandidatePresentation']>>(candidate => {
         if (machineModelBytes === null || !selection.selectedTarget
             || !machineAdministrationTargetsEqual(candidate.target, selection.selectedTarget)) return {};
@@ -413,7 +413,7 @@ const LocalModelsPageHeader = React.memo(function LocalModelsPageHeader(props: R
     />;
 });
 
-/** One pack: use glyph, name, use, catalog size, licence, and the available controls. */
+/** One pack's use, size, licence and controls. */
 function LocalModelItem(props: Readonly<{
     model: LocalModelRow;
     compact: boolean;
@@ -426,14 +426,14 @@ function LocalModelItem(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const progressTheme = usePluginUiTheme(theme);
-    const { row, task, sizeBytes, downloadedBytes, totalBytes, licenseLabel, licenseUrl } = props.model;
+    const { row, task, sizeBytes, downloadBytes, downloadedBytes, totalBytes, licenseLabel, licenseUrl } = props.model;
     const testID = `local-model-${row.packId}`;
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
     const retrying = isUnfinishedInstall(row.state);
     const installLabel = retrying ? t('common.retry') : t('localModels.download');
-    const accessibleInstallLabel = retrying || size === null
-        ? installLabel : t('settingsVoice.local.models.downloadSize', { size });
+    const accessibleInstallLabel = retrying || downloadBytes === null
+        ? installLabel : t('settingsVoice.local.models.downloadSize', { size: formatSize(downloadBytes) });
     // The licence is the longest fact and the least compared: it wraps last, never ahead of the size.
     const subtitle = [[task && taskLabel(task), props.compact ? size : null, licenseLabel].filter(Boolean).join(' · '),
         row.state === 'error' ? row.lastError

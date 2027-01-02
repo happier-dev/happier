@@ -221,6 +221,35 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
     });
 
+    it('follows inline Voice model use while presented and retires the stream when closed', async () => {
+        const ready = status(STT_PACK, { installState: 'installed', inUse: false });
+        let stream: {
+            push: (update: unknown) => Promise<void>;
+            signal: AbortSignal;
+        } | undefined;
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.status') && context.continueRpc) {
+                await context.continueRpc({ kind: 'snapshot', models: [ready] });
+                stream = { push: context.continueRpc, signal: context.signal };
+                await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: false, errorCode: 'cancelled' };
+            }
+            return answerVoiceModelCatalogRpcRequest(request, [ready]);
+        };
+        const screen = await renderScreen(<TestHarness refreshKey="machine-a" />);
+        await settle();
+        expect(stream).toBeDefined();
+        const { push, signal } = stream!;
+        const current = () => state(screen.tree).statuses.find((row: DaemonVoiceInferenceModelStatus) => row.packId === STT_PACK);
+        expect(current()?.inUse).toBe(false);
+        for (const inUse of [true, false]) {
+            await act(async () => { await push({ kind: 'change', models: [{ ...ready, inUse }] }); });
+            expect(current()?.inUse).toBe(inUse);
+        }
+        await screen.unmount();
+        expect(signal.aborted).toBe(true);
+    });
+
     it('keeps the root passive while closed, cancels its progress wait on close, and refreshes on reopen', async () => {
         const { RealtimeProvider } = await import('@/realtime/RealtimeProvider');
         const voice = settingsParse({ voice: { providerId: 'local_conversation',
@@ -1002,11 +1031,9 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(requests).toHaveLength(0);
     });
 
-    it('rechecks a demanded full catalog when a partial Action check supersedes its initial read', async () => {
+    it('retains the demanded inventory while an Action makes a partial status check', async () => {
         const pending = createDeferred<unknown>();
-        let lists = 0;
-        respond = request => isPackStatus(request) ? modelStatus([status()])
-            : ++lists === 1 ? pending.promise : modelList([externalStatus()]);
+        respond = request => isPackStatus(request) ? modelStatus([status()]) : pending.promise;
         const active = await renderScreen(<TestHarness refreshKey="machine-a" />);
         await settle();
         const { captureDaemonVoiceModelCatalogObservation } = await import('./daemonVoiceModelCatalogObservation');
@@ -1017,6 +1044,8 @@ describe('useDaemonVoiceModelCatalogState', () => {
                     client: new DaemonVoiceInferenceClient(), packIds: [STT_PACK], requireNewObservation: true,
                 });
             });
+            expect(listingRequests()).toHaveLength(1);
+            await act(async () => pending.resolve(modelList([externalStatus()])));
             await settle();
             expect(state(active.tree).externalVisible).toBe(true);
         } finally {

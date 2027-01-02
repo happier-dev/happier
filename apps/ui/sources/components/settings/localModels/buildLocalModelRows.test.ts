@@ -69,8 +69,10 @@ describe('buildLocalModelRows', () => {
     });
 
     it('splits every task into installed and available with catalog sizes and the installed footprint', () => {
+        const entry = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
+        if (!('manifest' in entry)) throw new Error('Expected the pinned image pack');
         const groups = buildLocalModelRows({ statuses: [
-            status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }),
+            status(entry.packId, { installState: 'installed', version: entry.manifest.version }),
             status(STT_PACK, { installState: 'installed' }),
             status(BIREFNET_GENERAL_MODEL_PACK_ID),
             status(MEMORY_PACK),
@@ -81,14 +83,46 @@ describe('buildLocalModelRows', () => {
             expect.arrayContaining([BIREFNET_GENERAL_MODEL_PACK_ID, MEMORY_PACK]));
         const lite = groups.installed[0]!;
         expect(lite).toMatchObject({
-            task: 'background-removal', sizeBytes: 98_451_949 + 81 + 389,
+            task: 'background-removal', sizeBytes: 98_451_949 + 81 + 389, removalBytes: 98_451_949 + 81 + 389,
             licenseLabel: getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!.license!.title,
         });
         expect(groups.available.find(model => model.row.packId === BIREFNET_GENERAL_MODEL_PACK_ID))
             .toMatchObject({ task: 'background-removal', sizeBytes: getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!.sizeBytes });
-        expect(groups.installedBytes).toBe((getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!.sizeBytes ?? 0)
-            + (getModelPackCatalogEntry(STT_PACK)!.sizeBytes ?? 0));
+        expect(groups.installedBytes).toBe(entry.sizeBytes! + getModelPackCatalogEntry(STT_PACK)!.sizeBytes!);
         expect(groups.available.every(model => model.row.canInstall)).toBe(true);
+    });
+
+    it('shows installed Kokoro and Parakeet catalog facts without claiming exact removal bytes', () => {
+        const packs = [
+            getModelPackCatalogEntry('kokoro-82m-v1.0-onnx-q8-wasm')!,
+            getModelPackCatalogEntry('sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!,
+        ];
+        const statuses = packs.map(pack => status(pack.packId, { installState: 'installed' }));
+        const groups = buildLocalModelRows({ statuses });
+        for (const pack of packs) {
+            expect.soft(groups.installed.find(model => model.row.packId === pack.packId)).toMatchObject({
+                sizeBytes: pack.sizeBytes, removalBytes: null,
+                licenseLabel: pack.license!.title, licenseUrl: pack.license!.url,
+            });
+        }
+        expect(groups.installedBytes).toBe(856_628_356);
+    });
+
+    it('omits unverified image metadata even alongside installed speech with a published size', () => {
+        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
+        if (!('manifest' in pack)) throw new Error('Expected the pinned image pack');
+        for (const version of ['0.5.0', null]) {
+            const groups = buildLocalModelRows({ statuses: [
+                status(pack.packId, { installState: 'installed', version }),
+                status('kokoro-82m-v1.0-onnx-q8-wasm', { installState: 'installed' }),
+                status('sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', { installState: 'installed' }),
+            ] });
+            expect.soft(groups.installed[0]).toMatchObject({
+                sizeBytes: null, removalBytes: null, licenseLabel: null,
+            });
+            expect.soft(groups.installed[0]?.licenseUrl).toBeUndefined();
+            expect.soft(groups.installedBytes).toBeNull();
+        }
     });
 
     it('keeps a downloading pack under Available with its progress and cancel-able state', () => {

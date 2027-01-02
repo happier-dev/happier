@@ -14,6 +14,7 @@ const boundary = vi.hoisted(() => ({
   release: { assets: [] as Array<{ name: string; browser_download_url: string }> },
   requests: [] as string[],
   runtimeProbes: 0,
+  runtimeDiscovery: null as ((path: string) => Promise<void>) | null,
   offline: false,
   withoutBundledIroh: false,
   irohArchive: null as Buffer | null,
@@ -60,6 +61,13 @@ vi.mock('node:fs', async (importOriginal) => {
         ? false : actual.existsSync(path),
   };
 });
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, async access(path: Parameters<typeof actual.access>[0], mode?: number) {
+    await boundary.runtimeDiscovery?.(String(path));
+    return actual.access(path, mode);
+  } };
+});
 // Source dependency resolution is an OS/module-installation boundary. Keep the
 // runtime-authority resolver real, with an isolated installed dependency tree.
 vi.mock('node:module', async (importOriginal) => {
@@ -89,6 +97,7 @@ import { getResolvedContributionRegistry } from '@/plugins/projection/registry/b
 import { ensureInstalledFirstPartyComponent } from '@happier-dev/cli-common/firstPartyRuntime';
 import { HomeConnectionDescriptorV1Schema, INSTALLABLE_KEYS } from '@happier-dev/protocol';
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime } from './optionalRuntimes';
+import * as optionalRuntimes from './optionalRuntimes';
 import { createFeatureExtractionPipelineWithFallback } from '@/daemon/memory/deepIndex/embeddings/createLocalTransformersEmbeddingsProvider';
 import { resolveFirstPartyManagedProviderRuntimeExecutable } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { registerDifftasticHandler } from '@/rpc/handlers/difftastic';
@@ -734,6 +743,71 @@ describe('optional runtime installation through capabilities', () => {
       expect(boundary.requests).toHaveLength(1);
     } finally {
       release.resolve();
+      await worker.stop();
+    }
+  });
+
+  it('does not start an optional runtime after Memory withdraws during discovery', async () => {
+    const { acquireMemoryEmbeddingPack } = await import('@/daemon/inference/acquireMemoryEmbeddingPack');
+    const { startVoiceInferenceWorker } = await import('@/daemon/voiceInference/voiceInferenceWorker');
+    const worker = await startVoiceInferenceWorker();
+    publishAccountSettings();
+    const probing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    boundary.runtimeDiscovery = async path => {
+      if (String(path).startsWith(boundary.home) && String(path).endsWith('transformers.node.mjs')) {
+        probing.resolve();
+        await release.promise;
+      }
+    };
+    const acquisition = vi.spyOn(optionalRuntimes, 'ensureOptionalRuntime');
+    const lifetime = new AbortController();
+    const request = acquireMemoryEmbeddingPack(worker, 'balanced', lifetime.signal);
+    try {
+      await probing.promise;
+      lifetime.abort();
+      await expect(request).resolves.toEqual({ ok: false, code: 'cancelled' });
+      release.resolve();
+      const runtime = acquisition.mock.results[0]!.value as ReturnType<typeof ensureOptionalRuntime>;
+      await runtime.catch(() => undefined);
+      expect(boundary.requests).toEqual([]);
+    } finally {
+      release.resolve();
+      boundary.runtimeDiscovery = null;
+      acquisition.mockRestore();
+      await worker.stop();
+    }
+  });
+
+  it('reports the missing Vision model to the calling plugin and exposes download recovery', async () => {
+    const { createLocalInferenceService } = await import('@/daemon/inference/createLocalInferenceService');
+    const { createVoiceInferenceWorkerLifecycle } = await import('@/daemon/voiceInference/voiceInferenceWorker.lifecycle');
+    const { resolveVoiceInferencePaths } = await import('@/daemon/voiceInference/voiceInferencePaths');
+    const { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+    if (pack?.runtimeFamily !== 'transformers_onnx') throw new Error('expected a built-in Vision pack');
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, pack.packId);
+    await mkdir(packDir, { recursive: true });
+    await writeFile(join(packDir, 'pack.json'), JSON.stringify(pack.manifest));
+    publishAccountSettings();
+    await ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS);
+    const worker = createVoiceInferenceWorkerLifecycle({ visionRuntime: {
+      async warmModel({ packDir }) { await readFile(join(packDir, pack.manifest.files[0]!.path)); },
+      async runBackgroundRemoval() { throw new Error('unexpected inference before model repair'); },
+      async synthesizeTts() { throw new Error('unexpected speech request'); },
+      async transcribeAudio() { throw new Error('unexpected speech request'); },
+    } });
+    try {
+      const service = createLocalInferenceService(() => worker);
+      const request = {
+        task: 'background-removal',
+        model: pack.packId,
+        input: { image: { mimeType: 'image/png', bytes: new Uint8Array() } },
+      } as const;
+      expect(await service.status(request)).toMatchObject({ state: 'ready' });
+      await expect.soft(service.run(request)).rejects.toMatchObject({ code: 'model_not_installed' });
+      expect(await service.status(request)).toMatchObject({ state: 'needs_download' });
+    } finally {
       await worker.stop();
     }
   });

@@ -1,17 +1,13 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
+import { createSharedInferenceWork } from './sharedInferenceWork';
+
 type InferenceWarmEntry<TModel> = Readonly<{
   model: TModel;
   releaseTimer: ReturnType<typeof setTimeout> | null;
   loadedBytes: number;
   lastUsedTick: number;
 }>;
-
-type InFlightWarm<TModel> = {
-  controller: AbortController;
-  result: Promise<TModel>;
-  waiters: number;
-};
 
 export type InferenceWarmupCoordinator<TModel> = Readonly<{
   warm: (modelId: string, loader: (signal: AbortSignal) => Promise<TModel>, signal?: AbortSignal) => Promise<TModel>;
@@ -49,7 +45,7 @@ export function createInferenceWarmupCoordinator<TModel>(params?: Readonly<{
   const scheduleRelease = params?.scheduleRelease ?? setTimeout;
   const cancelRelease = params?.cancelRelease ?? clearTimeout;
   const onRelease = params?.onRelease;
-  const warmByModelId = new Map<string, InFlightWarm<TModel>>();
+  const warming = createSharedInferenceWork<TModel>();
   const readyByModelId = new Map<string, InferenceWarmEntry<TModel>>();
   const releaseVersionByModelId = new Map<string, number>();
   let useTick = 0;
@@ -137,34 +133,10 @@ export function createInferenceWarmupCoordinator<TModel>(params?: Readonly<{
     }
   }
 
-  function beginWarm(modelId: string, loader: (signal: AbortSignal) => Promise<TModel>): InFlightWarm<TModel> {
-    const controller = new AbortController();
-    const releaseVersionAtStart = readReleaseVersion(modelId);
-    const result = (async () => {
-      const model = await loader(controller.signal);
-      if (readReleaseVersion(modelId) !== releaseVersionAtStart) {
-        await onRelease?.(modelId, model);
-        return model;
-      }
-      reschedule(modelId, model);
-      enforceLoadedByteBudget();
-      return model;
-    })().finally(() => {
-      if (warmByModelId.get(modelId)?.result === result) warmByModelId.delete(modelId);
-    });
-    const inFlight = { controller, result, waiters: 0 };
-    warmByModelId.set(modelId, inFlight);
-    return inFlight;
-  }
-
   return {
     warm: async (modelId, loader, signal) => {
-      const retiring = warmByModelId.get(modelId);
-      if (retiring?.controller.signal.aborted) {
-        // A new caller arrives during the previous load's rollback. Let that
-        // load release the native model before starting this caller's load.
-        await raceWithAbort(retiring.result.catch(() => undefined), signal);
-      }
+      const retiring = warming.retirement(modelId);
+      if (retiring) await raceWithAbort(retiring, signal);
       signal?.throwIfAborted();
       const ready = readyByModelId.get(modelId);
       if (ready) {
@@ -172,37 +144,17 @@ export function createInferenceWarmupCoordinator<TModel>(params?: Readonly<{
         return ready.model;
       }
 
-      const inFlight = warmByModelId.get(modelId) ?? beginWarm(modelId, loader);
-      inFlight.waiters += 1;
-      return await new Promise<TModel>((resolve, reject) => {
-        const leave = () => {
-          signal?.removeEventListener('abort', abort);
-          inFlight.waiters -= 1;
-        };
-        const abort = () => {
-          leave();
-          if (inFlight.waiters === 0 && warmByModelId.get(modelId) === inFlight) {
-            inFlight.controller.abort();
-            // The final caller retains its lifecycle lease through native rollback.
-            void inFlight.result.then(() => reject(signal?.reason), reject);
-          } else {
-            reject(signal?.reason);
-          }
-        };
-        signal?.addEventListener('abort', abort, { once: true });
-        void inFlight.result.then(
-          (model) => {
-            if (signal?.aborted) return;
-            leave();
-            resolve(model);
-          },
-          (error: unknown) => {
-            if (signal?.aborted) return;
-            leave();
-            reject(error);
-          },
-        );
-      });
+      const releaseVersionAtStart = readReleaseVersion(modelId);
+      return await warming.run(modelId, async loadSignal => {
+        const model = await loader(loadSignal);
+        if (readReleaseVersion(modelId) !== releaseVersionAtStart) {
+          await onRelease?.(modelId, model);
+          return model;
+        }
+        reschedule(modelId, model);
+        enforceLoadedByteBudget();
+        return model;
+      }, { signal });
     },
     release: async (modelId, options) => {
       const ready = readyByModelId.get(modelId);
@@ -210,7 +162,7 @@ export function createInferenceWarmupCoordinator<TModel>(params?: Readonly<{
         cancelRelease(ready.releaseTimer);
       }
       readyByModelId.delete(modelId);
-      warmByModelId.delete(modelId);
+      warming.forget(modelId);
       releaseVersionByModelId.set(modelId, readReleaseVersion(modelId) + 1);
       if (ready && options?.skipOnRelease !== true) {
         await onRelease?.(modelId, ready.model);

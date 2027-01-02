@@ -588,6 +588,159 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await expect(readdir(backupPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['first', 'second', 'neither', 'both'] as const)(
+    'shares one if-missing transfer when %s of two callers withdraw',
+    async withdrawn => {
+      const homeDir = await createHomeDir();
+      const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+      const { packId, manifest: published } = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced;
+      const manifest = parseModelPackManifest(published);
+      const file = manifest.files[0]!;
+      manifest.files = [file];
+      const firstProgress = deferred<void>();
+      const resume = deferred<void>();
+      const disconnected = deferred<void>();
+      const ranges: Array<string | undefined> = [];
+      const { assets } = await serveModelPackManifest(manifest, (request, response) => {
+        const bytes = assets.get(request.url!)!;
+        ranges.push(request.headers.range);
+        if (ranges.length > 1) {
+          const start = request.headers.range === 'bytes=5-' ? 5 : 0;
+          response.writeHead(start ? 206 : 200, {
+            'content-length': bytes.length - start,
+            ...(start ? { 'content-range': `bytes ${start}-${bytes.length - 1}/${bytes.length}` } : {}),
+          });
+          response.end(bytes.subarray(start));
+          return;
+        }
+        response.once('close', () => disconnected.resolve());
+        response.writeHead(200, { 'content-length': bytes.length, 'accept-ranges': 'bytes' });
+        response.write(bytes.subarray(0, 5));
+        void resume.promise.then(() => response.end(bytes.subarray(5)));
+      });
+      const worker = createVoiceInferenceWorkerLifecycle({
+        enforceCatalogRuntimeManifest: false,
+        installerOps: { fetchManifest: async () => manifest },
+      });
+      disposeRuntimes.push(worker.stop);
+      const firstLifetime = new AbortController();
+      const secondLifetime = new AbortController();
+      const firstProgressBytes: number[] = [];
+      const secondProgressBytes: number[] = [];
+      const start = (signal: AbortSignal, samples: number[]) => worker.installModel({
+        packId, ifMissing: true, signal, reportProgress(progress) {
+          if (progress.phase !== 'downloading' || !progress.bytesDownloaded) return;
+          samples.push(progress.bytesDownloaded);
+          if (samples === firstProgressBytes) firstProgress.resolve();
+        },
+      }).catch((error: unknown) => error);
+      const first = start(firstLifetime.signal, firstProgressBytes);
+      try {
+        await firstProgress.promise;
+        const second = start(secondLifetime.signal, secondProgressBytes);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (withdrawn === 'first' || withdrawn === 'both') firstLifetime.abort();
+        if (withdrawn === 'second' || withdrawn === 'both') secondLifetime.abort();
+        if (withdrawn === 'both') {
+          await Promise.all([first, second, disconnected.promise]);
+          expect(ranges).toEqual([undefined]);
+          await expect(worker.installModel({ packId, ifMissing: true })).resolves.toMatchObject({ installState: 'installed' });
+          expect(ranges).toEqual([undefined, 'bytes=5-']);
+        } else {
+          if (withdrawn === 'first') expect(await first).toMatchObject({ code: 'cancelled' });
+          if (withdrawn === 'second') expect(await second).toMatchObject({ code: 'cancelled' });
+          resume.resolve();
+          if (withdrawn !== 'first') expect(await first).toMatchObject({ installState: 'installed' });
+          if (withdrawn !== 'second') {
+            expect(await second).toMatchObject({ installState: 'installed' });
+            expect.soft(secondProgressBytes).toContain(file.sizeBytes);
+          }
+          expect.soft(ranges).toEqual([undefined]);
+          expect.soft(firstProgressBytes).toContain(withdrawn === 'first' ? 5 : file.sizeBytes);
+        }
+        const { localPath } = await worker.resolveInstalledPack(packId);
+        await expect(readFile(join(localPath, file.path))).resolves.toEqual(Buffer.from(assets.values().next().value!));
+      } finally {
+        firstLifetime.abort();
+        secondLifetime.abort();
+        resume.resolve();
+      }
+    },
+  );
+
+  it('reports a missing payload on failed cold warm and repairs it on the next download', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest, requiredRuntimePath } = createZipformerCatalogManifest();
+    const { requests } = await serveModelPackManifest(manifest);
+    const runtimeLoader = async () => ({
+      async warmModel({ packDir }: { packDir: string }) {
+        await readFile(join(packDir, requiredRuntimePath));
+      },
+      async transcribeAudio() { throw new Error('unused'); },
+      async synthesizeTts() { throw new Error('unused'); },
+    });
+    const makeWorker = () => createVoiceInferenceWorkerLifecycle({
+      enforceCatalogRuntimeManifest: false, runtimeLoader,
+      installerOps: { fetchManifest: async () => manifest },
+    });
+    const worker = makeWorker();
+    disposeRuntimes.push(worker.stop);
+    await worker.installModel({ packId: manifest.packId });
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    await rm(join(packDir, requiredRuntimePath));
+    const readStatus = async (target: typeof worker) => (await target.getModelsStatus([manifest.packId]))[0];
+    expect(await readStatus(worker)).toMatchObject({ installState: 'installed' });
+    await expect.soft(worker.warmModelPack(manifest.packId)).rejects.toMatchObject({ code: 'model_not_installed' });
+    expect.soft(await readStatus(worker)).toMatchObject({ installState: 'error' });
+
+    await worker.stop();
+    const reopened = makeWorker();
+    disposeRuntimes.push(reopened.stop);
+    expect.soft(await readStatus(reopened)).toMatchObject({ installState: 'error' });
+    await expect(reopened.installModel({ packId: manifest.packId, ifMissing: true })).resolves.toMatchObject({ installState: 'installed' });
+    await expect(reopened.warmModelPack(manifest.packId)).resolves.toBeUndefined();
+    expect(requests.filter(path => path === new URL(manifest.files.find(file => file.path === requiredRuntimePath)!.url).pathname))
+      .toHaveLength(2);
+  });
+
+  it('pushes model use only when the first lease starts and the last lease ends', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    await serveModelPackManifest(manifest);
+    const worker = createVoiceInferenceWorkerLifecycle({ installerOps: { fetchManifest: async () => manifest } });
+    disposeRuntimes.push(worker.stop);
+    await worker.installModel({ packId: manifest.packId });
+    const lifetime = new AbortController();
+    const samples: Array<boolean | undefined> = [];
+    const observation = worker.getModelsStatus(null, {
+      signal: lifetime.signal,
+      async send(update) {
+        const row = update.models.find(model => model.packId === manifest.packId);
+        if (row) samples.push(row.inUse);
+      },
+    }).catch((error: unknown) => error);
+    const first = deferred<void>();
+    const second = deferred<void>();
+    try {
+      await vi.waitFor(() => expect(samples).toEqual([false]));
+      const firstUse = worker.runWithModelLease(manifest.packId, () => first.promise);
+      await vi.waitFor(() => expect(samples).toEqual([false, true]));
+      const secondUse = worker.runWithModelLease(manifest.packId, () => second.promise);
+      first.resolve();
+      await firstUse;
+      second.resolve();
+      await secondUse;
+      await vi.waitFor(() => expect(samples).toEqual([false, true, false]));
+    } finally {
+      first.resolve();
+      second.resolve();
+      lifetime.abort();
+      expect(await observation).toMatchObject({ code: 'cancelled' });
+    }
+  });
+
   it('reinstalls a removed built-in Memory pack through the shared pack owner', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
@@ -1227,14 +1380,12 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
   it('clears failed warm readiness and exposes degraded service diagnostics before a retry', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
-    const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
     const { manifest } = createZipformerCatalogManifest();
-    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
-    await mkdir(packDir, { recursive: true });
-    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest), 'utf8');
+    await serveModelPackManifest(manifest);
 
     let warmAttempts = 0;
     const lifecycle = createVoiceInferenceWorkerLifecycle({
+      installerOps: { fetchManifest: async () => manifest },
       runtimeLoader: async () => ({
         warmModel: async () => {
           warmAttempts += 1;
@@ -1251,6 +1402,8 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     });
 
+    disposeRuntimes.push(lifecycle.stop);
+    await lifecycle.installModel({ packId: manifest.packId });
     const firstWarmFailure = await lifecycle.warmModelPack(manifest.packId)
       .then(() => null)
       .catch((error: unknown) => error);

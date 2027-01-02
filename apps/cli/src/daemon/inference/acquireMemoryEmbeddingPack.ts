@@ -20,7 +20,7 @@ export async function acquireMemoryEmbeddingPack(
     let runtimePath: string;
     try {
         signal?.throwIfAborted();
-        runtimePath = await raceWithAbort(ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS), signal);
+        runtimePath = await raceWithAbort(ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS, undefined, signal), signal);
     } catch {
         return { ok: false, code: signal?.aborted ? 'cancelled' : 'local_inference_unavailable' };
     }

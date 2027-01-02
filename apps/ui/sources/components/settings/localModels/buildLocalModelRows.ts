@@ -12,8 +12,10 @@ import {
 export type LocalModelRow = Readonly<{
     row: ModelCatalogRow;
     task: ModelPackTask | null;
-    /** Catalog download bytes, or null while the catalog has not published them. */
+    /** Bytes shown on this row and counted in installed totals when on disk. */
     sizeBytes: number | null;
+    /** Published bytes for an install or retry of the currently offered model. */
+    downloadBytes: number | null;
     /** Installed transformers manifest bytes, only while its exact catalog version is present. */
     removalBytes: number | null;
     /** Bytes received so far while downloading, when the daemon reports them. */
@@ -27,7 +29,7 @@ export type LocalModelRow = Readonly<{
 export type LocalModelGroups = Readonly<{
     installed: readonly LocalModelRow[];
     available: readonly LocalModelRow[];
-    /** Sum of the installed packs' catalog sizes, or null if a pack has no published size. */
+    /** Sum of known installed bytes, or null if any installed pack has an unknown footprint. */
     installedBytes: number | null;
     /** False while the target cannot answer: last-known rows stay, every operation is withdrawn. */
     operable: boolean;
@@ -38,6 +40,15 @@ const TASK_ORDER: readonly ModelPackTask[] = [
     'background-removal', 'automatic-speech-recognition', 'text-to-speech', 'feature-extraction',
 ];
 const KINDS: readonly (ModelPackKind | null)[] = ['transformers_onnx', 'stt_sherpa', 'tts_sherpa', null];
+
+export function sumInstalledLocalModelBytes(installed: readonly LocalModelRow[]): number | null {
+    let bytes = 0;
+    for (const { sizeBytes } of installed) {
+        if (sizeBytes === null) return null;
+        bytes += sizeBytes;
+    }
+    return bytes;
+}
 
 function readTask(row: ModelCatalogRow, status: DaemonVoiceInferenceModelStatus | undefined): ModelPackTask | null {
     const declared = getModelPackCatalogEntry(row.packId)?.task ?? status?.task;
@@ -65,30 +76,37 @@ export function buildLocalModelRows(params: Readonly<{
     const statusUnavailable = catalogOnly || params.statusUnavailable === true;
     const installed: LocalModelRow[] = [];
     const available: LocalModelRow[] = [];
-    let installedBytes: number | null = 0;
     for (const kind of KINDS) {
         for (const row of buildModelCatalogRowsForKind(kind, statusByPackId, null, statusUnavailable, params.actionError)) {
             const status = statusByPackId.get(row.packId);
             const task = readTask(row, status);
             if (!task && status?.installState !== 'installed') continue;
             const entry = getModelPackCatalogEntry(row.packId);
-            const license = entry?.license;
-            const removalBytes = entry && 'manifest' in entry
-                && status?.version === entry.manifest.version
-                ? entry.manifest.files.reduce((total, file) => total + file.sizeBytes, 0)
+            const installedOnTarget = status?.installState === 'installed';
+            const offeredManifest = entry && 'manifest' in entry ? entry.manifest : null;
+            const catalogFactsApply = !installedOnTarget || !offeredManifest || status.version === offeredManifest.version;
+            const removalBytes = installedOnTarget && offeredManifest && catalogFactsApply
+                ? offeredManifest.files.reduce((total, file) => total + file.sizeBytes, 0)
                 : null;
+            const downloadBytes = entry?.sizeBytes ?? null;
+            const review = row.licenseReview;
+            const currentReview = review && (!installedOnTarget || (review.accepted && status.version === review.packVersion))
+                ? review : null;
+            const license = currentReview
+                ? { title: currentReview.licenseTitle, url: currentReview.licenseSourceUrl }
+                : catalogFactsApply ? entry?.license : undefined;
             const model: LocalModelRow = {
                 row, task,
-                sizeBytes: entry?.sizeBytes ?? null,
+                sizeBytes: catalogFactsApply ? removalBytes ?? downloadBytes : null,
+                downloadBytes,
                 removalBytes,
                 downloadedBytes: row.state === 'downloading' ? status?.progress?.bytesDownloaded ?? null : null,
                 totalBytes: row.state === 'downloading' ? status?.progress?.totalBytes ?? null : null,
                 licenseLabel: license?.title ?? null,
                 ...(license?.url ? { licenseUrl: license.url } : {}),
             };
-            if (status?.installState === 'installed') {
+            if (installedOnTarget) {
                 installed.push(model);
-                installedBytes = installedBytes === null || model.sizeBytes === null ? null : installedBytes + model.sizeBytes;
             } else if (status && row.state !== 'unsupported') {
                 // Only packs this target reported and can fetch; unpublished ones are not an offer.
                 available.push(model);
@@ -102,7 +120,7 @@ export function buildLocalModelRows(params: Readonly<{
     return {
         installed: installed.sort(byTask),
         available: available.sort(byTask),
-        installedBytes,
+        installedBytes: sumInstalledLocalModelBytes(installed),
         operable: !statusUnavailable,
     };
 }

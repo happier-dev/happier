@@ -217,7 +217,7 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         const targetChip = screen.findHostByTestId('local-models-target.chip');
         expect(targetChip).not.toBeNull();
         expect(screen.getTextContent(targetChip!)).toContain(t('localModels.thisDevice'));
-        // Opening the chooser keeps the device observation and shows its last reported inventory.
+        // The chooser uses the published speech pack size without reading its manifest.
         await screen.pressByTestIdAsync('local-models-target.chip');
         const total = t('localModels.installedUsed', {
             size: formatHappierDataBytes(installedPack.sizeBytes!, { kind: 'storage' }),
@@ -229,8 +229,7 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         const machineChoice = screen.findByTestId('local-models-target.picker-option:offline-machine');
         expect(machineChoice).not.toBeNull();
         expect(machineChoice?.props.accessibilityState?.selected).not.toBe(true);
-        expect(deviceChoice?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes(total)).length)
-            .toBeGreaterThan(0);
+        expect(screen.getTextContent(deviceChoice!)).toContain(total);
         expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
         expect(read.mock.contexts.filter(file => file.uri.endsWith('/pack.json'))).toHaveLength(0);
         await screen.pressByTestIdAsync('local-models-target.picker-device');

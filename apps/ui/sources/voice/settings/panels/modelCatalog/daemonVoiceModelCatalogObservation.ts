@@ -99,18 +99,21 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         progress = null;
     }
     const onVisibilityChange = () => scheduleInstallProgress();
-    function scheduleInstallProgress(openedInventory = false) {
-        const demand = [...progressDemands].find(item => item.includeIdlePacks) ?? progressDemands.values().next().value;
-        if (!demand?.includeIdlePacks || visibility?.visibilityState === 'hidden') finiteInventory = false;
+    function scheduleInstallProgress(retryInventory = false) {
+        const demands = [...progressDemands];
+        const demand = demands.find(item => item.includeIdlePacks) ?? demands[0];
+        if (!demand) finiteInventory = false;
         if (!demand || visibility?.visibilityState === 'hidden' || !targetIsCurrent()) {
             clearInventory();
             clearInstallProgress();
             return;
         }
-        if (demand.includeIdlePacks && demand.client.followModelInventory && !finiteInventory) {
+        const streamClient = demand.client.followModelInventory ? demand.client
+            : demands.find(item => item.client.followModelInventory)?.client;
+        if (streamClient?.followModelInventory && !finiteInventory) {
             clearInstallProgress();
-            if (!inventory && (!snapshot.errorCode || openedInventory)) {
-                startInventory(demand.client, demand.client.followModelInventory);
+            if (!inventory && (!snapshot.errorCode || retryInventory)) {
+                startInventory(streamClient, streamClient.followModelInventory);
             }
             return;
         }
@@ -307,12 +310,15 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         },
         watchInstallProgress: (input: InstallProgressDemand) => {
             const demand = { ...input };
-            const openedInventory = demand.includeIdlePacks && ![...progressDemands].some(item => item.includeIdlePacks);
+            // A new view can recover an unavailable RPC while another view is still open.
+            const retryInventory = demand.client.followModelInventory !== undefined
+                && (snapshot.errorCode === 'runtime_unavailable'
+                    || ![...progressDemands].some(item => item.client.followModelInventory));
             if (progressDemands.size === 0) {
                 visibility?.addEventListener('visibilitychange', onVisibilityChange);
             }
             progressDemands.add(demand);
-            scheduleInstallProgress(openedInventory);
+            scheduleInstallProgress(retryInventory);
             return () => {
                 progressDemands.delete(demand);
                 if (progressDemands.size === 0) {

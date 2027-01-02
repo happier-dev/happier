@@ -138,7 +138,7 @@ export function createLocalInferenceService(
                     throw localInferenceUnavailable('The local ML runtime is unavailable on the selected Machine.', error);
                 }
                 const failureCause = readFailureCause(error);
-                if (code === 'local_inference_license_required' || code === 'runtime_timeout') {
+                if (code === 'local_inference_license_required' || code === 'model_not_installed' || code === 'runtime_timeout') {
                     throw new PluginError({ code, ...(failureCause ? { failureCause } : {}) });
                 }
                 throw new PluginError({

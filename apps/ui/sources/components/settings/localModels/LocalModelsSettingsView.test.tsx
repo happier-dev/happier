@@ -7,6 +7,7 @@ import {
     BIREFNET_GENERAL_MODEL_PACK_ID,
     BIREFNET_LITE_MODEL_PACK_ID,
     getModelPackCatalogEntry,
+    listModelPackCatalogEntries,
 } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
@@ -28,6 +29,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { ModalProvider } from '@/modal';
+import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 
 // The test renderer supplies no native viewport for the windowed Machine roster.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -371,12 +373,42 @@ describe('LocalModelsSettingsView', () => {
         await screen.pressByTestIdAsync('web-modal-cancel');
     });
 
+    it('opens the accepted contribution licence through the Account link preference', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const pluginIdentity = { pluginId: 'example.model-packs', packId: 'studio-cutout' };
+        const packId = `${pluginIdentity.pluginId}/${pluginIdentity.packId}`;
+        const url = 'https://example.test/studio-license';
+        reply([status(BIREFNET_LITE_MODEL_PACK_ID, {
+            packId, pluginIdentity, version: '2.0.1', installState: 'installed',
+            licenseReview: {
+                ...pluginIdentity, pluginVersion: '1.2.3', packVersion: '2.0.1',
+                licenseId: 'STUDIO-1', licenseTitle: 'Studio terms', licenseText: 'Exact terms.',
+                licenseTextDigest: `sha256:${'a'.repeat(64)}`, licenseSourceUrl: url,
+                artifactBinding: { kind: 'sourceIntegrity', integrity: `sha256:${'b'.repeat(64)}` }, accepted: true,
+            },
+        })]);
+        const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
+        await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+        expect(screen.findHostByTestId('view-license')).not.toBeNull();
+        await screen.pressByTestIdAsync('view-license');
+        await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url));
+        await account.home.setActionPolicy(serverId, 'links.openExternal', 'ui', 'off');
+        await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+        await screen.pressByTestIdAsync('view-license');
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        expect(open).toHaveBeenCalledTimes(1);
+    });
+
     it('opens the installed pack licence only when the Account allows external links', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
-        if (!pack || !('license' in pack) || !pack.license?.url) throw new Error('Expected a published licence URL');
-        reply([status(pack.packId, { installState: 'installed' })]);
+        if (!pack || !('manifest' in pack) || !pack.license?.url) throw new Error('Expected a pinned pack with licence URL');
+        reply([status(pack.packId, { installState: 'installed', version: pack.manifest.version })]);
         const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
         const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
         try {
@@ -399,6 +431,94 @@ describe('LocalModelsSettingsView', () => {
             open.mockRestore();
             alert.mockRestore();
         }
+    });
+
+    it.each([false, true])('shows installed speech metadata and totals (older image installed: %s)', async olderImageInstalled => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const kokoro = getModelPackCatalogEntry('kokoro-82m-v1.0-onnx-q8-wasm')!;
+        const parakeet = getModelPackCatalogEntry('sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!;
+        const image = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
+        reply([
+            status(kokoro.packId, { installState: 'installed' }),
+            status(parakeet.packId, { installState: 'installed' }),
+            ...(olderImageInstalled ? [status(image.packId, { installState: 'installed', version: '0.5.0' })] : []),
+        ]);
+        const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const screen = await renderScreen(
+            <CurrentRouteLocationProvider value={{ pathname: '/settings/localModels', params: { filter: 'speech' } }}>
+                <LocalModelsSettingsView />
+            </CurrentRouteLocationProvider>,
+            { wrapper: ModalProvider },
+        );
+        await settle();
+        const format = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+        const total = t('localModels.installedUsed', { size: format(kokoro.sizeBytes! + parakeet.sizeBytes!) });
+        const subtitle = (packId: string) => String(screen.findAllByTestId(`local-model-${packId}`)
+            .find(node => 'subtitle' in node.props)?.props.subtitle);
+        for (const pack of [kokoro, parakeet]) {
+            expect.soft(subtitle(pack.packId)).toContain(format(pack.sizeBytes!));
+            expect.soft(subtitle(pack.packId)).toContain(pack.license!.title);
+        }
+        expect.soft(screen.getTextContent()).toContain(total);
+
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        const choice = screen.findHostByTestId('local-models-target.picker-option:machine-b');
+        expect(choice).not.toBeNull();
+        if (olderImageInstalled) {
+            expect(screen.getTextContent(choice!)).not.toContain(total);
+        } else {
+            expect.soft(screen.getTextContent(choice!)).toContain(total);
+        }
+        await screen.pressByTestIdAsync('local-models-target.picker-option:machine-b');
+        await screen.pressByTestIdAsync('local-models-show-all');
+        if (olderImageInstalled) {
+            expect(screen.getTextContent()).not.toContain(total);
+            expect(subtitle(image.packId)).not.toContain(format(image.sizeBytes!));
+            expect(subtitle(image.packId)).not.toContain(image.license!.title);
+            await screen.pressByTestIdAsync(`local-model-${image.packId}-more`);
+            expect(screen.findHostByTestId('view-license')).toBeNull();
+            await screen.pressByTestIdAsync('remove');
+            await screen.pressByTestIdAsync('web-modal-cancel');
+        } else {
+            expect.soft(screen.getTextContent()).toContain(total);
+        }
+
+        for (const pack of [kokoro, parakeet]) {
+            await screen.pressByTestIdAsync(`local-model-${pack.packId}-more`);
+            await screen.pressByTestIdAsync('view-license');
+            await vi.waitFor(() => expect(open).toHaveBeenLastCalledWith(pack.license!.url));
+        }
+        await screen.pressByTestIdAsync(`local-model-${kokoro.packId}-more`);
+        await screen.pressByTestIdAsync('remove');
+        await settle();
+        expect(dialogText(screen.tree)).toContain(t('localModels.sizeUnknown'));
+        expect(dialogText(screen.tree)).not.toContain(format(kokoro.sizeBytes!));
+        await screen.pressByTestIdAsync('web-modal-cancel');
+    });
+
+    it('excludes installed image bytes when the Local Models shelf is filtered to speech', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const speech = listModelPackCatalogEntries('stt_sherpa')[0]!;
+        const image = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
+        if (!('manifest' in image)) throw new Error('Expected the pinned image pack');
+        reply([status(speech.packId), status(image.packId, { installState: 'installed', version: image.manifest.version })]);
+        const screen = await renderScreen(
+            <CurrentRouteLocationProvider value={{ pathname: '/settings/localModels', params: { filter: 'speech' } }}>
+                <LocalModelsSettingsView />
+            </CurrentRouteLocationProvider>,
+        );
+        await settle();
+        const used = (bytes: number) => t('localModels.installedUsed', { size: formatHappierDataBytes(bytes, { kind: 'storage' }) });
+        expect(screen.findHostByTestId(`local-model-${image.packId}-more`)).toBeNull();
+        expect(screen.findHostByTestId(`local-model-${speech.packId}-download`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(used(0));
+        await screen.pressByTestIdAsync('local-models-show-all');
+        expect(screen.findHostByTestId(`local-model-${image.packId}-more`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(used(image.manifest.files.reduce((sum, file) => sum + file.sizeBytes, 0)));
     });
 
     it('shows the Installed shelf and zero model storage after the selected Machine returns an empty inventory', async () => {
@@ -468,11 +588,13 @@ describe('LocalModelsSettingsView', () => {
             machine: createPlainMachineRowFixture({ id: peerMachine.id, accountId: peerAccountId, machine: peerMachine }),
         } });
         await account.selectMachine(scope.serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
-        reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })]);
+        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
+        if (!('manifest' in pack)) throw new Error('Expected the pinned model manifest');
+        reply([status(pack.packId, { installState: 'installed', version: pack.manifest.version })]);
         const screen = await renderScreen(<LocalModelsSettingsView />);
         await settle();
-        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
-        const total = t('localModels.installedUsed', { size: formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }) });
+        const bytes = pack.manifest.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+        const total = t('localModels.installedUsed', { size: formatHappierDataBytes(bytes, { kind: 'storage' }) });
         const rows = () => {
             const options = screen.tree.root.findAll(node => typeof node.type === 'string'
                 && node.props.testID === 'local-models-target.picker-option:machine-b');

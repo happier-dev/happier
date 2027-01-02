@@ -22,7 +22,7 @@ export type InstalledInferenceModel = Readonly<{
   updatedAtMs: number;
   progress: InferenceInstallProgress | null;
   lastError: string | null;
-  /** A retained artifact failed recovery validation, independently of the latest attempt. */
+  /** A retained artifact failed validation, independently of the latest attempt. */
   artifactRejected?: true;
 }>;
 
@@ -78,6 +78,7 @@ export type InferenceInstallBookkeeping = Readonly<{
     cancelSignal?: AbortSignal | null;
     performInstall: (reportProgress: (progress: InferenceInstallProgress) => Promise<void>) => Promise<void>;
   }>) => Promise<void>;
+  rejectArtifact: (modelId: string) => Promise<void>;
   remove: (modelId: string) => Promise<void>;
   status: (modelId: string) => Promise<InstalledInferenceModel>;
 }>;
@@ -383,6 +384,18 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
         }
         throw error;
       }
+    },
+    rejectArtifact: async (modelId) => {
+      await ensureLoaded();
+      const model = readModel(modelId);
+      await writeModel({
+        ...model,
+        state: 'error',
+        artifactRejected: true,
+        lastError: INFERENCE_INSTALL_FAILED_DIAGNOSTIC,
+        progress: { phase: 'error', progress: 1, message: INFERENCE_INSTALL_FAILED_DIAGNOSTIC },
+        updatedAtMs: now(),
+      });
     },
     remove: async (modelId) => {
       await recover();
