@@ -1986,6 +1986,62 @@ describe('DocumentShareSheet', () => {
         await screen.unmount();
     });
 
+    it('reattaches a Workflow listing after Share closes before saving the source link', async () => {
+        vi.useRealTimers();
+        host.document = { ...WORKFLOW_DOCUMENT, header: { ...WORKFLOW_DOCUMENT.header, definitionId: LINKED_WORKFLOW_ID } };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'workflows', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        const posts: string[] = [];
+        const slug = 'store-assigned-workflow';
+        host.repositoryStoreRoute = request => {
+            if (request.path === '/v1/community-index/publisher-preview') {
+                const requestedSlug = request.url.searchParams.get('slug');
+                if (!requestedSlug) return Response.json({ publicByline: 'Public Author' });
+                expect(requestedSlug).toBe(slug);
+                return Response.json({ listing: { title: 'Release review', summary: '', license: 'CC0',
+                    publisherByline: 'Public Author', status: 'live', expectedWorkflowVersion: '1' } });
+            }
+            if (request.method !== 'POST' || !request.path.startsWith('/v1/community-index/listings')) return undefined;
+            posts.push(request.path);
+            const version = posts.length === 1 ? '1' : '2';
+            return Response.json({ slug, version, ...(version === '2' ? { status: 'live' } : {}) }, { status: 201 });
+        };
+        onTestFinished(() => { host.repositoryStoreRoute = null; });
+        const open = () => renderScreen(<ModalProvider>
+            <DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind="workflow-definition.v1" />
+        </ModalProvider>);
+        let screen = await open();
+        const openPublication = async () => {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+        };
+        try {
+            await openPublication();
+            host.documentUpdateError = 'forbidden';
+            await screen.pressByTestIdAsync('store.publish.primary');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.sourceLink.failed')).not.toBeNull());
+            expect(host.documentUpdates).toHaveLength(1);
+            await screen.pressByTestIdAsync('store.publish.done');
+            await screen.unmount();
+
+            host.documentUpdateError = null;
+            screen = await open();
+            await openPublication();
+            expect(host.document.header.metadata).toMatchObject({ publishedAs: { listingId: slug } });
+            expect(host.documentUpdates).toHaveLength(2);
+            expect(posts).toEqual(['/v1/community-index/listings']);
+            await screen.pressByTestIdAsync('store.publish.primary');
+            await waitForHomeGovernance(() => expect(posts).toEqual([
+                '/v1/community-index/listings', `/v1/community-index/listings/${slug}/versions`,
+            ]));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('republishes a checkout Design to its original listing when two listings have the same title', async () => {
         stubBrowserEventWindowForTests('https://document-share-focused.test');
         onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -2017,6 +2073,7 @@ describe('DocumentShareSheet', () => {
             versions: [{ version: '1', createdAt: 1, changelog: null }], reportCount: 0,
         });
         let accountKv: { revision: number; content: NonNullable<PluginAccountStorageMutationRequestV1['content']> } | undefined;
+        let receiptWrites = 0;
         host.repositoryStoreRoute = request => {
             if (request.path === '/v1/account/plugin-storage/happier.design') {
                 if (request.method === 'GET') return Response.json(accountKv ? { status: 'present', ...accountKv } : { status: 'absent' });
@@ -2025,6 +2082,7 @@ describe('DocumentShareSheet', () => {
                     const revision = accountKv?.revision ?? 'absent';
                     if (expectedRevision !== revision) return Response.json({ status: 'conflict', revision });
                     if (!content) throw new Error('Expected the publication receipt');
+                    if (++receiptWrites === 1) return Response.json({ error: 'unavailable' }, { status: 503 });
                     accountKv = { revision: (accountKv?.revision ?? 0) + 1, content };
                     return Response.json({ status: 'updated', revision: accountKv.revision });
                 }
@@ -2072,6 +2130,7 @@ describe('DocumentShareSheet', () => {
             await screen.pressByTestIdAsync('store.publish.primary');
             await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.done')).not.toBeNull());
             expect(posts).toMatchObject([{ path: '/v1/community-index/listings', body: { slug: createdSlug } }]);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.sourceLink.failed')).not.toBeNull());
             await screen.pressByTestIdAsync('store.publish.done');
             await screen.unmount();
 
@@ -2081,6 +2140,9 @@ describe('DocumentShareSheet', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
             await screen.pressByTestIdAsync('document-share-publish-to-store');
             await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+            expect(receiptWrites).toBe(2);
+            expect(accountKv).toBeDefined();
+            expect(posts).toHaveLength(1);
             await screen.pressByTestIdAsync('store.publish.primary');
             await waitForHomeGovernance(() => expect(posts).toHaveLength(2));
             expect(posts[1]?.path).toBe(`/v1/community-index/listings/${createdSlug}/versions`);
@@ -2093,7 +2155,7 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('opens Store review without writing and publishes edited Design Work to its original listing', async () => {
+    it('reopens Share after a failed Store source link and publishes edited Design Work to its original listing', async () => {
         stubBrowserEventWindowForTests('https://document-share-focused.test');
         onTestFinished(() => { vi.unstubAllGlobals(); });
         vi.useRealTimers();
@@ -2111,9 +2173,10 @@ describe('DocumentShareSheet', () => {
         primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
         await activateWidgetHome();
         const disposeDesign = await installDesignForShare();
-        const screen = await renderScreen(<ModalProvider>
+        const open = () => renderScreen(<ModalProvider>
             <DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />
         </ModalProvider>);
+        let screen = await open();
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
             expect(screen.getTextContent()).toContain(t('shareSheet.documents.notes.builtPictures'));
@@ -2146,14 +2209,24 @@ describe('DocumentShareSheet', () => {
                 expect(screen.findByTestId('store.publish.failure')?.props.children).toBeUndefined();
                 return review.publication.payload;
             };
+            host.documentUpdateError = 'forbidden';
             const first = await publish();
-            await waitForHomeGovernance(() => expect(host.document.header.publishedAs).toMatchObject({ listingId: 'garden' }));
-            expect(host.documentBodyVersion).toBe(4);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.sourceLink.failed')).not.toBeNull());
+            expect(host.document.header.publishedAs).toBeUndefined();
             await screen.pressByTestIdAsync('store.publish.done');
+            await screen.unmount();
 
+            host.documentUpdateError = null;
             host.document = { ...host.document, body: JSON.stringify({ ...work, breakpoints: [360] }) };
             host.documentVersion += 1;
             host.documentBodyVersion = 5;
+            screen = await open();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+            expect(host.document.header.publishedAs).toMatchObject({ listingId: 'garden' });
+            expect(host.designStorePosts).toHaveLength(1);
+            await screen.pressByTestIdAsync('store.publish.cancel');
             const latest = await publish();
             expect(first.version).toBe('4');
             expect(latest.version).toBe('5');
@@ -2164,7 +2237,7 @@ describe('DocumentShareSheet', () => {
             ]);
             expect(host.previewAssociationWrites).toEqual([]);
             expect(host.artifactRequests.filter(({ path, method }) => method === 'POST' && path !== '/v1/artifacts/read'))
-                .toEqual([{ home: 'home', path: '/v1/artifacts/wf-1', method: 'POST', accountId: 'owner' }]);
+                .toEqual(Array(2).fill({ home: 'home', path: '/v1/artifacts/wf-1', method: 'POST', accountId: 'owner' }));
             expect(host.publicRequests.filter(({ method }) => method !== 'GET')).toEqual([]);
         } finally {
             await screen.unmount();

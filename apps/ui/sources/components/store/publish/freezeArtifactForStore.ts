@@ -108,6 +108,8 @@ export async function recordArtifactPublishedAs(
       return false;
     }
     const rawHeader = artifact.rawHeader;
+    const previous = readArtifactPublishedAs(rawHeader);
+    if (previous) return previous.indexUrl === valid.indexUrl && previous.listingId === valid.listingId;
     const expectedRevision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
     let nextHeader: Record<string, unknown>;
     if (rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1) {

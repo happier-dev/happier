@@ -114,7 +114,7 @@ async function publishDesignWorkPreview(scope: ServerAccountScope, input: Parame
     return published.data.ref.artifactId;
 }
 
-function designRepoShareKey(ref: DesignRepoShareIntent['ref']): string {
+export function designRepoShareKey(ref: DesignRepoShareIntent['ref']): string {
     return JSON.stringify([ref.machineId, ref.workspaceId, ref.path]);
 }
 
@@ -191,7 +191,6 @@ type PreparedDesignStorePreview = Readonly<{
     name: string;
     publication: StorePublication;
     publishedAs?: StorePublishedAsV1;
-    recordPublishedAs?: (receipt: StorePublishedAsV1) => Promise<boolean>;
 }>;
 
 export async function prepareDesignStorePreview(scope: ServerAccountScope, source: string | DesignRepoShareIntent,
@@ -210,6 +209,11 @@ export async function prepareDesignStorePreview(scope: ServerAccountScope, sourc
         return { name, publication, publishedAs: StorePublishedAsV1Schema.safeParse(publishedAs).data };
     }
 
+    const publishedAsForSource = await openDesignRepoStoreLink(scope, source.ref).read(signal);
+    return { name, publication, publishedAs: publishedAsForSource };
+}
+
+export function openDesignRepoStoreLink(scope: ServerAccountScope, ref: DesignRepoShareIntent['ref']) {
     const accountLifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
     if (!accountLifetime || accountLifetime.scope.accountId !== scope.accountId) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
@@ -218,12 +222,13 @@ export async function prepareDesignStorePreview(scope: ServerAccountScope, sourc
         pluginId: DESIGN_PLUGIN_ID, accountLifetime,
         readAvailability: () => readPluginAccountAvailability(accountLifetime.scope),
     });
-    const key = `store-publication:${computeSha256HexDigest(designRepoShareKey(source.ref))}`;
-    const entry = await storage.get(key, { signal, fresh: true });
-    const association = entry && !('deleted' in entry) ? StorePublishedAsV1Schema.parse(entry.value) : undefined;
+    const key = `store-publication:${computeSha256HexDigest(designRepoShareKey(ref))}`;
     return {
-        name, publication, publishedAs: association,
-        recordPublishedAs: receipt => storage.transaction(async transaction => {
+        async read(signal: AbortSignal) {
+            const entry = await storage.get(key, { signal, fresh: true });
+            return entry && !('deleted' in entry) ? StorePublishedAsV1Schema.parse(entry.value) : undefined;
+        },
+        recordPublishedAs: (receipt: StorePublishedAsV1) => storage.transaction(async transaction => {
             const previous = await transaction.get(key);
             if (previous && !('deleted' in previous)) {
                 const linked = StorePublishedAsV1Schema.parse(previous.value);

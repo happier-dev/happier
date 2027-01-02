@@ -6,7 +6,7 @@ import { isStoredContentPublicShareActiveV1 } from '@happier-dev/protocol/sharin
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
 import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
@@ -17,7 +17,7 @@ import { createDocumentShareAdapter, type DocumentShareKind } from './documentSh
 import { useDocumentShareController } from './useDocumentShareController';
 import { Item } from '@/components/ui/lists/Item';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
-import { designRepoPreviewShareSource, designWorkPreviewShareSource, prepareDesignStorePreview, resolveDesignShareAlbum, saveDesignReviewQuestion, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
+import { designRepoPreviewShareSource, designRepoShareKey, designWorkPreviewShareSource, openDesignRepoStoreLink, prepareDesignStorePreview, resolveDesignShareAlbum, saveDesignReviewQuestion, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
@@ -76,6 +76,26 @@ export type DocumentShareSheetProps = Readonly<{
     openFolderSharing?: (request: SharedFolderShareRequest) => void;
 }>;
 
+type PendingSourceLink = {
+    receipt: StorePublishedAsV1;
+    writing?: Promise<boolean>;
+};
+
+// A committed Store receipt outlives either share sheet until linked on its exact source.
+const pendingSourceLinks = new Map<string, PendingSourceLink>();
+
+function saveStoreSourceLink(
+    key: string, receipt: StorePublishedAsV1, write: (receipt: StorePublishedAsV1) => Promise<boolean>,
+): Promise<boolean> {
+    const pending = pendingSourceLinks.get(key) ?? { receipt };
+    if (pending.receipt.indexUrl !== receipt.indexUrl || pending.receipt.listingId !== receipt.listingId) return Promise.resolve(false);
+    pendingSourceLinks.set(key, pending);
+    return pending.writing ??= Promise.resolve().then(() => write(pending.receipt)).then(saved => {
+        if (saved) pendingSourceLinks.delete(key);
+        return saved;
+    }).finally(() => { pending.writing = undefined; });
+}
+
 function useDocumentStorePublication({ scope, name, artifactId, design, enabled }: Readonly<{
     scope: ServerAccountScope;
     name?: string;
@@ -95,12 +115,31 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
         const request = new AbortController();
         freezeRequest.current = request;
         const { signal } = request;
+        let linkingSource = false;
         try {
             const [{ freezeArtifactForStore, recordArtifactPublishedAs }, { showStorePublishSheet }] = await Promise.all([
                 import('@/components/store/publish/freezeArtifactForStore'),
                 import('@/components/store/publish/showStorePublishSheet'),
             ]);
-            if (signal.aborted || (!design && !artifactId)) return;
+            if (signal.aborted) return;
+            const repo = typeof design === 'object' ? design : undefined;
+            const sourceArtifactId = artifactId ?? (typeof design === 'string' ? design : undefined);
+            const source = repo ? {
+                key: serverAccountScopedResourceKey(scope, 'design-repository', designRepoShareKey(repo.ref)),
+                write: (receipt: StorePublishedAsV1) => openDesignRepoStoreLink(scope, repo.ref).recordPublishedAs(receipt),
+            } : sourceArtifactId ? {
+                key: serverAccountScopedResourceKey(scope, 'artifact', sourceArtifactId),
+                write: (receipt: StorePublishedAsV1) => recordArtifactPublishedAs(scope, sourceArtifactId, receipt),
+            } : null;
+            if (!source) return;
+            const { key, write } = source;
+            const pending = pendingSourceLinks.get(key);
+            if (pending) {
+                linkingSource = true;
+                if (!await saveStoreSourceLink(key, pending.receipt, write)) throw new Error('store_source_link_failed');
+                linkingSource = false;
+                if (signal.aborted) return;
+            }
             const designPreview = design ? await prepareDesignStorePreview(scope, design, signal) : null;
             const frozen = designPreview
                 ?? (!design && artifactId ? await freezeArtifactForStore(scope, artifactId, signal) : null);
@@ -109,10 +148,8 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
                 Modal.alert(t('common.error'), t('capabilities.store.community.publish.errors.invalid_payload'));
                 return;
             }
-            const recordPublishedAs = designPreview?.recordPublishedAs
-                ?? (artifactId ? (receipt: StorePublishedAsV1) => recordArtifactPublishedAs(scope, artifactId, receipt) : undefined);
-            const onPublished = frozen.publishedAs || !recordPublishedAs ? undefined
-                : ({ indexUrl, slug }: { indexUrl: string; slug: string }) => recordPublishedAs({ indexUrl, listingId: slug });
+            const onPublished = frozen.publishedAs ? undefined
+                : ({ indexUrl, slug }: { indexUrl: string; slug: string }) => saveStoreSourceLink(key, { indexUrl, listingId: slug }, write);
             showStorePublishSheet({
                 scope,
                 name: name ?? frozen.name,
@@ -122,7 +159,7 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
                 onPublished,
             });
         } catch (error) {
-            if (!signal.aborted) alertStorePreparationFailure(error, () => { void open(); });
+            if (!signal.aborted) alertStorePreparationFailure(error, () => { void open(); }, linkingSource);
         } finally {
             freezeRequest.current = null;
         }
