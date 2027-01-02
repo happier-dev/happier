@@ -2247,7 +2247,8 @@ const capabilityNoticeTranslations = {
     'non è stato possibile verificarlo; si riprova al prossimo avvio',
     'Mancano il plugin {name} e i suoi strumenti', 'Non è stato possibile verificare i plugin, quindi in questa sessione mancano i loro strumenti. Happier riprova al prossimo avvio.',
     'il suo segreto salvato è cambiato o è stato eliminato. Avvia una nuova sessione per usarlo',
-    "Happier non ha potuto caricare quanto segue su questo computer: {name}.", "non è stato possibile leggerli all’avvio", "Variabili e configurazione del progetto", "Prompt", "Mancano valori del progetto: {name}. Aggiungili nelle variabili del progetto."]),
+    "Happier non ha potuto caricare quanto segue su questo computer: {name}.", "non è stato possibile leggerli all’avvio", "Variabili e configurazione del progetto", "Prompt", "Mancano valori del progetto: {name}. Aggiungili nelle variabili del progetto.",
+    "Avviata senza quanto segue perché il tuo Home non era raggiungibile: {name}."]),
 } as const;
 
 return { capabilityNoticeTranslations };

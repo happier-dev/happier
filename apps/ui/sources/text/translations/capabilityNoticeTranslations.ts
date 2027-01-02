@@ -26,6 +26,7 @@ type Words = readonly [
   projectSetup: string,
   prompts: string,
   projectValuesMissing: string,
+  startedWithoutHome: string,
 ];
 
 export function copy(words: Words) {
@@ -54,6 +55,7 @@ export function copy(words: Words) {
     projectSetup: words[20],
     prompts: words[21],
     projectValuesMissing: named(words[22]),
+    startedWithoutHome: named(words[23]),
   };
 }
 
@@ -65,5 +67,6 @@ export const capabilityNoticeTranslations = {
     'The {name} plugin and its tools are missing', 'Plugins couldn’t be checked, so their tools are missing in this session. Happier tries again at the next start.',
     'its saved secret changed or was deleted. Start a new session to use it',
     "Happier couldn’t load your {name} on this computer.", "they couldn’t be read when this was started", "Project variables and setup", "prompts",
-    'This project is missing values: {name}. Add them in the project’s variables.']),
+    'This project is missing values: {name}. Add them in the project’s variables.',
+    'Started without your {name} because your Home couldn’t be reached.']),
 } as const;

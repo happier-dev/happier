@@ -72,14 +72,24 @@ export function describeCapabilityNoticeReason(
   }
 }
 
+const OMITTED_KIND_LABELS = {
+  skill: 'capabilities.notice.openSkills',
+  prompt_library: 'capabilities.notice.prompts',
+  mcp_server: 'capabilities.notice.openMcp',
+  git_identity: 'settingsSourceControl.gitIdentity.title',
+  project_setup: 'capabilities.notice.projectSetup',
+} as const;
+
+function joinOmittedKinds(omissions: RunStartContentOmissionsV1): string {
+  return joinList(omissions.map(kind => t(OMITTED_KIND_LABELS[kind])));
+}
+
 /** What of the person's own a start left behind, in one sentence for a Session and a background Run alike. */
 export function describeRunStartContentOmissions(omissions: RunStartContentOmissionsV1): string {
-  const labels = {
-    skill: 'capabilities.notice.openSkills',
-    prompt_library: 'capabilities.notice.prompts',
-    mcp_server: 'capabilities.notice.openMcp',
-    git_identity: 'settingsSourceControl.gitIdentity.title',
-    project_setup: 'capabilities.notice.projectSetup',
-  } as const;
-  return t('capabilities.notice.contentNotLoaded', { name: joinList(omissions.map(kind => t(labels[kind]))) });
+  return t('capabilities.notice.contentNotLoaded', { name: joinOmittedKinds(omissions) });
+}
+
+/** The same when the Home was away at the start: said in the past, so it stays true once the Home is back. */
+export function describeStartWithoutHome(omissions: RunStartContentOmissionsV1): string {
+  return t('capabilities.notice.startedWithoutHome', { name: joinOmittedKinds(omissions) });
 }

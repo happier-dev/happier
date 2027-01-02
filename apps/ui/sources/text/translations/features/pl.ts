@@ -2231,7 +2231,8 @@ const capabilityNoticeTranslations = {
     'nie udało się jej sprawdzić; ponowna próba przy następnym uruchomieniu',
     'Brakuje wtyczki {name} i jej narzędzi', 'Nie udało się sprawdzić wtyczek, dlatego w tej sesji brakuje ich narzędzi. Happier spróbuje ponownie przy następnym uruchomieniu.',
     'jego zapisany sekret został zmieniony lub usunięty. Rozpocznij nową sesję, aby go użyć',
-    "Happier nie mógł wczytać na tym komputerze: {name}.", "nie udało się ich odczytać przy uruchamianiu", "Zmienne i konfiguracja projektu", "Prompty", "W projekcie brakuje wartości: {name}. Dodaj je w zmiennych projektu."]),
+    "Happier nie mógł wczytać na tym komputerze: {name}.", "nie udało się ich odczytać przy uruchamianiu", "Zmienne i konfiguracja projektu", "Prompty", "W projekcie brakuje wartości: {name}. Dodaj je w zmiennych projektu.",
+    "Uruchomiono bez następujących elementów, bo nie można było połączyć się z Twoim Home: {name}."]),
 } as const;
 
 return { capabilityNoticeTranslations };

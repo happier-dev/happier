@@ -3,7 +3,7 @@ import { readSessionCapabilityNoticeV1, type SessionCapabilityNoticeV1 } from '@
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { mcpServerRoute, MCP_COLLECTION_ROUTE } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { SKILLS_COLLECTION_ROUTE, skillDisplayName, skillHref } from '@/components/settings/skills/skillsCollectionModel';
-import { describeCapabilityNoticeReason, describeRunStartContentOmissions, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
+import { describeCapabilityNoticeReason, describeRunStartContentOmissions, describeStartWithoutHome, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { t } from '@/text';
 
@@ -26,8 +26,15 @@ function isMissingProjectValue(item: NoticeItem): boolean {
   return item.kind === 'project_setup' && item.code === 'project_environment_binding_unavailable';
 }
 
+/** The start couldn't read a whole list because the Home was away. */
+function isHomeAwayAtStart(item: NoticeItem): boolean {
+  return !item.itemId && (item.kind === 'skill' ? item.code === 'skills_unavailable' && item.detail === 'catalog_unreachable'
+    : item.kind === 'mcp_server' && item.code === 'mcp_catalog_unavailable' && item.detail === 'unreachable');
+}
+
 /** The item stands for everything of its kind, not for one named server, Skill or prompt with a cause of its own. */
 function isWholeKind(item: NoticeItem): boolean {
+  if (isHomeAwayAtStart(item)) return false;
   switch (item.kind) {
     case 'git_identity':
       return true;
@@ -50,8 +57,9 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
   const notice = readSessionCapabilityNoticeV1(event);
   if (!notice || notice.items.length === 0) return null;
   const wholeKinds = [...new Set(notice.items.filter(isWholeKind).map(item => item.kind))];
+  const awayKinds = [...new Set(notice.items.filter(isHomeAwayAtStart).map(item => item.kind))];
   const missingValues = [...new Set(notice.items.filter(isMissingProjectValue).map(item => item.name))];
-  const itemLines = notice.items.filter(item => !isWholeKind(item) && !isMissingProjectValue(item)).map((item) => {
+  const itemLines = notice.items.filter(item => !isWholeKind(item) && !isHomeAwayAtStart(item) && !isMissingProjectValue(item)).map((item) => {
     if (item.code === 'plugin_account_list_failed') return t('capabilities.notice.pluginListUnchecked');
     const name = item.kind === 'skill' && item.itemId ? skillDisplayName(item.name, item.itemId) : item.name;
     const title = item.code === 'plugin_account_census_failed'
@@ -62,7 +70,8 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
     const reason = describeReason(item);
     return reason ? `${title} · ${reason}` : title;
   });
-  const lines = [...(wholeKinds.length ? [describeRunStartContentOmissions(wholeKinds)] : []),
+  const lines = [...(awayKinds.length ? [describeStartWithoutHome(awayKinds)] : []),
+    ...(wholeKinds.length ? [describeRunStartContentOmissions(wholeKinds)] : []),
     ...(missingValues.length ? [t('capabilities.notice.projectValuesMissing', { name: missingValues.join(', ') })] : []), ...itemLines];
   const [first] = notice.items;
   const itemId = notice.items.length === 1 ? first.itemId : undefined;

@@ -76,7 +76,7 @@ describe('describeCapabilityNotice reasons', () => {
 
   it('names an unreadable MCP catalog without exposing its transport reason', () => {
     const presentation = describeCapabilityNotice(notice([{
-      kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
+      kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'failed',
     }]));
     expect(presentation?.lines).toEqual([describeRunStartContentOmissions(['mcp_server'])]);
   });
@@ -156,13 +156,22 @@ describe('describeCapabilityNotice reasons', () => {
     expect(presentation?.lines[2]).not.toContain(' · ');
   });
 
-  it('explains an unreachable Skill catalog and points back to the library to try again', () => {
-    const presentation = describeCapabilityNotice(notice([
-      { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'catalog_unreachable' },
-    ]));
-    expect(presentation?.lines[0]).toContain(t('promptLibrary.registriesStatus.unreachableAll'));
-    expect(presentation?.lines[0]).toContain(t('capabilities.status.fix.tryAgain'));
-    expect(presentation?.href).toBe('/settings/skills');
+  it('says in the past that a start went without the lists of a Home that was away', () => {
+    const skills = { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'catalog_unreachable' };
+    const servers = { kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable' };
+    const withoutHome = (name: string) => t('capabilities.notice.startedWithoutHome', { name });
+    const skillLine = describeCapabilityNotice(notice([skills]));
+    expect(skillLine?.lines).toEqual([withoutHome(t('capabilities.notice.openSkills'))]);
+    expect(skillLine?.href).toBe('/settings/skills');
+    expect(describeCapabilityNotice(notice([servers]))?.lines).toEqual([withoutHome(t('capabilities.notice.openMcp'))]);
+    // One sentence for both, and an item with a cause of its own keeps its own line.
+    const mixed = describeCapabilityNotice(notice([skills, servers,
+      { kind: 'skill', name: 'release-notes', itemId: SKILL_ID, code: 'skills_unavailable', detail: 'content_unreadable' }]));
+    expect(mixed?.lines).toHaveLength(2);
+    expect(mixed?.lines[1]).toContain(' · ');
+    // A list the Home refused or sent damaged is another fault and isn't blamed on an absent Home.
+    expect(describeCapabilityNotice(notice([{ ...servers, detail: 'invalid-stored-content' }]))?.lines)
+      .toEqual([describeRunStartContentOmissions(['mcp_server'])]);
   });
 
   it('shows the Skills sentence alone for the codes the runner now sends, never the code', () => {
