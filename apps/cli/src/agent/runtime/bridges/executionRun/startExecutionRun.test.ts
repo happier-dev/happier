@@ -76,7 +76,13 @@ import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { runWithScmCommandRunner } from '@/scm/runtime';
+import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import {
+  TRANSCRIPT_SECRET_REDACTED,
+  registerSessionTranscriptSecret,
+  runInExecutionRunTranscriptSecretScope,
+} from '@/api/session/client/transport/transcriptSecretRedaction';
 
 const TEST_BACKEND_ID = `${'summary'}.${'backend'}` as never;
 
@@ -232,6 +238,75 @@ describe('startExecutionRun', () => {
         parentProvider: TEST_BACKEND_ID, sendAcp, enqueueMarkerWrite, terminalMarkerWritePromises: new Map() });
       expect(sent.filter(body => body.type === 'tool-result')).toHaveLength(expectedMarkers);
       expect(sent).toHaveLength(expectedMarkers * 2);
+    } finally {
+      await runtime.dispose();
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it.each([
+    { job: '  Inspect the changes  \nThen report', title: 'Inspect the changes' },
+    { job: 'X'.repeat(220), title: 'X'.repeat(200) },
+    { job: '\nOnly the second line', title: 'Claude' },
+    { job: 'Inspect the changes', display: { title: 'Review the patch', participantLabel: 'Reviewer A' }, title: 'Review the patch' },
+    { job: 'Inspect the changes', display: { participantLabel: 'Reviewer A' },
+      startedCrewRow: { rowId: 'review', title: 'Review the release', job: 'Review the release' }, title: 'Review the release' },
+    { job: 'X'.repeat(188) + 'private-fixture-value', secret: 'private-fixture-value',
+      title: 'X'.repeat(188) + TRANSCRIPT_SECRET_REDACTED },
+  ])('publishes the accepted Run name $title', async ({ job, display, startedCrewRow, secret, title }) => {
+    const runs = new Map<string, ExecutionRunState>();
+    const runtime = createProvisioningRuntime();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+    try {
+      const accepted = await runInExecutionRunTranscriptSecretScope(new Map(), async () => {
+        if (secret) registerSessionTranscriptSecret(secret);
+        return startExecutionRun({
+          params: {
+            sessionId: 'parent_session_1', intent: 'agent',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            instructions: 'Prepared instructions', display, startedCrewRow, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+          },
+          authoredInstructions: job,
+          parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+          createRuntime: () => runtime, getNowMs: () => 1, budgetRegistry: null,
+          runs, controllers: new Map(), enqueueMarkerWrite: async () => {},
+          writeActivityMarker: async () => {}, finishRun: async () => {}, executeBoundedRun: async () => {},
+          send: async () => ({ ok: true }), voiceAgentManager,
+        });
+      });
+      const state = runs.get(accepted.runId);
+      expect(state).toBeDefined();
+      expect(projectExecutionRunPublicState(state!).display).toEqual({ ...display, title });
+    } finally {
+      await runtime.dispose();
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it.each([
+    { kind: 'a Review', params: { intent: 'review' as const, permissionMode: 'read_only' as const,
+      resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }) ?? undefined } },
+    { kind: 'a background task', params: { intent: 'task' as const, permissionMode: 'no_tools' as const,
+      runClass: 'bounded' as const, ioMode: 'request_response' as const, intentInput: { taskId: 'session_title' } } },
+  ])('leaves $kind to the name of its kind of work', async ({ params }) => {
+    const runs = new Map<string, ExecutionRunState>();
+    const runtime = createProvisioningRuntime();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+    try {
+      const accepted = await startExecutionRun({
+        params: {
+          sessionId: 'parent_session_1', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          instructions: 'You are an internal instruction nobody wrote.',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', ...params,
+        },
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => runtime, getNowMs: () => 1, budgetRegistry: null,
+        runs, controllers: new Map(), enqueueMarkerWrite: async () => {},
+        writeActivityMarker: async () => {}, finishRun: async () => {}, executeBoundedRun: async () => {},
+        send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      expect(projectExecutionRunPublicState(runs.get(accepted.runId)!).display?.title).toBeUndefined();
     } finally {
       await runtime.dispose();
       await voiceAgentManager.dispose();

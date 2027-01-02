@@ -259,11 +259,13 @@ const ExecutionRunResumeHandleSchemaCore = lazyZodSchema(() => z.discriminatedUn
 export const ExecutionRunResumeHandleSchema = lazyZodSchema(() => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(normalizeLegacyExecutionRunBackendTargetInput), ExecutionRunResumeHandleSchemaCore));
 export type ExecutionRunResumeHandle = z.infer<typeof ExecutionRunResumeHandleSchema>;
 
+export const EXECUTION_RUN_TITLE_MAX_LENGTH = 200;
+
 export const ExecutionRunDisplaySchema = lazyZodSchema(() => z.looseObject({
   /**
-   * Optional user-facing label/title for the run (used for future group chat + participant labeling).
+   * Optional title supplied by the starter. New Runs set a title when admitted.
    */
-  title: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
+  title: z.optional(z.string().check(z.minLength(1), z.maxLength(EXECUTION_RUN_TITLE_MAX_LENGTH))),
   /**
    * Optional short participant label (e.g. "Reviewer A") for merged/group views.
    */

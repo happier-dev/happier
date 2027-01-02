@@ -34,7 +34,7 @@ import {
 } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
-import { ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { EXECUTION_RUN_TITLE_MAX_LENGTH, ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunBackgroundTaskIdV1, readExecutionRunOwnTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
@@ -71,6 +71,8 @@ import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resol
 import { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { readAgentContributionDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { runScmCommand } from '@/scm/runtime';
@@ -108,6 +110,7 @@ import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import {
   areExecutionRunBackendTargetsEqual,
+  readExecutionRunAgentDefinition,
   resolveExecutionRunRuntimeBackendId,
   resolveExecutionRunRuntimeBackendTarget,
   supportsExecutionRunNativeFunctionTools,
@@ -526,6 +529,10 @@ export async function startExecutionRun(args: StartExecutionRunArgs): Promise<Ex
   }, () => startExecutionRunInAccountScope(args));
 }
 
+function clipExecutionRunTitle(title: string): string {
+  return title.trim().slice(0, EXECUTION_RUN_TITLE_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+}
+
 async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
   if (args.params.actionRequestAttributionV1) args = { ...args, params: { ...args.params,
     actionRequestAttributionV1: materializeActionRequestAttributionV1(args.params.actionRequestAttributionV1) } };
@@ -631,6 +638,7 @@ async function startAdmittedExecutionRunInWorkspace(
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
   workflowReviewBootstrap?: ReturnType<typeof readClaimedWorkflowBootstrap>,
 ): Promise<ExecutionRunStartResult> {
+  const authoredJob = args.authoredInstructions ?? args.params.instructions;
   const { launchProfileId } = args.params;
   let launchProfileRevision = args.params.launchProfileRevision;
   const task = readExecutionRunBackgroundTaskIdV1(args.params);
@@ -1264,6 +1272,20 @@ async function startAdmittedExecutionRunInWorkspace(
     } else {
       args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
     }
+    const display = args.params.display;
+    let title = display?.title ?? args.params.startedCrewRow?.title;
+    // A Review, a voice chat and Happier's own tasks are named by their kind of work, in the reader's language.
+    if (title === undefined && !readExecutionRunOwnTaskIdV1(args.params)
+      && ['agent', 'delegate', 'plan', 'side_question', 'task'].includes(args.params.intent)) {
+      // Mask before picking a line or clipping so neither can expose part of a registered secret.
+      title = clipExecutionRunTitle(redactTranscriptSecrets(authoredJob ?? '').split(/\r\n|[\n\r\u2028\u2029]/u, 1)[0] ?? '');
+      if (!title) {
+        const target = args.params.runnerAgentTarget ?? args.params.backendTarget;
+        const agentId = resolveExecutionRunRuntimeBackendId(target);
+        const agent = readExecutionRunAgentDefinition(target, args.contributions ?? readAgentCatalogSnapshot({ agentId }));
+        title = clipExecutionRunTitle(readAgentContributionDisplayTitle(agent, agentId) ?? agentId);
+      }
+    }
     args.runs.set(runId, {
       ...runStart,
       ...(savedTask ? { settleSavedTask: savedTask.settleSavedTask } : {}),
@@ -1306,7 +1328,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(args.authoredWorkingFolder ? { authoredWorkingFolder: args.authoredWorkingFolder } : {}),
       ...(args.authoredConnectedServiceIds?.length ? { authoredConnectedServiceIds: args.authoredConnectedServiceIds } : {}),
       ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
-      ...(args.params.display ? { display: args.params.display } : args.params.startedCrewRow ? { display: { title: args.params.startedCrewRow.title } } : {}),
+      ...(display || title !== undefined ? { display: { ...display, ...(title !== undefined ? { title } : {}) } } : {}),
       permissionMode: args.params.permissionMode,
       approvalProfileId: args.params.approvalProfileId ?? null,
       approvalProfileTeamOrGroupDerived: args.params.approvalProfileTeamOrGroupDerived === true,
