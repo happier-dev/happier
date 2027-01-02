@@ -4,7 +4,10 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 import { buildTriageEntryDetailLaunchInput, parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
 import { TriageListShell } from './shell/root.js';
-import { parsePluginUiOpenResourceRequestV1, PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import {
+  defineProtocolObject, defineProtocolString, parsePluginUiOpenResourceRequestV1, PluginUiResourceIntentV1Schema,
+  TriageTaskCreationDestinationV1Fields,
+} from '@happier-dev/plugin-sdk/protocol';
 import {
   INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
   readTriageDetailsTabAddressV1,
@@ -171,15 +174,27 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
   );
 }
 
+const savedPlanTrackerCopySchema = defineProtocolObject({
+  jobTaskId: defineProtocolString({ minLength: 1 }),
+  destination: defineProtocolObject(TriageTaskCreationDestinationV1Fields, { policy: 'closed' }),
+}, { policy: 'closed' });
+
 function TriageTasksSurface({ ownDelete, ...context }: RenderContext & { ownDelete?: TriageOwnTaskDeleteArrival }): React.ReactElement {
   const launch = React.useMemo(() => {
     const parsed = parseTriageEntryDetailLaunchInput(context.launchInput);
     return parsed.status === 'valid' ? parsed.input : undefined;
   }, [context.launchInput]);
+  const trackerCopy = React.useMemo(() => {
+    const input = context.launchInput;
+    if (typeof input !== 'object' || input === null || !('savedPlanTrackerCopy' in input)) return undefined;
+    const parsed = savedPlanTrackerCopySchema.safeParse(input.savedPlanTrackerCopy);
+    return parsed.success ? parsed.data : undefined;
+  }, [context.launchInput]);
   const draft = useTriageTaskDraftLaunch(context.launchInput);
   return <TriageListShell tasksPage ownDelete={ownDelete} {...(context.subPath === undefined ? {} : { subPath: context.subPath })}
     {...(context.launch === undefined ? {} : { pageLaunch: context.launch })}
     {...(launch === undefined ? {} : { launch })}
+    {...(trackerCopy === undefined ? {} : { savedPlanTrackerCopy: trackerCopy })}
     {...(draft.status === 'ready' ? draft.shellProps : {})}
     {...(draft.status === 'unavailable' ? { launchNotice: draft.notice } : {})} />;
 }

@@ -203,7 +203,6 @@ export type PlanTaskSaveOffer = {
     lookedUp?: 'open' | 'answered';
     lookup?: Promise<void>;
     lastWrite?: PlanInput;
-    lastDestination?: TriageTaskCreationDestinationV1;
     pressedAssignments?: PlanStepAssignments;
     assignmentOperation?: 'save' | 'copy' | 'revise';
     choiceRequest?: ChoiceRequest;
@@ -479,8 +478,9 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         const { state, saved, review, useTasks } = prior;
         if (operation === 'save' && state.kind === 'saved') return Promise.resolve(saved ?? null);
 
-        const destination = retry ? retry.destination
-            : operation === 'check' ? offer.lastDestination
+        const comparing = operation === 'compare';
+        const reading = comparing || operation === 'check';
+        const destination = reading ? undefined : retry ? retry.destination
                 : shownDestination === trackerDestination && (!pressedAccount || areServerAccountScopesEqual(pressedAccount.scope, binding.scope))
                     ? shownDestination : undefined;
         let plan: PlanInput;
@@ -516,13 +516,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 }) };
             }
         }
-        const comparing = operation === 'compare';
-        const reading = comparing || operation === 'check';
         const bindBegunTasks = !reading && !retry && begunTaskIds?.size && plan !== offer.lastWrite;
-        if (!reading) {
-            offer.lastDestination = destination;
-            if (!selectTasks && !bindBegunTasks) offer.lastWrite = plan;
-        }
+        if (!reading && !selectTasks && !bindBegunTasks) offer.lastWrite = plan;
         const inFlight: Presentation = comparing
             ? { state: { kind: 'changed', look: 'reading' }, openTaskId: prior.openTaskId }
             : { state: { kind: reading ? 'checking' : 'saving' }, saved: reading ? saved : undefined, stepAssignments: prior.stepAssignments };
@@ -555,9 +550,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 offer.lastWrite = plan;
             }
             const reply = await ask(plan, reading, pressedAccount);
-            // Check can recover a Task save whose reply was lost before tracker copying was submitted.
-            const recoveredSave = operation === 'check' && offer.lastWrite && !offer.checkUnconfirmedTake;
-            if ((!reading || recoveredSave) && destination && reply?.status === 'plan_applied' && reply.jobTaskId
+            if (destination && reply?.status === 'plan_applied' && reply.jobTaskId
                 && reply.trackerCopyTasks?.length && account.isCurrent()) {
                 const { jobTaskId, trackerCopyTasks } = reply;
                 sendTrackerCopy = () => trackerPress.send(account, jobTaskId, destination, { automatic: trackerCopyTasks });
@@ -803,7 +796,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         let sendTrackerCopy: (() => void) | undefined;
         const captureTrackerCopy = (send: () => void) => { sendTrackerCopy = send; };
         try {
-            if (accepted && offer.presented.state.kind === 'unsure') await run('check', undefined, account, undefined, undefined, undefined, undefined, undefined, captureTrackerCopy);
+            if (accepted && offer.presented.state.kind === 'unsure') await run('check', undefined, account);
             const alreadySaved = offer.presented.state.kind === 'saved';
             const saved = await run('save', undefined, pressedAccount, pressedTasks, admitsBegun, undefined, assignments, shownDestination, captureTrackerCopy);
             if (!saved) return unavailable();

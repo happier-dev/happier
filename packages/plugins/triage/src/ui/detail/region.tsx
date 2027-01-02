@@ -49,6 +49,7 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import type {
+  SavedJobTrackerDestination,
   TriageConfiguredSourceInstanceV1,
   TriageEntryRefV1,
   TriageDetailSurfaceInputV1,
@@ -245,6 +246,7 @@ export type TriageDetailRegionProps = Readonly<{
   /** Opening and subsequent exact reads belong to the shell's one read owner. */
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
   taskInventory?: TriageTaskInventory;
+  trackerDestination?: SavedJobTrackerDestination | undefined;
   exactReadFailure?: Readonly<{ stale: boolean; homeOffline: boolean; failure?: PluginError; sourceFailure?: TriageSourceFailureV1 }>;
   /** What the Task's list row already says of its worker, until this page has read the Task itself. */
   listedAgent?: Readonly<{ displayName: string; brand?: Readonly<{ pluginId: string }> }> | undefined;
@@ -1838,7 +1840,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const { fields: taskFields, version: taskVersion } = projectTriageTaskWriteFields(taskWrite, selected?.sourceInstanceId ?? '',
     props.exactRead?.taskVersion, props.exactRead?.taskFields);
   const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
-    inventory: props.taskInventory });
+    inventory: props.taskInventory,
+    ...(props.trackerDestination === undefined ? {} : { trackerDestination: props.trackerDestination }) });
   // The opened Task is the whole job, and its tracker made an issue of it.
   const jobRoot = job.parent === null ? job.model?.root : undefined;
   const trackedJob = jobRoot?.outsideRef !== undefined && jobRoot.outsideRef.source.pluginId === job.tracker?.copy.pluginId ? jobRoot : undefined;

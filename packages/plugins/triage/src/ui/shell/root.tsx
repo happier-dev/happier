@@ -12,7 +12,7 @@ import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { CurrentUiCommandDeclarationV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { isTriageTrackerAccessRefusedV1 } from '../../sourceResourceFailure.js';
-import type { TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import type { SavedJobTrackerDestination, TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageActionEditorLaunchInputV1, formatTriageTimestampV1, presentTriageStatusWordV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageActionEditorLaunchInputV1 } from '@happier-dev/triage-protocol/v1';
 import { openTriageActionEditorV1 } from '../actions/openActionEditor.js';
 import {
@@ -385,6 +385,7 @@ const NO_REMOVED_TASKS: readonly string[] = Object.freeze([]);
 
 export type TriageListShellProps = Readonly<{
   tasksPage?: boolean;
+  savedPlanTrackerCopy?: Readonly<{ jobTaskId: string; destination: SavedJobTrackerDestination }>;
   launchNotice?: React.ReactElement;
   ownDelete?: TriageOwnTaskDeleteArrival | undefined;
   createDraft?: import('../../actions/tasksProtocol.js').TriageTaskDraftV1;
@@ -3067,6 +3068,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         onOriginChange={reportDetailOrigin}
         pushed={pushed}
         row={detailRow}
+        trackerDestination={isInternalTaskReferenceV1(detailRow.entryRef)
+          && props.savedPlanTrackerCopy?.jobTaskId === detailRow.entryRef.entryId ? props.savedPlanTrackerCopy.destination : undefined}
         lastKnown={selectedRow === null}
         completePostMutation={completePostMutation}
         onTaskGraphChanged={refresh}

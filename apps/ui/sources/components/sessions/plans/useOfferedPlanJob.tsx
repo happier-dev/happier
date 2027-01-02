@@ -6,7 +6,7 @@ import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import type { PlanSavedJob, PlanTrackerCopy } from './planCardModel';
-import { usePlanPageNavigation } from './OfferedPlanTasks';
+import { useOpenSavedPlanTasks, usePlanPageNavigation } from './OfferedPlanTasks';
 import { useSavedPlanJob } from './useSavedPlanJob';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
@@ -41,7 +41,8 @@ export function usePlannedTracker({ sessionId, serverId, destination, tasks, par
 export function useOfferedPlanJob(sessionId: string, save: Pick<ReturnType<typeof usePlanTaskSave>,
     'account' | 'openHref' | 'saved' | 'state' | 'trackerDestination' | 'trackerPress'>): PlanSavedJob | undefined {
     const navigate = usePlanPageNavigation();
-    const { account, openHref, saved, state, trackerDestination, trackerPress } = save;
+    const openJob = useOpenSavedPlanTasks(save, navigate);
+    const { account, saved, state, trackerDestination, trackerPress } = save;
     const job = useSavedPlanJob({
         sessionId, account, trackerDestination, trackerPress,
         jobTaskId: state.kind === 'saved' ? saved?.jobTaskId ?? saved?.tasks[0]?.taskId : undefined,
@@ -50,7 +51,7 @@ export function useOfferedPlanJob(sessionId: string, save: Pick<ReturnType<typeo
         if (!job) return undefined;
         const opens = (href: string | null | undefined) => href && navigate ? () => navigate(href) : undefined;
         const project = (job: Omit<SavedPlanJob, 'issueRead'>): PlanSavedJob => ({
-            title: job.job.title, issue: job.job.issue, onOpen: opens(openHref),
+            title: job.job.title, issue: job.job.issue, onOpen: openJob,
             tracker: job.tracker && { ...job.tracker, ...trackerPlace(job.tracker.pluginId),
                 news: job.tracker.news?.map(news => {
                     const url = news.kind === 'unknown' ? news.url : undefined;
@@ -62,5 +63,5 @@ export function useOfferedPlanJob(sessionId: string, save: Pick<ReturnType<typeo
         });
         const issueRead = job.issueRead;
         return { ...project(job), issueRead: issueRead && { ...issueRead, project: answers => project(issueRead.project(answers)) } };
-    }, [job, navigate, openHref]);
+    }, [job, navigate, openJob]);
 }

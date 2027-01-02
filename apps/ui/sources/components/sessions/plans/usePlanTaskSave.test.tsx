@@ -719,7 +719,7 @@ it('reopens a single Task saved locally with a tracker destination in the offer'
     expect(reopened.getCurrent().trackerPress.press).toBeNull();
 });
 
-it.each(['save', 'check'] as const)('copies a tracked single-part job after %s confirms the save', async operation => {
+it.each(['save', 'check'] as const)('sends a tracker copy only for a confirmed Save when %s recovers the saved job', async operation => {
     const home = await mountPlanSaveHome({ versioned: true });
     storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId ?? undefined })]);
     const offer = {
@@ -744,9 +744,13 @@ it.each(['save', 'check'] as const)('copies a tracked single-part job after %s c
         jobTaskId: expect.any(String), tasks: [{ planTaskId: 'build', taskId: expect.any(String) }],
     });
     expect(card.getCurrent().state.kind).toBe('saved');
-    await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
-        jobTaskId: saved?.jobTaskId, destination: offer.trackerDestination, state: { kind: 'unknown' },
-    }));
+    if (operation === 'save') {
+        await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
+            jobTaskId: saved?.jobTaskId, destination: offer.trackerDestination, state: { kind: 'unknown' },
+        }));
+    } else {
+        expect(card.getCurrent().trackerPress.press).toBeNull();
+    }
     const firstPress = card.getCurrent().trackerPress.press;
     await act(async () => { expect(await card.getCurrent().save()).toEqual(saved); });
     expect(card.getCurrent().trackerPress.press).toBe(firstPress);
@@ -857,9 +861,7 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
     expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
     expect(home.batches.map(batch => batch.removals.map(({ taskId }) => taskId))).toEqual([[review.taskId], []]);
     expect(home.taskIds()).toEqual(expect.arrayContaining([review.taskId, hidden.taskId]));
-    await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
-        jobTaskId: original.jobTaskId, state: { kind: 'unknown' },
-    }));
+    expect(card.getCurrent().trackerPress.press).toBeNull();
     expect(home.writes).toBe(2);
 });
 

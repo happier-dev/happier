@@ -3,6 +3,7 @@ import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/proto
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { act } from 'react-test-renderer';
+import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionPlanOfferInputV1Schema, SessionPlanOfferResponseV1Schema, type SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -17,6 +18,9 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, createTestSessionTranscriptSource, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { PluginPageLaunchInputScope, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
+import { parsePluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { resolvePluginPages } from '@/components/plugins/pages/pluginPages';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { WorkflowEditorBody } from '@/components/workflows/screens/WorkflowEditorBody';
 import { WorkflowEditorHostScreen } from '@/components/workflows/screens/WorkflowEditorHostScreen';
@@ -116,13 +120,16 @@ async function connectTracker(
 }
 
 it.each([
+    { press: 'save', afterCheck: 'copy', loseReply: false, scenario: 'Check a lost Save reply and explicitly send the copy' },
+    { press: 'save', afterCheck: 'start', loseReply: false, scenario: 'Check a lost Save reply and explicitly Start' },
     { press: 'start', loseReply: false, scenario: 'Start and retry chat delivery' },
     { press: 'save', loseReply: true, scenario: 'Save Tasks and lose a tracker reply' },
-])('makes one issue per saved part on the mounted card during $scenario', async ({ press, loseReply }) => {
+])('makes one issue per saved part on the mounted card during $scenario', async ({ press, afterCheck, loseReply }) => {
     const { source, instanceId } = externalTaskSourceFixture;
     const copyErrors: unknown[] = [];
     let created = 0;
     let trackerCreates = 0;
+    const copyRequests: unknown[] = [];
     const { triage, writes } = await connectTracker(async (actionId, input) => executeInternalTaskAction({
         actionId: actionId as TaskActionInput['actionId'], input, scope: { serverId, accountId: 'owner' },
         port: home.taskStore, requireCurrent() {}, createId: () => `created-${created++}`,
@@ -136,6 +143,7 @@ it.each([
     const home = await mountPlanSaveHome({ versioned: true });
     const serverId = home.offer.serverId!;
     await installShippedTriage(async input => {
+        copyRequests.push(input);
         try {
             return await triage.invokeAction(copyAction.localId, input as Parameters<PluginTestkit['invokeAction']>[1], { surface: 'ui', agentCaller: false, authority: 'present_user' });
         } catch (error) {
@@ -153,42 +161,38 @@ it.each([
         plan: { ...plan, trackerDestination: { source, sourceInstanceId: instanceId, kindId: 'issue' } } } } });
     const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
     storage.getState().applySessions([session]);
+    const navigate = vi.fn<(href: string) => void>();
     const transcript = createTestSessionTranscriptSource({
-        serverId, sessionId: 'lead', agentState, navigate: vi.fn(), interaction: deriveTranscriptInteractionFromSession(session),
+        serverId, sessionId: 'lead', agentState, navigate, interaction: deriveTranscriptInteractionFromSession(session),
         actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
-    const card = (work: PresentedSessionTaskItems | null) => <ModalProvider>
+    const target = { kind: 'app' } as const;
+    const pluginId = TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1;
+    const localId = 'tasks';
+    const rendererId = 'tasks';
+    const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: localId, rendererId, container: 'appPage', target });
+    if (!binding) throw new Error('Expected the Tasks app page');
+    const pages = resolvePluginPages({ target, placements: [{
+        id: `surfacePlacement:${pluginId}:${localId}`, pluginId, occurrenceId: 'tasks-occurrence',
+        contributionKind: 'surfacePlacement', descriptorId: localId, binding, target: binding.target,
+        renderer: { kind: 'reactNative', contributionId: rendererId },
+        display: { developerFallback: 'Tasks' }, headerActions: [],
+        availability: { state: 'available', reason: 'available', diagnostics: [] },
+        hostOrigin: { serverId, machineId: 'machine-1', phase: 'current', interactionEnabled: true, executionOrigin: null },
+    }] });
+    let launched: ReturnType<typeof usePluginPageLaunch> = null;
+    function JobPage({ subPath }: { subPath: string }) {
+        launched = usePluginPageLaunch({ pluginId, localId, subPath });
+        return null;
+    }
+    const card = (work: PresentedSessionTaskItems | null, jobPath?: string) =>
+        <PluginPageLaunchInputScope target={target} pages={pages} pluginUiProjection={null}><ModalProvider>
         <PresentedSessionTaskItemsContext.Provider value={work}>
             <SessionPlanOfferMessageCard offer={{ ...offer, plan }} sessionId="lead" serverId={serverId} canSendMessages />
         </PresentedSessionTaskItemsContext.Provider>
-    </ModalProvider>;
-    const screen = await renderWithSessionTranscriptSource(card(null), { ...transcript, kind: 'app' });
-    await vi.waitFor(() => expect(screen.findByTestId('plan-card-tracker')).toBeTruthy());
-    expect(writes).toEqual([]);
-
-    await screen.pressByTestIdAsync(`plan-card-${press}`);
-
-    await vi.waitFor(async () => {
-        expect(copyErrors).toEqual([]);
-        const saved = (await home.taskStore.list()).filter(({ key }) => key !== 'todo.index');
-        expect(saved).toHaveLength(2);
-        if (loseReply) {
-            expect(saved.map(({ value }) => value)).toEqual(expect.arrayContaining([
-                expect.objectContaining({ about: expect.objectContaining({ source, kindId: 'issue' }) }),
-                expect.objectContaining({ title: 'Build the shop page', trackerCopyAttempt: expect.objectContaining({ source, kindId: 'issue' }) }),
-            ]));
-        } else {
-            for (const { value } of saved) expect(value).toMatchObject({ about: { source, kindId: 'issue' } });
-            expect(new Set(saved.map(({ value }) => JSON.stringify(value.about))).size).toBe(2);
-        }
-    });
-    // The stand-in tracker got exactly one Create for the job and one for its part.
-    expect(writes.map(({ role }) => role)).toEqual(['create', 'create']);
-    expect(writes.map(({ input }) => input)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ fields: expect.objectContaining({ title: 'Build the shop page' }) }),
-    ]));
-    if (loseReply) {
-        // Publish the Work read from the Home's actual saved rows while keeping this card mounted.
+        {jobPath && <JobPage subPath={jobPath} />}
+    </ModalProvider></PluginPageLaunchInputScope>;
+    const readWork = async (): Promise<PresentedSessionTaskItems> => {
         const scope = { accountId: 'owner', serverId };
         const items = new Map<string, PluginWorkItemV1>();
         const refs: BoardItemRefV1[] = [];
@@ -211,7 +215,70 @@ it.each([
                     sourceItemId, trackerCopyAttempt: task.trackerCopyAttempt, creationIntent: task.creationIntent },
             });
         }
-        await screen.update(card({ scope, sessionId: 'lead', links: [], items: { refs, linkedRefs: refs, items, complete: true, settled: true } }));
+        return { scope, sessionId: 'lead', links: [], items: { refs, linkedRefs: refs, items, complete: true, settled: true } };
+    };
+    const screen = await renderWithSessionTranscriptSource(card(null), { ...transcript, kind: 'app' });
+    await vi.waitFor(() => expect(screen.findByTestId('plan-card-tracker')).toBeTruthy());
+    expect(writes).toEqual([]);
+
+    if (afterCheck) home.onNextWrite(() => { throw new TypeError('Save reply lost after commit'); });
+    await screen.pressByTestIdAsync(`plan-card-${press}`);
+
+    if (afterCheck) {
+        await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-check')).toBeTruthy());
+        const committed = await home.taskStore.list();
+        expect(committed.filter(({ key }) => key !== 'todo.index').map(({ value }) => value.creationIntent))
+            .toEqual(['tracker_copy', 'tracker_copy']);
+        const writesBeforeCheck = home.writes;
+        expect(writesBeforeCheck).toBe(1);
+
+        await screen.pressByTestIdAsync('plan-task-save-check');
+        await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
+        expect(copyRequests).toEqual([]);
+        expect(writes).toEqual([]);
+        expect(answers).toEqual([]);
+        expect(home.chatWrites).toHaveLength(0);
+        expect(home.writes).toBe(writesBeforeCheck);
+        expect(await home.taskStore.list()).toEqual(committed);
+
+        const work = await readWork();
+        if (afterCheck === 'copy') {
+            await screen.pressByTestIdAsync('plan-task-save-open');
+            const href = navigate.mock.calls[0]?.[0];
+            const route = href && parsePluginAppPageRoutePath(href);
+            if (!route) throw new Error('Expected Open Saved Tasks to go to its job page');
+            const jobTaskId = committed.find(({ value }) => value.group === true)?.value.id;
+            expect(typeof jobTaskId).toBe('string');
+            await screen.update(card(work, route.subPath));
+            expect(launched).toMatchObject({ input: { savedPlanTrackerCopy: { jobTaskId, destination: {
+                source, sourceInstanceId: instanceId, kindId: 'issue',
+            } } } });
+        } else await screen.update(card(work));
+        await vi.waitFor(() => expect(screen.findByTestId('plan-card-tracker-unsent-send')).toBeTruthy());
+        await screen.pressByTestIdAsync(afterCheck === 'copy' ? 'plan-card-tracker-unsent-send' : 'plan-card-start');
+    }
+
+    await vi.waitFor(async () => {
+        expect(copyErrors).toEqual([]);
+        const saved = (await home.taskStore.list()).filter(({ key }) => key !== 'todo.index');
+        expect(saved).toHaveLength(2);
+        if (loseReply) {
+            expect(saved.map(({ value }) => value)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ about: expect.objectContaining({ source, kindId: 'issue' }) }),
+                expect.objectContaining({ title: 'Build the shop page', trackerCopyAttempt: expect.objectContaining({ source, kindId: 'issue' }) }),
+            ]));
+        } else {
+            for (const { value } of saved) expect(value).toMatchObject({ about: { source, kindId: 'issue' } });
+            expect(new Set(saved.map(({ value }) => JSON.stringify(value.about))).size).toBe(2);
+        }
+    });
+    // The stand-in tracker got exactly one Create for the job and one for its part.
+    expect(writes.map(({ role }) => role)).toEqual(['create', 'create']);
+    expect(writes.map(({ input }) => input)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ fields: expect.objectContaining({ title: 'Build the shop page' }) }),
+    ]));
+    if (loseReply) {
+        await screen.update(card(await readWork()));
         const notice = 'plan-card-tracker-unknown';
         await vi.waitFor(() => expect(screen.findByTestId(notice)).toBeTruthy());
         const send = screen.findByTestId(`${notice}-send`);
@@ -223,6 +290,18 @@ it.each([
         expect(send === null).toBe(true);
         expect(screen.findByTestId(notice)).toBeTruthy();
         expect(screen.findByTestId(`${notice}-open`)).toBeTruthy();
+        return;
+    }
+    if (afterCheck === 'copy') {
+        expect(copyRequests).toHaveLength(1);
+        expect(answers).toEqual([]);
+        await screen.unmount();
+        const reopened = await renderWithSessionTranscriptSource(card(await readWork()), { ...transcript, kind: 'app' });
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('session.planOutput.trackerMade', {
+            made: 2, total: 2, place: source.pluginId,
+        })));
+        expect(reopened.findByTestId('plan-card-tracker-unsent-send')).toBeNull();
+        expect(writes).toHaveLength(2);
         return;
     }
     expect(answers).toEqual([

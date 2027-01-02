@@ -25,7 +25,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { PlanChangeSource } from './planChangeRoute';
-import { planTaskChoiceProps } from './OfferedPlanTasks';
+import { planTaskChoiceProps, useOpenSavedPlanTasks } from './OfferedPlanTasks';
 import { PlanSteps } from './PlanCard';
 import { readPlanStepAgent } from './planStepPresentation';
 import { PlanTaskSave } from './PlanTaskSave';
@@ -74,7 +74,7 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
     const answered = answer !== undefined;
     const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones,
         trackerDestination: plan.trackerDestination, visible: true, answered });
-    const { state, compare, openHref, taskHref, useNewVersion: changeJob } = save;
+    const { state, compare, taskHref, useNewVersion: changeJob } = save;
     const { lead } = usePlanCardContext(sessionId, serverId, false);
     const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, sessionId, editable: !answered && save.ready, version: plan.version });
     const steps = stepAgents.decorate(plan.tasks.map(({ id, title }) => ({ id: planTaskStepId(id), title })));
@@ -100,8 +100,12 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
 
     const leave = React.useCallback(() => safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) }), [router, serverId, sessionId]);
     const openTask = React.useCallback((taskId: string) => { const href = taskHref(taskId); if (href) router.push(href as never); }, [router, taskHref]);
+    const pushJob = React.useCallback((href: string) => router.push(href as never), [router]);
+    const replaceWithJob = React.useCallback((href: string) => router.replace(href as never), [router]);
+    const openJob = useOpenSavedPlanTasks(save, pushJob);
+    const goToJob = useOpenSavedPlanTasks(save, replaceWithJob);
     const used = !answered && state.kind === 'saved' && shown !== null;
-    React.useEffect(() => { if (used && openHref) router.replace(openHref as never); }, [openHref, router, used]);
+    React.useEffect(() => { if (used) goToJob?.(); }, [goToJob, used]);
 
     const canCopy = canCopyPlanTasks(state);
     // What a press sends to a tracker is said before it, for each of the two presses on its own.
@@ -114,7 +118,7 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
     return (
         <PlanChangeFrame
             job={change?.job}
-            onOpenJob={openHref ? () => router.push(openHref as never) : undefined}
+            onOpenJob={openJob}
             title={heading ?? t('session.planOutput.versionTitle')}
             reason={reason || suggests ? <View style={styles.reason}>
                 {lead ? <View style={styles.reasonMark}>{lead.mark}</View> : null}
@@ -137,7 +141,7 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
                 : choosing ? null : <>
                     {canCopy ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
                     <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
-                        onOpen={openHref ? () => router.push(openHref as never) : undefined}
+                        onOpen={openJob}
                         onCheck={answered ? undefined : async () => { await save.check(); }}
                         onSaveAsNew={answered ? undefined : async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments, tracker?.destination); }}
                         onCompare={() => void compare()} />

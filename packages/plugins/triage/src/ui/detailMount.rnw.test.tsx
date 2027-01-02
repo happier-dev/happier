@@ -6414,6 +6414,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     hostedDetail?: boolean;
     taskShareSheet?: OwnHost['taskShareSheet'];
     discussionTask?: ReturnType<TaskGraphFixture['ref']>;
+    launchInput?: JsonValue;
     taskPageChrome?: boolean;
     parentMenu?: boolean;
     exactPullRequestState?: () => 'open' | 'merged' | 'closed';
@@ -6422,7 +6423,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         discussionTask: options.discussionTask,
         taskShareSheet: options.taskShareSheet,
         taskPageChrome: options.taskPageChrome,
-        launchInput: options.discussionTask === undefined ? undefined : buildTriageEntryDetailLaunchInput({
+        launchInput: options.discussionTask === undefined ? options.launchInput : buildTriageEntryDetailLaunchInput({
             entryRef: options.discussionTask,
             sourceInstance: { source: options.discussionTask.source,
                 sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId },
@@ -9119,6 +9120,49 @@ it('names an inherited blocker on the job page and keeps its piece out of Start'
         await seesText('After “Show the basket”');
         expect(await page.queryByRole('button', { name: 'Start Existing task' })).toBeUndefined();
         expect(await page.queryByRole('button', { name: 'Start 1 Task' })).toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('offers to send the unsent and refused issues when a saved plan opens its job', async () => {
+    const graph = await graphFixture();
+    const destination = { source: SOURCE, sourceInstanceId: INSTANCE, kindId: 'issue', placeId: 'project', initialStatusId: 'backlog' };
+    const calls: JsonValue[] = [];
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, savedPlanJobTaskId: 'other', creationIntent: 'tracker_copy' };
+        const attempt = { source: SOURCE, sourceInstanceId: INSTANCE, kindId: 'issue', id: '597d003e-aed6-466c-9af0-111202e3aec5' };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), savedPlanJobTaskId: 'other', creationIntent: 'tracker_copy',
+            trackerCopyAttempt: { ...attempt, refused: true } };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), parentId: 'other', savedPlanJobTaskId: 'other', creationIntent: 'tracker_copy',
+            trackerCopyAttempt: { ...attempt, id: 'ed988c22-b142-4275-83ec-10383b1c9227' } };
+        await openGraphPage(graph, 'other', {
+            taskInventory: true,
+            launchInput: { savedPlanTrackerCopy: { jobTaskId: 'other', destination } },
+            executeAction: async ({ action, input }) => {
+                const { pluginId, localId } = triageProtocol.TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1;
+                if (typeof action === 'string' || action.pluginId !== pluginId || action.localId !== localId) return undefined;
+                if (input === undefined) throw new Error('Expected the job copy input');
+                calls.push(input);
+                return { kind: 'refused', reason: 'tracker_offline' };
+            },
+        });
+        const notice = (kind: string) => document.querySelector(`[data-testid="triage-job-tracker-${kind}"]`);
+        const button = (kind: string) => notice(kind)?.querySelector<HTMLElement>('button, [role="button"]');
+        await vi.waitFor(() => expect(notice('unsent')).toBeTruthy());
+        expect(button('unknown')).toBeNull();
+        expect(calls).toEqual([]);
+
+        const send = button('unsent');
+        if (!send) throw new Error('Unsent issues have no send button');
+        await act(async () => { send.click(); });
+        await vi.waitFor(() => expect(calls).toEqual([{ v: 1, jobTaskId: 'other', destination, taskIds: ['other'] }]));
+        const retry = button('refused');
+        if (!retry) throw new Error('Refused issues have no retry button');
+        await act(async () => { retry.click(); });
+        await vi.waitFor(() => expect(calls).toHaveLength(2));
+        expect(calls[1]).toMatchObject({
+            v: 1, jobTaskId: 'other', destination, taskIds: expect.arrayContaining(['old']),
+        });
+        expect(calls[1]).not.toMatchObject({ taskIds: expect.arrayContaining(['destination']) });
     } finally { await graph.kit.dispose(); }
 });
 
