@@ -217,13 +217,14 @@ it('replays a dated copy of the displayed page with readable pictures and two si
         await nextLive.locator('#display').filter({ hasText: '89 workers' }).waitFor();
 
         const { artifact, bundle: saved } = await reopen(posted.value.artifactId);
-        expect(artifact?.rawHeader).toMatchObject({
-            returned: {
+        expect(artifact).toMatchObject({
+            rawHeader: { visualSnapshot: { unavailablePlaces: 2 } },
+            provenance: { returned: {
                 v: 1, at: Date.parse(opened.preview.asOf), by: { kind: 'account', id: 'owner', sessionId: source.sessionId },
                 source: { itemId: source.itemId, revision: source.revision },
-            },
-            visualSnapshot: { unavailablePlaces: 2 },
+            } },
         });
+        expect(artifact?.rawHeader).not.toHaveProperty('returned');
         expect(projectArtifactVisualSnapshotWordsV1(saved)).toEqual(words);
         // A reader in the other theme sees the page as it was taken.
         await page.emulateMedia({ colorScheme: 'light' });
