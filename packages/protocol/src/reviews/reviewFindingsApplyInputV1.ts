@@ -72,7 +72,7 @@ export function buildReviewFindingsFixInstructionsV1(checkFix: boolean): string 
   const next = checkFix ? ' The independent checker will read the captured edition after your fix.' : '';
   return `${REVIEW_FINDINGS_VERIFY_INSTRUCTIONS_V1}
 Only the findings given here were accepted for this fix. The Review can hold others that nobody has decided on yet: do not fix them and do not change their state. Mention one in your report if it matters.
-Fix the valid findings and validate the change. Then resolve all fixed comments together with one reviews.comments.bulkTransition toState "resolved" and each comment's current revision in expectedServerRevisions. ${evidence}${next} Report what was verified, fixed, dismissed, or could not be completed.`;
+Fix the cause of each valid finding. Where you can, show the reported failure before the fix and that it is gone afterwards, and run again the checks your change can affect. Leave other people's changes alone. Say which checks you could not run. Then resolve all fixed comments together with one reviews.comments.bulkTransition toState "resolved" and each comment's current revision in expectedServerRevisions. ${evidence}${next} Report what was verified, fixed, dismissed, or could not be completed.`;
 }
 
 export const REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 = buildReviewFindingsVerifyInstructionsV1(false);
