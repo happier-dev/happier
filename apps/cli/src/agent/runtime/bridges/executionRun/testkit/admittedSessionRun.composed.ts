@@ -260,6 +260,7 @@ type AdmittedSessionRunOptions = Readonly<{
   runPendingLimits?: import('@happier-dev/protocol/auth/apiTokenGrant').CallerInputConstraintsV1;
   /** External executable lookup/process environment; native host composition stays real. */
   nativeToolEnvironment?: Readonly<Record<string, string>>;
+  nativeFixtureExecutableName?: string;
   nativeSandboxAvailable?: boolean;
   /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
   agentNativeHome?: true;
@@ -357,7 +358,12 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
   return definePlugin({
     id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
     entrypoints: { daemon: './daemon.mjs' },
+    ...(options?.nativeFixtureExecutableName ? { systemTools: {
+      'fixture-agent': { title: 'Fixture Agent', executableNames: [options.nativeFixtureExecutableName] },
+    } } : {}),
     hostAccess: { required: [
+      ...(options?.nativeFixtureExecutableName ? [{ id: 'fixture-agent-process', capability: 'process',
+        reason: 'Run the external Agent fixture', scope: { executables: [{ kind: 'systemTool', id: 'fixture-agent' }] } }] as const : []),
       ...(options?.agentNativeHome ? [{ id: 'native-home', capability: 'environment',
         reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }] as const : []),
       ...(options?.sessionHooks ? [{ id: 'session-hooks', capability: 'sessions',
