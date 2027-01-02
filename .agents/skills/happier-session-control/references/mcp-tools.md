@@ -1,11 +1,12 @@
 ## Happier's tools
 
-Every tool runs a Happier Action. The tool name is the Action id with underscores: `session.message.send` is `session_message_send`. Call it directly when you have it. Otherwise find it with `action_spec_search`, read its fields with `action_spec_get` and run it with `action_execute` (`actionId` and `input`). Read the fields before you use an Action the first time; don't invent any. `action_options_resolve` lists the valid values of a field, for example computers, folders and Agents.
+Every tool runs a Happier Action. Most tool names use the Action id with underscores: `session.message.send` is `session_message_send`. Call it directly when you have it. Otherwise find it with `action_spec_search`, read its fields with `action_spec_get` and run it with `action_execute` (`actionId` and `input`). Read the fields before you use an Action the first time; don't invent any. `action_options_resolve` lists the valid values of a field, for example computers, folders and Agents.
 
 | To do this | Action |
 |---|---|
 | Find a Session | `session.list` |
-| See its state and what it waits for | `session.status.get` |
+| Read its state and pending requests | `session.status.get` (`session_status_get`) |
+| Show the person what one Session is waiting for, as a card | `session.status.get` (`session_request_show`) |
 | Read what was said | `session.transcript.get` |
 | Send a message and get the answer | `session.message.send` with `reply: "wait"` and `timeoutSeconds` |
 | Wait without sending | `session.wait.idle` |

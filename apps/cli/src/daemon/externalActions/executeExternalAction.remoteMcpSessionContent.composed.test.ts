@@ -298,7 +298,7 @@ type StartedSession = Readonly<{ sessionId: string; permissionMode?: string; dir
 async function withRemoteAssistantHome(run: (home: Readonly<{
   serverId: string; accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
   /** `encryptedContent` is the person's choice to let this assistant read what this computer can open. */
-  connect: (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>, grant?: ApiTokenGrantV1) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
+  connect: (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>, grant?: ApiTokenGrantV1) => Promise<(actionId: string, input: object, target?: object, toolName?: string) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
   /** The person's own `happier` command, already confirmed, with this computer's sign-in or an Account sign-in. */
   command: (actionId: string, input: object, signIn?: 'account') => Promise<ActionExecuteResult>;
@@ -316,7 +316,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** A limited token its person made for this Session. `alter` changes what the person signed or what Home stores. */
   permittedSdk: (alter?: PermittedTokenChange) => Promise<ReturnType<typeof connectSdk>>;
   plainSdk: (person: ReaderAccount, grant?: ApiTokenGrantV1, issued?: (reconnect: () => ReturnType<typeof connectSdk>) => void, config?: typeof embedConfig) => Promise<ReturnType<typeof connectSdk>>;
-  addEncryptedSession: (title: string, key: Uint8Array, active: boolean, machineId?: string) => Promise<string>;
+  addEncryptedSession: (title: string, key: Uint8Array, active: boolean, machineId?: string, agentState?: object) => Promise<string>;
   mountAdditionalComputer: (person?: ReaderAccount) => Promise<{ machineId: string; disconnect: () => void;
     finishReviewWorkflow?: (runId: string, outcome?: ReviewWorkflowExpectation) => Promise<void> }>;
   shareSessionWith: (person: ReaderAccount, mode: 'plain' | 'e2ee') => Promise<{ sessionId: string; withdraw: () => Promise<void> }>;
@@ -814,7 +814,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       expect(coordination, JSON.stringify(coordination)).toMatchObject(outcome);
       expect((await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' })).run).toBeNull();
     };
-    const computers = new Map([[machineId, installationRecord]]);
+    const computers = new Map<string, typeof installationRecord>([[machineId, installationRecord]]);
     const mountAdditionalComputer = async (person?: ReaderAccount) => {
       const machineId = randomUUID();
       const installationId = randomUUID();
@@ -917,10 +917,11 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
           client_id: clientId, code_verifier: verifier, resource }).toString() });
       expect(issued.statusCode, issued.body).toBe(200);
-      return async (actionId: string, input: object, target: object = { machineId }) => {
+      return async (actionId: string, input: object, target: object = { machineId }, toolName?: string) => {
         const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
           headers: { authorization: `Bearer ${issued.json().access_token}` }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call',
-            params: { name: 'action_execute', arguments: { actionId, ...target, input } } } }));
+            params: toolName ? { name: toolName, arguments: { ...target, ...input } }
+              : { name: 'action_execute', arguments: { actionId, ...target, input } } } }));
         expect(response.statusCode, response.body).toBe(200);
         return response.body;
       };
@@ -1168,7 +1169,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         templateVersion: 1, templateCiphertext: JSON.stringify(recipe), assignments: { create: { machineId, enabled: true, priority: 0 } } } });
       return id;
     };
-    const addEncryptedSession = async (title: string, key: Uint8Array, active: boolean, onMachineId = machineId) => {
+    const addEncryptedSession = async (title: string, key: Uint8Array, active: boolean, onMachineId: string = machineId, agentState?: object) => {
       const sessionId = randomUUID();
       const sessionMetadata = { ...metadata, machineId: onMachineId, summary: { text: title, updatedAt: 1 } };
       const privateMetadata = createSessionOwnerMetadataV1({ metadata: sessionMetadata });
@@ -1177,6 +1178,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         id: sessionId, accountId: account.id, tag: randomUUID(), active, lastActiveAt: new Date(),
         encryptionMode: 'e2ee', metadataLayoutVersion: 1,
         metadata: encodeBase64(encrypt(key, 'dataKey', projectSessionSharedMetadataV1({ metadata: sessionMetadata }))),
+        ...(agentState ? { agentState: encodeBase64(encrypt(key, 'dataKey', agentState)), agentStateVersion: 1 } : {}),
         ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: { type: 'dataKey', machineKey: account.encryption.machineKey },
@@ -2952,6 +2954,58 @@ it('refuses a keyless Source Setup attach before filing an approval, for the tok
   });
 }, 90_000);
 
+it("shows an encrypted Session request only through the consented Machine", async () => {
+  await withRemoteAssistantHome(async ({ token, machineId, connect, addEncryptedSession, mountAdditionalComputer, mountSessionRunner }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const title = 'Private deployment request 88';
+    const prompt = 'Which private rollout 88?';
+    const sessionId = await addEncryptedSession(title, randomBytes(32), true, machineId, { requests: {
+      rollout: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: Date.now(),
+        arguments: { questions: [{ question: prompt, options: [{ label: 'Canary', description: 'First region only' }] }] } },
+    } });
+    const { machineId: otherMachineId } = await mountAdditionalComputer();
+    const outside = await addEncryptedSession('Other private Session 88', randomBytes(32), true, otherMachineId);
+    await db.session.update({ where: { id: sessionId }, data: { projectKey: 'card-project' } });
+    await db.session.update({ where: { id: outside }, data: { projectKey: 'outside-project' } });
+    const cardTool = 'session_request_show';
+    const read = async (connection: (actionId: string, input: object, target: object, toolName: string) => Promise<string>,
+      id = sessionId, toolName = cardTool, target = {}) =>
+        JSON.parse(await connection(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId: id }, target, toolName)).result;
+    const unconsented = await connect(token);
+    const unreadable = await read(unconsented);
+    expect.soft(unreadable, JSON.stringify(unreadable)).toMatchObject({
+      structuredContent: { kind: null, state: 'unreadable', canAnswer: false },
+    });
+    expect.soft(JSON.stringify(unreadable)).not.toContain(title);
+    expect.soft(JSON.stringify(unreadable)).not.toContain(prompt);
+
+    const opened = await connect(token, true);
+    const status = await read(opened, sessionId, 'session_status_get');
+    expect.soft(JSON.parse(status.content[0].text), 'ordinary consented status').toMatchObject({ session: { id: sessionId, title } });
+    expect.soft(await read(opened), "consented owner").toMatchObject({ structuredContent: {
+      kind: 'question', session: { id: sessionId, title },
+      questions: [{ text: prompt, choices: [{ title: 'Canary', reason: 'First region only' }] }],
+    } });
+
+    const limited = await connect(token, true, { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { ids: [SESSION_STATUS_GET_ACTION_ID_V1], families: [] },
+      targets: { sessions: [sessionId], machines: [machineId] },
+    });
+    expect.soft(await read(limited), "consented scoped connection").toMatchObject({ structuredContent: { kind: 'question', canAnswer: false } });
+    const excluded = await read(limited, outside);
+    expect.soft(excluded.isError).toBe(true);
+    expect.soft(JSON.stringify(excluded)).not.toContain('Other private Session 88');
+
+    const guest = await createEncryptedAccount(31);
+    await mountAdditionalComputer(guest);
+    const guestCall = await connect(guest.token, guest);
+    const denied = await read(guestCall);
+    expect.soft(denied.isError).toBe(true);
+    expect.soft(JSON.stringify(denied)).not.toContain(prompt);
+
+  });
+}, 90_000);
+
 it.each(['plain', 'e2ee'] as const)('reads status for a View recipient until the share is withdrawn (%s)', async mode => {
   await withRemoteAssistantHome(async ({ connect, mountAdditionalComputer, shareSessionWith, addEncryptedSession }) => {
     const reader = mode === 'plain' ? await createPlainAccount() : await createEncryptedAccount(31);
@@ -2988,6 +3042,11 @@ it.each(['plain', 'e2ee'] as const)('reads status for a View recipient until the
       message: expect.stringMatching(/online/),
       details: { reason: 'machine_offline' },
     });
+    const offline = JSON.parse(await limited(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId }, {}, 'session_request_show')).result;
+    expect.soft(offline, JSON.stringify(offline)).toMatchObject({
+      isError: true, structuredContent: { kind: null, state: 'unreadable', canAnswer: false, computer: { online: false } },
+    });
+    expect.soft(JSON.stringify(offline)).not.toContain(TITLE_CANARY);
     await db.machine.update({ where: { id: machineId }, data: { active: true } });
     await withdraw();
     expect(await read(sessionId, {})).toEqual(missing);

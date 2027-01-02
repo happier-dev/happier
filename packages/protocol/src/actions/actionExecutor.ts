@@ -23,7 +23,7 @@ import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from 
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
 import { readApiTokenGrantDenialMessageV1 } from '../auth/apiTokenGrantDenialReasonV1.js';
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
-import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
+import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
 import type { McpAppResourceReadInputV1, McpAppToolCallInputV1 } from '../mcp/apps/mcpAppSessionV1.js';
 import { MachineDetailInputSchema } from './specs/machine/discovery.js';
 import { isInstalledPluginUpdate } from './specs/pluginDevelopment.js';
@@ -10854,7 +10854,23 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const dispatchSessionLifecycle2Result = await dispatchSessionLifecycle2({ actionId, deps, parsed, ctx, data, sameHome: (left, right) => isSameHome(left, right, ctx), isDeferredApprovalResult, stopThenArchiveSession, executeHostChild });
         if (dispatchSessionLifecycle2Result !== null) return dispatchSessionLifecycle2Result;
         const dispatchSessionWorkResult = await dispatchSessionWork({ actionId, data, deps, ctx, parsed },
-          readActionBoundApprovalProfile);
+          readActionBoundApprovalProfile,
+          (answers) => {
+            const answerActionId = SESSION_USER_ACTION_ANSWER_ACTION_ID_V1;
+            const answerSpec = getActionSpec(answerActionId);
+            // Any approval bypass applied to the status read belongs to that read.
+            const context = actionPolicyContext(answerActionId, { ...ctx, bypassApprovals: undefined });
+            const externalRequesterPolicy = readExternalActionRequesterPolicy(answerActionId, context);
+            const settings = externalRequesterPolicy
+              ? externalRequesterPolicy.actionChoices?.settings ?? null
+              : readHostActionsSettings(context);
+            if (resolveAvailabilityForContext(answerSpec, context, false, undefined, () => settings)?.available !== true) return false;
+            return answers.every(input => resolveActionApprovalRouting({
+              actionId: answerActionId, spec: answerSpec, input, context, settings, externalRequesterPolicy,
+              hasSessionActionConfirmation: !!deps.sessionActionConfirmation,
+              ...(deps.readApprovalOwner?.(answerActionId, context, input) === 'receiver' ? { approvalOwner: 'receiver' as const } : {}),
+            }).required === false);
+          });
         if (dispatchSessionWorkResult !== null) return dispatchSessionWorkResult;
         const dispatchSessionTranscriptResult = await dispatchSessionTranscript({ actionId, data, deps, ctx });
         if (dispatchSessionTranscriptResult !== null) return dispatchSessionTranscriptResult;

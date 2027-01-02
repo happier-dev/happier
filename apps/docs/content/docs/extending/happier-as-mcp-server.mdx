@@ -176,6 +176,18 @@ plan and organization settings: see
 [Skills from MCP servers in Claude Code](https://code.claude.com/docs/en/mcp).
 Other assistants ignore the Skill and use the tools as before.
 
+### Show a Session request as a card (0.3 development)
+
+Ask the assistant to show what a waiting Session needs. On the connected Home,
+`session_request_show` reads the same status as `session_status_get` and shows a
+card in clients that support MCP Apps. Other clients can read the usual text
+result. Your assistant’s provider sees what the card shows.
+
+When the connection can answer an ordinary choice question, you can choose
+an option and send it from the card. Open Happier to respond to permissions
+and plan approvals, or to answer when the connection can only read. Encrypted
+requests follow the connection’s existing encrypted-content consent.
+
 ### Events for an assistant (0.3 development)
 
 A connected assistant can ask your Home to tell it when something happens, so it

@@ -3700,7 +3700,7 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
-  sessionStatusGet?: (args: Readonly<{ sessionId: string; pendingRequest?: import('../../sessions/control/contract.js').SessionStatusPendingRequestLookup; live?: boolean; readiness?: boolean; includeAcceptedWorkspace?: boolean; operation?: 'conversation' | 'credential'; credentialPurpose?: QualifiedConnectedAccountPurposeV1; credentialTeamSelection?: QualifiedConnectedAccountPurposeTeamResourceSelectionV1; serverId?: string | null; context?: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionStatusGet?: (args: Readonly<{ sessionId: string; pendingRequest?: import('../../sessions/control/contract.js').SessionStatusPendingRequestLookup; includePendingRequestPresentation?: boolean; live?: boolean; readiness?: boolean; includeAcceptedWorkspace?: boolean; operation?: 'conversation' | 'credential'; credentialPurpose?: QualifiedConnectedAccountPurposeV1; credentialTeamSelection?: QualifiedConnectedAccountPurposeTeamResourceSelectionV1; serverId?: string | null; context?: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
   sessionInputResultGet?: (args: Readonly<{ sessionId: string; localId: string; projection?: 'reply'; timeoutSeconds?: number; callerPluginId?: string;
     context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<import('../../sessions/messages/sessionInputResultV1.js').SessionInputResultGetResultV1>;
   sessionHistoryGet?: (args: Readonly<{

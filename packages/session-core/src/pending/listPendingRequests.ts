@@ -6,10 +6,11 @@ import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCo
 import { SessionPublicCompletedRequestV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
-import { isStructuredAgentQuestion, resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, describeAgentRequestSubject, isStructuredAgentQuestion, requiresFullFormForRemoteUserAction, resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { AgentRequestKind, SessionActionConfirmationsV1, SessionStatusResult } from '@happier-dev/protocol';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionKindV1, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { readAgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -81,12 +82,48 @@ export function findSessionStatusPendingRequestIndex(
         && (kind === undefined || request.kind === kind));
 }
 
+type PendingRequestPresentation = NonNullable<NonNullable<SessionStatusResult['pendingRequests']>[number]['presentation']>;
+
+export function projectSessionPendingRequestContentV1(
+    request: Pick<SessionPendingRequest, 'kind' | 'tool' | 'arguments' | 'source' | 'questionV1' | 'questionKind'>,
+): PendingRequestPresentation['content'] {
+    const summary = buildAgentRequestSemanticSummary({
+        kind: request.kind, toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
+    });
+    const first = summary.questions[0];
+    const fullForm = requiresFullFormForRemoteUserAction(summary.questions);
+    const permissionsOnly = resolvePendingRequestAttentionReasonV1(request) === 'permission_required';
+    if (!first || permissionsOnly || summary.proposal) {
+        return {
+            kind: 'permission',
+            title: summary.permissionTitle ?? summary.toolLabel,
+            detail: summary.firstQuestionText ?? summary.agentWords ?? describeAgentRequestSubject(summary),
+        };
+    }
+    return {
+        kind: 'question',
+        questions: summary.questions.map(question => ({
+            text: question.question,
+            choices: fullForm ? [] : question.choices.map(choice => ({ title: choice.label, reason: choice.description ?? null })),
+        })),
+        ...(summary.questions.length === 1 && first.selection === 'single' && first.choices.length && !fullForm
+            && !readAgentQuestionAnswerRefusalV1({ kind: request.kind, questionV1: request.questionV1, questionKind: request.questionKind })
+            ? { singleChoiceAnswer: { key: first.answerKey, values: first.choices.map(choice => choice.value) } }
+            : {}),
+    };
+}
+
 /** Status projects opened pending content, including native operands before transcript publication. */
 export function projectSessionStatusPendingRequestsV1(
     requests: readonly SessionPendingRequest[],
+    includePresentation = false,
 ): NonNullable<SessionStatusResult['pendingRequests']> {
     return requests.map(request => ({
         requestId: request.id,
+        ...(includePresentation ? { presentation: {
+            ...(request.createdAt !== null && request.createdAtIsTranscriptOnly !== true ? { requestCreatedAt: request.createdAt } : {}),
+            content: projectSessionPendingRequestContentV1(request),
+        } } : {}),
         ...(request.turnId ? { turnId: request.turnId } : {}),
         kind: request.kind,
         tool: request.tool,

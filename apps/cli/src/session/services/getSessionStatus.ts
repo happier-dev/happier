@@ -53,6 +53,7 @@ export type GetSessionStatusResult =
       triggeringPendingRequest?: NonNullable<SessionStatusResult['pendingRequests']>[number];
       selectedPendingQuestionCreatedAt?: number;
       triggeringQuestion?: SessionQuestionDelegationFactsV1;
+      requestPresentationEmpty?: true;
       pendingRequests: SessionStatusResult['pendingRequests'] }>
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable'; candidates?: string[] }>;
 
@@ -124,6 +125,7 @@ export async function getSessionStatus(params: Readonly<{
   expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
   workflowAutomationCause?: AutomationRunCause;
   pendingRequest?: SessionStatusPendingRequestLookup;
+  includePendingRequestPresentation?: boolean;
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
@@ -257,7 +259,7 @@ export async function getSessionStatus(params: Readonly<{
     });
     openRequests = listPendingRequests({ ...pendingFacts, sessionTurns });
   }
-  const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
+  const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests, params.includePendingRequestPresentation);
   const cause = params.workflowAutomationCause;
   const workflowRequest = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
     && cause.evidence.event === 'userActionRequired' && cause.evidence.sourceSessionId === sessionTarget.sessionId
@@ -334,6 +336,8 @@ export async function getSessionStatus(params: Readonly<{
     }),
     agentState: agentStateSummary,
     pendingRequests,
+    ...(params.includePendingRequestPresentation && openRequests === null && sessionTarget.rawSession.agentState === null
+      ? { requestPresentationEmpty: true as const } : {}),
     ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
     ...(selectedPendingQuestionCreatedAt !== null ? { selectedPendingQuestionCreatedAt } : {}),
     ...(triggeringQuestion?.questionV1 ? { triggeringQuestion: {

@@ -27,7 +27,7 @@ function expectedDefaultToolNames() {
     const directNames = listDefaultDirectMcpToolActionIds("mcp")
         .filter(id => getActionSpec(id).surfaces.mcp)
         .map(id => namesById.get(id));
-    return [ACTION_EXECUTE_TOOL_NAME, ...directNames].sort();
+    return [ACTION_EXECUTE_TOOL_NAME, "session_request_show", ...directNames].sort();
 }
 
 function createMinimalAuthedApp(dispatch?: ExternalActionDaemonDispatcher): AppFastify {

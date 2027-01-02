@@ -8,11 +8,14 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { ACTION_EXECUTE_TOOL_NAME } from "@happier-dev/protocol/actions/actionInvokeInput";
 import { ActionsSettingsV1Schema } from "@happier-dev/protocol/actions/actionSettings";
 import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
-import { buildSessionPermissionRespondRpcParamsV1 } from "@happier-dev/protocol/sessions/permissions/respondRpcParamsV1";
+import { projectSessionAccessCapabilitiesV1 } from "@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1";
+import type { AgentState } from "@happier-dev/session-core/state";
+import { findSessionStatusPendingRequestIndex, listPendingRequests, projectSessionStatusPendingRequestsV1 } from "@happier-dev/session-core/pending";
+import { buildSessionUserActionAnswerMap, buildSessionPermissionRespondRpcParamsV1 } from "@happier-dev/protocol/sessions/permissions/respondRpcParamsV1";
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema, isActionWithheldFromApiTokensV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
@@ -22,7 +25,7 @@ import { getActionSpec, listActionSpecMcpToolBindings, listDefaultDirectMcpToolA
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { createActionExecutor, createWorkflowDefinitionActions, ExternalActionDaemonDispatchRequestSchema, normalizeWorkflowActionThrownError, prepareExternalActionResponseEnvelopeV1, type WorkflowDefinitionArtifactOperations } from "@happier-dev/protocol/actions";
 import { WorkflowDefinitionCreateRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
-import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
+import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
@@ -33,8 +36,11 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/ar
 import { prepareReviewVerdictTransportInputV1, ReviewHumanActionStateV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
 
 import { encodeBase64 as encodeCliBase64, encryptWithDataKey } from "../../../../../../cli/src/api/encryption";
+import { createRpcHandlerManager } from "../../../../../../cli/src/api/rpc/RpcHandlerManager";
+import { computeExternalActionSocketRpcRequestDigestV1 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
 import { BasePermissionHandler } from "../../../../../../cli/src/agent/permissions/BasePermissionHandler";
 import { createMutableApiSessionClientFixture } from "../../../../../../cli/src/testkit/backends/sessionFixtures";
+import { createEmptyActionAutomationPort } from "../../../../../../cli/src/testkit/actionTransportDeps";
 import { setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
 import { registerReviewHumanRoutes } from "@/app/reviews/reviewHumanRoutes";
 import { inTx } from "@/storage/inTx";
@@ -638,7 +644,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     .filter(id => getActionSpec(id).surfaces.mcp)
                     .map(findMcpToolNameForActionId);
                 expect.soft(first.tools.map((tool: { name: string }) => tool.name).sort())
-                    .toEqual(["action_execute", ...directNames].sort());
+                    .toEqual(["action_execute", "session_request_show", ...directNames].sort());
                 for (const name of ["session_status_get", "session_transcript_get", "session_wait_idle", "machines_list", "projects_list"]) {
                     expect.soft(first.tools).toContainEqual(expect.objectContaining({ name,
                         annotations: expect.objectContaining({ readOnlyHint: true }) }));
@@ -669,7 +675,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     .filter(id => getActionSpec(id).surfaces.mcp)
                     .map(findMcpToolNameForActionId);
                 expect(listed.tools.map((tool: { name: string }) => tool.name).sort())
-                    .toEqual(["action_execute", ...directNames].sort());
+                    .toEqual(["action_execute", "session_request_show", ...directNames].sort());
             } finally {
                 await app.close();
             }
@@ -831,6 +837,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 const sessionBearer = await makeBearer({ sessions: [session.id], machines: [] });
                 const sessionTools = (await request("tools/list", {}, sessionBearer)).tools;
                 expect.soft(sessionTools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(sessionTools).toContainEqual(expect.objectContaining({ name: "session_request_show" }));
                 expect.soft(sessionTools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
                 const query = { query: "machines_provisioners_list", compact: true };
                 expect.soft((await request("tools/list", query, sessionBearer)).tools).toEqual([]);
@@ -895,6 +902,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 inputSchema: { type: "object", required: ["actionId"], properties: { machineId: { type: "string" } } },
             });
             const actionIdByToolName = new Map(listActionSpecMcpToolBindings());
+            actionIdByToolName.set("session_request_show", SESSION_STATUS_GET_ACTION_ID_V1);
             for (const tool of tools) {
                 if (tool.name === "action_execute") continue;
                 const actionId = actionIdByToolName.get(tool.name);
@@ -920,6 +928,245 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(listedNames.has(excludedName), excludedName).toBe(false);
             }
         } finally {
+            await app.close();
+        }
+    });
+
+    it("offers a static Session request card on the authenticated MCP route", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pat = await auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Session request card"),
+            grant: API_TOKEN_FULL_GRANT_V1,
+        });
+        const app = createTestApp();
+        const resourceUri = "ui://happier/session-request-card.html";
+        const call = (method: string, params: Record<string, unknown> = {}, token?: string) =>
+            app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp",
+                headers: { ...(token ? { authorization: `Bearer ${token}` } : {}),
+                    ...(method === "initialize" ? { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25 } : {}) },
+                payload: { jsonrpc: "2.0", id: 1, method, params },
+            }));
+        try {
+            const initialized = await call("initialize", {
+                protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
+                capabilities: {}, clientInfo: { name: "card-test", version: "1.0" },
+            }, pat.token);
+            expect(initialized.statusCode, initialized.body).toBe(200);
+            const tools = await call("tools/list", {}, pat.token);
+            expect(tools.statusCode).toBe(200);
+            const listed = tools.json().result.tools;
+            expect(listed.find((tool: { name: string }) => tool.name === "session_status_get")).toBeDefined();
+            expect(listed.find((tool: { name: string }) => tool.name === "session_request_show")).toMatchObject({
+                _meta: { ui: { resourceUri } },
+            });
+            expect(listed.find((tool: { name: string }) => tool.name === "session_status_get")).not.toHaveProperty("_meta.ui.resourceUri");
+            expect((await call("resources/read", { uri: resourceUri })).statusCode).toBe(401);
+            const resources = await call("resources/list", {}, pat.token);
+            expect(resources.json().result.resources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ uri: resourceUri, mimeType: "text/html;profile=mcp-app" }),
+            ]));
+            const resource = await call("resources/read", { uri: resourceUri }, pat.token);
+            expect(resource.json().result.contents).toEqual([
+                expect.objectContaining({ uri: resourceUri, mimeType: "text/html;profile=mcp-app", text: expect.stringContaining('<main id="card"') }),
+            ]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("answers the pictured Session question through the live request owner and refreshes the same occurrence", async () => {
+        const answerAction = SESSION_USER_ACTION_ANSWER_ACTION_ID_V1;
+        const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+        const allowed = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [answerAction]: ["mcp"] } });
+        let machineSettings = settings;
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain",
+            settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: settings } }),
+        } });
+        const machine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: account.id, installationId: crypto.randomUUID(),
+            metadata: "{}", active: true,
+        } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}", active: true,
+        } });
+        const makeToken = async (grant: unknown) => auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Session request"),
+            grant: ApiTokenGrantV1Schema.parse(grant),
+        });
+        const writer = await makeToken(API_TOKEN_FULL_GRANT_V1);
+        const reader = await makeToken({ ...API_TOKEN_FULL_GRANT_V1,
+            actions: { families: [], ids: [SESSION_STATUS_GET_ACTION_ID_V1] },
+            targets: { sessions: [session.id], machines: [] },
+        });
+        const sessionRpc = createRpcHandlerManager({
+            scopePrefix: session.id, localMachineId: machine.id, encryptionMode: "plain",
+            encryptionKey: new Uint8Array(32), encryptionVariant: "dataKey", logger: () => {},
+        });
+        const host = createMutableApiSessionClientFixture({ sessionId: session.id, overrides: { rpcHandlerManager: sessionRpc } });
+        const turnId = "turn-1";
+        class RequestHost extends BasePermissionHandler {
+            protected getLogPrefix(): string { return "[Session request card]"; }
+        }
+        const handler = new RequestHost(host);
+        const requestId = "rollout-choice";
+        const prompt = { questions: [{ question: "Which rollout?", options: [
+            { label: "Canary", description: "Limits the first wave" }, { label: "All users" },
+        ] }] };
+        const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, principal }) => {
+            if (envelope.v !== 1 || (actionId !== SESSION_STATUS_GET_ACTION_ID_V1 && actionId !== answerAction)) {
+                throw new Error("Expected a plain Session status or answer");
+            }
+            const executor = createActionExecutor({
+                actionAutomations: createEmptyActionAutomationPort(account.id),
+                sessionStatusGet: async ({ pendingRequest, includePendingRequestPresentation }) => {
+                    const requests = listPendingRequests({
+                        sessionId: session.id, active: true, agentState: host.getAgentStateSnapshot() ?? null,
+                        actionConfirmations: null, presentationCompletedRequests: null, projected: null,
+                    });
+                    const pendingRequests = projectSessionStatusPendingRequestsV1(requests, includePendingRequestPresentation);
+                    const selected = pendingRequest && pendingRequests[findSessionStatusPendingRequestIndex(requests, pendingRequest)];
+                    return { ok: true, session: {
+                        id: session.id, active: true, createdAt: 1, updatedAt: 2, activeAt: 1, encryption: null,
+                        machineId: machine.id, host: "Dev box", title: "Prepare the launch",
+                        effectiveAccess: { v: 1, level: "owner", sources: [],
+                            capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+                    }, pendingRequests, ...(selected ? { triggeringPendingRequest: selected } : {}) };
+                },
+                sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers }) => {
+                    if (!("grant" in principal)) throw new Error("Expected an assistant grant");
+                    const method = `${sessionId}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`;
+                    const params = { id: requestId, approved: true, turnId, requestCreatedAt, answers: buildSessionUserActionAnswerMap(answers) };
+                    const callId = crypto.randomUUID();
+                    const target = { kind: "session" as const, sessionId };
+                    // Model the authenticated Home-to-Session relay using its issuer
+                    // and exact transported input. The receiving RPC and request owner are real.
+                    const callerInputAuthorization = await auth.mintExternalActionExecutionAuthorization({
+                        serverIdentityId: "srv_mcp_test", accountId: principal.accountId,
+                        principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+                        machineId: machine.id, actionId: answerAction, target, requestId: callId,
+                        requestEnvelopeDigest: computeExternalActionSocketRpcRequestDigestV1({ method, target, params, requestId: callId }),
+                    });
+                    const result: unknown = await sessionRpc.handleRequest({
+                        method, params, requestId: callId, callerAuthority: principal.authority, callerInputAuthorization,
+                        authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND, sessionId,
+                            actor: { kind: "accountUser", accountId: principal.accountId, relationship: "owner" } },
+                    }, undefined, "authenticated_home_socket");
+                    return result ?? { ok: true };
+                },
+            });
+            const execution = await executor.execute(actionId, envelope.input, {
+                surface: "mcp", authority: principal.authority, runtimeAccountId: principal.accountId, actionsSettings: machineSettings,
+                actionCaller: { kind: "host" }, refuseOnApprovalRequired: true,
+                ...("grant" in principal ? { externalActionCredential: principal } : {}),
+            });
+            return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId: envelope.requestId, execution,
+            }) };
+        };
+        const app = createTestApp(dispatch);
+        const call = async (name: string, args: object, bearer = writer.token) => {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${bearer}` },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().result;
+        };
+        const view = (args = {}, bearer?: string) => call("session_request_show", { sessionId: session.id, ...args }, bearer);
+        try {
+            expect(await view({ sessionId: { selector: "workers" } })).toMatchObject({ isError: true });
+            expect(await view()).toMatchObject({ structuredContent: { kind: null, state: "nothing_waiting", canAnswer: false } });
+            const publishedQuestion = {
+                kind: "user_action" as const, tool: "AskUserQuestion", arguments: prompt, createdAt: Date.now(), turnId,
+                questionV1: { mode: "wait" as const, lasting: false },
+                questionKind: "money" as const, currentHandler: { kind: "person" as const },
+            };
+            host.updateAgentState((state: AgentState) => ({ ...state, requests: { [requestId]: publishedQuestion } }));
+            machineSettings = allowed;
+            expect((await view()).structuredContent).toMatchObject({ kind: "question", canAnswer: false });
+            host.updateAgentState((state: AgentState) => ({ ...state, requests: { [requestId]: { ...publishedQuestion, questionKind: "wording" } } }));
+            const exactAnswer = { actionId: answerAction, input: { sessionId: session.id, requestId, turnId,
+                requestCreatedAt: publishedQuestion.createdAt, answers: [{ question: "Which rollout?", values: ["Canary"] }] } };
+            machineSettings = settings;
+            const asking = await call(ACTION_EXECUTE_TOOL_NAME, exactAnswer);
+            expect(JSON.parse(asking.content[0].text)).toMatchObject({ errorCode: "approval_required" });
+            const readOnly = (await view()).structuredContent;
+            expect(readOnly).toMatchObject({ kind: "question", canAnswer: false });
+            expect(readOnly).not.toHaveProperty("request");
+            expect(readOnly.questions[0].choices[0]).not.toHaveProperty("value");
+
+            machineSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                [answerAction]: { approvalRequiredSurfaces: ["mcp"] },
+            } });
+            expect((await view()).structuredContent).toMatchObject({ kind: "question", canAnswer: false });
+            machineSettings = allowed;
+            const read = await view();
+            const card = read.structuredContent;
+            expect(card).toMatchObject({
+                kind: "question", canAnswer: true, session: { id: session.id, title: "Prepare the launch" },
+                computer: { name: "Dev box", online: true },
+                request: { requestId, turnId, requestCreatedAt: expect.any(Number) },
+                questions: [{ key: "Which rollout?", text: "Which rollout?", choices: [
+                    { value: "Canary", title: "Canary", reason: "Limits the first wave" },
+                    { value: "All users", title: "All users", reason: null },
+                ] }],
+            });
+            const url = new URL(card.url);
+            expect(url.pathname).toBe(`/session/${session.id}`);
+            expect(url.searchParams.get("serverId")).toBeTruthy();
+            const plain = await call("session_status_get", { sessionId: session.id });
+            expect(JSON.parse(read.content[0].text)).toEqual(JSON.parse(plain.content[0].text));
+            expect(plain.structuredContent).toBeUndefined();
+            const readonly = (await view({}, reader.token)).structuredContent;
+            expect(readonly).toMatchObject({ kind: "question", canAnswer: false });
+            expect(readonly.request).toBeUndefined();
+            expect(readonly.questions[0].choices[0].value).toBeUndefined();
+            machineSettings = ActionsSettingsV1Schema.parse({ ...allowed, actions: { [answerAction]: { enabled: false } } });
+            const disabled = (await view()).structuredContent;
+            expect(disabled).toMatchObject({ kind: "question", canAnswer: false });
+            expect(disabled).not.toHaveProperty("request");
+            machineSettings = allowed;
+
+            const answer = { actionId: answerAction, input: { sessionId: session.id, ...card.request,
+                answers: [{ question: card.questions[0].key, values: [card.questions[0].choices[0].value] }] } };
+            const denied = await call(ACTION_EXECUTE_TOOL_NAME, answer, reader.token);
+            expect(denied.isError).toBe(true);
+            expect(JSON.parse(denied.content[0].text)).toMatchObject({ errorCode: "present_user_required" });
+            expect(host.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined();
+
+            // A second provider request shares AgentState with the live question.
+            host.updateAgentState((state: AgentState) => ({
+                ...state,
+                requests: {
+                    ...state.requests,
+                    "edit-permission": { kind: "permission", tool: "Edit", arguments: { file_path: "/fixture.txt" }, createdAt: 1 },
+                },
+            }));
+            expect((await view()).structuredContent).toMatchObject({ kind: "several", canAnswer: false });
+            expect((await view({ pendingRequest: card.refresh })).structuredContent).toMatchObject({ kind: "question", request: card.request });
+            const sent = await call(ACTION_EXECUTE_TOOL_NAME, answer);
+            expect(JSON.parse(sent.content[0].text)).toEqual({ ok: true });
+            expect(host.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({
+                decision: "approved", structuredAnswersV1: { "Which rollout?": ["Canary"] },
+            });
+
+            const permission = (await view()).structuredContent;
+            expect(permission).toMatchObject({ kind: "permission", canAnswer: false });
+            expect(permission).not.toHaveProperty("request");
+            expect(permission).not.toHaveProperty("questions");
+            const retried = await call(ACTION_EXECUTE_TOOL_NAME, answer);
+            expect(retried.isError).toBe(true);
+            expect(JSON.parse(retried.content[0].text)).toMatchObject({ requestId });
+            expect((await view({ pendingRequest: card.refresh })).structuredContent).toMatchObject({
+                kind: null, state: "closed", canAnswer: false,
+            });
+        } finally {
+            await handler.abortPendingRequestsAndFlush();
+            await host.close();
             await app.close();
         }
     });

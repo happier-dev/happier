@@ -118,6 +118,7 @@ export const SessionModelSetInputSchema = lazyZodSchema(() => z.safeExtend(Sessi
 export const SessionStatusGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
   pendingRequest: z.optional(SessionStatusPendingRequestSelectorV1Schema),
+  includePendingRequestPresentation: z.optional(z.boolean()),
   includeAcceptedWorkspace: z.optional(z.boolean()),
   evaluateTriggeringQuestion: z.optional(z.boolean()),
   live: z.optional(z.boolean()),

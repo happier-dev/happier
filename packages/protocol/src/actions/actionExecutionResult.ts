@@ -364,15 +364,19 @@ export const UNEXPECTED_ACTION_FAILURE_CODES_V1 = ['action_not_admitted', 'actio
 export const PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE = 'plugin_action_outcome_unknown';
 
 /** A lost acknowledgement is not a definite failure, including approval replay. */
+export const ACTION_OUTCOME_UNKNOWN_ERROR_CODES_V1: readonly string[] = [
+  'outcome_unknown', 'outcome_uncertain', UNEXPECTED_ACTION_FAILURE_CODES_V1[1],
+  PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE,
+  'approval_execution_outcome_unknown',
+  'execution_run_send_outcome_unknown',
+  RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+  'workflow_outcome_unresolved', 'revoke_outcome_unknown',
+  // The Project row transport/receipt owner has already classified settlement.
+  'project_account_row_outcome_unknown', 'project_account_row_acknowledgement_invalid',
+];
+
 export function isActionOutcomeUnknownErrorCodeV1(code: unknown): boolean {
-  return code === 'outcome_unknown' || code === 'outcome_uncertain' || code === UNEXPECTED_ACTION_FAILURE_CODES_V1[1]
-    || code === PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
-    || code === 'approval_execution_outcome_unknown'
-    || code === 'execution_run_send_outcome_unknown'
-    || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN
-    || code === 'workflow_outcome_unresolved' || code === 'revoke_outcome_unknown'
-    // The Project row transport/receipt owner has already classified settlement.
-    || code === 'project_account_row_outcome_unknown' || code === 'project_account_row_acknowledgement_invalid';
+  return typeof code === 'string' && ACTION_OUTCOME_UNKNOWN_ERROR_CODES_V1.includes(code);
 }
 
 /** Positive evidence that an Action was refused before its effect. */

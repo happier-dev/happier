@@ -14,7 +14,11 @@ import { resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
 import { isAgentCaller } from '../callerContext.js';
 import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIntentV1.js';
-import type { SessionStatusPendingRequestSelectorV1 } from '../../../sessions/control/contract.js';
+import {
+  SessionStatusActionResultV1Schema, SessionStatusPendingRequestSelectorV1Schema,
+  type SessionStatusPendingRequestSelectorV1,
+} from '../../../sessions/control/contract.js';
+import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
@@ -22,10 +26,35 @@ import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, 
 
 
 
+type SessionQuestionAnswerInput = AdmittedActionInputById[typeof SESSION_USER_ACTION_ANSWER_ACTION_ID_V1];
+
+function readPresentedQuestionAnswers(
+  status: unknown,
+  sessionId: string,
+  selectedOccurrence: boolean,
+): readonly SessionQuestionAnswerInput[] {
+  const result = SessionStatusActionResultV1Schema.safeParse(status);
+  if (!result.success || !('session' in result.data)) return [];
+  const { pendingRequests, triggeringPendingRequest } = result.data;
+  const pending = selectedOccurrence ? triggeringPendingRequest
+    : pendingRequests?.length === 1 ? pendingRequests[0] : undefined;
+  const content = pending?.presentation?.content;
+  if (!pending || content?.kind !== 'question' || !content.singleChoiceAnswer) return [];
+  const selector = SessionStatusPendingRequestSelectorV1Schema.safeParse({
+    requestId: pending.requestId, turnId: pending.turnId, requestCreatedAt: pending.presentation?.requestCreatedAt,
+  });
+  if (!selector.success || selector.data.requestCreatedAt === undefined) return [];
+  const { key, values } = content.singleChoiceAnswer;
+  return values.map(value => ({
+    sessionId, ...selector.data, answers: [{ question: key, values: [value] }],
+  }));
+}
+
 export async function dispatchSessionWork(
   inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>,
   readApprovalProfile: (deps: Pick<ActionExecutorDeps, 'readApprovalProfile'>, id: string, context: ActionExecutorContext)
     => Promise<BoundApprovalProfileV1 | ActionExecuteFailure>,
+  isAnswerActionAvailable: (answers: readonly SessionQuestionAnswerInput[]) => boolean,
 ): Promise<ActionExecuteResult | null> {
   const { actionId, data, deps, ctx, parsed } = inv;
   const requesterContext = ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {};
@@ -61,12 +90,17 @@ export async function dispatchSessionWork(
           const pendingRequest = data.pendingRequest as SessionStatusPendingRequestSelectorV1 | undefined;
           const res = await deps.sessionStatusGet({ sessionId, live, ...(data.readiness === true ? { readiness: true } : {}), context: ctx,
             ...(pendingRequest ? { pendingRequest } : {}),
+            ...(data.includePendingRequestPresentation === true ? { includePendingRequestPresentation: true } : {}),
             ...(data.includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true } : {}),
             ...(operation ? { operation } : {}), ...(credentialPurpose ? { credentialPurpose } : {}),
             ...(credentialTeamSelection ? { credentialTeamSelection } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}), ...(serverId ? { serverId } : {}) });
           if (!res || typeof res !== 'object' || Array.isArray(res)) return completeActionResult(res);
           const { triggeringQuestion, ...status } = res as Record<string, unknown>;
+          if (status.ok !== false && data.includePendingRequestPresentation === true) {
+            const answers = readPresentedQuestionAnswers(status, sessionId, pendingRequest?.requestCreatedAt !== undefined);
+            status.requestAnswerActionAvailable = answers.length > 0 && isAnswerActionAvailable(answers);
+          }
           const evaluateQuestion = data.evaluateTriggeringQuestion === true;
           if (status.ok === false || (!evaluateQuestion && ctx.actionCaller?.kind !== 'workflowRun')) {
             return completeActionResult(status);

@@ -6,6 +6,7 @@ import { z } from "zod/mini";
 interface RemoteMcpToolMetadata {
     readonly name: string;
     readonly description: string;
+    readonly _meta?: Readonly<Record<string, unknown>>;
     readonly annotations: Readonly<{
         title?: string;
         readOnlyHint: boolean;
@@ -174,6 +175,7 @@ export function createRemoteMcpToolsListCatalog(
                     description: tool.description,
                     inputSchema: compact ? COMPACT_OBJECT_JSON_SCHEMA : tool.projectInputSchema(),
                     annotations: tool.annotations,
+                    ...(tool._meta ? { _meta: tool._meta } : {}),
                 });
                 // Remember each completed projection before yielding so other pages can reuse it.
                 cache.set(tool, wireTool);

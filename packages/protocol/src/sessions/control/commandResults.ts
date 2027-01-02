@@ -21,6 +21,22 @@ import { SessionStopProcessFailureSchema, StopSessionIncompleteReasonSchema, typ
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { SessionMetadataMutationFailureCodeV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
 
+/** Optional, opened request details consumed by a presentation of this exact occurrence. */
+const SessionPendingRequestPresentationV1Schema = lazyZodSchema(() => z.strictObject({
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
+  content: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('permission'), title: z.string(), detail: z.nullable(z.string()) }),
+    z.strictObject({
+      kind: z.literal('question'),
+      questions: z.array(z.strictObject({
+        text: z.string(),
+        choices: z.array(z.strictObject({ title: z.string(), reason: z.nullable(z.string()) })),
+      })),
+      singleChoiceAnswer: z.optional(z.strictObject({ key: z.string(), values: z.array(z.string()) })),
+    }),
+  ]),
+}));
+
 const SessionPendingRequestProjectionV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: SessionPermissionRequestIdV1Schema,
   turnId: z.optional(TurnIdSchema),
@@ -31,6 +47,7 @@ const SessionPendingRequestProjectionV1Schema = lazyZodSchema(() => z.strictObje
   nativeChoices: z.optional(NativePermissionChoicesV1Schema),
   nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
   permissionOwnerLabel: z.optional(z.string()),
+  presentation: z.optional(SessionPendingRequestPresentationV1Schema),
 }));
 
 /** Select a pending request while status still has access to its creation time. */
@@ -65,6 +82,10 @@ export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   awareness: z.optional(SessionAwarenessProjectionV1Schema),
   // Omitted by older readers; null means request content could not be opened.
   pendingRequests: z.nullish(z.array(SessionPendingRequestProjectionV1Schema)),
+  // A content-capable reader inspected a Session that has never published AgentState.
+  requestPresentationEmpty: z.optional(z.literal(true)),
+  // The receiving Action host can run the presented choices directly for this caller.
+  requestAnswerActionAvailable: z.optional(z.boolean()),
   agentState: z.nullish(z.looseObject({
     controlledByUser: z.optional(z.boolean()),
     pendingRequestsCount: z.number().check(z.int(), z.nonnegative()),

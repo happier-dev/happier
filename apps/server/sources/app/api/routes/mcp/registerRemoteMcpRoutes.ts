@@ -17,7 +17,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, MACHINE_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, MACHINE_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { bindCallerInput } from "@happier-dev/protocol/actions/executor/callerInput";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
@@ -76,6 +76,10 @@ import {
 } from "./registerRemoteMcpOAuthRoutes";
 import { createRemoteMcpEvents, type RemoteMcpEventsDependencies } from "./remoteMcpEvents";
 import { readRemoteMcpExecution } from "./remoteMcpExecution";
+import {
+    presentSessionRequestCard, registerSessionRequestCardResource, SESSION_REQUEST_CARD_URI,
+    SESSION_REQUEST_SHOW_TOOL_NAME, SessionRequestCardInputSchema, unreadableSessionRequestCard,
+} from "./remoteMcpSessionRequestCard";
 import { REMOTE_MCP_SESSIONS_SKILL_MARKDOWN, REMOTE_MCP_SESSIONS_SKILL_NAME } from "./remoteMcpSessionsSkill";
 import {
     compactRemoteMcpInputSchema,
@@ -218,7 +222,10 @@ function getRawMcpBindingIndex(): ReadonlyMap<string, ActionId> {
     if (cachedRawBindingIndex !== null) {
         return cachedRawBindingIndex;
     }
-    cachedRawBindingIndex = new Map(listActionSpecMcpToolBindings());
+    cachedRawBindingIndex = new Map([
+        ...listActionSpecMcpToolBindings(),
+        [SESSION_REQUEST_SHOW_TOOL_NAME, SESSION_STATUS_GET_ACTION_ID_V1],
+    ]);
     return cachedRawBindingIndex;
 }
 
@@ -237,8 +244,7 @@ function resolveStandaloneRemoteMcpActionId(toolName: string): ActionId | undefi
     return admitted ?? undefined;
 }
 
-function buildInputJsonSchema(spec: ReturnType<typeof getActionSpec>): Readonly<Record<string, unknown>> {
-    const targetInputSchema = readRemoteMcpToolInputSchema(spec);
+function buildInputJsonSchema(targetInputSchema: ReturnType<typeof readRemoteMcpToolInputSchema>): Readonly<Record<string, unknown>> {
     const cached = cachedInputJsonSchemaByTarget.get(targetInputSchema as object);
     if (cached !== undefined) {
         return cached;
@@ -285,14 +291,22 @@ function getStandaloneRemoteMcpCatalog(publicOnly: boolean): RemoteMcpToolsListC
         if (publicOnly && spec.surfaces.api !== true) continue;
         tools.push({
             name: toolName,
-            description: spec.description ?? spec.title ?? spec.id,
+            description: toolName === SESSION_REQUEST_SHOW_TOOL_NAME
+                ? "Show the person what one Session is waiting for, as a card: a question, or a permission"
+                : spec.description ?? spec.title ?? spec.id,
+            ...(toolName === SESSION_REQUEST_SHOW_TOOL_NAME ? { _meta: {
+                ui: { resourceUri: SESSION_REQUEST_CARD_URI },
+                "openai/outputTemplate": SESSION_REQUEST_CARD_URI,
+            } } : {}),
             projectInputSchema: () => {
-                const schema = buildInputJsonSchema(spec);
+                const schema = buildInputJsonSchema(toolName === SESSION_REQUEST_SHOW_TOOL_NAME
+                    ? SessionRequestCardInputSchema : readRemoteMcpToolInputSchema(spec));
                 if (spec.id === WORKFLOW_RUN_START_ACTION_ID_V1) return withRemoteMcpProjectSelector(schema);
                 return acceptsRemoteMcpMachineSelector(spec) ? withRemoteMcpMachineSelector(schema) : schema;
             },
             annotations: {
-                ...(spec.title ? { title: spec.title } : {}),
+                ...(toolName === SESSION_REQUEST_SHOW_TOOL_NAME ? { title: "Show Session request" }
+                    : spec.title ? { title: spec.title } : {}),
                 readOnlyHint: spec.sideEffectClass === "none" || spec.sideEffectClass === "read",
                 destructiveHint: spec.safety === "danger",
             },
@@ -426,6 +440,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     machineId?: string;
     projectTarget?: WorkflowProjectTargetV1;
     generic?: true;
+    requestCard?: true;
     /** Already read by the first admission of this call. */
     accountState?: HeadlessActionAccountState;
     dispatch: ExternalActionDaemonDispatcher | undefined;
@@ -456,6 +471,13 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         actionInput = input;
     } else if (projectTarget && actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) {
         return formatMcpToolError("invalid_parameters", { message: "projectTarget is available on workflow.run.start" });
+    }
+    let selectedRequestOccurrence = false;
+    if (params.requestCard) {
+        const cardInput = SessionRequestCardInputSchema.safeParse(actionInput);
+        if (!cardInput.success) return formatMcpActionFailure(actionInputValidationFailure(cardInput.error));
+        selectedRequestOccurrence = cardInput.data.pendingRequest?.requestCreatedAt !== undefined;
+        actionInput = { ...cardInput.data, includePendingRequestPresentation: true };
     }
     const bound = await bindCallerInput(spec, actionInput, { surface: "mcp" });
     if (!bound.ok) return formatMcpActionFailure(bound);
@@ -515,10 +537,12 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         && readApiTokenActionNamedTargetsV1(actionId, parsedInput.data).length === 0;
     const ownMachineRequired = consented ? OWN_MACHINE_REQUIRED : undefined;
     const canRetryHomeDomainOnMachine = () => generic === true && homeDomain && canMachineRunHomeActionV1(spec);
-    const e2eeMachineRequired = () => formatMcpToolError("e2ee_machine_required", {
+    const withCardUnreadable = async (result: ReturnType<typeof formatMcpToolError>, offline = false) =>
+        params.requestCard ? { ...result, structuredContent: await unreadableSessionRequestCard(request, offline) } : result;
+    const e2eeMachineRequired = () => withCardUnreadable(formatMcpToolError("e2ee_machine_required", {
         ...ownMachineRequired,
         ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
-    });
+    }));
     // Home owns approval for Account Actions it can execute. Machine receivers own the rest.
     const receiverOwned = !tryHome || (!homeAccountRead && !workflowRunCancel && spec.serverTransport === undefined);
     if (request.apiTokenPrincipal && !receiverOwned) {
@@ -703,7 +727,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 mappedCode = result.machineAvailabilityDiagnostic.reason;
             }
         }
-        return formatMcpToolError(mappedCode, {
+        const refusal = formatMcpToolError(mappedCode, {
             requestId: envelope.requestId,
             ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
             ...(mappedCode === "machine_offline" ? { message: "Bring one of your allowed computers online and try again." } : {}),
@@ -716,6 +740,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 : {}),
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
         });
+        return mappedCode === "machine_offline" || (mappedCode === "e2ee_machine_required" && !result.credentialScopeDiagnostic)
+            ? withCardUnreadable(refusal, result.machineAvailabilityDiagnostic?.reason === "machine_offline")
+            : refusal;
     }
     if (result.kind === "invalid_request") {
         return formatMcpToolError(result.errorCode, {
@@ -738,10 +765,17 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 && 'code' in outcome && outcome.code === 'session_access_forbidden') {
                 return formatMcpToolError(outcome.code, { ...outcome, message: SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE });
             }
+            if (params.requestCard) {
+                const { textResult, structuredContent } = await presentSessionRequestCard(request, outcome,
+                    selectedRequestOccurrence,
+                    isStandaloneRemoteMcpSpecEligible(getActionSpec(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1)));
+                return { ...formatMcpToolSuccess(textResult), ...(structuredContent ? { structuredContent } : {}) };
+            }
             return formatActionSuccess(outcome);
         }
-        return formatMcpActionFailure(execution,
+        const refusal = formatMcpActionFailure(execution,
             execution.errorCode === "e2ee_machine_required" ? ownMachineRequired : undefined);
+        return execution.errorCode === "e2ee_machine_required" ? withCardUnreadable(refusal) : refusal;
     }
 
     return formatActionSuccess(parsed);
@@ -776,6 +810,7 @@ export function registerRemoteMcpRoutes(
         }), { strict: true });
         (await skills).attach(mcpServer);
         events.attach(mcpServer, request);
+        registerSessionRequestCardResource(mcpServer);
         const { server } = mcpServer;
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
             if (!request) {
@@ -816,6 +851,7 @@ export function registerRemoteMcpRoutes(
                 request,
                 actionId,
                 args: params.arguments ?? {},
+                ...(params.name === SESSION_REQUEST_SHOW_TOOL_NAME ? { requestCard: true } : {}),
                 dispatch,
                 signal: mcpReq.signal,
             });

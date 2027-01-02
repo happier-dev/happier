@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { prepareApprovalRequest } from './executor/approvalPreparation.js';
 import type { ActionExecutorDeps } from './executor/types.js';
@@ -222,4 +225,36 @@ it('does not use a same-Turn replacement to review the previous answer', async (
     currentAnswer.answers[0], { question: 'replacement', values: ['—'] },
   ] });
   expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ answers: currentAnswer.answers }));
+});
+
+it.each([
+  { label: 'a full token without Approve', grant: API_TOKEN_FULL_GRANT_V1 },
+  { label: 'a full OAuth grant with Approve', grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true,
+    oauth: { resource: 'https://home.example/mcp', scope: 'mcp:tools' } } },
+])('does not advertise a direct Session answer with $label when it would ask', async ({ grant }) => {
+  const request = { ...question, requestCreatedAt: 123 };
+  const presented = { ...question, presentation: { requestCreatedAt: request.requestCreatedAt, content: {
+    kind: 'question', questions: [{ text: 'Which launch colour should I use?', choices: [
+      { title: 'Blue', reason: null }, { title: 'Green', reason: null },
+    ] }], singleChoiceAnswer: { key: 'ask:0', values: ['ask:0:choice:0', 'ask:0:choice:1'] },
+  } } };
+  const executor = createActionExecutor({
+    actionAutomations: createEmptyActionAutomationPortV1(),
+    sessionStatusGet: async () => ({ session, pendingRequests: [presented] }),
+    sessionUserActionAnswer: async () => ({ ok: true }),
+  });
+  const context = {
+    surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+    runtimeAccountId: 'owner', refuseOnApprovalRequired: true,
+    externalActionCredential: { accountId: 'owner', principalId: 'principal', credentialId: 'credential',
+      grant: ApiTokenGrantV1Schema.parse(grant) },
+  } as const;
+  const args = { sessionId: session.id, requestId: request.requestId, turnId: request.turnId,
+    requestCreatedAt: request.requestCreatedAt };
+  expect(await executor.execute(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { ...args,
+    answers: [{ question: 'ask:0', values: ['ask:0:choice:0'] }],
+  }, context)).toMatchObject({ ok: false, errorCode: 'approval_required' });
+  expect(await executor.execute(SESSION_STATUS_GET_ACTION_ID_V1, {
+    sessionId: session.id, includePendingRequestPresentation: true,
+  }, context)).toMatchObject({ ok: true, result: { requestAnswerActionAvailable: false } });
 });
