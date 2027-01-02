@@ -48,7 +48,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     posthogAccount: "PostHog 帳戶",
     posthogChooseProject: "選擇專案",
     posthogLoading: "正在載入專案…",
-    posthogSilent: "PostHog 沒有回應。",
+    posthogSilent: "目前無法讀取 PostHog。",
     posthogAccountsAway: "無法讀取你的帳戶。",
     posthogNoProjects: "此帳戶沒有專案。",
     posthogSomeMissing: "缺少部分專案",

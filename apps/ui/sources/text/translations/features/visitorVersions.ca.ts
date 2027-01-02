@@ -48,7 +48,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     posthogAccount: "Compte de PostHog",
     posthogChooseProject: "Tria un projecte",
     posthogLoading: "S’estan carregant els projectes…",
-    posthogSilent: "PostHog no ha respost.",
+    posthogSilent: "Ara mateix no es pot llegir PostHog.",
     posthogAccountsAway: "No es poden llegir els teus comptes.",
     posthogNoProjects: "Aquest compte no té projectes.",
     posthogSomeMissing: "Falten alguns projectes",
