@@ -2738,6 +2738,12 @@
                                         },
                                         "uniqueItems": true
                                       },
+                                      "requestedCreateIdCollisionScope": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                        "x-happier-max-utf8-bytes": 128
+                                      },
                                       "initialStatuses": {
                                         "type": "array",
                                         "items": {
@@ -4690,6 +4696,12 @@
                                           ]
                                         },
                                         "uniqueItems": true
+                                      },
+                                      "requestedCreateIdCollisionScope": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                        "x-happier-max-utf8-bytes": 128
                                       },
                                       "initialStatuses": {
                                         "type": "array",
@@ -7012,6 +7024,12 @@
                             ]
                           },
                           "uniqueItems": true
+                        },
+                        "requestedCreateIdCollisionScope": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
                         },
                         "initialStatuses": {
                           "type": "array",
