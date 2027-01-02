@@ -680,6 +680,8 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                 mark={extra?.mark ? <StepMark iconName={extra.mark} /> : undefined}
             />
         );
+        // A view without fields keeps its messages in the same column as the fields of the others.
+        const stepMessages = formProblem || progressNotice ? <StepForm>{formProblem}{progressNotice}</StepForm> : null;
         let content: React.ReactNode;
         if (view.kind === 'verification_sent' || view.kind === 'reset_requested') {
             const sent = view;
@@ -702,8 +704,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                         accessibilitySemantics="status"
                     />
                 ) : null}
-                {formProblem}
-                {progressNotice}
+                {stepMessages}
                 <View style={styles.stepActions}>
                     <WelcomeActionCard
                         testID="email-password-resend"
@@ -734,9 +735,13 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                     mark: 'lifebuoy',
                     subtitle: emailReset ? t('settingsAccount.nativePassword.forgotExplanation') : undefined,
                 })}
-                {emailReset ? <StepForm>{emailField('email', submitResetRequest)}</StepForm> : null}
-                {formProblem}
-                {progressNotice}
+                {emailReset ? (
+                    <StepForm>
+                        {emailField('email', submitResetRequest)}
+                        {formProblem}
+                        {progressNotice}
+                    </StepForm>
+                ) : stepMessages}
                 <View style={styles.stepActions}>
                     <StepActions onBack={stepBack}>
                         {emailReset
@@ -763,9 +768,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             const collectsStepCredentials = !provisioningStep || !mailboxProofFirst;
             content = <>
                 {stepHeading(provisioningStep ? t('settingsAccount.nativePassword.createTitle') : t('settingsAccount.nativePassword.title'))}
-                <StepForm>{credentialFields(provisioningStep, collectsStepCredentials)}</StepForm>
-                {formProblem}
-                {progressNotice}
+                <StepForm>
+                    {credentialFields(provisioningStep, collectsStepCredentials)}
+                    {formProblem}
+                    {progressNotice}
+                </StepForm>
                 <View style={styles.stepSubmit}>
                     <StepActions onBack={stepBack}>
                         {stepPrimary(

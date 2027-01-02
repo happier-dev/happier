@@ -414,8 +414,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
             subtitle={t('connect.restoreWithSecretKeyDescription')}
             context={homeContext}
         >
-            {plainHttpNotice}
-            {formProblem}
+            {plainHttpNotice || formProblem ? <StepForm>{plainHttpNotice}{formProblem}</StepForm> : null}
             <SecretKeyEntryForm
                 submitTitle={t('settingsAccount.nativePassword.continue')}
                 onSubmit={handleKey}
