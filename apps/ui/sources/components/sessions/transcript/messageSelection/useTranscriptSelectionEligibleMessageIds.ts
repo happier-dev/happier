@@ -487,6 +487,7 @@ export function SessionTranscriptSelectionBoundary(props: SessionTranscriptSelec
             sessionId: props.sessionId,
             resolveEligibleMessageIds,
             enabled: selectionEnabled,
+            unavailableSelection: 'drop',
         },
         React.createElement(SessionTranscriptSelectionEligibleSync, {
             sessionId: props.sessionId,

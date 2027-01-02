@@ -53,7 +53,7 @@ import { SelectMessageButton } from '@/components/sessions/transcript/messageSel
 import { useCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { shouldShowTranscriptRowActions } from '@/components/sessions/transcript/transcriptRowActionVisibility';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
-import { TranscriptMessageSelectionBoundary } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
+import { TranscriptMessageSelectionProvider } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
 import { TranscriptSelectionToolbar, type TranscriptSelectionToolbarAction, type TranscriptSelectionToolbarMessage } from '@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbar';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { PaneHeaderLineView } from '@/components/appShell/panes/PaneHeader';
@@ -536,7 +536,7 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
     </>;
     // The composer sits in the screen's composer slot, as a Session's does: a phone's collapsed selection bar (and an
     // open Find) folds it away there without unmounting it (owner 12-02).
-    return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
+    return <TranscriptMessageSelectionProvider sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds} unavailableSelection="retain">
         <FindComposerSlotProvider>
         {props.beforeSurface}
         <FloatingChromeClearedFrame style={props.itemThread ? styles.pageThread : styles.root} enabled={!props.itemThread && Platform.OS === 'web' && !isMobileLayoutWidth(windowWidth)} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
@@ -548,7 +548,7 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
             </PaneHeaderScrollScope>
         </FloatingChromeClearedFrame>
         </FindComposerSlotProvider>
-    </TranscriptMessageSelectionBoundary>;
+    </TranscriptMessageSelectionProvider>;
 }
 
 function DiscussionPageMessage({ id, onVisible, children }: Readonly<{

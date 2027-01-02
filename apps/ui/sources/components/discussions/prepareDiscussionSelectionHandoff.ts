@@ -96,10 +96,10 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
     /** The same `Via Agent` attribution the row renders, kept in the copied label. */
     agentAttributionLabel: string;
 }>): Readonly<{ text: string; source: SendSelectionSource; entries: readonly DiscussionSelectionEntry[] }> | null {
-    const selected = new Set(params.selectedMessageIds);
+    const remaining = new Set(params.selectedMessageIds);
     const entries: Array<DiscussionSelectionEntry & Readonly<{ seq: number; role: 'user'; clipboardLabel?: string }>> = [];
     for (const message of params.messages) {
-        if (!selected.has(message.id) || !isSelectableDiscussionMessage(message)) continue;
+        if (!isSelectableDiscussionMessage(message) || !remaining.delete(message.id)) continue;
         // Preserve the committed source instead of relabelling a stale row after
         // Home or Discussion navigation with the current destination's identity.
         if (message.messageRef.discussion.serverId !== params.serverId
@@ -122,8 +122,8 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
             ...(resolveDiscussionMessageSpeakerKind(message) === 'person' ? { authorAccountId: message.authorAccountId } : {}),
         });
     }
+    if (remaining.size !== 0 || entries.length === 0) return null;
     entries.sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id));
-    if (entries.length === 0) return null;
 
     const source = omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true }).parse({
         kind: 'discussion',

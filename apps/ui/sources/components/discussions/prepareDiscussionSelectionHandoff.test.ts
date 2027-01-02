@@ -122,6 +122,18 @@ describe('prepareDiscussionSelectionHandoff', () => {
         })).toMatchObject({ text: 'm1', source: { serverId: 'home-a', discussionId: 'discussion-a', messageIds: ['m1'] } });
     });
 
+    it.each(['missing', 'unreadable'])('refuses the whole handoff when a selected row is %s', state => {
+        const first = message({ id: 'm1', seq: 1, authorAccountId: 'alice' });
+        const messages = state === 'missing' ? [first] : [
+            first, message({ id: 'm2', seq: 2, authorAccountId: 'alice', content: null }),
+        ];
+        expect(prepareDiscussionSelectionHandoff({
+            serverId: 'home-a', discussionId: 'discussion-a', selectedMessageIds: ['m1', 'm2'], messages,
+            resolveAccountLabel: () => 'Alice', format: 'plain',
+            roleLabels: { user: 'User', assistant: 'Assistant' }, agentAttributionLabel: 'Via Agent',
+        })).toBeNull();
+    });
+
     it('uses selected loaded human rows in sequence order and the canonical neutral formatter', () => {
         const labels = new Map([
             ['alice', 'Alice Example'],
@@ -131,7 +143,7 @@ describe('prepareDiscussionSelectionHandoff', () => {
         const result = prepareDiscussionSelectionHandoff({
             serverId: 'home-a',
             discussionId: 'discussion-a',
-            selectedMessageIds: ['m3', 'm1', 'agent', 'unavailable'],
+            selectedMessageIds: ['m3', 'm1', 'agent'],
             messages: [
                 message({ id: 'm3', seq: 3, authorAccountId: 'bob', content: { v: 1, parts: [{ t: 'text', text: 'Hi ' }, { t: 'mention', participant: { kind: 'account', accountId: 'carol' } }] } }),
                 message({ id: 'agent', seq: 2, authorAccountId: 'alice', producerV1: { v: 1, kind: 'agent', sessionId: 'session-a' } }),

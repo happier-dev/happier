@@ -65,9 +65,12 @@ it.each([
 ] as const)('opens a Discussion task draft at the invoking $detailsTarget host', async ({ detailsTarget, destination }) => {
   const { handler, declaration } = await registeredDraftAction();
   const originDiscussion = { serverId: 'home-a', discussionId: 'discussion-a',
-    quotes: [{ messageId: 'message-a', author: 'Nora', text: 'Follow up' }] };
+    quotes: [
+      { messageId: 'message-a', author: 'Nora', text: 'Bring the blue book' },
+      { messageId: 'message-b', author: 'Nora', text: 'Leave it by the door' },
+    ] };
   const shared = createTriageEphemeralSharedScopeOriginFixture();
-  const opened: unknown[] = [];
+  const opened: Array<{ view: unknown; input: unknown }> = [];
   const fixture = await createPluginUiTestkit({
     identity: { instanceId: 'discussion-task', mountNonce: 'launch' },
     authorPlugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
@@ -84,8 +87,13 @@ it.each([
     })).toEqual({ status: 'applied' });
     expect(opened).toEqual([{ view: { pluginId: PLUGIN_MANIFEST.id, localId: destination },
       input: expect.objectContaining({ kind: 'createTask' }) }]);
+    const frozenQuotes = [...originDiscussion.quotes];
+    originDiscussion.quotes.pop();
+    const draft = readTriageTaskDraftLaunch(shared.forExecutionOrigin('discussion'), opened[0]?.input);
+    expect(draft).toMatchObject({ status: 'ready', fields: { originDiscussion: { quotes: frozenQuotes } } });
   } finally {
     await fixture.dispose();
+    shared.retire();
   }
 });
 

@@ -33,6 +33,7 @@ function ChatListContent(props: ChatListProps) {
                 sessionId={rootState.boundary.sessionId}
                 eligibleMessageIdsInOrder={rootState.boundary.eligibleMessageIdsInOrder}
                 enabled={rootState.boundary.selectionEnabled}
+                unavailableSelection="drop"
             >
                 <SyncPerformanceReactProfiler id="sessions.transcript.chatList">
                     <ChatListInternal {...rootState.internalProps} />

@@ -119,9 +119,12 @@ function createSnapshot(state: Pick<MutableSelectionState, 'isSelectionMode' | '
     };
 }
 
+type UnavailableSelectionPolicy = 'drop' | 'retain';
+
 function createSelectionStore(
     sessionId: string,
     eligibleMessageIdsInOrder: ReadonlyArray<string>,
+    unavailableSelection: UnavailableSelectionPolicy,
     initialConfig: Readonly<{
         enabled: boolean;
         resolveEligibleMessageIds: (() => ReadonlyArray<string>) | null;
@@ -222,13 +225,13 @@ function createSelectionStore(
 
             const previousEligibleIds = state.eligibleIds;
             state.eligibleIds = eligibleIds;
-            const pruned = filterEligible(state.selectedIds);
+            const selectedIds = unavailableSelection === 'retain' ? state.selectedIds : filterEligible(state.selectedIds);
             const rowEligibilityChanged = eligibleIds.size !== previousEligibleIds.size
                 || eligibleMessageIdsInOrder.some((id) => {
                     const normalizedId = id.trim();
                     return normalizedId.length > 0 && !previousEligibleIds.has(normalizedId);
                 });
-            commit({ isSelectionMode: true, selectedIds: pruned }, rowEligibilityChanged);
+            commit({ isSelectionMode: true, selectedIds }, rowEligibilityChanged);
         },
         syncConfig: (config) => {
             state.enabled = config.enabled;
@@ -304,6 +307,8 @@ export type TranscriptMessageSelectionProviderProps = React.PropsWithChildren<{
      */
     resolveEligibleMessageIds?: () => ReadonlyArray<string>;
     enabled?: boolean;
+    /** Fixed for this provider's lifetime. Retained choices can become available again. */
+    unavailableSelection?: UnavailableSelectionPolicy;
 }>;
 
 export function TranscriptMessageSelectionProvider(props: TranscriptMessageSelectionProviderProps): React.ReactElement {
@@ -315,6 +320,7 @@ export function TranscriptMessageSelectionProvider(props: TranscriptMessageSelec
         storeRef.current = createSelectionStore(
             props.sessionId,
             initialEligibleIds,
+            props.unavailableSelection ?? 'drop',
             {
                 enabled: props.enabled !== false,
                 resolveEligibleMessageIds: props.resolveEligibleMessageIds ?? null,

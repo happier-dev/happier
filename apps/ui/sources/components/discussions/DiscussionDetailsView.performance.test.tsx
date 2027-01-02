@@ -5257,6 +5257,177 @@ it('names a Task’s comments after the Task, leads to it and claims no readers 
     }
 });
 
+it.each(['copy', 'send', 'ask', 'task'] as const)('handles %s when a chosen Discussion message is missing after reconnect', async verb => {
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
+    const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { getSessionDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { t } = await import('@/text');
+    const { Modal } = await import('@/modal');
+    const discussionId = 'committed-thread';
+    const sessionId = 'selection-source';
+    const sockets: Socket[] = [];
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        sockets.push(socket);
+    }, { signedInActions: true });
+    const created = await client.create({ creationLocalId: 'selection', messageLocalId: 'selection-root', title: 'Book delivery',
+        content: { v: 1, parts: [{ t: 'text', text: 'Bring the blue book' }] } });
+    expect(created.kind).toBe('succeeded');
+    const discussion = fixture.stored()!.discussion;
+    discussion.anchor = { kind: 'session', sessionId };
+    discussion.publicReviewLinkV1 = { artifactId: 'book', shareId: 'review', everyoneSeesComments: false };
+    discussion.messageSeq = 4;
+    const root = fixture.messages[0]!;
+    const extraMessage = (id: string, seq: number, value: string) => ({ ...root, id, seq, localId: id,
+        content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: value }] } } });
+    const intervening = extraMessage('selection-middle', 2, 'The shelf is open');
+    const chosen = extraMessage('selection-chosen', 3, 'Leave it by the door');
+    const last = extraMessage('selection-last', 4, 'Thank you');
+    fixture.messages.push(intervening, chosen, last);
+    let disconnected = false;
+    homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, { select: (_input, request) => {
+        if (disconnected) return { dispatchThenFail: true };
+        const messageId = new URL(request.url).searchParams.get('messageId');
+        const after = Number(new URL(request.url).searchParams.get('afterSeq') ?? 0);
+        return { body: { messages: fixture.messages.filter(row => row.seq > after && (messageId === null || row.id === messageId)),
+            hasMoreOlder: false, messageSeq: discussion.messageSeq } };
+    } });
+    homes.answer(serverId, 'POST /v1/discussions/messages/read', { select: input => {
+        const requested = DiscussionExactMessagesRequestV1Schema.parse(input);
+        const ids = new Set(requested.messages.map(row => row.messageId));
+        const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+        return { body: { discussions: [{ discussionId, titleContent, keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+            messages: fixture.messages.filter(row => ids.has(row.id)) }] } };
+    } });
+    const baseFeatures = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    const features = { ...baseFeatures, features: { ...baseFeatures.features, execution: { runs: { enabled: true } } } };
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const source = createSessionFixture({ id: sessionId, serverId, active: true, accessLevel: 'edit' });
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(source) });
+    await act(async () => { storage.getState().applySessions([source]); });
+    await act(async () => { writeExistingSessionDraft({ scope, sessionId, patch: { text: 'Existing delivery notes' } }); });
+    const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(
+        PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST)), 'web');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const clipboard = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    installBrowserClipboardBoundary(clipboard);
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+    const show = (messageId?: string) => <AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+        machineId: null, serverId, platform: 'web', accountLifetime,
+        reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+    }}><AppPaneProvider><PaneControls /><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId, messageId }} active standaloneSurface />
+    </AppPaneProvider></AppShellPluginUiProjectionValueProvider>;
+    const screen = await renderScreen(show());
+    const bar = (): React.ComponentProps<typeof SelectionActionBar> => screen.root.findAllByType(SelectionActionBar)
+        .find(node => node.props.testID === 'transcript-selection-toolbar')!.props;
+    const action = () => bar().actions.find(item => item.testID === ({
+        copy: 'transcript-selection-copy', send: 'transcript-selection-send',
+        ask: 'session-discussion-selection-ask-agent', task: 'session-discussion-selection-make-task',
+    })[verb])!;
+    const select = async (id: string) => {
+        const menu = screen.root.findAllByType(DropdownMenu).find(node => node.props.testID === `session-discussion-message-menu-${id}`);
+        if (menu) await act(async () => { menu.props.onSelect('select'); });
+        else await screen.pressByTestIdAsync(`session-discussion-select-${id}`);
+    };
+    const reconcileSnapshot = () => act(async () => publishHomeAccountChange(serverId, undefined, { source: 'snapshot' }));
+    const restoreChosenMessage = async () => {
+        fixture.messages.splice(2, 0, chosen);
+        await screen.update(show(chosen.id));
+        await vi.waitFor(() => expect(action().disabled).toBe(false));
+        await screen.update(show());
+    };
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Leave it by the door'));
+        await select(root.id);
+        await select(chosen.id);
+        await vi.waitFor(() => expect(action()?.disabled).toBe(false));
+        expect(bar().count).toBe(2);
+
+        const connected = sockets.filter(socket => socket.connected);
+        expect(connected.length).toBeGreaterThan(0);
+        await act(async () => {
+            disconnected = true;
+            for (const socket of connected) socket.disconnect();
+            fixture.messages.splice(2, 1);
+        });
+        await act(async () => {
+            disconnected = false;
+            for (const socket of connected) socket.connect();
+        });
+        await reconcileSnapshot();
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Leave it by the door'));
+
+        const draft = getSessionDraftSnapshot(scope, { kind: 'session', sessionId });
+        expect(draft).not.toBeNull();
+        const tabs = pane.current!.scopeState?.details.tabs;
+        const showError = vi.spyOn(Modal, 'alert');
+        try {
+            await act(async () => { await action().onPress(); });
+            expect.soft(showError.mock.calls).not.toContainEqual([t('common.error'), t('session.collaboration.discussion.selection.makeTaskError')]);
+        } finally {
+            showError.mockRestore();
+        }
+        expect.soft(bar().count).toBe(2);
+        expect.soft(bar().status).toBe(t('session.collaboration.discussion.contentUnavailable'));
+        expect.soft(action()?.disabled).toBe(true);
+        expect.soft(clipboard).not.toHaveBeenCalled();
+        expect.soft(getSessionDraftSnapshot(scope, { kind: 'session', sessionId })).toEqual(draft);
+        expect.soft(pane.current!.scopeState?.details.tabs).toEqual(tabs);
+
+        if (verb === 'ask') {
+            await restoreChosenMessage();
+            await act(async () => { await action().onPress(); });
+            const opened = pane.current!.scopeState?.details.tabs.find(tab => tab.kind === 'executionRunLauncher');
+            expect(opened?.resource).toMatchObject({
+                initialInstructions: expect.stringMatching(/Bring the blue book[\s\S]*Leave it by the door/u),
+                source: { messageIds: [root.id, chosen.id] },
+            });
+            fixture.messages.splice(2, 1);
+            await reconcileSnapshot();
+            await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Leave it by the door'));
+            expect(pane.current!.scopeState?.details.tabs.find(tab => tab.key === opened?.key)).toEqual(opened);
+        }
+
+        if (verb === 'copy') {
+            await select(intervening.id);
+            expect(bar().count).toBe(3);
+            await select(intervening.id);
+            expect(bar().count).toBe(2);
+            await restoreChosenMessage();
+            await act(async () => { await action().onPress(); });
+            expect(clipboard).toHaveBeenLastCalledWith(expect.stringMatching(/Bring the blue book[\s\S]*Leave it by the door/u));
+
+            fixture.messages.splice(2, 1);
+            await reconcileSnapshot();
+            await vi.waitFor(() => expect(bar().status).toBe(t('session.collaboration.discussion.contentUnavailable')));
+            await screen.pressByTestIdAsync('transcript-selection-cancel');
+            await select(root.id);
+            expect(bar().count).toBe(1);
+            await act(async () => { await action().onPress(); });
+            expect(clipboard.mock.lastCall?.[0]).toContain('Bring the blue book');
+            expect(clipboard.mock.lastCall?.[0]).not.toContain('Leave it by the door');
+        }
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['own', 'shared'])('uses the current worker’s agent mark in Discussion Details after handover of %s Task', async whose => {
     const { serverId, scope, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
