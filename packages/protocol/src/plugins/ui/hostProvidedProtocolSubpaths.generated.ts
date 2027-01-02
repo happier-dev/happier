@@ -1662,6 +1662,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/features/payload/oauthProviderStatus',
     '@happier-dev/protocol/features/payload/responseLimits',
     '@happier-dev/protocol/features/serverEnabledBit',
+    '@happier-dev/protocol/filesystem/isBinaryContent',
     '@happier-dev/protocol/filesystem/portablePathSegment',
     '@happier-dev/protocol/frameBridge/frameBridgeEnvelopeV1',
     '@happier-dev/protocol/frameBridge/frameBridgeOrigin',

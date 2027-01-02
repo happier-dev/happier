@@ -3935,6 +3935,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.copy'
     | 'plugins.design.ui.copy2'
     | 'plugins.design.ui.copySavedToHappierHome'
+    | 'plugins.design.ui.copySavedWithoutUnusedUploads'
     | 'plugins.design.ui.copyTo'
     | 'plugins.design.ui.copyToDetail'
     | 'plugins.design.ui.copyToHappierHome'
@@ -17002,6 +17003,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.copy",
   "plugins.design.ui.copy2",
   "plugins.design.ui.copySavedToHappierHome",
+  "plugins.design.ui.copySavedWithoutUnusedUploads",
   "plugins.design.ui.copyTo",
   "plugins.design.ui.copyToDetail",
   "plugins.design.ui.copyToHappierHome",
