@@ -1065,7 +1065,8 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                         select: { key: true, value: true },
                     });
                     expect(anonymousSpend.map(({ key, value }) => ({ key, value: JSON.parse(value) }))).toEqual([
-                        { key: 'home-compute-erased-spend:e2b', value: { month: '2027-01', millicredits: 1_000, day: '2027-01-01', dailyMillicredits: 1_000 } },
+                        { key: 'home-compute-erased-spend:e2b',
+                            value: { month: '2027-01', millicredits: 1_000, day: '2027-01-01', dailyMillicredits: 1_000, settledMillicredits: 0 } },
                     ]);
                 } finally {
                     vi.useRealTimers();
