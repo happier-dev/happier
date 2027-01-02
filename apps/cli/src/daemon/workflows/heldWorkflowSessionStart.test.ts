@@ -1891,8 +1891,26 @@ describe('prepareHeldWorkflowSessionStart', () => {
           claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1, accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
           requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
             armedWorkflow: { triggerId: holder.triggerId, sealedStart } },
-          run: async (claim, credentials) => await (await installGuestCoordinator(f, credentials, storage, id => { received.push(id); }))(
-            { ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision }) });
+          run: async (claim, credentials) => await (await installGuestCoordinator(f, credentials, storage, (id, input) => {
+            received.push(id);
+            // Home has accepted the input into Pending. The Session has not materialized it yet.
+            const get = vi.mocked(axios.get).getMockImplementation()!;
+            const pendingPath = `/v2/sessions/${id}/pending`;
+            const originalPath = `/v2/sessions/${id}/messages/by-local-id/${encodeURIComponent(input.localId)}`;
+            vi.mocked(axios.get).mockImplementation(async (url, config) => {
+              const { pathname, searchParams } = new URL(String(url));
+              if (pathname === pendingPath && searchParams.get('includeDiscarded') === 'true') {
+                expect(config?.headers?.Authorization === `Bearer ${f.guest.token}`).toBe(true);
+                return { status: 200, data: { pending: [{ localId: input.localId, status: 'queued', deliveryStatus: { status: 'queued' } }] } };
+              }
+              if (pathname === originalPath) {
+                expect(config?.headers?.Authorization === `Bearer ${f.guest.token}`).toBe(true);
+                throw new AxiosError('Message not found', 'ERR_BAD_REQUEST', undefined, undefined,
+                  { status: 404, data: { error: 'Message not found' }, statusText: '', headers: {}, config: { headers: new AxiosHeaders() } });
+              }
+              return get(url, config);
+            });
+          }))({ ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision }) });
       };
       // The guest's own list of Projects stays closed to this computer; the folder is the one their device sealed.
       const result = await due([send('write', sessionId)], { directory: process.cwd(), workspaceRefId: 'own-project' });
