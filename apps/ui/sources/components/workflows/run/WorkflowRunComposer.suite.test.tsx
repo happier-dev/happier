@@ -159,7 +159,7 @@ describe('choosing which tests of a suite a start runs', () => {
                 ...member.input, browser_size: { kind: 'item' as const, field: 'value' as const, path: ['emulation'] },
             } } : member) } : block);
         const popover = createWorkflowTestChoiceChip({
-            definition: { ...definition, blocks }, lastRun: { runId: 'run-last', results: memberResults }, calledNames: {},
+            definition: { ...definition, blocks }, lastRun: { results: memberResults, failedRowDefinitions: new Map() }, calledNames: {},
             choice: undefined, onChange: () => {}, locked: false, testID: CHIP,
         }).collapsedOptionsPopover;
         if (popover?.presentation !== 'list' || !popover.rootStep) throw new Error('Expected a list of tests');
@@ -178,7 +178,8 @@ describe('choosing which tests of a suite a start runs', () => {
             return { label: popover.label, selection: popover.selection,
                 options: popover.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []) };
         };
-        const lastRun = { runId: 'run-last', results: recorded.memberResults };
+        const lastRun = { results: recorded.memberResults,
+            failedRowDefinitions: new Map(recorded.memberResults.map(member => [member, recorded.definition])) };
         const { options } = read(undefined, lastRun);
         expect(options.map(entry => entry.id)).toEqual(['all', 'failed', '["search"]', '["checkout"]', '["pay"]',
             '["pay",["pay-rows",0]]', '["pay",["pay-rows",1]]', '["profile"]']);
@@ -186,14 +187,18 @@ describe('choosing which tests of a suite a start runs', () => {
         expect(options.find(entry => entry.id === 'failed')?.subtitle).toBe('Checkout, Pay, Checkout (2)');
         const press = (id: string) => { options.find(entry => entry.id === id)?.onSelect?.(); return onChange.mock.lastCall?.[0]; };
         const failed = press('failed');
-        expect(failed).toEqual({ kind: 'failed_in_run', runId: 'run-last' });
-        expect(read(failed, lastRun).selection).toEqual({ kind: 'multiple', selectedIds: new Set(['failed']) });
+        expect(failed).toEqual({ kind: 'exact', tests: [{ blockId: 'checkout' },
+            { blockId: 'pay', scope: [{ kind: 'iteration', blockId: 'pay-rows', index: 1 }] }, { blockId: 'profile' }] });
+        if (failed?.kind !== 'exact') throw new Error('Expected an exact choice');
+        const reversed = { ...failed, tests: [...failed.tests].reverse() };
+        expect(read(reversed, lastRun).selection).toEqual({ kind: 'multiple',
+            selectedIds: new Set(['["checkout"]', '["pay",["pay-rows",1]]', '["profile"]', 'failed']) });
         const row = press('["pay",["pay-rows",1]]');
         expect(row).toEqual({ kind: 'exact', tests: [{ blockId: 'pay', scope: [{ kind: 'iteration', blockId: 'pay-rows', index: 1 }] }] });
         // The whole test takes the place of its single row.
         read(row, lastRun).options.find(entry => entry.id === '["pay"]')?.onSelect?.();
         expect(onChange.mock.lastCall?.[0]).toEqual({ kind: 'exact', tests: [{ blockId: 'pay' }] });
-        const passed = { runId: 'run-green', results: recorded.memberResults.map(result => ({ ...result, outcome: 'passed' as const })) };
+        const passed = { ...lastRun, results: recorded.memberResults.map(result => ({ ...result, outcome: 'passed' as const })) };
         expect(read(undefined, passed).options.some(entry => entry.id === 'failed')).toBe(false);
     });
 

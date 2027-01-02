@@ -44,7 +44,8 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
     const { definition, choice, lastRun } = params;
     const names = nameWorkflowTests(definition, params.calledNames);
     const total = names.size;
-    const failed = readFailedWorkflowTests(definition, lastRun);
+    const failedTests = readFailedWorkflowTests(definition, lastRun);
+    const failed = [...new Set(failedTests.map(test => test.blockId))];
     const title = t('workflows.start.tests.title');
     const chosen = choice?.kind === 'exact' ? new Set(choice.tests.map(test => test.blockId)).size : failed.length;
     const testOptions = listWorkflowTestOptions(definition, lastRun);
@@ -53,10 +54,13 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
     const all = only ?? t('workflows.start.tests.all', { count: total });
     const rowName = ({ rowIndex, rowLabel }: typeof testOptions[number]) => rowLabel ?? t('workflowSuites.row', { number: rowIndex! + 1 });
     const chosenIds = new Set(choice?.kind === 'exact' ? choice.tests.map(workflowTestOptionId) : []);
+    const failedIds = new Set(failedTests.map(workflowTestOptionId));
+    const matchesFailed = failedIds.size > 0 && chosenIds.size === failedIds.size && [...failedIds].every(id => chosenIds.has(id));
+    const choseFailed = (choice !== undefined && choice.kind !== 'exact') || matchesFailed;
     const label = choice === undefined ? all
         : choice.kind === 'exact' && chosen === 0 ? t('workflows.start.tests.choose')
             // What an earlier press asked for keeps its words when this device no longer knows the count.
-            : choice.kind !== 'exact' && (chosen === 0 || only !== undefined) ? t('workflows.start.tests.failed')
+            : choseFailed && (chosen === 0 || only !== undefined) ? t('workflows.start.tests.failed')
                 : only !== undefined ? testOptions.filter(({ id, rowIndex }) => rowIndex !== undefined && chosenIds.has(id)).map(rowName).join(', ') || only
                 : t('workflows.start.tests.chosen', { chosen, total });
     const option = (id: string, name: string, onSelect: () => void, more?: Partial<SelectionListOption>): SelectionListOption =>
@@ -68,8 +72,8 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
             kind: 'static', id: 'how-many',
             options: [
                 option(ALL, all, () => params.onChange(undefined)),
-                ...(lastRun === null || failed.length === 0 ? [] : [option(FAILED, t('workflows.start.tests.failed'),
-                    () => params.onChange({ kind: 'failed_in_run', runId: lastRun.runId }),
+                ...(failedTests.length === 0 ? [] : [option(FAILED, t('workflows.start.tests.failed'),
+                    () => params.onChange({ kind: 'exact', tests: failedTests }),
                     only !== undefined ? undefined : { subtitle: failed.map(blockId => names.get(blockId)!).join(', ') })]),
             ],
         }, {
@@ -84,7 +88,8 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
             }),
         }],
     };
-    const selectedIds = new Set(choice === undefined ? [ALL] : choice.kind === 'exact' ? [...chosenIds] : [FAILED]);
+    const selectedIds = new Set(choice === undefined ? [ALL] : [...chosenIds]);
+    if (choseFailed) selectedIds.add(FAILED);
     return {
         key: WORKFLOW_START_TESTS_CHIP_KEY,
         controlId: 'workflowInputs',

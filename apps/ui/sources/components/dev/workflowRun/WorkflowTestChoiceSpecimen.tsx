@@ -60,7 +60,8 @@ export function WorkflowTestChoiceSpecimen(props: Readonly<{ scene: Scene }>) {
         purpose: choosing ? 'suite' : undefined }), [choosing, suite]);
     // The review reads the last Run from the Home; here the fixture answers instead, through the same chip.
     const chips = React.useMemo(() => choosing || props.scene === 'ordinary' || props.scene === 'one' || props.scene === 'size' ? undefined : [createWorkflowTestChoiceChip({
-        definition: suite.definition, calledNames: {}, lastRun: { runId: 'run-last', results: suite.memberResults },
+        definition: suite.definition, calledNames: {}, lastRun: { results: suite.memberResults,
+            failedRowDefinitions: new Map(suite.memberResults.map(member => [member, suite.definition])) },
         choice, onChange: setChoice, locked: false, testID: 'workflow-run-inputs-tests-chip',
     })], [choice, choosing, props.scene, suite]);
     return (

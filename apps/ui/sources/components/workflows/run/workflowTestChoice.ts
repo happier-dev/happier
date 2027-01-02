@@ -1,14 +1,17 @@
 import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { listWorkflowSuiteTestsV1, workflowSuiteTestRowsMatchV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import type { WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowSuiteSizeLabelReader } from '@/sync/domains/workflows/workflowSuiteTestGroups';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
-/** The suite's previous Run, as the outcome owner tells it. */
-export type WorkflowSuiteLastRun = Readonly<{ runId: string; results: readonly WorkflowSuiteMemberResultV1[] }>;
+/** The suite's newest verdicts, with the historical definitions needed to check failed row identities. */
+export type WorkflowSuiteLastRun = Readonly<{
+    results: readonly WorkflowSuiteMemberResultV1[];
+    failedRowDefinitions: ReadonlyMap<WorkflowSuiteMemberResultV1, WorkflowDefinitionV1>;
+}>;
 
 /** One thing the person can tick: a test, or one of the rows its last Run had. */
 export type WorkflowTestOption = Readonly<{
@@ -83,7 +86,7 @@ export function listWorkflowTestOptions(definition: WorkflowDefinitionV1, lastRu
     const sizeLabelOf = lastRun?.results.length ? createWorkflowSuiteSizeLabelReader(definition) : undefined;
     return listWorkflowSuiteTestsV1(definition).flatMap((block): WorkflowTestOption[] => {
         const rows = (lastRun?.results ?? []).flatMap((result): WorkflowTestOption[] => {
-            if (result.blockId !== block.id || !result.row?.length) return [];
+            if (result.blockId !== block.id || result.workflowRef !== block.workflowRef || !result.row?.length) return [];
             const scope = rowScope(blocks, block.id, new Map(result.row.map(row => [row.blockId, row.index])));
             if (scope === null) return [];
             const test = { blockId: block.id, scope };
@@ -95,11 +98,19 @@ export function listWorkflowTestOptions(definition: WorkflowDefinitionV1, lastRu
     });
 }
 
-/** Tests of the suite that failed or could not be set up last time, in authored order. */
-export function readFailedWorkflowTests(definition: WorkflowDefinitionV1, lastRun: WorkflowSuiteLastRun | null): readonly string[] {
-    const failed = new Set(lastRun?.results.flatMap(result =>
-        result.outcome === 'failed' || result.outcome === 'not_set_up' ? [result.blockId] : []));
-    return listWorkflowSuiteTestsV1(definition).flatMap(block => failed.has(block.id) ? [block.id] : []);
+export function readFailedWorkflowTests(definition: WorkflowDefinitionV1, lastRun: WorkflowSuiteLastRun | null): WorkflowSelectedTestV1[] {
+    const blocks = workflowDefinitionInvocationBlocksV1(definition);
+    return listWorkflowSuiteTestsV1(definition).flatMap(block => (lastRun?.results ?? []).flatMap(member => {
+        if (member.blockId !== block.id || member.workflowRef !== block.workflowRef
+            || (member.outcome !== 'failed' && member.outcome !== 'not_set_up')) return [];
+        if (!member.row?.length) return rowScope(blocks, block.id, new Map()) === null ? [] : [{ blockId: block.id }];
+        const scope = rowScope(blocks, block.id, new Map(member.row.map(row => [row.blockId, row.index])));
+        if (scope === null || scope.filter(marker => marker.kind === 'iteration').length !== member.row.length) return [];
+        const previous = lastRun?.failedRowDefinitions.get(member);
+        if (previous === undefined) return [];
+        const test = { blockId: block.id, scope };
+        return workflowSuiteTestRowsMatchV1(previous, definition, [test]) ? [test] : [];
+    }));
 }
 
 /** A press on a test: from "all" or "failed" it starts a choice of its own; a test and its single rows replace each other. */

@@ -1,6 +1,8 @@
 import { Dimensions } from 'react-native';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import {
+    WorkflowActionInputSchemasV1,
+    WorkflowActionOutputSchemasV1,
     type WorkflowRunPrivateMetadataV1,
     isWorkflowAssignmentRunListV1,
     WorkflowRunListRequestV1Schema,
@@ -88,6 +90,7 @@ export type WorkflowRunListFilter = Readonly<{
 
 export type WorkflowRunListPage = Readonly<{
     projection?: 'membership';
+    repositoryWorkflowIndexByRunId?: Readonly<Record<string, number>>;
     runs: readonly WorkflowRunSummaryV1[];
     /**
      * Full pages' sparse private metadata: a missing key is a readable Run
@@ -121,6 +124,7 @@ export function readWorkflowRunListViewportPageLimit(): number {
  */
 export async function listWorkflowRuns(params: Readonly<{
     projection?: 'membership';
+    repositoryWorkflows?: readonly RepositoryWorkflowRunSource[];
     filter?: WorkflowRunListFilter;
     cursor?: string;
     limit?: number;
@@ -133,8 +137,9 @@ export async function listWorkflowRuns(params: Readonly<{
         throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
     }
     throwIfAborted(params.signal);
-    const request = WorkflowRunListRequestV1Schema.parse({
+    const request = WorkflowActionInputSchemasV1['workflow.run.list'].parse({
         ...(params.filter ?? {}),
+        ...(params.repositoryWorkflows === undefined ? {} : { repositoryWorkflows: params.repositoryWorkflows }),
         ...(params.projection === undefined ? {} : { projection: params.projection }),
         ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
         ...(params.limit === undefined ? {} : { limit: params.limit }),
@@ -142,7 +147,7 @@ export async function listWorkflowRuns(params: Readonly<{
     const result = await callWorkflowAction({
         actionId: 'workflow.run.list',
         input: isWorkflowAssignmentRunListV1(request) ? { ...request, includeAssignmentLinks: true } : request,
-        parseResult: (value) => WorkflowRunListResultV1Schema.parse(value),
+        parseResult: WorkflowActionOutputSchemasV1['workflow.run.list'].parse,
         fallbackMessage: 'Workflow run list request failed',
         ...(params.signal === undefined ? {} : { signal: params.signal }),
         ...(params.accountLifetime === undefined && accountLifetime === null ? {} : { accountLifetime }),
@@ -157,6 +162,7 @@ export async function listWorkflowRuns(params: Readonly<{
     );
     return { runs: result.runs, metadataByRunId, nextCursor: result.nextCursor,
         ...(result.projection === 'membership' ? { projection: result.projection } : {}),
+        ...(result.repositoryWorkflowIndexByRunId === undefined ? {} : { repositoryWorkflowIndexByRunId: result.repositoryWorkflowIndexByRunId }),
         ...(result.supportsAnotherRoundByRunId ? { supportsAnotherRoundByRunId: result.supportsAnotherRoundByRunId } : {}),
         ...(result.callerAccessByRunId ? { callerAccessByRunId: result.callerAccessByRunId } : {}),
         ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}),
@@ -319,7 +325,14 @@ export type WorkflowTestRunSummary = Omit<WorkflowRunAddressedSummariesResultV1[
 export async function summarizeWorkflowTestRuns(params: Readonly<{
     runIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<readonly WorkflowTestRunSummary[]> {
-    const summaries: WorkflowTestRunSummary[] = [];
+    return (await readWorkflowAddressedSummaries(params)).map(({ memberResults: _members, ...summary }) => summary);
+}
+
+/** Open only the addressed verdicts, including suite members, through the Run summary owner. */
+export async function readWorkflowAddressedSummaries(params: Readonly<{
+    runIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<WorkflowRunAddressedSummariesResultV1['runSummaries']> {
+    const summaries: WorkflowRunAddressedSummariesResultV1['runSummaries'] = [];
     let cursor: string | undefined;
     do {
         const page: WorkflowRunAddressedSummariesResultV1 = await executeWorkflowSummariesAction(
@@ -327,7 +340,7 @@ export async function summarizeWorkflowTestRuns(params: Readonly<{
             value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
             params,
         );
-        for (const { memberResults: _members, ...summary } of page.runSummaries) summaries.push(summary);
+        summaries.push(...page.runSummaries);
         cursor = page.nextCursor;
     } while (cursor !== undefined);
     return summaries;
@@ -344,18 +357,7 @@ export async function readWorkflowSuiteMemberResults(params: Readonly<{
 export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
     runIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<ReadonlyMap<string, readonly WorkflowSuiteMemberResultV1[]>> {
-    const results = new Map<string, readonly WorkflowSuiteMemberResultV1[]>();
-    let cursor: string | undefined;
-    do {
-        const page: WorkflowRunAddressedSummariesResultV1 = await executeWorkflowSummariesAction(
-            WorkflowRunAddressedSummariesRequestV1Schema.parse({ runIds: params.runIds, ...(cursor === undefined ? {} : { cursor }) }),
-            value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
-            params,
-        );
-        for (const summary of page.runSummaries) results.set(summary.runId, summary.memberResults ?? []);
-        cursor = page.nextCursor;
-    } while (cursor !== undefined);
-    return results;
+    return new Map((await readWorkflowAddressedSummaries(params)).map(summary => [summary.runId, summary.memberResults ?? []]));
 }
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
