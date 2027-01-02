@@ -5489,7 +5489,8 @@ describe('Studio tools on a brand-new Work', () => {
     });
 
 
-    async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>, template?: Uint8Array) {
+    async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>, template?: Uint8Array,
+        unusedImage?: ReturnType<typeof createDesignPackageAssetV1>) {
         const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
@@ -5513,8 +5514,16 @@ describe('Studio tools on a brand-new Work', () => {
         const work = createPricingWork();
         work.frames[frameId]!.layerTree = importDesignHtml('<h1 data-node-id="pricing-title">Pricing</h1>');
         work.frames[siblingId]!.layerTree = importDesignHtml('<h1 data-node-id="checkout-title">Checkout</h1>');
-        if (image) work.assets = [image.assetId];
-        await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work, ...(image ? { media: { assets: [image] } } : {}) });
+        const assets = [...(image ? [image] : []), ...(unusedImage ? [unusedImage] : [])];
+        work.assets = assets.map(asset => asset.assetId);
+        if (image && unusedImage) {
+            const tree = importDesignHtml('<img data-node-id="observed-picture" alt="Observed picture">');
+            const layer = tree.nodes[tree.roots[0]!];
+            if (layer?.kind !== 'element') throw new Error('Expected observed picture.');
+            layer.assetId = image.assetId;
+            work.frames[frameId]!.layerTree = tree;
+        }
+        await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work, ...(assets.length ? { media: { assets } } : {}) });
         const editFrameFile = async (id: string, layerTree: ReturnType<typeof importDesignHtml>) => {
             const manifest = decodeDesignRepoManifest(await readFile(resolve(directory, ref.path))).value;
             const path = resolve(directory, ref.path, '..', manifest.frames[id]!.file);
@@ -5558,7 +5567,7 @@ describe('Studio tools on a brand-new Work', () => {
         const read = async () => DesignRepoWorkReadResultSchema.parse(
             await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
         );
-        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies };
+        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies, directory };
     }
 
     const checkoutPictures = [
@@ -5682,6 +5691,78 @@ describe('Studio tools on a brand-new Work', () => {
         expect(copy.work.assets).toEqual(openUploads ? [image.assetId] : []);
         expect(copy.media?.assets.get(image.assetId)?.bytes).toEqual(openUploads ? image.bytes : undefined);
         expect(onlineUploadReads).toBe(openUploads ? 1 : 0);
+    });
+
+    it.each(['Uploads', 'Refresh checkout'] as const)('pairs checkout picture bytes with their observations after %s', async route => {
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const unused = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        const { writeFile } = await import('node:fs/promises');
+        const { ref, directory, opened, invoke, siblingId, copies, read } = await checkoutStudioFixture(image, undefined, unused);
+        const imageFile = opened.repoSaveBasis.assetFiles![image.assetId]!;
+        const unusedFile = opened.repoSaveBasis.assetFiles![unused.assetId]!;
+        expect(opened.media?.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+        expect(opened.media?.assets.has(unused.assetId)).toBe(false);
+        await writeFile(resolve(directory, ref.path, '..', imageFile), unused.bytes);
+        const peer = await read();
+        expect(peer.repoSaveBasis.manifestHash).toBe(opened.repoSaveBasis.manifestHash);
+        expect(peer.repoSaveBasis.files[imageFile]).not.toBe(opened.repoSaveBasis.files[imageFile]);
+        let observed: typeof opened.repoSaveBasis | undefined;
+        const studio = await mountBlank({ opened, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.edit) {
+                observed = (value as { repoSaveBasis: typeof observed }).repoSaveBasis;
+                throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
+            }
+            return invoke(id, value);
+        } });
+        if (route === 'Refresh checkout') {
+            await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+            await act(async () => studio.button('Refresh checkout').click());
+            await studio.settle();
+        }
+        const panel = await openInsertPanel(studio.host, 'uploads');
+        await vi.waitFor(() => expect(panel.querySelectorAll('img')).toHaveLength(2));
+        await act(async () => panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Offline draft');
+        await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        const copy = [...copies.values()][0]!;
+        const refreshed = route === 'Refresh checkout';
+        expect(observed?.files[imageFile]).toBe((refreshed ? peer : opened).repoSaveBasis.files[imageFile]);
+        expect(observed?.files[unusedFile]).toBe(peer.repoSaveBasis.files[imageFile]);
+        expect(copy.media?.assets.get(unused.assetId)?.bytes).toEqual(unused.bytes);
+        expect(copy.media?.assets.get(image.assetId)?.bytes).toEqual(refreshed ? unused.bytes : image.bytes);
+    });
+
+    it.each(['adds a page', 'replaces the unplaced picture, then Refresh'] as const)('lists every checkout picture after somebody else %s', async change => {
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const unused = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        const { readFile, writeFile } = await import('node:fs/promises');
+        const { decodeDesignRepoManifest } = await import('../artifacts/designRepoFormat.js');
+        const { ref, directory, opened, invoke, read } = await checkoutStudioFixture(image, undefined, unused);
+        const unusedFile = opened.repoSaveBasis.assetFiles![unused.assetId]!;
+        const studio = await mountBlank({ opened, executeAction: async (id, value) => id === 'discussion.list' ? emptyDiscussions : invoke(id, value) });
+        const openUploads = async () => {
+            const panel = await openInsertPanel(studio.host, 'uploads');
+            await vi.waitFor(() => expect(panel.querySelectorAll('img')).toHaveLength(2));
+            await act(async () => panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        };
+        if (change === 'adds a page') {
+            const file = resolve(directory, ref.path);
+            const manifest = decodeDesignRepoManifest(await readFile(file)).value;
+            manifest.nodes['peer-page'] = { kind: 'screen', title: 'Peer page', children: [] };
+            manifest.roots.push('peer-page');
+            await writeFile(file, JSON.stringify(manifest));
+            expect((await read()).repoSaveBasis.manifestHash).not.toBe(opened.repoSaveBasis.manifestHash);
+        } else {
+            await openUploads();
+            await writeFile(resolve(directory, ref.path, '..', unusedFile), image.bytes);
+            await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+            await act(async () => studio.button('Refresh checkout').click());
+            await studio.settle();
+        }
+        await openUploads();
     });
 
     it.each(['font', 'Reset picture'] as const)('keeps the inserted template’s %s in an offline checkout recovery copy', async choice => {

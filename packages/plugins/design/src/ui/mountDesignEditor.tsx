@@ -3034,10 +3034,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (signal.aborted) return;
         const opened = await readRepoDesignEditor(input.executeAction, repo.ref, signal, true);
         if (signal.aborted) return;
-        // A frame created for the first placement carries these observations through its own save receipt.
-        if (opened.repoSaveBasis.manifestHash === repo.basis.manifestHash) {
-          repo.basis = { ...repo.basis, files: { ...opened.repoSaveBasis.files, ...repo.basis.files } };
-          if (opened.media) installMedia(opened.media);
+        const observed = opened.repoSaveBasis;
+        // A picture the draft doesn't hold yet comes with the file state of this read. What the draft holds stays as it
+        // was observed: only Refresh takes another person's change to it.
+        if (opened.media && observed.manifestHash === repo.basis.manifestHash) {
+          const added = [...opened.media.assets].filter(([id]) => !media?.assets.has(id));
+          const files = { ...observed.files, ...repo.basis.files };
+          for (const [id] of added) {
+            const file = observed.assetFiles?.[id];
+            if (file !== undefined && observed.files[file] !== undefined) files[file] = observed.files[file];
+          }
+          acceptRepoObservations({ ...repo.basis, files });
+          installMedia(mergeDesignPackageMedia(media, { assets: added.map(([, asset]) => asset), faces: opened.media.fontFaces }));
         }
         return opened.media?.assets;
       });
