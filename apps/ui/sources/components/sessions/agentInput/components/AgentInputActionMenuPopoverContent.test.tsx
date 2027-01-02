@@ -18,4 +18,13 @@ describe('composer + menu', () => {
         expect(text).not.toMatch(/navigationPlacement|agentInput\./);
         await screen.unmount();
     });
+
+    it('announces its rows as one named group', async () => {
+        const screen = await renderScreen(<AgentInputActionMenuPopoverContent actionMenuActions={[
+            { id: 'attach', section: 'add', label: 'Attach', onPress: () => {} },
+        ]} />);
+        expect(screen.findHostByTestId('agent-input-action-menu-overlay')!.props)
+            .toMatchObject({ role: 'group', accessibilityLabel: expect.stringMatching(/\S/) });
+        await screen.unmount();
+    });
 });

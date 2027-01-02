@@ -48,6 +48,7 @@ export function AgentInputActionMenuPopoverContent(props: AgentInputActionMenuPo
     return (
         <View
             testID="agent-input-action-menu-overlay"
+            role="group"
             accessibilityLabel={t('agentInput.actionMenu.title')}
             onPointerLeave={props.onPointerLeave}
         >
