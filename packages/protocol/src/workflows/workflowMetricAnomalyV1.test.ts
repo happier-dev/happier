@@ -53,6 +53,14 @@ test('a recovery and its earlier breach use the weekday of each period', () => {
   }).body, 'Back to 240 on Wednesday. It was 1240 on Tuesday.');
 });
 
+test('a second limit stands beside the reading it is about, before earlier ones', () => {
+  const hour = (at: number) => ({ periodStart: Date.UTC(2026, 3, 21, at - 1), periodEnd: Date.UTC(2026, 3, 21, at) });
+  assert.equal(formatWorkflowMetricNotice({
+    kind: 'threshold', latest: { value: '25', ...hour(23) }, earlier: [{ value: '44', ...hour(22) }],
+    threshold: { side: 'below', limit: '50' }, secondThreshold: { side: 'below', limit: '30' }, clock: 'utc',
+  }).body, "25 at 23:00 UTC. You wanted to know below 50. It's also below 30. Also 44 at 22:00 UTC.");
+});
+
 test('a weekly notice dates the last three earlier readings by their starting days', () => {
   const end = Date.parse('2026-12-28T00:00:00Z');
   const week = 7 * 24 * 60 * 60 * 1_000;

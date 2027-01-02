@@ -2382,7 +2382,7 @@ it.each([
             expect(stillBelowNotices).toHaveLength(1);
             const stillBelowNotice = await openNotice(stillBelowNotices[0]!);
             if (encryptionMode === 'plain') {
-                const body = `641924 at ${utcTime(stillBelowAt)} UTC. You wanted to know below 753,891. Also 641927 at 05:00 UTC. It's also below 641,925.`;
+                const body = `641924 at ${utcTime(stillBelowAt)} UTC. You wanted to know below 753,891. It's also below 641,925. Also 641927 at 05:00 UTC.`;
                 expect(stillBelowNotice.header).toMatchObject({ title: crossingTitle, source });
                 expect(stillBelowNotice.body).toMatchObject({ body: expect.stringContaining(body) });
                 expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: crossingTitle, body });

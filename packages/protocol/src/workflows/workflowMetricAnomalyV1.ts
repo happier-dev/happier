@@ -869,7 +869,7 @@ export function formatWorkflowMetricNotice({
   let body = savedBody ?? (hasThreshold
     ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold, when })
     : when ? `${recovered ? 'Back to ' : ''}${latest.value} ${when}.` : `It's ${latest.value}.`);
-
+  if (secondThreshold && !recovered) body += ` It's also ${secondThreshold.side} ${secondThreshold.limit}.`;
   if (earlier.length) {
     const listed = earlier.slice(-3).map(reading =>
       `${reading.value} ${formatWorkflowNoticePeriod(reading, now, { latestPeriodEnd: latest.periodEnd, clock })}`);
@@ -877,7 +877,6 @@ export function formatWorkflowMetricNotice({
     const summary = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0];
     body += recovered ? ` It was ${summary}.` : ` Also ${summary}.`;
   }
-  if (secondThreshold && !recovered) body += ` It's also ${secondThreshold.side} ${secondThreshold.limit}.`;
   return { title, body };
 }
 
