@@ -26,6 +26,8 @@ export type SelectableMenuItem = Readonly<{
     /** Optional custom presentation for title/subtitle (web/native Text-compatible). */
     titleNode?: React.ReactNode;
     subtitleNode?: React.ReactNode;
+    /** A short fact after a one-line subtitle (SelectableRow only): a long subtitle is cut, this stays whole. */
+    subtitleTrailing?: string;
     /** Optional per-row presentation overrides (SelectableRow only). */
     rowContainerStyle?: StyleProp<ViewStyle>;
     rowTitleStyle?: StyleProp<TextStyle>;

@@ -53,6 +53,8 @@ export type HappierOptionRowProps = Readonly<{
     titleLeading?: React.ReactNode;
     titleAccessory?: React.ReactNode;
     subtitleLeading?: React.ReactNode;
+    /** A short fact after a one-line subtitle (a status): a long subtitle is cut, this stays whole. */
+    subtitleTrailing?: string;
     left?: React.ReactNode;
     right?: React.ReactNode;
     leftGap?: number;
@@ -91,7 +93,12 @@ export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOption
                 <Text style={styles.titleWithAccessories} numberOfLines={props.titleLines ?? 1}>{props.title}</Text>
                 {props.titleAccessory}
             </View> : <Text style={styles.title} numberOfLines={props.titleLines ?? 1}>{props.title}</Text>}
-            {props.subtitle ? <View style={styles.subtitleRow}>{props.subtitleLeading}<Text style={styles.subtitle} numberOfLines={props.subtitleLines ?? 2}>{props.subtitle}</Text></View> : null}
+            {props.subtitle ? <View style={styles.subtitleRow}>{props.subtitleLeading}{props.subtitleTrailing
+                ? <View style={{ flexDirection: 'row', flexShrink: 1, minWidth: 0 }}>
+                    <Text style={[styles.subtitle, { flexShrink: 1 }]} numberOfLines={1}>{props.subtitle}</Text>
+                    <Text style={[styles.subtitle, { flexShrink: 0 }]} numberOfLines={1}>{`\u00a0\u00b7 ${props.subtitleTrailing}`}</Text>
+                </View>
+                : <Text style={styles.subtitle} numberOfLines={props.subtitleLines ?? 2}>{props.subtitle}</Text>}</View> : null}
         </View>
         {includeRight && props.right ? <View style={[styles.right, aligned]}>{props.right}</View> : null}
     </>;

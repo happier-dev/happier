@@ -44,6 +44,8 @@ export type SelectableRowProps = Readonly<{
     subtitle?: React.ReactNode;
     /** A status mark drawn before the subtitle on its line (a dot, a warning glyph), as `Item` does. */
     subtitleLeading?: React.ReactNode;
+    /** A short fact after a one-line subtitle (a status): a long subtitle is cut, this stays whole. */
+    subtitleTrailing?: string;
     left?: React.ReactNode;
     /**
      * The row's current value, on its one line at the right, muted and right-aligned before `right` (a menu's
@@ -319,7 +321,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
     const role = Platform.OS === 'web' ? webRole : props.accessibilityRole;
     const isCheckable = role === 'radio' || role === 'checkbox' || role === 'menuitemradio' || role === 'menuitemcheckbox';
     const accessibilityLabel = props.accessibilityLabel ?? (
-        webRole ? buildActionRowAccessibilityLabel([props.title, props.value, props.subtitle]) : undefined
+        webRole ? buildActionRowAccessibilityLabel([props.title, props.value, props.subtitle, props.subtitleTrailing]) : undefined
     );
     const accessibilityState = isCheckable
         ? {
@@ -398,6 +400,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         titleLeading={titleLeading}
         titleAccessory={titleAccessory}
         subtitleLeading={subtitleLeading}
+        subtitleTrailing={props.subtitleTrailing}
         left={leftAccessory}
         right={rightAccessory}
         leftGap={props.leftGap}

@@ -1027,6 +1027,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 right={trailingOf(item)}
                                 title={item.titleNode ?? item.title}
                                 subtitle={item.subtitleNode ?? item.subtitle}
+                                subtitleTrailing={item.subtitleTrailing}
                                 accessibilityLabel={item.accessibilityLabel}
                                 accessibilityRole={item.checked === undefined ? undefined : checkRole}
                                 webRole={item.checked === undefined ? undefined : menuCheckRole}

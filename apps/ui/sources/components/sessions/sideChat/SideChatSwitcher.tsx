@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
@@ -21,7 +20,6 @@ import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Text } from '@/components/ui/text/Text';
 import { workStatusUnreadInk } from '@/components/work/status/workStatusTreatment';
@@ -54,15 +52,6 @@ export type SideChatSwitcherProps = Readonly<{
     recordScope?: ServerAccountScope | null;
 }>;
 
-/** Where a chat runs and how it stands, on one line: a long place gives way, its status stays. */
-function SwitcherMeta({ place, status }: Readonly<{ place: string; status: string }>) {
-    const style = useItemSubtitleTextStyle();
-    return <View style={{ flexDirection: 'row' }}>
-        <Text style={[style, { flexShrink: 1 }]} numberOfLines={1}>{place}</Text>
-        <Text style={[style, { flexShrink: 0 }]} numberOfLines={1}>{`\u00a0· ${status}`}</Text>
-    </View>;
-}
-
 const SwitcherRow = React.memo(function SwitcherRow({ address, here, action, render }: Readonly<{
     address: SideChatTarget;
     /** A chat about this record that is already open on this screen. */
@@ -86,15 +75,15 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, here, action, ren
     const slot = !row ? null : row.working ? 'working' : unread ? 'unread' : here ? 'here' : 'age';
     const status = !row ? '' : speaks ? row.statusText : slot === 'age' ? '' : row.activityLabel;
     const title = session ? getSessionName(session, address.serverId, { snapshotOnly: true }) : readUnreadSessionName();
-    const subtitle = row ? [row.place, status].filter(Boolean).join(' · ') : undefined;
     return render({
         ...action,
         title,
-        subtitle,
+        subtitle: row?.place || status || undefined,
+        // A long place gives way; how the chat stands is never cut.
+        subtitleTrailing: row?.place && status ? status : undefined,
         rowTitleLines: 1,
         rowSubtitleLines: 1,
-        ...(row?.place && status ? { subtitleNode: <SwitcherMeta place={row.place} status={status} />,
-            accessibilityLabel: buildActionRowAccessibilityLabel([title, subtitle]) } : {}),
+        ...(row?.place && status ? { accessibilityLabel: buildActionRowAccessibilityLabel([title, `${row.place} · ${status}`]) } : {}),
         left: botFace ? <SessionBotFace facts={botFace} size={20} testID={`${action.testID}-face`}
             mood={row?.working ? 'working' : row?.statusTone === 'attention' ? 'needsYou' : undefined} /> : session ? <SessionAgentCatalogIdentityIcon
             agentId={readSessionRowPresentationAgentId(session) ?? ''}
