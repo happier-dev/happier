@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AxiosAdapter, AxiosRequestConfig } from 'axios';
-import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { existsSync, type PathLike } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -1689,16 +1689,25 @@ describe('Memory process placement composition', () => {
     const localPath = join(home, 'installed-embedding-pack');
     const runtimePath = join(home, 'installed-runtime.mjs');
     await mkdir(localPath);
-    await writeFile(join(localPath, 'config.json'), '{"dimensions": 3}');
+    const configPath = join(localPath, 'config.json');
+    await writeFile(configPath, '{"dimensions": 3}');
     await writeFile(runtimePath, `
       import { readFile } from 'node:fs/promises';
       import { join } from 'node:path';
       export const env = Object.freeze({ allowLocalModels: true, allowRemoteModels: true });
+      export class ModelFileNotFoundError extends Error {}
       export async function pipeline(task, path, options) {
         if (task !== 'feature-extraction' || options?.local_files_only !== true || options.dtype !== 'fp32' || options.cache_dir !== path) {
           throw new Error('Expected the installed full-precision model');
         }
-        const { dimensions } = JSON.parse(await readFile(join(path, 'config.json'), 'utf8'));
+        const configPath = join(path, 'config.json');
+        const config = await readFile(configPath, 'utf8').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          throw new ModelFileNotFoundError(
+            'Local file missing at "' + configPath + '" and download aborted due to invalid model ID "' + path + '".',
+          );
+        });
+        const { dimensions } = JSON.parse(config);
         return async (_text, options) => {
           if (options?.pooling !== 'mean' || options.normalize !== true) throw new Error('Expected normalized mean pooling');
           return { data: new Float32Array([0.25, 0.5, 0.75]), dims: [1, dimensions] };
@@ -1725,7 +1734,8 @@ describe('Memory process placement composition', () => {
       } };
       throw new Error(`Unexpected embedding transcript HTTP path: ${path}`);
     });
-    const { connection, boundary } = await setup({ acquireEmbeddingPack }, {
+    const reportMissingEmbeddingPack = vi.fn<NonNullable<MemoryIndexerHost['reportMissingEmbeddingPack']>>().mockResolvedValue(undefined);
+    const { connection, boundary } = await setup({ acquireEmbeddingPack, reportMissingEmbeddingPack }, {
       enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
       deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1 },
       embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, enabled: true, mode: 'preset', presetId: 'balanced' },
@@ -1746,11 +1756,22 @@ describe('Memory process placement composition', () => {
     await expireChildGrace();
     expect(boundary.children[0]?.closed).toBe(true);
 
+    await unlink(configPath);
     acquireEmbeddingPack.mockResolvedValueOnce(installed);
-    const queryEmbedding = await connection.embedQuery('new child');
-    if (!queryEmbedding) throw new Error('Expected the new child to reopen the installed pack');
+    await expect(connection.embedQuery('missing model file')).resolves.toBeNull();
+    expect(reportMissingEmbeddingPack).toHaveBeenCalledTimes(1);
+    expect(reportMissingEmbeddingPack.mock.calls[0]?.[0]).toEqual({
+      presetId: 'balanced', modelIdentity: installed.modelIdentity, filePath: configPath,
+    });
+    const childrenAfterFailure = [...boundary.children];
+
+    await writeFile(configPath, '{"dimensions": 3}');
+    acquireEmbeddingPack.mockResolvedValueOnce(installed);
+    const queryEmbedding = await connection.embedQuery('after repair');
+    expect(boundary.children).toEqual(childrenAfterFailure);
+    if (!queryEmbedding) throw new Error('Expected the same child to reopen the repaired pack');
     expect(queryEmbedding.modelId).toBe(installed.modelIdentity);
-    expect(acquireEmbeddingPack).toHaveBeenCalledTimes(3);
+    expect(acquireEmbeddingPack).toHaveBeenCalledTimes(4);
 
     const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
     const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');

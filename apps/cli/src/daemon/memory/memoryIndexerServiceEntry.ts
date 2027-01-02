@@ -58,9 +58,15 @@ export async function runMemoryIndexerService(context: HostBackgroundServiceProc
     notifications.add(pending);
   };
   const acquireEmbeddingPack = memory.host.acquireEmbeddingPack;
+  const reportMissingEmbeddingPack = memory.host.reportMissingEmbeddingPack;
+  const operationSignal = (signal?: AbortSignal) =>
+    signal ? AbortSignal.any([signal, context.signal]) : context.signal;
   const host: MemoryIndexerHost = {
     ...(acquireEmbeddingPack ? {
-      acquireEmbeddingPack: presetId => acquireEmbeddingPack(presetId, context.signal),
+      acquireEmbeddingPack: (presetId, signal) => acquireEmbeddingPack(presetId, operationSignal(signal)),
+    } : {}),
+    ...(reportMissingEmbeddingPack ? {
+      reportMissingEmbeddingPack: (report, signal) => reportMissingEmbeddingPack(report, operationSignal(signal)),
     } : {}),
     publish: snapshot => {
       latest = { settings: snapshot.settings, worker: snapshot.worker, embeddings: snapshot.embeddings };

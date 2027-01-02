@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
+import { DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR, DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
 
 export type InferenceInstallProgress = Readonly<{
   phase: 'queued' | 'downloading' | 'verifying' | 'installing' | 'complete' | 'error';
@@ -35,6 +35,7 @@ export const INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC = 'inference_install_inter
 
 function sanitizeInferenceInstallDiagnostic(value: string): string {
   return value === 'model_pack_sha256_mismatch'
+    || value === DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR
     || value === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC
     || value === DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR
     ? value
@@ -392,8 +393,8 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
         ...model,
         state: 'error',
         artifactRejected: true,
-        lastError: INFERENCE_INSTALL_FAILED_DIAGNOSTIC,
-        progress: { phase: 'error', progress: 1, message: INFERENCE_INSTALL_FAILED_DIAGNOSTIC },
+        lastError: DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR,
+        progress: { phase: 'error', progress: 1, message: DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR },
         updatedAtMs: now(),
       });
     },

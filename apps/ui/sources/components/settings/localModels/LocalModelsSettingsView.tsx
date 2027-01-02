@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierProgress, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
+import { DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
 import type { ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -435,8 +436,11 @@ function LocalModelItem(props: Readonly<{
     const accessibleInstallLabel = retrying || downloadBytes === null
         ? installLabel : t('settingsVoice.local.models.downloadSize', { size: formatSize(downloadBytes) });
     // The licence is the longest fact and the least compared: it wraps last, never ahead of the size.
+    const installError = row.lastError === DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR
+        ? t('settingsVoice.local.modelPackDownload.incompleteDetail')
+        : row.lastError;
     const subtitle = [[task && taskLabel(task), props.compact ? size : null, licenseLabel].filter(Boolean).join(' · '),
-        row.state === 'error' ? row.lastError
+        row.state === 'error' ? installError
             : row.state === 'stopped' || row.state === 'unsupported' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
 
     const progressLine = downloading && row.progress !== null ? (

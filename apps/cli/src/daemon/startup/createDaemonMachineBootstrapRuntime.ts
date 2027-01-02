@@ -1362,6 +1362,8 @@ export function createDaemonMachineBootstrapRuntime(
           machineId: runtimeMachineId,
           acquireEmbeddingPack: async (presetId, signal) =>
             (await import('../inference/acquireMemoryEmbeddingPack')).acquireMemoryEmbeddingPack(worker, presetId, signal),
+          reportMissingEmbeddingPack: async (report, signal) =>
+            (await import('../inference/acquireMemoryEmbeddingPack')).reportMissingMemoryEmbeddingPack(worker, report, signal),
           sessionLaunchActivity: params.sessionLaunchActivity,
           getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
         });

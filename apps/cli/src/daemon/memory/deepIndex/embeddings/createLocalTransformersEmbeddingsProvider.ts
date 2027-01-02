@@ -1,4 +1,5 @@
 import type { MemoryEmbeddingsLocalTransformersConfig } from '@happier-dev/protocol';
+import { DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
 
 import {
   loadTransformersRuntime,
@@ -66,6 +67,38 @@ function applyPrefix(text: string, prefix: string | null | undefined): string {
   return `${normalizedPrefix}${trimmed}`;
 }
 
+export class MissingMemoryEmbeddingPackFileError extends Error {
+  constructor(readonly filePath: string) {
+    super(DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR);
+  }
+}
+
+async function loadInstalledFeatureExtractor(
+  pack: Extract<MemoryEmbeddingPackAcquisition, { ok: true }>,
+): Promise<FeatureExtractionPipeline> {
+  const runtime = await loadTransformersRuntime(pack.runtimePath);
+  try {
+    return await runtime.pipeline('feature-extraction', pack.localPath, {
+      // The file cache is checked even with local_files_only.
+      cache_dir: pack.localPath,
+      dtype: 'fp32',
+      local_files_only: true,
+    });
+  } catch (error) {
+    // Transformers uses a separate diagnostic for absolute model directories
+    // and also uses this error class for remote failures.
+    if (typeof runtime.ModelFileNotFoundError === 'function' && error instanceof runtime.ModelFileNotFoundError) {
+      const localDirectoryPrefix = 'Local file missing at "';
+      const localDirectorySuffix = `" and download aborted due to invalid model ID "${pack.localPath}".`;
+      const filePath = error.message.startsWith(localDirectoryPrefix) && error.message.endsWith(localDirectorySuffix)
+        ? error.message.slice(localDirectoryPrefix.length, -localDirectorySuffix.length)
+        : /^`local_files_only=true` or `env\.allowRemoteModels=false` and file was not found locally at "([\s\S]+)"\.$/.exec(error.message)?.[1];
+      if (filePath) throw new MissingMemoryEmbeddingPackFileError(filePath);
+    }
+    throw error;
+  }
+}
+
 export async function createLocalTransformersEmbeddingsProvider(params: Readonly<{
   config: MemoryEmbeddingsLocalTransformersConfig;
   cacheDir: string;
@@ -73,12 +106,7 @@ export async function createLocalTransformersEmbeddingsProvider(params: Readonly
 }>): Promise<EmbeddingsProvider> {
   const { config, cacheDir, pack } = params;
   const extractor: FeatureExtractionPipeline = pack
-    ? await (await loadTransformersRuntime(pack.runtimePath)).pipeline('feature-extraction', pack.localPath, {
-      // The file cache is checked even with local_files_only.
-      cache_dir: pack.localPath,
-      dtype: 'fp32',
-      local_files_only: true,
-    })
+    ? await loadInstalledFeatureExtractor(pack)
     : await createFeatureExtractionPipelineWithFallback({ modelId: config.modelId, cacheDir });
 
   return {

@@ -115,6 +115,12 @@ export type MemoryEmbeddingPackAcquisition = Readonly<{
   modelIdentity: string;
 }> | Readonly<{ ok: false; code: string }>;
 
+export type MemoryEmbeddingPackMissingFile = Readonly<{
+  presetId: MemoryEmbeddingsPresetId;
+  modelIdentity: string;
+  filePath: string;
+}>;
+
 /** Functions bind transport lifetimes; their inputs/results are serializable. */
 export type MemoryIndexerConnection = Readonly<{
   applySettings(settings: MemorySettingsV1, signal?: AbortSignal): Promise<void>;
@@ -138,6 +144,7 @@ export type MemoryIndexerHost = Readonly<{
   failed(error: unknown): void;
   settled?(): void;
   acquireEmbeddingPack?(presetId: MemoryEmbeddingsPresetId, signal?: AbortSignal): Promise<MemoryEmbeddingPackAcquisition>;
+  reportMissingEmbeddingPack?(report: MemoryEmbeddingPackMissingFile, signal?: AbortSignal): Promise<void>;
   readExternalSources(refresh: boolean, signal: AbortSignal): Promise<MemoryExternalTranscriptSourcesSnapshot>;
   /** The Sessions first seen in this daemon lifetime that may hold a revision not yet applied to the index. */
   observeSessions(sessionIds: readonly string[]): Promise<readonly string[]>;

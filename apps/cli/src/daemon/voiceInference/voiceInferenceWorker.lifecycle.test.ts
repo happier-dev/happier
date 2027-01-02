@@ -741,6 +741,119 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     }
   });
 
+  it('keeps a built-in Memory pack incomplete after a required file is lost until it is retried', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { packId, manifest: published, runtimeArtifacts } = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced;
+    const manifest = parseModelPackManifest(published);
+    const { requests } = await serveModelPackManifest(manifest);
+    const worker = createVoiceInferenceWorkerLifecycle({
+      enforceCatalogRuntimeManifest: false,
+      installerOps: { fetchManifest: async () => manifest },
+    });
+    disposeRuntimes.push(worker.stop);
+    const runtimePath = join(homeDir, 'memory-transformers.mjs');
+    await writeFile(runtimePath, `
+      import { access } from 'node:fs/promises';
+      import { join } from 'node:path';
+      let beforeMissing;
+      export function setBeforeMissing(handler) { beforeMissing = handler; }
+      export class ModelFileNotFoundError extends Error {}
+      export async function pipeline(_task, directory, options) {
+        if (!options.local_files_only) throw new Error('Expected local-only loading');
+        const file = join(directory, ${JSON.stringify(runtimeArtifacts.model.path)});
+        try { await access(file); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          await beforeMissing?.();
+          throw new ModelFileNotFoundError(
+            '\`local_files_only=true\` or \`env.allowRemoteModels=false\` and file was not found locally at "' + file + '".',
+          );
+        }
+        return async () => ({ data: new Float32Array([0.25, 0.5]), dims: [1, 2] });
+      }
+    `);
+    const optionalRuntime = await import('@/packagedRuntime/installables/optionalRuntimes');
+    const ensure = vi.spyOn(optionalRuntime, 'ensureOptionalRuntime').mockResolvedValue(runtimePath);
+    try {
+      const acquisition = await import('@/daemon/inference/acquireMemoryEmbeddingPack');
+      const { resolveEmbeddingsProvider } = await import('@/daemon/memory/deepIndex/embeddings/resolveEmbeddingsProvider');
+      const { resolveOperationalMemoryEmbeddingsSettings } = await import('@/daemon/memory/resolveOperationalMemoryEmbeddingsSettings');
+      const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+      const settings = resolveOperationalMemoryEmbeddingsSettings({
+        ...DEFAULT_MEMORY_SETTINGS.embeddings, enabled: true, mode: 'preset', presetId: 'balanced',
+      });
+      const open = (signal?: AbortSignal, beforeReport?: () => Promise<void>) => resolveEmbeddingsProvider({
+        settings, cacheDir: homeDir, signal,
+        acquireEmbeddingPack: (preset, useSignal) => acquisition.acquireMemoryEmbeddingPack(worker, preset, useSignal),
+        reportMissingEmbeddingPack: async (report, useSignal) => {
+          await beforeReport?.();
+          await acquisition.reportMissingMemoryEmbeddingPack(worker, report, useSignal);
+        },
+      });
+      const expectModelQuery = async () => {
+        const opened = await open();
+        expect(opened.runtimeState).toBe('ready');
+        const vector = await opened.provider?.embedQuery('semantic search');
+        expect(Array.from(vector ?? [])).toEqual([0.25, 0.5]);
+      };
+
+      await expectModelQuery();
+      const { localPath } = await worker.resolveInstalledPack(packId);
+      await rm(join(localPath, runtimeArtifacts.model.path));
+      await expect(worker.getModelsStatus([packId])).resolves.toMatchObject([{ installState: 'installed' }]);
+
+      ensure.mockRejectedValueOnce(new Error('runtime unavailable'));
+      await expect(open()).resolves.toMatchObject({ usingFallback: true, lastError: 'local_inference_unavailable' });
+      await expect(worker.getModelsStatus([packId])).resolves.toMatchObject([{ installState: 'installed' }]);
+
+      const { loadTransformersRuntime } = await import('@/daemon/inference/tasks/loadTransformersRuntime');
+      const setBeforeMissing: unknown = Reflect.get(await loadTransformersRuntime(runtimePath), 'setBeforeMissing');
+      if (typeof setBeforeMissing !== 'function') throw new Error('Missing fixture control');
+      const enteredMissing = deferred<void>();
+      const releaseMissing = deferred<void>();
+      setBeforeMissing(() => {
+        enteredMissing.resolve();
+        return releaseMissing.promise;
+      });
+      const controller = new AbortController();
+      const cancelled = open(controller.signal);
+      await enteredMissing.promise;
+      controller.abort();
+      setBeforeMissing(undefined);
+      releaseMissing.resolve();
+      await expect(cancelled).resolves.toMatchObject({ usingFallback: true, lastError: 'cancelled' });
+      await expect(worker.getModelsStatus([packId])).resolves.toMatchObject([{ installState: 'installed' }]);
+
+      const enteredReport = deferred<void>();
+      const releaseReport = deferred<void>();
+      const stale = open(undefined, () => {
+        enteredReport.resolve();
+        return releaseReport.promise;
+      });
+      await enteredReport.promise;
+      try {
+        await worker.installModel({ packId });
+      } finally {
+        releaseReport.resolve();
+      }
+      await expect(stale).resolves.toMatchObject({ usingFallback: true });
+      await expect(worker.getModelsStatus([packId])).resolves.toMatchObject([{ installState: 'installed' }]);
+      await rm(join(localPath, runtimeArtifacts.model.path));
+
+      const before = requests.length;
+      await expect(open()).resolves.toMatchObject({ usingFallback: true, provider: null, lastError: 'model_pack_incomplete' });
+      await expect(worker.getModelsStatus([packId])).resolves.toMatchObject([{ installState: 'error' }]);
+      await expect(open()).resolves.toMatchObject({ usingFallback: true, provider: null });
+      expect(requests).toHaveLength(before);
+
+      await worker.installModel({ packId });
+      await expectModelQuery();
+      await worker.removeModel(packId);
+      await expectModelQuery();
+    } finally { ensure.mockRestore(); }
+  });
+
   it('reinstalls a removed built-in Memory pack through the shared pack owner', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);

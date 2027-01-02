@@ -120,6 +120,7 @@ export async function prepareMemoryWorker(params: Readonly<{
   sessionLaunchActivity?: SessionLaunchActivity;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   acquireEmbeddingPack?: MemoryIndexerHost['acquireEmbeddingPack'];
+  reportMissingEmbeddingPack?: MemoryIndexerHost['reportMissingEmbeddingPack'];
   env?: NodeJS.ProcessEnv;
   deps?: Readonly<{
     fetchDecryptedTranscriptPageAfterSeq?: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
@@ -231,6 +232,7 @@ export async function prepareMemoryWorker(params: Readonly<{
   };
   const host: MemoryIndexerHost = {
     ...(params.acquireEmbeddingPack ? { acquireEmbeddingPack: params.acquireEmbeddingPack } : {}),
+    ...(params.reportMissingEmbeddingPack ? { reportMissingEmbeddingPack: params.reportMissingEmbeddingPack } : {}),
     publish: next => {
       const priorDeadline = snapshot.nextWorkAtMs;
       snapshot = applyMemoryIndexerPublication(snapshot, next);

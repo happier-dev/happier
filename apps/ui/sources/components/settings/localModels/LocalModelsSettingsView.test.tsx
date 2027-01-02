@@ -172,6 +172,24 @@ describe('LocalModelsSettingsView', () => {
             .toEqual(['machine-b:daemon.inference.models.install']);
     });
 
+    it('shows an incomplete Memory download and retries it on the selected Machine', async () => {
+        const { serverId } = await restore({ online: true }, false);
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced.packId;
+        reply([status(packId, { installState: 'error', lastError: 'model_pack_incomplete' })],
+            Promise.resolve({ ok: true, model: status(packId, { installState: 'installed' }) }));
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        const row = byTestId(screen.tree, `local-model-${packId}`)[0]!;
+        expect(row.findAll(node => typeof node.type === 'string'
+            && typeof node.props.children === 'string'
+            && node.props.children.includes(t('settingsVoice.local.modelPackDownload.incompleteDetail'))).length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync(`local-model-${packId}-download`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`local-model-${packId}-more`)).not.toBeNull());
+        expect(requests.filter(request => request.method.endsWith('.install')).map(({ method, params }) => ({ method, params })))
+            .toEqual([{ method: 'machine-b:daemon.inference.models.install', params: expect.objectContaining({ packId }) }]);
+    });
+
     it.each(['not_installed', 'installed'] as const)('reviews a licence-blocked %s pack on the selected Machine before accepting and downloading it', async installState => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);

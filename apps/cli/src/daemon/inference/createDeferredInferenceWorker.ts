@@ -58,6 +58,7 @@ export function createDeferredInferenceWorker(
     waitForModelInstallChange: async (...args) => (await getWorker()).waitForModelInstallChange(...args),
     runBackgroundRemoval: async (...args) => (await getWorker()).runBackgroundRemoval(...args),
     resolveInstalledPack: async (...args) => (await getWorker()).resolveInstalledPack(...args),
+    reportMissingInstalledPackFile: async (...args) => (await getWorker()).reportMissingInstalledPackFile(...args),
     installModel: async (...args) => (await getWorker()).installModel(...args),
     acceptModelPackLicense: async (...args) => (await getWorker()).acceptModelPackLicense(...args),
     removeModel: async (...args) => (await getWorker()).removeModel(...args),

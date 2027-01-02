@@ -226,7 +226,10 @@ Users do **not** need to install Python, Ollama, sentence-transformers, or anoth
 In 0.3 development builds with shared local inference, the built-in presets use
 versioned model packs on the Machine running Memory. First use may download the
 Local ML runtime and the selected pack. Built-in inference reads the installed
-files locally. An explicitly selected custom Hugging Face model can still
+files locally. If Memory finds a required file missing, search uses text-only
+results. On the machine running Memory, open [Settings → Local models](/apps/local-models)
+and choose **Retry** on the **Incomplete** pack. The next search can use the
+model again. An explicitly selected custom Hugging Face model can still
 download files from the Hub.
 
 ## Custom remote embeddings

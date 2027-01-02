@@ -111,6 +111,8 @@ export type DaemonVoiceModelPackLicenseReviewV1 = z.infer<typeof DaemonVoiceMode
  * resumes the retained partial download; Discard reclaims it.
  */
 export const DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR = 'inference_install_cancelled';
+/** Host install diagnostic in `lastError` when a model's use found one of its installed files gone. Retry installs it again. */
+export const DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR = 'model_pack_incomplete';
 
 export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.object({
   packId: z.string().check(z.minLength(1)),

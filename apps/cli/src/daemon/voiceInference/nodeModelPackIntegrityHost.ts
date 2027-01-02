@@ -1,7 +1,7 @@
 /** Node filesystem adapter for installed model-pack integrity verification. */
 import { createReadStream } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { filePathParts } from '@happier-dev/protocol/modelPacks/pathSafety';
@@ -29,10 +29,17 @@ export function createNodeInstalledModelPackIntegrityHost(
   });
 }
 
-export async function hasMissingInstalledModelFile(packDir: string, manifest: ModelPackManifest): Promise<boolean> {
+export async function hasMissingInstalledModelFile(
+  packDir: string,
+  manifest: ModelPackManifest,
+  reportedFilePath?: string,
+): Promise<boolean> {
+  const reportedPath = reportedFilePath === undefined ? undefined : resolve(reportedFilePath);
   for (const file of manifest.files) {
+    const installedPath = join(packDir, ...filePathParts(file.path));
+    if (reportedPath !== undefined && reportedPath !== installedPath) continue;
     try {
-      await lstat(join(packDir, ...filePathParts(file.path)));
+      await lstat(installedPath);
     } catch (error) {
       if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
         return true;

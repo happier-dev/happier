@@ -75,6 +75,7 @@ import { createMemoryExternalTranscriptReader } from './externalTranscriptSource
 import type { MemoryExternalSourceReader } from './externalTranscriptIndex';
 import { isExternalMemoryStorageId, resolveExternalMemoryIndexPolicy, syncExternalMemoryTranscriptsBatch } from './externalTranscriptIndex';
 import { runMemoryWorkerSourcesTick } from './runMemoryWorkerSourcesTick';
+import { DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
 import type { MemoryIndexerHost, MemoryDocumentIndexUpdate, MemoryIndexerPublication, MemorySessionInventoryObservation } from './memoryIndexerBoundary';
 
 export type MemoryIndexerEngine = Readonly<{
@@ -263,6 +264,7 @@ export async function createMemoryIndexer(params: Readonly<{
 
   const loadEmbeddingsProviderForSettings = async (
     requestedSettings: MemorySettingsV1,
+    signal?: AbortSignal,
   ): Promise<EmbeddingsProviderResolution | null> => {
     if (!requestedSettings.enabled) return null;
     const embeddings = resolveOperationalMemoryEmbeddingsSettings(requestedSettings.embeddings);
@@ -292,6 +294,8 @@ export async function createMemoryIndexer(params: Readonly<{
       cacheDir,
       settingsSecretsReadKeys,
       acquireEmbeddingPack: params.host.acquireEmbeddingPack,
+      reportMissingEmbeddingPack: params.host.reportMissingEmbeddingPack,
+      signal,
     });
   };
 
@@ -300,7 +304,7 @@ export async function createMemoryIndexer(params: Readonly<{
   ): Promise<EmbeddingsProviderResolution | null> => {
     if (!embeddingsResolution) {
       const requestedSettings = settings;
-      const pending: Promise<EmbeddingsProviderResolution | null> = loadEmbeddingsProviderForSettings(requestedSettings)
+      const pending: Promise<EmbeddingsProviderResolution | null> = loadEmbeddingsProviderForSettings(requestedSettings, signal)
         .then(async resolution => {
           if (stopped) return null;
           if (embeddingsResolution !== pending) {
@@ -311,6 +315,11 @@ export async function createMemoryIndexer(params: Readonly<{
           if (resolution) {
             const { provider: _provider, ...diagnostics } = resolution;
             embeddingsDiagnostics = diagnostics;
+            // A repair in Local models can complete while this child is still
+            // serving. Retry on the next demand, never on a timer.
+            if (diagnostics.lastError === DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR || diagnostics.lastError === 'cancelled') {
+              embeddingsResolution = null;
+            }
           } else {
             embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(requestedSettings.embeddings);
           }

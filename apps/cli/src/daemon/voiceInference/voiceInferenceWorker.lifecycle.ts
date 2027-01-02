@@ -8,6 +8,7 @@ import type {
   ModelPackManifest,
 } from '@happier-dev/protocol';
 import {
+  DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR,
   hasDaemonVoiceInferenceInstallChanged,
   type DaemonInferenceModelInventoryUpdate,
   type DaemonVoiceInferenceInstallObservation,
@@ -92,6 +93,12 @@ export type VoiceInferenceWorkerLifecycleHandle = Readonly<{
     signal?: AbortSignal,
   ) => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
   resolveInstalledPack: (packId: string) => Promise<Readonly<{ localPath: string; manifest: ModelPackManifest }>>;
+  reportMissingInstalledPackFile: (input: Readonly<{
+    packId: string;
+    manifestHash: string;
+    filePath: string;
+    signal?: AbortSignal;
+  }>) => Promise<void>;
   runBackgroundRemoval: (input: InferenceBackgroundRemovalInput) => Promise<void>;
   installModel: (input: Readonly<{
     packId: string;
@@ -102,7 +109,7 @@ export type VoiceInferenceWorkerLifecycleHandle = Readonly<{
      * long after nobody is waiting for it.
      */
     signal?: AbortSignal | null;
-    ifMissing?: boolean;
+    ifMissing?: boolean | 'unlessRejected';
     reportProgress?: (progress: InstallProgress) => void;
   }>) => Promise<DaemonVoiceInferenceModelStatus>;
   acceptModelPackLicense: (input: Parameters<DaemonPublicVoiceModelPackRuntime['acceptLicense']>[0]) => Promise<DaemonVoiceInferenceModelStatus>;
@@ -601,6 +608,13 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     };
   }
 
+  async function rejectMissingInstalledPack(packId: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    await installBookkeeping.rejectArtifact(packId).catch((writeError: unknown) => {
+      logger.warnLocalFile('inference_install_rejection_write_failed', writeError instanceof Error ? writeError.name : 'unknown');
+    });
+  }
+
   async function warmInstalledPack(
     runtime: VoiceInferenceRuntime,
     packId: string,
@@ -613,9 +627,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       if (signal.aborted || isVoiceInferenceRuntimeInvalidatingError(error)) throw error;
       if (!await hasMissingInstalledModelFile(pack.packDir, pack.manifest)) throw error;
       throwIfWarmAborted(signal);
-      await installBookkeeping.rejectArtifact(packId).catch((writeError: unknown) => {
-        logger.warnLocalFile('inference_install_rejection_write_failed', writeError instanceof Error ? writeError.name : 'unknown');
-      });
+      await rejectMissingInstalledPack(packId, signal);
       throw createVoiceInferenceError('model_not_installed');
     }
   }
@@ -1009,6 +1021,22 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const { packDir, manifest } = await resolvePackManifest(packId, publicEntry);
       return { localPath: packDir, manifest };
     },
+    reportMissingInstalledPackFile: async ({ packId, manifestHash, filePath, signal }) => {
+      signal?.throwIfAborted();
+      await recoverPacks();
+      await concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
+        const publicEntry = getModelPackCatalogEntry(packId) ? null : await publicModelPacks?.resolve(packId);
+        const installed = await resolvePackManifest(packId, publicEntry).catch((error: unknown) => {
+          if (readVoiceInferenceErrorCode(error) === 'model_not_installed') return null;
+          throw error;
+        });
+        if (!installed || hashVoiceModelPackManifest(installed.manifest) !== manifestHash) return;
+        // The reporting child may have raced a reinstall of the same manifest.
+        if (await hasMissingInstalledModelFile(installed.packDir, installed.manifest, filePath)) {
+          await rejectMissingInstalledPack(packId, signal);
+        }
+      }, { signal });
+    },
     runBackgroundRemoval: async (input) => {
       const run = params?.visionRuntime?.runBackgroundRemoval;
       if (!run) throw createVoiceInferenceError('runtime_unavailable');
@@ -1025,6 +1053,18 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       }
       await raceWithAbort(recoverPacks(), installSignal);
       const publicEntry = await publicModelPacks?.resolve(normalizedPackId);
+
+      async function installedForDemand(packId: string, snapshot: PublicModelPackSnapshot): Promise<DaemonVoiceInferenceModelStatus | null> {
+        if (!ifMissing) return null;
+        const current = await buildModelStatus(packId, snapshot);
+        if (current.installState === 'installed' && current.runtimeSupported) return current;
+        if (ifMissing === 'unlessRejected' && current.installState === 'error'
+          && (await installBookkeeping.status(packId)).artifactRejected) {
+          throw createVoiceInferenceError(DAEMON_INFERENCE_INSTALL_INCOMPLETE_ERROR);
+        }
+        return null;
+      }
+
       function runInstall(
         admittedPackId: string,
         identity: string,
@@ -1033,7 +1073,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         if (!ifMissing) {
           return runStopScopedInstall(admittedPackId, installSignal, () => install(installSignal, callerSignal, notifyProgress));
         }
-        return sharedInstalls.run(identity, (demandSignal, progress) => {
+        return sharedInstalls.run(JSON.stringify([identity, ifMissing]), (demandSignal, progress) => {
           const signal = AbortSignal.any([stopScopedController.signal, demandSignal]);
           return runStopScopedInstall(admittedPackId, signal, () => install(signal, demandSignal, progress));
         }, { signal: callerSignal ?? undefined, reportProgress: notifyProgress }).catch((error: unknown) => {
@@ -1055,8 +1095,8 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         const identity = JSON.stringify([normalizedPackId, descriptor.pluginVersion, descriptor.artifactBinding, manifestHash]);
         return await runInstall(normalizedPackId, identity, async (signal, cancelSignal, notifyProgress) => {
           if (ifMissing) {
-            const current = await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
-            if (current.installState === 'installed' && current.runtimeSupported) return current;
+            const installed = await installedForDemand(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
+            if (installed) return installed;
           }
           await installBookkeeping.install({
             modelId: normalizedPackId,
@@ -1086,8 +1126,8 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       }
       return await runInstall(safePackId, safePackId, async (signal, cancelSignal, notifyProgress) => {
         if (ifMissing) {
-          const current = await buildModelStatus(safePackId, new Map());
-          if (current.installState === 'installed' && current.runtimeSupported) return current;
+          const installed = await installedForDemand(safePackId, new Map());
+          if (installed) return installed;
         }
         const manifest = await fetchManifest({ packId: safePackId, signal });
         if (enforceCatalogRuntimeManifest) {
