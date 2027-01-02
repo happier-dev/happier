@@ -4,10 +4,12 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import type {
+  DaemonLocalServicePreviewOpenOrCreateResponseV1,
   LocalServicePreviewSnapshotV1,
   RuntimeActionExecute,
   RuntimeActionExecuteArgs,
 } from '@happier-dev/protocol';
+import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 
 import { createLocalServiceInventoryRegistry } from '../../../../apps/cli/src/daemon/local/services/inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../../../../apps/cli/src/daemon/local/services/inventory/scanner';
@@ -29,10 +31,9 @@ import { repoRootDir } from '../../src/testkit/paths';
  * mutations and the status poll. This drives the REAL assembled daemon preview layer:
  *   inventory registry (detected loopback dev server) → preview registry (the single store) →
  *   `createLocalServicePreviewRoutes` → `createLocalServicesDaemonRuntimeActionExecutor`
- * — the exact modules the daemon execution-run dispatch wires. No internal mocks: the registry,
- * routes, executor and fail-closed feature gate are the production singletons. The only thing not
- * exercised here is the live server+daemon+socket dispatch transport, UI iframe render, and
- * cross-device socket transport; those belong in L6 live QA E2E suites.
+ * — the exact modules the daemon execution-run dispatch wires. The Home HTTP transport is a fixture;
+ * inventory, registry, routes, executor and the feature decision are real. Browser rendering and
+ * the live viewer transport belong in the live E2E suite.
  *
  * The runtime-action executor factory is loaded by computed file URL (the established core-e2e
  * pattern for crossing into `apps/cli`) so the tests TS program is not pulled through the `@/`-alias
@@ -43,6 +44,8 @@ import { repoRootDir } from '../../src/testkit/paths';
 const MACHINE_ID = 'machine_preview_e2e';
 const INVENTORY_ENTRY_ID = 'entry-vite';
 const SESSION_ID = 'session_preview_e2e';
+const HOME_URL = 'https://home.example.test';
+const PRIVATE_PREVIEW_URL = 'https://vite.preview.example.test/';
 
 type LocalServicesFeatureGate = Readonly<{
   isEnabled: (featureId: string) => boolean;
@@ -125,6 +128,21 @@ async function buildAssembledPreviewStack(featureGate?: LocalServicesFeatureGate
   const registry = createLocalServicePreviewRegistry();
   const routes = createLocalServicePreviewRoutes({
     machineId: MACHINE_ID,
+    accountId: 'account_preview_e2e',
+    server: {
+      token: 'fixture-daemon-credential',
+      serverBaseUrl: HOME_URL,
+      http: {
+        async post(url, body) {
+          expect(url).toBe(`${HOME_URL}/v1/local-services/preview`);
+          const resource = LocalServicePreviewResourceV1Schema.parse(body);
+          return { data: { resource, accessUrl: PRIVATE_PREVIEW_URL, expiresAt: 61_000 } };
+        },
+        async delete() {
+          return { data: { ok: true } };
+        },
+      },
+    },
     registry,
     inventoryRegistry: inventoryRegistryWithVite(),
     now: () => 1_000,
@@ -142,25 +160,22 @@ function previewCount(registry: ReturnType<typeof createLocalServicePreviewRegis
 }
 
 describe('core layer: local-services preview lifecycle through the assembled daemon executor', () => {
-  it('openOrCreate renders a private preview, status polls the same store, and revoke clears it', async () => {
+  it('opens a private preview, reuses it on reopen, and removes it from status on revoke', async () => {
     const { registry, executor } = await buildAssembledPreviewStack(gateWith({ 'localServices.preview': true }));
 
-    // openOrCreate (UI→daemon RPC) — private preview default-ON renders the real loopback embed.
     const created = await executor(runtimeArgs({
       actionId: 'localServices.preview.openOrCreate',
       input: { machineId: MACHINE_ID, sessionId: SESSION_ID, targetId: INVENTORY_ENTRY_ID },
-    })) as Readonly<{ status: string; preview: { accessUrl: string; resource: { browserTarget?: { kind: string } } }; snapshot: LocalServicePreviewSnapshotV1 }>;
+    })) as DaemonLocalServicePreviewOpenOrCreateResponseV1;
 
-    expect(created.status).toBe('created');
-    // "private-ON renders": the row carries the minted private loopback accessUrl + a renderable
-    // localServicePreview browser target.
-    expect(created.preview.accessUrl).toBe('http://127.0.0.1:5173/');
+    expect(created).toMatchObject({ status: 'created' });
+    expect(created.preview.accessUrl).toBe(PRIVATE_PREVIEW_URL);
     expect(created.preview.resource.browserTarget?.kind).toBe('localServicePreview');
     expect(created.snapshot.previews ?? []).toHaveLength(1);
     // ONE store reflects the create.
     expect(previewCount(registry)).toBe(1);
-    const previewId = listLocalServicePreviewResources(registry)[0]?.previewId;
-    expect(typeof previewId).toBe('string');
+    const { previewId } = created.preview;
+    expect(listLocalServicePreviewResources(registry)[0]?.previewId).toBe(previewId);
 
     // status (poll) reads the SAME store and reflects the created preview.
     const status = await executor(runtimeArgs({
@@ -168,14 +183,14 @@ describe('core layer: local-services preview lifecycle through the assembled dae
       input: { machineId: MACHINE_ID },
     })) as LocalServicePreviewSnapshotV1;
     expect(status.previews ?? []).toHaveLength(1);
-    expect((status.previews ?? [])[0]?.accessUrl).toBe('http://127.0.0.1:5173/');
+    expect(status.previews?.[0]).toMatchObject({ previewId, accessUrl: PRIVATE_PREVIEW_URL });
 
     // openOrCreate is idempotent against the one store: a second call returns the existing preview.
     const again = await executor(runtimeArgs({
       actionId: 'localServices.preview.openOrCreate',
       input: { machineId: MACHINE_ID, sessionId: SESSION_ID, targetId: INVENTORY_ENTRY_ID },
-    })) as Readonly<{ status: string; snapshot: LocalServicePreviewSnapshotV1 }>;
-    expect(again.status).toBe('existing');
+    })) as DaemonLocalServicePreviewOpenOrCreateResponseV1;
+    expect(again).toMatchObject({ status: 'existing', preview: { previewId } });
     expect(again.snapshot.previews ?? []).toHaveLength(1);
     expect(previewCount(registry)).toBe(1);
 
