@@ -440,7 +440,7 @@ import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverA
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { isPlainRestrictedReviewNewRoundBindingV1, isPlainSharedReviewStartBindingV1, isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1, isPlainRestrictedReviewNewRoundBindingV1, isPlainSharedReviewStartBindingV1, isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 export type VerifiedExternalActionPrincipal = VerifiedApiTokenPrincipal
     | (Extract<ExternalActionServerPrincipalV1, { authentication: unknown }>
@@ -6326,23 +6326,27 @@ function isKeptReviewCommentHttpPurpose(accountId: string, reviewId: string, pro
         && mutation.input.reviewId === reviewId;
 }
 
-function isReviewFindingsBatchHttpPurpose(proof: ExternalActionExecutionRequestProof, accountId: string, reviewId: string): boolean {
+function isReviewFindingsBatchHttpPurpose(proof: ExternalActionExecutionRequestProof, accountId: string, reviewId: string,
+    attachedRoundOrdinal?: number): boolean {
     const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
     if (proof.method.toUpperCase() !== 'POST'
         || !preparingFindings && proof.path !== '/v1/reviews/comments/mutations/commitBatch') return false;
     const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
     if (!batch.success) return false;
+    const matchesRound = (mutation: ReviewCommentPrepareMutationRequestV1['mutation']): boolean =>
+        mutation.actionId === REVIEW_COMMENT_CREATE_ACTION_ID_V1 && mutation.input.reviewId === reviewId
+        && (attachedRoundOrdinal === undefined || mutation.input.appearance?.roundOrdinal === attachedRoundOrdinal
+            && mutation.input.sessionId !== undefined && mutation.input.appearance.sessionId === mutation.input.sessionId);
     for (const { input } of batch.data.items) {
         if (preparingFindings) {
             const prepared = ReviewCommentPrepareMutationRequestV1Schema.safeParse(input);
-            if (!prepared.success || prepared.data.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1
-                || prepared.data.mutation.input.reviewId !== reviewId) return false;
+            if (!prepared.success || !matchesRound(prepared.data.mutation)) return false;
         } else {
             const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(input);
             if (!commit.success) return false;
             try {
                 const { mutation } = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request;
-                if (mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1 || mutation.input.reviewId !== reviewId) return false;
+                if (!matchesRound(mutation)) return false;
             } catch {
                 return false;
             }
@@ -6877,15 +6881,20 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && (scopedFirst || signedNewRound || isPlainSharedReviewStartBindingV1(verified.binding))) {
             const { accountId, machineId, installationId } = verified.binding;
             const scopedReviewId = signedNewRound?.reviewId ?? deriveAdmittedDetachedReviewIdV1(verified.binding);
-            // A Restricted computer keeps a guest's Review with its Run, so later rounds of it are written under its start too.
+            // Attached guest rounds write under the original start, on the same signing installation.
+            const binding = verified.binding;
+            const keptFullStart = !binding.restrictedTarget && accountId !== binding.custodianAccountId
+                && 'authentication' in binding && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+                && isAdmittedReviewStartBindingV1(binding);
             const roundOrdinal = signedNewRound?.roundOrdinal
-                ?? (scopedFirst && verified.binding.restrictedTarget === true ? undefined : 1);
+                ?? (scopedFirst && binding.restrictedTarget === true || keptFullStart ? undefined : 1);
             if (!verified.boundMachineSigned || !installationId) return false;
-            if (!isReviewFindingsBatchHttpPurpose(proof, accountId, scopedReviewId)) return false;
             const activeRound = await db.reviewMetadata.findFirst({ where: {
                 artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', ...(roundOrdinal === undefined ? {} : { currentRoundOrdinal: roundOrdinal }), state: 'running',
-            }, select: { artifactId: true } });
-            return activeRound ? { machineId, installationId } : false;
+            }, select: { currentRoundOrdinal: true } });
+            if (!activeRound || !isReviewFindingsBatchHttpPurpose(proof, accountId, scopedReviewId,
+                keptFullStart && activeRound.currentRoundOrdinal > 1 ? activeRound.currentRoundOrdinal : undefined)) return false;
+            return { machineId, installationId };
         }
         if (signedNewRound && isPlainRestrictedReviewNewRoundBindingV1(verified.binding)) {
             if (!verified.boundMachineSigned) return false;

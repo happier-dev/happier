@@ -83,7 +83,7 @@ import { createRunSignInRequiredFailure, matchesScopedWorkProof, readClaimedWork
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isAdmittedReviewStartBindingV1, isPlainRestrictedReviewNewRoundBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1, isPlainRestrictedReviewNewRoundBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
   executionRunChildSelectionParentRead, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
@@ -429,7 +429,7 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
  */
 function keptReviewAdmission(run: ExecutionRunState): ExecutionRunState['executionAuthorization'] {
   return run.intent === 'review' && run.sessionId !== null && run.retentionPolicy === 'resumable' && run.executionAuthorization
-    && isScopedReviewStartBindingV1(run.executionAuthorization.binding) ? run.executionAuthorization : undefined;
+    && isAdmittedReviewStartBindingV1(run.executionAuthorization.binding) ? run.executionAuthorization : undefined;
 }
 
 function bindRetainedRunProjectLaunch(

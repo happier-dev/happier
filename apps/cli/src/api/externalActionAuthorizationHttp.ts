@@ -52,6 +52,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation'];
   armedActionKey?: ExternalActionExecutionAuthorizationRequestV1['armedActionKey'];
   startsWithoutSignIn?: true;
+  pairedAttachedReviewStart?: true;
   signal?: AbortSignal;
 }> & (
   | Readonly<{ pat: string; signRequest?: never }>
@@ -74,6 +75,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ...(input.workflowRequesterConfirmation ? { workflowRequesterConfirmation: input.workflowRequesterConfirmation } : {}),
         ...(input.armedActionKey ? { armedActionKey: input.armedActionKey } : {}),
         ...(input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
+        ...(input.pairedAttachedReviewStart ? { pairedAttachedReviewStart: true } : {}),
         ...(input.installationProof ? { installationProof: input.installationProof } : {}) };
     const headers = input.signRequest ? await input.signRequest(path, body)
       : { Authorization: `Bearer ${input.pat}`, 'Content-Type': 'application/json',

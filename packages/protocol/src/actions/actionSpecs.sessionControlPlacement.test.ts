@@ -67,6 +67,7 @@ describe('Session control catalog initialization', () => {
     ['a person in the App', {}, true],
     ['a person in a CLI with an Account sign-in', { surface: 'cli' }, true],
     ['a person in their terminal', { credential: 'terminal', surface: 'cli', caller: undefined }, true],
+    ['a terminal at the App surface', { credential: 'terminal', surface: 'ui' }, true],
     ['a Restricted Machine', { accessClass: 'restricted' }, false],
     ['a Home that gives no answer', { accessClass: undefined }, false],
     ['an API key', { credential: 'api_token' }, false],
@@ -87,7 +88,7 @@ describe('Session control catalog initialization', () => {
     const attachedReview = { sessionId: 's', scope: 'repository', changeType: 'uncommitted', instructions: 'Review.',
       reviewers: [{ kind: 'engine', engineId: 'codex' }] };
     expect(bringsPersonSignInToFullMachineV1({ ...request, actionId: 'review.start', input: attachedReview }))
-      .toBe(allowed && request.credential === 'account');
+      .toBe(allowed && (request.credential === 'account' || request.credential === 'terminal' && request.surface === 'cli'));
     expect(bringsPersonSignInToFullMachineV1({ ...request, actionId: 'review.tryIt.compare.start',
       input: { reviewId: 'review', machineId: 'm', cwd: '/repo' } }))
       .toBe(allowed && request.credential === 'account' && request.surface === 'ui');

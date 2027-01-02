@@ -240,7 +240,8 @@ type ReviewRequest = Readonly<{
   repeatWhileEnding?: true;
   attachedEngine?: boolean;
   isolatedReviewer?: 'role' | 'engine';
-  signedTerminalRound?: true;
+  signedCliRound?: true;
+  accountRoundSignIn?: true;
   /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
   sessionChanges?: boolean;
   stopAttached?: boolean;
@@ -298,7 +299,7 @@ async function startReview(request: ReviewRequest = {}) {
   let relaySessionStart: ((packet: RpcRequest) => Promise<unknown>) | undefined;
   let receivedReviewAdmission: LocalSessionRpcActionContext | undefined;
   channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, async (call: RpcRequest, answer: (reply: unknown) => void) => {
-    const signedRound = request.signedTerminalRound && call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`;
+    const signedRound = request.signedCliRound && call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`;
     if ((call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` || signedRound) && relaySessionStart) {
       if (socket.handshake.auth.token !== tokenFor(requesterId)
         && !(signedRound && socket.handshake.auth.token === createOtherComputerSignInToken(requesterId, machineId))) {
@@ -401,7 +402,7 @@ async function startReview(request: ReviewRequest = {}) {
         ? { sessionId: reviewedSessionId, ...(request.sessionChanges ? {} : { cwd, scope: 'repository' as const }), instructions: review.instructions,
           reviewers: [{ kind: 'engine' as const, engineId: 'codex',
             ...(request.isolatedReviewer === 'role' ? { roleId: requesterReviewer.roleId } : {}),
-            ...(request.signedTerminalRound ? { modelId: 'fixture-review-model' } : {}),
+            ...(request.signedCliRound ? { modelId: 'fixture-review-model' } : {}),
             ...(!inheritsSession ? { connectedServices: usesSharedPool || emptyPool ? reviewPoolSelection
               : restrictedAttachedReview || request.payer === 'own account' ? reviewSignInSelection : null } : {}),
             ...(hasSharedPool ? { runnerAgentTarget: { kind: 'agent' as const,
@@ -535,7 +536,7 @@ async function startReview(request: ReviewRequest = {}) {
     const keptSessionKey = request.attachedEngine && request.encrypted ? new Uint8Array(32).fill(5) : undefined;
     const sessionMetadata = (metadata: object) => keptSessionKey
       ? encodeBase64(encrypt(keptSessionKey, 'dataKey', metadata), 'base64') : JSON.stringify(metadata);
-    const sessionDataEncryptionKey = request.signedTerminalRound && keptSessionKey && material?.contentRoot
+    const sessionDataEncryptionKey = request.signedCliRound && keptSessionKey && material?.contentRoot
       ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
         contentRoot: material.contentRoot, dataKey: keptSessionKey, randomBytes })) : null;
     const sessionRow = (id: string) => ({ id, machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
@@ -705,12 +706,12 @@ async function startReview(request: ReviewRequest = {}) {
       }
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
       if (path === `/v1/actions/${actionId}/execution-authorization/verify`
-        || (request.replayDetachedRound || request.signedTerminalRound)
+        || (request.replayDetachedRound || request.signedCliRound)
           && path === `/v1/actions/${REVIEW_NEW_ROUND_ACTION_ID_V1}/execution-authorization/verify`
         || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
           .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
         homeVerifications[verificationPhase]++;
-        if (request.rightWithdrawnBeforeStart || request.signedTerminalRound && accessTakenAway) {
+        if (request.rightWithdrawnBeforeStart || request.signedCliRound && accessTakenAway) {
           return { status: 403, data: { code: 'permission_denied' } };
         }
         const resolvedTarget = decodeExternalActionResolvedTargetV1(String(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
@@ -1149,7 +1150,7 @@ async function startReview(request: ReviewRequest = {}) {
     let repeated: Promise<unknown> | undefined;
     let reviewerWorkflow: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;
     const createNativeExecutor = (admitted?: RequesterAccountActionContext) => {
-          if (request.encrypted && !request.signedTerminalRound) expect(admitted).toBeUndefined();
+          if (request.encrypted && !request.signedCliRound) expect(admitted).toBeUndefined();
           const executor = createCliActionExecutorFromCredentials({ // Restricted daemon ports use the installed Account; ordinary
           // requester executors use the opened requester credentials.
           credentials: admitted?.credentials ?? installed,
@@ -1288,7 +1289,7 @@ async function startReview(request: ReviewRequest = {}) {
           ownCredentials: installed, resolveAuthenticatedOwnAccountId: async () => custodianAccountId,
         } : {}),
         purpose: { kind: 'external_action' }, machineId, serverId: homeId, serverHttpBaseUrl: homeUrl,
-        ...(request.signedTerminalRound && keptSessionKey ? { targetResolution: {
+        ...(request.signedCliRound && keptSessionKey ? { targetResolution: {
           keepsRequesterSession: async id => id === sessionId && preparation.authorization.binding.accountId === requesterId,
         } } : {}),
         isRetainedCustodyCurrent: async () => !(request.hostStopped && beforeCut),
@@ -1830,7 +1831,7 @@ async function startReview(request: ReviewRequest = {}) {
         await deleteRetainedExecutionRunHistory(run.runId);
         expect(Boolean(readPendingRunReviewSignIns(reviewHost))).toBe(false);
       }
-      if (request.signedTerminalRound) {
+      if (request.signedCliRound) {
         const record = await readRetainedExecutionRunRecord(run.runId);
         expect(record, 'the completed first round on disk').toMatchObject({
           state: { sessionId, intent: 'review', intentInput: { reviewRound: { reviewId, roundOrdinal: 1 } } },
@@ -1845,10 +1846,11 @@ async function startReview(request: ReviewRequest = {}) {
           const requestedReviewId = choice.reviewId ?? reviewId;
           const accountId = choice.accountId ?? requesterId;
           const requestId = randomBytes(16).toString('hex');
-          const authentication = { kind: 'terminal' as const, tokenEpoch: 7 };
+          const authentication = { kind: request.accountRoundSignIn ? 'account' as const : 'terminal' as const, tokenEpoch: 7 };
           const origin = choice.agent ? { ...sessionActionOrigin, requestId } : undefined;
           const nextBinding = { ...binding, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, accountId, requestId, authentication };
-          const input = { runId: requestedRunId, sessionId: requestedSessionId, fresh: true };
+          const input = { runId: requestedRunId, sessionId: requestedSessionId, fresh: true,
+            ...(!request.encrypted ? { continuedReviewId: requestedReviewId } : {}) };
           const invocation = projectExternalActionRequesterInvocationV1({
             actionId: nextBinding.actionId, target, account: { accountId, serverId: homeId }, authentication,
             context: origin ? { actionCaller: origin.caller, surface: 'agent', authority: 'account_automation',
@@ -1882,13 +1884,14 @@ async function startReview(request: ReviewRequest = {}) {
           });
           const result = parseExternalActionDaemonDispatchResult(await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
             actionId: nextBinding.actionId, envelope: outgoing, executionAuthorization: nextAuthorization,
-            principal: { accountId, authentication, authority: 'account_automation', ...(origin ? { sessionActionOrigin: origin } : {}) },
+            principal: { accountId, authentication, authority: request.accountRoundSignIn && !origin ? 'present_user' : 'account_automation',
+              ...(origin ? { sessionActionOrigin: origin } : {}) },
             placement: { machineId, target },
           }, { authorization: ACTION_API_SERVER_ORIGIN, machineAdmission: { ...machineAdmission, actorAccountId: accountId },
             signal: new AbortController().signal }));
           if (result?.kind === 'invalid_request') return { ok: false as const, errorCode: result.errorCode };
           const reply = result?.kind === 'response' ? result.prepared.response : undefined;
-          if (!reply) throw new Error(`Expected the signed terminal Action reply (${result?.kind ?? 'unknown'})`);
+          if (!reply) throw new Error(`Expected the signed CLI Action reply (${result?.kind ?? 'unknown'})`);
           return reply.v === 2 && outgoing.v === 2 ? openExternalActionResponseV2({ envelope: reply, request: outgoing,
             binding: { ...nextBinding, requestEnvelopeDigest }, material: nextMaterial }) : reply.v === 1 ? reply.execution : undefined;
         };
@@ -1916,7 +1919,10 @@ async function startReview(request: ReviewRequest = {}) {
           { ordinal: 2, runs: [{ kind: 'execution', runId: next.runId }] },
         ]);
 
-        if (!request.encrypted) return;
+        if (!request.encrypted) {
+          expect(await press({ reviewId: 'another-review' })).toMatchObject({ ok: false, errorCode: 'review_record_unavailable' });
+          return;
+        }
         const afterRound = executionRuns.listPublic().length;
         for (const [label, operand] of [
           ['another Account', { accountId: 'another-guest' }],
@@ -1932,7 +1938,7 @@ async function startReview(request: ReviewRequest = {}) {
         accessTakenAway = false;
         expect(executionRuns.listPublic()).toHaveLength(afterRound);
       }
-      if (!restrictedAttachedReview && !request.signedTerminalRound) {
+      if (!restrictedAttachedReview && !request.signedCliRound) {
         reviewReturnsFinding = false;
         const nextTurn = createDeferred();
         onTestFinished(() => nextTurn.resolve());
@@ -2378,9 +2384,14 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
 
   it.each([{ encrypted: false, mode: 'plain' }, { encrypted: true, mode: 'encrypted' }])(
     'continues a Full $mode guest Review through the signed terminal Action', async ({ encrypted }) => {
-      await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted, signedTerminalRound: true });
+      await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted, signedCliRound: true });
     },
   );
+
+  it.each([false, true])('continues a Full guest Review from a CLI Account sign-in (encrypted: %s)', async encrypted => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted,
+      signedCliRound: true, accountRoundSignIn: true });
+  });
 
   it.each([
     { encrypted: false, mode: 'plain' }, { encrypted: true, mode: 'encrypted' },

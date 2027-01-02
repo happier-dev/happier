@@ -719,7 +719,8 @@ export type RequesterStartSelection = Readonly<{
 }>;
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
 
-type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token'; startsWithoutSignIn?: true }>
+type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token'; startsWithoutSignIn?: true;
+    pairedAttachedReviewStart?: true }>
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string; effectiveAccessClass: MachineAccessClassV1 }>
     /** A background Run request whose sender seals what an encrypted Account's Run needs. */
     | Readonly<{ kind: 'background_run'; restrictedOnly?: true; plainReviewNewRound?: true }>
@@ -1430,9 +1431,12 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     const pressesRun = start?.kind === 'background_run' && directRunAction;
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
+    const pairedReviewStart = directReviewStart && start?.kind === 'session' && start.signIn === 'terminal'
+        && start.pairedAttachedReviewStart === true;
+    const personReviewStart = directReviewStartAction && (accountSessionStart || pairedReviewStart);
     // Decide the placement before selecting the signed Run ingress, and pass that same decision to its mint.
     const runOrReviewStart = (row.accountId !== input.actorAccountId || row.accessClass === 'restricted')
-        && (pressesRun || directReviewStartAction && accountSessionStart) ? await (async () => {
+        && (pressesRun || personReviewStart) ? await (async () => {
         const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
             machineId: row.id, actorAccountId: input.actorAccountId,
         });
@@ -1445,6 +1449,9 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         return { account, selection };
     })() : undefined;
     const selectedPlacement = signedStart?.placement ?? runOrReviewStart?.selection.placement;
+    if (pairedReviewStart && (signedStart || row.accountId === input.actorAccountId || selectedPlacement !== 'full')) {
+        return { kind: 'denied', code: 'access_denied' };
+    }
     const scopedDetachedRun = directRunAction && selectedPlacement === 'scoped';
     const backgroundRun = input.actionId !== undefined && method === undefined && input.operationRpcMethod === undefined
         && (scopedDetachedRun || (start?.kind === 'background_run' && !start.restrictedOnly || signedStart?.placement === 'full')
@@ -1526,8 +1533,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         return { kind: 'denied', code: 'access_denied' };
     }
     if ((!access.owned || ownRestrictedStart && (accountSessionStart || scopedDetachedRun) || restrictedWorkflowStart)
-        && !signedStart && (requesterCustody || accountSessionStart || reviewedWorkflow || backgroundRun)) {
-        const placedSessionStart = accountSessionStart && directSessionStart;
+        && !signedStart && (requesterCustody || accountSessionStart || pairedReviewStart || reviewedWorkflow || backgroundRun)) {
+        const placedSessionStart = (accountSessionStart || pairedReviewStart) && directSessionStart;
         if (placedSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = runOrReviewStart ? runOrReviewStart.selection.effectiveAccessClass
                 : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId });

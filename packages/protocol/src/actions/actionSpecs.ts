@@ -2417,7 +2417,7 @@ export function bringsPersonSignInToFullMachineV1(request: SessionMachineRequest
     && (request.credential === 'account' || request.credential === 'terminal')
     && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
       || (request.actionId === REVIEW_START_ACTION_ID_V1
-        && request.credential === 'account'
+        && (request.credential === 'account' || request.surface === 'cli')
         && isActionAboutSessionV1(request)
         && !requiresReviewWorkflowCompositionV1(readRecord(request.input)))
       || (request.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1

@@ -2225,6 +2225,105 @@ it('lists and reopens the encrypted guest’s attached Run and Review Run throug
   await assertReadable('after-restart');
 }, 900_000);
 
+it.each([
+  { mode: 'e2ee', signIn: 'account' },
+  { mode: 'e2ee', signIn: 'terminal' },
+  { mode: 'plain', signIn: 'account' },
+  { mode: 'plain', signIn: 'terminal' },
+] as const)('continues a Full guest CLI Review with $mode storage and $signIn sign-in', async ({ mode, signIn }) => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`full-guest-cli-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  const shared = await shareComputer('review-json', workspaceDir, {
+    ...(mode === 'plain' ? { mode } : { approveInstallationWithRecoveryKey: true }),
+  });
+  const { fixture, guest, testDir } = shared;
+  const connectedServices = mode === 'plain'
+    ? await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, undefined, mode) : shared.connectedServices;
+  const cliHomeDir = join(testDir, 'guest-review-cli');
+  const accountCli = await guest.actionsFromAccountCli();
+  const command = (label: string, args: string[], stdin?: string) => runCliJson({
+    testDir, cliHomeDir, serverUrl: signIn === 'terminal' ? fixture.actionServerApiUrl : fixture.server.baseUrl, webappUrl: fixture.server.baseUrl,
+    env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions, HAPPIER_NO_BROWSER_OPEN: '1' },
+    label: `${label}-${randomUUID()}`, acceptedExitCodes: [1], stdin,
+    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    args: [...args, '--json'],
+  });
+  let serverId: string | undefined;
+  if (signIn === 'terminal') {
+    ({ serverId } = await enrollProjectDaemonHome({
+      account: guest, homeDir: cliHomeDir, testDir: join(testDir, 'guest-review-login'),
+      serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+    }));
+  } else if (mode === 'e2ee') {
+    const { formatRecoveryKey } = await import('@happier-dev/protocol/auth/recoveryKey');
+    const login = await command('recovery-login', ['auth', 'recovery-key', 'login', '--server-url', fixture.server.baseUrl, '--persist', '--secrets-json-stdin'],
+      JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(guest.auth.accountSigningSeed) } }));
+    const saved = login.data as { serverId?: unknown; reason?: string } | undefined;
+    const failure = login.error as { code?: string; phase?: string } | undefined;
+    if (!login.ok || typeof saved?.serverId !== 'string') {
+      throw new Error(`Recovery sign-in refused (${failure?.code ?? saved?.reason ?? 'missing_home'}, ${failure?.phase ?? 'unknown_phase'})`);
+    }
+    serverId = saved.serverId;
+  }
+  async function act(action: ActionId, input: unknown) {
+    // A plain Account can invoke CLI actions with its Account sign-in without a recovery key.
+    if (!serverId) {
+      const result = await accountCli.execute(action, input);
+      if (!result.ok) throw new Error(`${action} refused: ${result.error}`);
+      return result.result;
+    }
+    const result = await command(action, ['actions', 'invoke', action, '--server-id', serverId,
+      '--input-json', JSON.stringify(input), '--yes']);
+    const error = result.error as { message?: string } | undefined;
+    if (!result.ok) throw new Error(`${action} refused: ${error?.message ?? 'unknown error'}`);
+    return result.data;
+  }
+
+  const sessionId = await guest.withPersonActionClient(
+    execute => guestCalls(execute, { ...shared, connectedServices }).start({ creationKey: randomUUID() }, true),
+    { surface: 'coreAction', confirmation: 'direct' });
+  const reviewer = { kind: 'engine' as const, engineId: 'claude',
+    connectedServices: { v: 2, bindingsByServiceId: {} } };
+  const reviewers = [reviewer];
+  const started = readReviewStartActionResultV1(await act('review.start', {
+    sessionId, reviewers, instructions: 'Review the changed line.', changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+  }), { reviewers });
+  if (started.kind !== 'native' || !started.reviewRound || !started.runs[0]) {
+    const error = started.kind === 'native' && (started.startRefusal?.errorCode ?? started.failed[0]?.errorCode);
+    throw new Error(`The first Review round did not start (${error || started.kind})`);
+  }
+  const { reviewId } = started.reviewRound;
+  const { runId } = started.runs[0];
+  const finish = async (id: string) => {
+    await act('execution.run.wait', { sessionId, runId: id, condition: 'terminal', timeoutSeconds: 120 });
+    const { run, reviewFindings } = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId: id, includeStructured: true }));
+    const materializationFailures = reviewFindings?.materializationFailures;
+    const failures = Array.isArray(materializationFailures) ? materializationFailures.map((failure: unknown) =>
+      failure && typeof failure === 'object' && 'errorCode' in failure ? failure.errorCode : 'unknown').join(', ') : undefined;
+    expect(run.status, `Review Run ended with ${run.error?.code ?? run.status}${failures ? ` (${failures})` : ''}`).toBe('succeeded');
+  };
+  const comments = async () => ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId })).items;
+  await finish(runId);
+  expect(await comments()).toEqual(expect.arrayContaining([expect.objectContaining({ runId })]));
+  const next = ReviewNativeNewRoundResultV1Schema.parse(await act('review.new_round', {
+    sessionId, runId, continuedReviewId: reviewId, reviewer: { ...reviewer, modelId: 'claude-sonnet-4-5' },
+  }));
+  expect(next.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
+  expect(next.runId).not.toBe(runId);
+  await finish(next.runId);
+
+  await guest.withPersonActionClient(async (_execute, _compose, openSession) => { await openSession(sessionId); });
+  expect((await comments()).flatMap(item => item.appearances ?? [])).toEqual(expect.arrayContaining([
+    expect.objectContaining({ roundOrdinal: 1, runId }),
+    expect.objectContaining({ roundOrdinal: 2, runId: next.runId }),
+  ]));
+}, 900_000);
+
 it("saves an encrypted guest's Review from somebody else's computer where the guest can read it, and a new round of it", async () => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-${randomUUID()}`);
   await initGitRepo({ repoDir: workspaceDir });

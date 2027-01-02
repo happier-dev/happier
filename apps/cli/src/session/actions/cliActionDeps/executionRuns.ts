@@ -311,9 +311,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   const readAdmittedGuestReviewRound = (sessionId: string, request: unknown,
     opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext | undefined => {
-    const runtime = opts?.runtimeAccountContext;
-    if (!runtime || !isTypedTerminalCommand(runtime, REVIEW_NEW_ROUND_ACTION_ID_V1)) return undefined;
-    const verified = readRetainedVerifiedExternalActionRequester(runtime.externalActionExecutionAuthorization);
+    const verified = readRetainedVerifiedExternalActionRequester(opts?.runtimeAccountContext?.externalActionExecutionAuthorization);
     const round = verified?.admittedReviewRound;
     if (!verified || !round) return undefined;
     const { binding } = verified.authorization;

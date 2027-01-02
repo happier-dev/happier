@@ -30,7 +30,7 @@ import { WORKFLOW_START_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from 
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkflowJobPresetWorkSettingsV1, readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -2518,11 +2518,15 @@ async function prepareOriginalAccountAction(
     && (!foreign || detachedMachine.accessClass !== 'full' || input.startsWithoutSignIn === true);
   const scopedDetachedRun = scopedDetachedMachineAction && isScopedDetachedRunActionIdV1(input.actionId);
   const requestedParent = readRecord(input.input).sessionId;
+  const directCliReviewRound = input.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && typeof requestedParent === 'string'
+    && foreign && !workflow && !scopedController && !automationCeiling && !input.scopedSessionSource
+    && input.invocation?.surface === 'cli' && input.invocation.authority === 'present_user'
+    && input.invocation.caller.kind === 'host' && !input.invocation.reviewedParent;
   // Reuse the installed publication this foreign delivery would read before mint.
   const attachedReview = input.actionId === REVIEW_START_ACTION_ID_V1 && typeof requestedParent === 'string'
     && foreign && !workflow && !scopedController && !input.startsWithoutSignIn && !automationCeiling
     && !input.executeOnRequester && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token';
-  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview
+  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview || directCliReviewRound && mode.mode === 'plain'
     || input.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && !workflow)
     && input.serverIdentityId && foreign && machine?.access
     ? await readInstalledMachine(machine) : undefined;
@@ -2538,6 +2542,12 @@ async function prepareOriginalAccountAction(
   const encryptedReview = (foreign || scopedReview) && mode.mode === 'e2ee' && input.actionId === REVIEW_START_ACTION_ID_V1;
   if (input.scopedSessionSource && (!encryptedRestrictedSpawn || !foreign || !input.startsWithoutSignIn
     || input.scopedSessionSource.origin.requestId !== input.requestId)) return fail('target_unavailable');
+  const fullAttachedReview = attachedReview && bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
+    accessClass: discoveryInstallation?.accessClass, credential: authentication.data.kind,
+    authority: input.authority ?? input.invocation?.authority, caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
+  const pairedAttachedReviewStart = encryptedReview && fullAttachedReview && authentication.data.kind === 'terminal'
+    && input.target.kind === 'machine' && input.invocation?.surface === 'cli'
+    && input.invocation.caller.kind === 'host' && !input.invocation.reviewedParent && !input.scopedSessionSource;
   const fullGuestReview = directAccountCli && foreign && encryptedReview && !scopedReview && !workflow && !scopedController
     && readRecord(readRecord(input.input).target).kind === 'detached'
     && detachedMachine?.accessClass === 'full';
@@ -2566,13 +2576,14 @@ async function prepareOriginalAccountAction(
     && (machineRunOrReviewKind !== undefined
       || !workflow && input.target.kind === 'machine' && isAttachedExecutionRunStartV1(input.actionId, input.input))
     && readOwnContentRoot(input.credentials)?.accountId === accountId;
+  const plainFullReviewRound = directCliReviewRound && mode.mode === 'plain' && discoveryInstallation?.accessClass === 'full';
   const readsPlainRequester = foreign && directMachineRunOrReview && !scopedController
     && detachedMachine?.accessClass === 'full' && !input.startsWithoutSignIn
     && mode.mode === 'plain' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
   // An attached start can bring its work key once admitted. The key does not select the Machine route.
   const provesDirectMachineRunWork = machineRunOrReviewKind !== undefined && provesScopedRunWork;
   if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !requestedRestrictedAttachedReview && !reviewRun && !namedFollowUp && !bringsAccount
-    && !resumesRun && !requesterRunTeamCredential && !provesDirectMachineRunWork && !readsPlainRequester) return null;
+    && !resumesRun && !requesterRunTeamCredential && !provesDirectMachineRunWork && !readsPlainRequester && !pairedAttachedReviewStart && !plainFullReviewRound) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedReview || reviewRun || fullAttachedRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
@@ -2757,9 +2768,6 @@ async function prepareOriginalAccountAction(
     ? { ...runActionOrigin, reviewedChild: { actionId, role: actionId,
       inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
-  const fullAttachedReview = attachedReview && bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
-    accessClass: discoveryInstallation?.accessClass, credential: authentication.data.kind,
-    authority: input.authority ?? input.invocation?.authority, caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
   const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId, input: input.input, target: input.target,
     sessionId: input.reviewEngineDiscoverySessionId, foreign, accessClass: discoveryInstallation?.accessClass });
   if (reviewDiscovery) input = { ...input, ...reviewDiscovery, executeOnRequester: undefined };
@@ -2980,6 +2988,9 @@ async function prepareOriginalAccountAction(
     }
   }
   let startInput = borrowedRunModel?.input ?? input.input;
+  if (plainFullReviewRound && continuedDiscussionId) {
+    startInput = { ...readRecord(startInput), continuedReviewId: continuedDiscussionId };
+  }
   let borrowedReviewModel: typeof borrowedRunModel;
   if ((fullGuestReview || fullAttachedReview || scopedReview) && receiverMachineId && !input.executeOnRequester && !automationCeiling
     && input.credentials.credentialProvenance !== 'api_token') {
@@ -3118,7 +3129,7 @@ async function prepareOriginalAccountAction(
     && !input.managedContinuation && !spawnChild
     && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1);
   const originalInputMintCeiling = automationCeiling ? 'account_automation'
-    : originalSessionInput || opensAsPerson || requesterRunTeamCredential || restrictedWorkflow ? null : undefined;
+    : originalSessionInput || opensAsPerson || requesterRunTeamCredential || restrictedWorkflow || pairedAttachedReviewStart || plainFullReviewRound ? null : undefined;
   if (input.executeOnRequester) {
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
       actionId, envelope, machineId: input.target.machineId,
@@ -3265,7 +3276,7 @@ async function prepareOriginalAccountAction(
     if (startsWithoutKey && !scopedDetachedMachineAction && !requestedRestrictedAttachedReview && (!controllerMaterial || encryptedReview)
       && installedPublication?.access?.sessionStart === 'scoped'
       && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target, caller, surface })
-      && !fullAttachedRun && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
+      && !fullAttachedRun && !plainFullReviewRound && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
         accessClass: installedPublication.accessClass, credential: kind,
         authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface }))) {
       const copyGuestReplay = input.copyGuestReplay;
@@ -3317,6 +3328,7 @@ async function prepareOriginalAccountAction(
       ...(input.scopedSessionSource ? signSessionActionSource(input.scopedSessionSource,
         accountId, serverIdentityId, actionId, envelope) : {}),
       ...(requesterRunTeamCredential ? { requesterRunTeamCredential } : {}),
+      ...(pairedAttachedReviewStart ? { pairedAttachedReviewStart: true } : {}),
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!minted.ok) return { ...fail(minted.code),

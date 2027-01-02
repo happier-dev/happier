@@ -2206,6 +2206,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     /** Home admitted a foreign E2EE native detached Review start sealed to this exact installation. */
     restrictedReviewStartCodec: z.optional(z.literal(true)),
+    /** Home admitted a paired CLI start for an attached Review on a foreign Full Machine. */
+    pairedAttachedReviewStart: z.optional(z.literal(true)),
     plainRestrictedReviewFollowUp: z.optional(z.literal(true)),
     /** Home admitted a present requester's scoped detached Ensure. The installation checks the sealed operands. */
     restrictedRunResume: z.optional(z.literal(true)),
@@ -2402,6 +2404,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
     || value.handoffPreflight)) {
     context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires exact E2EE requester and installation custody' });
+  }
+  if (value.pairedAttachedReviewStart && (!value.restrictedReviewStartCodec || value.restrictedTarget
+    || !('authentication' in value) || value.authentication.kind !== 'terminal'
+    || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin)) {
+    context.addIssue({ code: 'custom', path: ['pairedAttachedReviewStart'], message: 'Paired Review start requires a Full Machine and a direct terminal sign-in' });
   }
   const rental = value.workflowRequesterConfirmation?.brokerRental;
   if (rental && (!value.restrictedWorkflowStart || rental.operationId !== value.workflowRequesterConfirmation?.runId)) {
@@ -3118,6 +3125,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   machineId: typeof ExternalActionTargetIdV1Schema;
   envelope: typeof ExternalActionRequestEnvelopeSchema;
   reviewNewRoundId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
+  pairedAttachedReviewStart: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
   requesterRunTeamCredential: z.ZodMiniOptional<typeof RequesterRunTeamCredentialSelectionV1Schema>;
@@ -3155,6 +3163,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   return z.strictObject({
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   reviewNewRoundId: z.optional(ExternalActionTargetIdV1Schema),
+  pairedAttachedReviewStart: z.optional(z.literal(true)),
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
   requesterRunTeamCredential: z.optional(RequesterRunTeamCredentialSelectionV1Schema),

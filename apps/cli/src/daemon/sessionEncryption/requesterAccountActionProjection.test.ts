@@ -2221,7 +2221,7 @@ describe('admitted requester Action projection', () => {
         if (comparison) expect(admitted?.credentials.heldWorkflowRun?.runId).toBe(runId);
         // Whatever prints or forwards the sign-in never carries the Discussion's key.
         expect(inspect(admitted?.credentials, { depth: null })).not.toContain(reviewRunKey.reviewDataKey);
-        const { refusal } = await readGuestReviewRunAdmission(actionId, input, prepared.authorization, false);
+        const { refusal } = await readGuestReviewRunAdmission(actionId, input, prepared.authorization);
         if (refused === null) expect(refusal).toBeUndefined();
         else expect(refusal).toMatchObject({ ok: false, errorCode: refused, effectAttempted: false });
       } finally { await prepared.dispose(); }

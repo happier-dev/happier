@@ -6156,7 +6156,8 @@ describe("external Action execution authorization", () => {
             const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
                 signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string; requestId?: string;
                 requesterSessionBirthLead?: { sessionId: string; workDepth?: number }; bearer?: string;
-                workflowRequesterConfirmation?: unknown; target?: 'own Machine' }> = {}) => {
+                workflowRequesterConfirmation?: unknown; target?: 'own Machine'; pairedAttachedReviewStart?: true;
+                authorityCeiling?: 'account_automation' }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const targetMachineId = options.target === 'own Machine' ? requesterFixture.machine.id : machineId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
@@ -6173,7 +6174,10 @@ describe("external Action execution authorization", () => {
                     caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
                 const source = { machineId: agentHost.machine.id, installationId: agentHost.machine.installationId! };
                 return { bearer, response: await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: targetMachineId, envelope,
+                    headers: { authorization: `Bearer ${bearer}`,
+                        ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) },
+                    payload: { v: 1, machineId: targetMachineId, envelope,
+                        ...(options.pairedAttachedReviewStart ? { pairedAttachedReviewStart: true } : {}),
                         ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
                         ...(options.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
                         ...(options.movesSessionId ? { movesSessionId: options.movesSessionId } : {}),
@@ -9098,6 +9102,49 @@ describe("external Action execution authorization", () => {
                 const foreign = await shared.mint('review.new_round', round, { ...options, signIn: 'app', accountId: shared.fixture.account.id });
                 expect(foreign.response.statusCode).toBe(403);
                 await verifyPreflight('review.new_round', round);
+            } finally { await app.close(); }
+        });
+
+        it('mints the existing attached Review admission for a Full guest on their paired CLI', async () => {
+            const shared = await sharedFullMachine('post-quantum E2EE');
+            const { app, fixture, machineId, requester } = shared;
+            try {
+                await shared.registerInstallationKey();
+                await shared.bindInstallation();
+                const sessionId = await shared.startAgentSession('shared Machine', fixture.account.id);
+                const input = {
+                    sessionId, scope: 'repository', changeType: 'uncommitted', instructions: 'Review the change',
+                    reviewers: [{ kind: 'engine', engineId: 'codex' }],
+                };
+                const options = { signIn: 'own CLI', pairedAttachedReviewStart: true } as const;
+                const start = () => shared.mint('review.start', input, options);
+                const { response } = await start();
+                expect(response.statusCode, response.statusCode === 200 ? undefined : response.json().code).toBe(200);
+                const admission = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                expect(admission).toMatchObject({
+                    binding: { machineId, accountId: requester.accountId, restrictedReviewStartCodec: true,
+                        pairedAttachedReviewStart: true, authentication: { kind: 'terminal' } },
+                    installationRecipient: { accessClass: 'full' },
+                });
+                expect(admission.binding).not.toHaveProperty('restrictedTarget');
+
+                for (const [label, refused] of [
+                    ['App sign-in', { signIn: 'app' }],
+                    ['another computer’s sign-in', { signIn: 'made for the shared Machine' }],
+                    ['automation authority', { authorityCeiling: 'account_automation' }],
+                    ['Agent source Session', { agent: true }],
+                ] as const) {
+                    const { response } = await shared.mint('review.start', input, { ...options, ...refused });
+                    expect(response.statusCode, label).toBe(403);
+                }
+                const wrongAction = await shared.mint(spawnAction, shared.spawnInput, options);
+                expect(wrongAction.response.statusCode).toBe(403);
+
+                await db.machineGrant.update({ where: { principalKind: 'account',
+                    machineId_accountId: { machineId, accountId: requester.accountId } }, data: { accessClass: 'restricted' } });
+                const restricted = (await start()).response;
+                expect(restricted.statusCode).toBe(409);
+                expect(restricted.json()).toMatchObject({ code: 'target_unavailable' });
             } finally { await app.close(); }
         });
 

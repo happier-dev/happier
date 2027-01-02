@@ -1415,6 +1415,16 @@ export function registerExternalActionRoutes(
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const signIn = 'authentication' in principal ? principal.authentication.kind : undefined;
+            const pairedAttachedReviewStart = body.data.pairedAttachedReviewStart === true;
+            if (pairedAttachedReviewStart && (actionId.data !== REVIEW_START_ACTION_ID_V1 || !directMachineRoot
+                || signIn !== 'terminal' || principal !== requestPrincipal
+                || !isDirectMachineSignIn(request) || !isVerifiedPresentPersonRequest(request)
+                || requesterMode?.mode !== 'e2ee' || body.data.envelope.v !== 2
+                || body.data.sessionActionOrigin || body.data.sessionActionSource || body.data.envelope.pluginInvocation
+                || body.data.startsWithoutSignIn || body.data.enrolledWorkflowRunStep || body.data.workflowRequesterConfirmation
+                || body.data.executionAuthorization)) {
+                return sendExternalActionHttpError(reply, 'present_user_required', body.data.envelope.requestId);
+            }
             const runTeamSelection = body.data.requesterRunTeamCredential;
             if (runTeamSelection && (actionId.data !== EXECUTION_RUN_START_ACTION_ID_V1
                 || !body.data.envelope.requestId || (target.kind !== 'machine' && target.kind !== 'session')
@@ -1481,7 +1491,9 @@ export function registerExternalActionRoutes(
                 ? { kind: 'session', signIn, startsWithoutSignIn: true }
                 : (personRootStart || scopedSessionOriginStart)
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
-                ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
+                ? { kind: 'session' as const, signIn: startSignIn,
+                    ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}),
+                    ...(pairedAttachedReviewStart ? { pairedAttachedReviewStart: true as const } : {}) }
                 : directMachineRoot && !body.data.sessionActionOrigin && startsConfirmedWorkflow
                     && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
                     && workflowDisclosure
@@ -1629,7 +1641,8 @@ export function registerExternalActionRoutes(
                     }
                 }
                 const scopedPersonStart = (scopedSessionOriginStart
-                    || requesterStart?.kind === 'session' && requesterStart.signIn === 'account')
+                    || requesterStart?.kind === 'session' && (requesterStart.signIn === 'account'
+                        || pairedAttachedReviewStart && admission.requesterStart?.placement === 'full'))
                     && !admission.sessionPresetAcquisition;
                 const fullRequesterStart = actionId.data !== REVIEW_START_ACTION_ID_V1 && admission.requesterStart?.placement === 'full';
                 // Another person's computer never holds this Account's key, and neither does the person's own Restricted one.
@@ -1863,6 +1876,8 @@ export function registerExternalActionRoutes(
                     ...(movesSession ? { movesSession } : {}),
                     ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),
+                    ...(restrictedReviewStartCodec && pairedAttachedReviewStart && admission.requesterStart?.placement === 'full'
+                        ? { pairedAttachedReviewStart: true as const } : {}),
                     ...(plainRestrictedReviewFollowUp ? { plainRestrictedReviewFollowUp: true as const } : {}),
                     ...(restrictedRunResume ? { restrictedRunResume: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {

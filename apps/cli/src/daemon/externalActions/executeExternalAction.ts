@@ -1099,7 +1099,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const terminalHostInvocation = accountPrincipal?.authentication.kind === 'terminal'
     && requesterContext?.invocation?.caller.kind === 'host' && requesterContext.invocation.authority === 'present_user';
   const reviewAdmission = await readGuestReviewRunAdmission(actionId.data, decodedInput, requesterContext?.authorization,
-    terminalHostInvocation && !sessionActionOrigin && !workflowActionOrigin && !envelope.data.pluginInvocation);
+    requesterContext?.invocation && !sessionActionOrigin && !workflowActionOrigin && !envelope.data.pluginInvocation
+      ? { invocation: requesterContext.invocation, receivingFullMachine: input.receivingFullMachine === true }
+      : undefined);
   if (reviewAdmission.refusal) return prepare({ v: 1, actionId: actionId.data,
     requestId: envelope.data.requestId, execution: reviewAdmission.refusal });
 
@@ -1329,6 +1331,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       actionId: actionId.data,
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
       execution: reconciliation.execution,
+    });
+  }
+  if (root?.pairedAttachedReviewStart
+    && (!input.receivingFullMachine || root.restrictedTarget || reconciliation.target?.kind !== 'session'
+      || controllerInvocation?.caller.kind !== 'host' || controllerInvocation.surface !== 'cli'
+      || controllerInvocation.authority !== 'present_user' || controllerInvocation.reviewedParent)) {
+    return prepare({ v: 1, actionId: actionId.data,
+      ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
+      execution: { ok: false, errorCode: 'requester_prepare_refused', error: 'requester_prepare_refused', effectAttempted: false },
     });
   }
   // Home alone can't run a plugin or read this Machine's history for somebody else while its own Account is encrypted:
