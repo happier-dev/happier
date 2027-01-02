@@ -86,13 +86,28 @@ describe('Project snapshot refresh availability', () => {
     })]));
     expect(post.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['list', 'read', 'list', 'mutate']);
     const read = () => readProjectAccountRows({ ...input, selection: { kinds: ['workspace-ref'], serverId: ref.serverId } });
-    for (const exact of [
+    for (const additive of [
       { key: { ...key, futureBinding: true } },
       { content: { ...row.content, futureEnvelope: true } },
       { authoringSession: { serverId: ref.serverId, sessionId: 'session', futureScope: true } },
     ]) {
       post.mockResolvedValueOnce({ status: 200, data: { status: 'listed', coverage: 'complete',
-        rows: [{ ...row, ...exact }], futureAnswer: true } });
+        rows: [{ ...row, ...additive }], futureAnswer: true } });
+      const snapshot = await read();
+      expect(snapshot.workspaceRefs).toEqual([ref]);
+      expect(snapshot.rows).toEqual([{ key, revision: row.revision, payload: { key, value: ref } }]);
+    }
+    post.mockResolvedValueOnce({ status: 200, data: { status: 'present',
+      row: { ...row, key: { ...key, serverId: 'other-home', futureBinding: true } } } });
+    await expect(readProjectAccountRows({ ...input, selection: { key } }))
+      .rejects.toMatchObject({ code: 'project_account_row_invalid' });
+    for (const malformed of [
+      { key: { ...key, kind: 'unknown-project-row' } },
+      { content: { t: 'encrypted', c: 'fixture', futureEnvelope: true } },
+      { authoringSession: { serverId: ref.serverId, sessionId: 123 } },
+    ]) {
+      post.mockResolvedValueOnce({ status: 200, data: { status: 'listed', coverage: 'complete',
+        rows: [{ ...row, ...malformed }] } });
       await expect(read()).rejects.toMatchObject({ issues: expect.any(Array) });
     }
   });
