@@ -7418,6 +7418,7 @@ describe("Automation Event admission", () => {
             }, { timeout: 5_000 });
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
             expect(checkpointWrites).toEqual([]);
+            expect(pollCursors).toEqual([null]);
             firstResponseLost.resolve();
             await vi.waitFor(() => expect(results).toHaveLength(2));
             expect(results).toEqual([
@@ -7425,7 +7426,7 @@ describe("Automation Event admission", () => {
                 { kind: "rejoined", runId: run.id, checkpointSafe: true },
             ]);
             await vi.waitFor(() => expect(checkpointWrites).toEqual([checkpoint]));
-            expect(pollCursors).toEqual([null, null]);
+            await vi.waitFor(() => expect(pollCursors).toEqual([null, checkpoint]));
             expect(observationTimes).toHaveLength(2);
             expect(observationTimes[1]).toBeGreaterThan(observationTimes[0]!);
             expect(run.causeOccurredAt?.getTime()).toBe(observationTimes[0]);
