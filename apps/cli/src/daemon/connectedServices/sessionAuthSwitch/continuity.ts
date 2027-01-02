@@ -7,6 +7,7 @@ import type { SwitchSessionConnectedServiceAuthInput } from '@/daemon/connectedS
 import { getConnectedServiceStateSharingDescriptor, resolveConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/catalogHooks';
 import type { CatalogAgentId, ConnectedServiceSwitchEffectiveBinding } from '@/agent/catalog/types';
 import type { TrackedSession } from "@/daemon/types";
+import { resolveExclusiveSessionAccountSwitchContinuity } from './resolveExclusiveSessionAccountSwitchContinuity';
 import { resolveSharedStateRequiredSwitchContinuity } from "@/daemon/connectedServices/sessionAuthSwitch/sharedStateContinuity";
 import { resolveUnsupportedSwitchContinuityErrorCode } from "@/daemon/connectedServices/sessionAuthSwitch/resolveUnsupportedSwitchContinuityErrorCode";
 import { readConnectedServiceBindingsOrEmpty } from "@/daemon/connectedServices/sessionAuthSwitch/credentialApplicationState";
@@ -32,6 +33,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
     serviceId: ConnectedAccountServiceKey;
     previousBinding: Parameters<SwitchSessionConnectedServiceAuthInput['resolveContinuity']>[0]['previous'];
     nextBinding: ConnectedServiceSwitchEffectiveBinding;
+    replacesExclusiveAccount?: true;
     tracked?: TrackedSession | null;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
     vendorResumeId?: string | null;
@@ -84,6 +86,14 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
         : { runtimeAuthSelection: input.runtimeAuthSelection }),
     },
   );
+  if (input.replacesExclusiveAccount && continuity.mode !== 'unsupported') {
+    return await resolveExclusiveSessionAccountSwitchContinuity({
+      ...input,
+      vendorResumeId: vendorResumeId ?? null,
+      materializationIdentity: connectedServiceMaterializationIdentityV1 ?? null,
+      declaredMode: continuity.mode,
+    });
+  }
   if (continuity.mode === 'hot_apply') {
     return { mode: 'hot_apply' as const };
   }

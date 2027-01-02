@@ -535,6 +535,48 @@ function renderChipPopover(
 }
 
 describe('useSessionConnectedServicesAuthSwitch', () => {
+    it.each([false, true])('keeps the incumbent payer until the exclusive switch takes effect (legacy dual bindings: %s)', async (legacyDual) => {
+        const key = { source: 'connected', selection: 'profile', profileId: 'old-key' } as const;
+        const chat = { source: 'connected', selection: 'profile', profileId: 'chat' } as const;
+        const next: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+            [OPENAI_SERVICE_KEY]: { source: 'native' }, [CODEX_SERVICE_KEY]: chat,
+        } };
+        const before: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+            [OPENAI_SERVICE_KEY]: key, ...(legacyDual ? { [CODEX_SERVICE_KEY]: chat } : {}),
+        } };
+        const reply = createDeferred<{ ok: true; action: 'restart_requested'; normalizedBindings: ConnectedServiceBindingsV2 }>();
+        const applyBinding = vi.fn(() => reply.promise);
+        type Props = Readonly<{
+            connectedServices: ConnectedServiceBindingsV2;
+            events: readonly SessionIntentionalRestartSourceEvent[];
+        }>;
+        const initialProps: Props = { connectedServices: before, events: [] };
+        const hook = await renderHook((props: Props) => useAuthSwitch({
+            sessionId: 'exclusive-switch', agentId: 'codex', machineId: 'machine-1', sessionActive: true,
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS.map(account => ({ ...account, exclusiveGroup: 'model_upstream' })),
+            sessionMetadata: { connectedServices: props.connectedServices }, applyBinding,
+            intentionalRestartSourceEvents: props.events,
+            readRoutingOptions: async () => [{ agentId: 'codex', selectedServiceId: CODEX_SERVICE_KEY, bindings: next }],
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
+        }), { initialProps });
+        try {
+            await act(async () => { renderChipPopover(hook).setBindingForService(CODEX_SERVICE_KEY, chat); });
+            expect(applyBinding).toHaveBeenCalledOnce();
+            const shown = renderChipPopover(hook).bindingsByServiceId;
+            expect(shown[CODEX_SERVICE_KEY]).not.toEqual(chat);
+            if (!legacyDual) expect(shown[OPENAI_SERVICE_KEY]).toEqual(key);
+            await act(async () => { reply.resolve({ ok: true, action: 'restart_requested', normalizedBindings: next }); });
+            expect(renderChipPopover(hook).bindingsByServiceId[CODEX_SERVICE_KEY]).not.toEqual(chat);
+            await hook.rerender({ connectedServices: next, events: [] });
+            expect(renderChipPopover(hook).bindingsByServiceId[CODEX_SERVICE_KEY]).not.toEqual(chat);
+            await hook.rerender({ connectedServices: next, events: [{ createdAtMs: Date.now() + 1, event: {
+                type: 'connected-service-account-switch', serviceId: OPENAI_SERVICE_KEY, groupId: null,
+                fromProfileId: 'old-key', toProfileId: null, reason: 'manual',
+            } }] });
+            expect(renderChipPopover(hook).bindingsByServiceId).toMatchObject(next.bindingsByServiceId);
+        } finally { await hook.unmount(); }
+    });
+
     it.each([[true, false], [false, false], [true, true]])('names the retained Gateway Account while the model picker is closed (Account present: %s, matching names: %s)', async (present, matchingNames) => {
         profileState.current.connectedAccountsV4 = present ? [v4Account({ pluginId: 'happier.agent.codex', localId: 'openai-codex',
             accountId: 'work', displayName: 'Work account', ...(matchingNames ? { email: 'work@example.com' } : {}) }),

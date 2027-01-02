@@ -15,6 +15,7 @@ import type { CatalogAgentId } from '@/agent/catalog/types';
 import { projectAgentConnectedAccounts } from '@/plugins/projection/registry/projection/v2';
 import { nameConnectedAccounts, type ConnectedAccountLabels } from '@/settings/connected/connectedAccountNames';
 import { groupHasEnabledMember } from './groupHasEnabledMember';
+import { resolveExclusiveSessionAccountSwitch } from './resolveExclusiveSessionAccountSwitch';
 
 type Binding = ConnectedServiceBindingsV2['bindingsByServiceId'][string];
 
@@ -55,11 +56,18 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
     const add = (binding: Binding, label: string, operands: Pick<SessionConnectedServiceAuthSwitchOption['routing'],
       'expectedGroupGenerationByServiceId' | 'teamVisibilityGrantConsent'> = {},
       resource?: TeamCredentialResourceCatalogEntryV1) => {
+      const selection = resolveExclusiveSessionAccountSwitch({
+        agentId: input.agentId,
+        previous: input.bindings,
+        requested: { v: 2, bindingsByServiceId: { ...bindingsByServiceId, [serviceId]: binding } },
+        selectedServiceId: serviceId,
+      });
+      if (!selection) return;
       const teamCredentialBindings = intents(binding, resource);
       options.push({ label, routing: {
         agentId: input.agentId,
         selectedServiceId: serviceId,
-        bindings: { v: 2, bindingsByServiceId: { ...bindingsByServiceId, [serviceId]: binding } },
+        bindings: selection.bindings,
         ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
         ...(previousTeamCredentialBindings ? { previousTeamCredentialBindings } : {}),
         ...operands,

@@ -22,6 +22,7 @@ import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/rout
 
 import type { CatalogAgentId, ConnectedServiceResumeContinuityDiagnostics } from '@/agent/catalog/types';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { resolveExclusiveSessionAccountSwitch } from './resolveExclusiveSessionAccountSwitch';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import type { TrackedSession } from '@/daemon/types';
 import { usesBrokeredTeamModel } from '@/daemon/processSupervision/sparedHeldAgents';
@@ -703,6 +704,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     normalizedBindings: ConnectedServiceBindingsV2;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
     vendorResumeId?: string | null;
+    replacesExclusiveAccount?: true;
     runtimeAuthSelection?: unknown;
     /**
      * For an INACTIVE switch (tracked=null) the daemon adapter cannot read cwd/target root from a
@@ -1364,6 +1366,7 @@ async function normalizeRequestedBindings(input: Readonly<{
   qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   agentId: CatalogAgentId;
   request: SessionConnectedServiceAuthSwitchRequest;
+  previousBindings: ConnectedServiceBindingsV2;
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
   retainedBindings?: ConnectedServiceBindingsV2;
   ownMachine: boolean;
@@ -1374,6 +1377,8 @@ async function normalizeRequestedBindings(input: Readonly<{
   | Readonly<{
     ok: true;
     normalized: ConnectedServiceBindingsV2;
+    replacing: ReadonlySet<ConnectedServiceId>;
+    retired: ReadonlySet<ConnectedServiceId>;
     effectiveByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
     groupMetadataByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>;
   }>
@@ -1383,6 +1388,11 @@ async function normalizeRequestedBindings(input: Readonly<{
   if (!parsed.success) {
     return { ok: false, errorCode: 'unsupported_service' };
   }
+
+  const selection = resolveExclusiveSessionAccountSwitch({
+    agentId: input.agentId, previous: input.previousBindings, requested: parsed.data,
+  });
+  if (!selection) return { ok: false, errorCode: 'continuity_unsupported' };
 
   const effectiveByServiceId = new Map<ConnectedServiceId, EffectiveBinding>();
   const groupMetadataByServiceId = new Map<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>();
@@ -1411,7 +1421,7 @@ async function normalizeRequestedBindings(input: Readonly<{
     }>;
 
   const steps: BindingStep[] = [];
-  for (const [serviceIdRaw, binding] of Object.entries(parsed.data.bindingsByServiceId)) {
+  for (const [serviceIdRaw, binding] of Object.entries(selection.bindings.bindingsByServiceId)) {
     const serviceIdParsed = ConnectedAccountServiceKeySchema.safeParse(serviceIdRaw);
     if (!serviceIdParsed.success) {
       steps.push({ kind: 'error', failure: { ok: false, errorCode: 'unsupported_service', serviceId: serviceIdRaw } });
@@ -1556,7 +1566,7 @@ async function normalizeRequestedBindings(input: Readonly<{
           : typeof group.activeConnectedAccountId === 'string' ? group.activeConnectedAccountId.trim() : '';
         if (!activeProfileId && input.ownMachine &&
           readActiveConnectedAccountPoolMemberV4(group)?.kind === 'shared') {
-          const nativePool = await input.resolveNativeModelPool?.(parsed.data);
+          const nativePool = await input.resolveNativeModelPool?.(selection.bindings);
           if (nativePool?.serviceId === serviceId && nativePool.groupId === binding.groupId) {
             // The replacement launch borrows the active account through the broker.
             return {
@@ -1655,6 +1665,8 @@ async function normalizeRequestedBindings(input: Readonly<{
       v: 2,
       bindingsByServiceId: normalizedBindingsByServiceId,
     },
+    replacing: selection.replacing,
+    retired: selection.retired,
     effectiveByServiceId,
     groupMetadataByServiceId,
   };
@@ -1995,26 +2007,27 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
     }
 
+    const previousBindings = readConnectedServiceBindingsOrEmpty(inactive.connectedServices);
     const previousByServiceId = previousEffectiveBindings(inactive.connectedServices);
     const normalized = await normalizeRequestedBindings({
       api: input.api,
       qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
       agentId: inactiveAgentId,
-      previousByServiceId, ownMachine: input.ownMachine ?? true,
+      previousBindings, previousByServiceId, ownMachine: input.ownMachine ?? true,
       resolveNativeModelPool: inactive.resolveNativeModelPool,
       request: input.request,
       dryRun: input.dryRun === true,
     });
     if (!normalized.ok) return normalized;
 
-    const previousBindings = readConnectedServiceBindingsOrEmpty(inactive.connectedServices);
     const nextByServiceId = resolveNextEffectiveBindings({
       previousByServiceId,
       requestedByServiceId: normalized.effectiveByServiceId,
     });
     // An account that was signed in again keeps its name; the request says that it is to be applied anew.
     const changedServiceIds = Array.from(nextByServiceId.entries())
-      .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
+      .filter(([serviceId, next]) => normalized.replacing.has(serviceId)
+        || effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
         || (next.source === 'connected' && input.request.rematerializeServiceId === serviceId))
       .map(([serviceId]) => serviceId);
 
@@ -2071,7 +2084,8 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           diagnostics: blockingMaterializationDiagnostics, diagnosticSource,
         });
       }
-      const continuity = await input.resolveContinuity(projectSwitchContinuity({
+      const continuity = normalized.retired.has(serviceId) ? { mode: 'restart_rematerialize' } as const
+      : await input.resolveContinuity(projectSwitchContinuity({
         tracked: null,
         failedFirstLaunch: inactive.failedFirstLaunch,
         sessionId: input.request.sessionId,
@@ -2081,6 +2095,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
         next,
         previousBindings,
         normalizedBindings: normalized.normalized,
+        ...(normalized.replacing.has(serviceId) ? { replacesExclusiveAccount: true } : {}),
         ...(runtimeAuthSelection === null || runtimeAuthSelection === undefined ? {} : { runtimeAuthSelection }),
         ...(inactive.metadata ? { persistedSessionMetadata: inactive.metadata } : {}),
         ...(connectedServiceMaterializationIdentityV1
@@ -2183,7 +2198,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     api: input.api,
     qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
     agentId: trackedAgentId,
-    previousByServiceId, ownMachine: input.ownMachine ?? true,
+    previousBindings, previousByServiceId, ownMachine: input.ownMachine ?? true,
     ...(switchReason === 'automatic_runtime_failure'
       && (input.request.rematerializeServiceId || Object.keys(input.request.expectedGroupGenerationByServiceId ?? {}).length)
       ? { retainedBindings: previousBindings } : {}),
@@ -2198,7 +2213,8 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     requestedByServiceId: normalized.effectiveByServiceId,
   });
   const serviceIdsToPrepare = Array.from(nextByServiceId.entries())
-    .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
+    .filter(([serviceId, next]) => normalized.replacing.has(serviceId)
+        || effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
       || (next.source === 'connected' && (input.request.rematerializeServiceId === serviceId
         || (next.selection === 'group' && Number.isFinite(input.request.expectedGroupGenerationByServiceId?.[serviceId])))))
     .map(([serviceId]) => serviceId);
@@ -2288,8 +2304,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     if (runtimeAuthSelection !== null && runtimeAuthSelection !== undefined) {
       runtimeAuthSelectionsByServiceId.set(serviceId, runtimeAuthSelection);
     }
-    const continuity = await input.resolveContinuity(projectSwitchContinuity({
+    const continuity = normalized.retired.has(serviceId) ? { mode: 'restart_rematerialize' } as const
+      : await input.resolveContinuity(projectSwitchContinuity({
       ...continuityInput, serviceId, previous, next,
+      ...(normalized.replacing.has(serviceId) ? { replacesExclusiveAccount: true } : {}),
       ...(runtimeAuthSelection === null || runtimeAuthSelection === undefined ? {} : { runtimeAuthSelection }),
     }, brokeredModelPool, input.ownMachine ?? true));
     continuityByServiceId[serviceId] = continuity.mode;
@@ -2668,14 +2686,13 @@ export async function switchSessionConnectedServiceAuth(
       const selection = Object.entries(parsed.data.bindingsByServiceId).find(([serviceId]) =>
         prepareRunnerHold || readConnectedServiceAccountSwitchTiming(agentId, serviceId) === 'turn_end');
       if (selection) {
-        const [serviceId, binding] = selection;
         const previousBindings = readConnectedServiceBindingsOrEmpty(resolveTrackedConnectedServiceBindingsRaw(tracked));
         const previousByServiceId = readTrackedEffectiveBindings(tracked, previousBindings);
         const admittedSelection = prepareRunnerHold ? await normalizeRequestedBindings({
           api: input.api,
           qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
           agentId,
-          previousByServiceId,
+          previousBindings, previousByServiceId,
           ownMachine: input.ownMachine ?? true,
           request: input.request,
           resolveNativeModelPool: input.resolveNativeModelPool?.bind(null, tracked),
@@ -2684,6 +2701,10 @@ export async function switchSessionConnectedServiceAuth(
           if (confirmSavedChoice && turnDeferral.queue.hasRunnerHeldSwitch(sessionId)) return failureResult('switch_cancelled');
           return await settleEvidence(admittedSelection);
         }
+        const replacement = admittedSelection?.replacing.values().next().value;
+        const [serviceId, binding] = replacement
+          ? [replacement, admittedSelection.normalized.bindingsByServiceId[replacement]] as const
+          : selection;
 
         // A native leg has no credential staging. Settle its continuity before
         // acknowledging the runner hold and carry the admitted result to apply.
@@ -2703,7 +2724,8 @@ export async function switchSessionConnectedServiceAuth(
             : null;
           for (const [serviceId, next] of nextByServiceId) {
             const previous = previousByServiceId.get(serviceId) ?? null;
-            if (next.source !== 'native' || !effectiveBindingChanged(previous, next)) continue;
+            if (next.source !== 'native' || admittedSelection.retired.has(serviceId)
+              || !effectiveBindingChanged(previous, next)) continue;
             const basis = projectSwitchContinuity({ ...continuityInput, serviceId, previous, next }, brokeredModelPool, input.ownMachine ?? true);
             const result = await input.resolveContinuity(basis);
             if (result.mode === 'unsupported') {

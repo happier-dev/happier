@@ -631,7 +631,7 @@ describe('switchSessionConnectedServiceAuth', () => {
   let catalogRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
     catalogRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.muse'] } });
+      runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.muse', 'happier.agent.pi'] } });
   });
   afterAll(async () => { await catalogRuntime?.dispose(); });
   it('acknowledges a native sign-in restart while the runner is answering ahead of the daemon turn event', async () => {
@@ -3430,7 +3430,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       spawnOptions: {
         directory: '/tmp/project',
         resume: 'spawn-resume-1',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
         connectedServices: {
           v: 2,
           bindingsByServiceId: {
@@ -3480,7 +3480,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: vi.fn(),
       request: {
         sessionId: 'sess_1',
-        agentId: 'claude',
+        agentId: 'pi',
         bindings: multiServiceBindings({
           anthropicProfileId: 'anthropic-new',
           claudeSubscriptionProfileId: 'subscription-new',
@@ -3768,6 +3768,93 @@ describe('switchSessionConnectedServiceAuth', () => {
       toProfileId: null,
       reason: 'manual',
     }), expect.any(Function));
+  });
+
+  it.each([
+    { agentId: 'codex', keyService: 'happier.voice.openai/openai', accountService: 'happier.agent.codex/openai-codex' },
+    { agentId: 'claude', keyService: 'happier.agent.claude/anthropic', accountService: 'happier.agent.claude/claude-subscription' },
+  ].flatMap(agent => ([
+    { incumbent: 'key', winner: 'account', merged: true },
+    { incumbent: 'account', winner: 'key', merged: true },
+    { incumbent: 'both', winner: 'account', merged: false },
+    { incumbent: 'both', winner: 'key', merged: false },
+    { incumbent: 'native', winner: null, merged: true },
+  ] as const).map(scenario => ({ ...agent, ...scenario }))))(
+    'switches exclusive model accounts for $agentId from $incumbent to $winner', async ({ agentId, keyService, accountService, incumbent, winner, merged }) => {
+    const keyBindings: ConnectedServiceBindingsV2 = {
+      v: 2,
+      bindingsByServiceId: {
+        [keyService]: { source: 'connected', selection: 'profile', profileId: 'key' },
+      },
+    };
+    const accountBindings: ConnectedServiceBindingsV2 = {
+      v: 2,
+      bindingsByServiceId: {
+        [accountService]: { source: 'connected', selection: 'profile', profileId: 'account' },
+      },
+    };
+    const both = { ...keyBindings.bindingsByServiceId, ...accountBindings.bindingsByServiceId };
+    const previous: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId:
+      incumbent === 'both' ? both : incumbent === 'native' ? {} :
+        (incumbent === 'key' ? keyBindings : accountBindings).bindingsByServiceId };
+    const winnerBindings = winner === 'key' ? keyBindings : accountBindings;
+    const tracked = trackedSession({
+      spawnOptions: {
+        directory: '/tmp/project',
+        backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
+        connectedServices: previous,
+      },
+    });
+    const restartSession = vi.fn(async () => {});
+    const hotApply = vi.fn(async () => ({ ok: true as const }));
+    const persistSessionBindings = vi.fn();
+
+    const result = await switchSessionConnectedServiceAuth({
+      core: createCore(),
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      getChildren: () => [tracked],
+      api: {
+        listConnectedServiceProfiles: async ({ serviceId }) => ({
+          serviceId,
+          profiles: [
+            { profileId: 'key', status: 'connected' },
+            { profileId: 'account', status: 'connected' },
+          ],
+        }),
+        getConnectedServiceAuthGroup: async () => null,
+      },
+      resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+      restartSession,
+      hotApply,
+      registerHotApplyTargets: () => {},
+      persistSessionBindings,
+      emitSessionEvent: () => {},
+      request: {
+        sessionId: 'sess_1',
+        agentId,
+        bindings: {
+          v: 2,
+          bindingsByServiceId: merged ? both : winnerBindings.bindingsByServiceId,
+        },
+      },
+    });
+
+    if (winner === null) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'continuity_unsupported' });
+      expect(tracked.spawnOptions?.connectedServices).toEqual(previous);
+      expect(persistSessionBindings).not.toHaveBeenCalled();
+      expect(restartSession).not.toHaveBeenCalled();
+    } else {
+      const dropped = winner === 'key' ? accountBindings : keyBindings;
+      const [droppedServiceId] = Object.keys(dropped.bindingsByServiceId);
+      const expected = {
+        v: 2, bindingsByServiceId: { ...winnerBindings.bindingsByServiceId, [droppedServiceId]: { source: 'native' } },
+      };
+      expect(result).toMatchObject({ ok: true, action: 'restart_requested', normalizedBindings: expected });
+      expect(tracked.spawnOptions?.connectedServices).toEqual(expected);
+      expect(restartSession).toHaveBeenCalledOnce();
+    }
+    expect(hotApply).not.toHaveBeenCalled();
   });
 
   it('rejects connected-service bindings unsupported by the target agent before profile lookup', async () => {
@@ -6855,7 +6942,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     const tracked = trackedSession({
       spawnOptions: {
         directory: '/tmp/project',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
         connectedServices: multiServiceBindings({
           anthropicProfileId: 'old-anthropic',
           claudeSubscriptionProfileId: 'old-claude-subscription',
@@ -6896,7 +6983,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: vi.fn(),
       request: {
         sessionId: 'sess_1',
-        agentId: 'claude',
+        agentId: 'pi',
         bindings: multiServiceBindings({
           anthropicProfileId: 'new-anthropic',
           claudeSubscriptionProfileId: 'new-claude-subscription',
@@ -6946,7 +7033,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     const tracked = trackedSession({
       spawnOptions: {
         directory: '/tmp/project',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
         connectedServices: multiServiceBindings({
           anthropicProfileId: 'old-anthropic',
           claudeSubscriptionProfileId: 'old-claude-subscription',
@@ -6987,7 +7074,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent,
       request: {
         sessionId: 'sess_1',
-        agentId: 'claude',
+        agentId: 'pi',
         bindings: multiServiceBindings({
           anthropicProfileId: 'new-anthropic',
           claudeSubscriptionProfileId: 'new-claude-subscription',
@@ -7009,7 +7096,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     const tracked = trackedSession({
       spawnOptions: {
         directory: '/tmp/project',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
         connectedServices: multiServiceBindings({
           anthropicProfileId: 'old-anthropic',
           claudeSubscriptionProfileId: 'old-claude-subscription',
@@ -7050,7 +7137,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: vi.fn(),
       request: {
         sessionId: 'sess_1',
-        agentId: 'claude',
+        agentId: 'pi',
         bindings: multiServiceBindings({
           anthropicProfileId: 'new-anthropic',
           claudeSubscriptionProfileId: 'new-claude-subscription',
@@ -7184,7 +7271,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     const tracked = trackedSession({
       spawnOptions: {
         directory: '/tmp/project',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
         connectedServices: multiServiceBindings({
           anthropicProfileId: 'old-anthropic',
           claudeSubscriptionProfileId: 'old-claude-subscription',
@@ -7219,7 +7306,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: () => {},
       request: {
         sessionId: 'sess_1',
-        agentId: 'claude',
+        agentId: 'pi',
         bindings: multiServiceBindings({
           anthropicProfileId: 'new-anthropic',
           claudeSubscriptionProfileId: 'new-claude-subscription',
@@ -7244,7 +7331,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     const tracked = trackedSession({
       spawnOptions: {
         directory: '/tmp/project',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
         connectedServices: multiServiceBindings({
           anthropicProfileId: 'old-anthropic',
           claudeSubscriptionProfileId: 'old-claude-subscription',
@@ -7283,7 +7370,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: vi.fn(),
       request: {
         sessionId: 'sess_1',
-        agentId: 'claude',
+        agentId: 'pi',
         bindings: multiServiceBindings({
           anthropicProfileId: 'new-anthropic',
           claudeSubscriptionProfileId: 'new-claude-subscription',
@@ -7371,7 +7458,7 @@ describe('switchSessionConnectedServiceAuth', () => {
 });
 
 describe('stopped FX session switching', () => {
-  it('refuses a stopped FX switch for the unusable pool even when the first login is available', async () => {
+  it('refuses a stopped FX switch to an unusable pool', async () => {
     const fxAssets = Object.fromEntries(await Promise.all((FX_PLUGIN.manifest.contributes.resources ?? []).flatMap(resource =>
       resource.kind === 'asset' && typeof resource.path === 'string'
         ? [readFile(join(import.meta.dirname, '../../../../../../packages/plugins/fx', resource.path)).then(contents => [resource.path, contents] as const)]
@@ -7392,7 +7479,6 @@ describe('stopped FX session switching', () => {
     const fxAgent = fxRuntime.registry.contributes.agents.find(agent =>
       agent.identity?.pluginId === FX_PLUGIN.manifest.id && agent.identity.localId === 'fx');
     if (!fxAgent) throw new Error('The authored FX Agent was not admitted');
-    const loginServiceId = 'happier.agent.codex/openai-codex';
     const poolServiceId = 'happier.voice.openai/openai';
     const pool = group({ serviceId: 'openai', members: [{ ...group().members[0], serviceId: 'openai' }] });
     const api = {
@@ -7433,10 +7519,10 @@ describe('stopped FX session switching', () => {
     });
     const transport = vi.spyOn(axios, 'get').mockResolvedValue({
       status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-        ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'next' },
-        authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        ref: { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: pool.activeProfileId! },
+        authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
         configurationRevision: null,
-        content: { t: 'plain', v: { v: 1, values: { accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh' } } },
+        content: { t: 'plain', v: { v: 1, values: { apiKey: 'fixture-openai-key' } } },
         metadata: { scopes: [] },
       }),
     });
@@ -7444,11 +7530,16 @@ describe('stopped FX session switching', () => {
     const persistSessionBindings = vi.fn(unexpectedWrite);
     const registerHotApplyTargets = vi.fn();
     const emitSessionEvent = vi.fn();
+    const credentials = { token: 'synthetic-account-token', encryption: null };
     const result = await switchSessionConnectedServiceAuth({
       core: createCore(), getChildren: () => [], api, qualifiedConnectedAccountApi,
       resolveInactiveSession: async () => ({ agentId: fxAgent.id, connectedServices: codexBindings('old'), cwd: root }),
       materializeRuntimeAuthSelection: input => materializeSessionConnectedServiceRuntimeAuthSelection({
-        credentials: { token: 'synthetic-account-token', encryption: null }, api: api as unknown as ApiClient,
+        credentials, api: api as unknown as ApiClient,
+        validateGroupMutationCurrentness: input => validateConnectedServiceGroupMutationCurrentness({
+          input, credentials, api,
+          readGroup: async () => ({ activeConnectedAccountId: pool.activeProfileId, generation: pool.generation }),
+        }),
         activeServerDir: root, baseDir: join(root, 'materialized'), input,
         connectedAccountsOwner: purposeOwner, activatePurposeBindings: purposeOwner.activatePurposeBindings,
         processEnv: { HOME: join(root, 'empty-native-home') },
@@ -7456,7 +7547,6 @@ describe('stopped FX session switching', () => {
       persistSessionBindings, registerHotApplyTargets, emitSessionEvent,
       resolveContinuity: unexpectedWrite, restartSession: unexpectedWrite, hotApply: unexpectedWrite,
       request: { sessionId: 'inactive-fx', agentId: fxAgent.id, bindings: { v: 2, bindingsByServiceId: {
-        [loginServiceId]: { source: 'connected', selection: 'profile', profileId: 'next' },
         [poolServiceId]: { source: 'connected', selection: 'group', groupId: pool.groupId },
       } } },
     });

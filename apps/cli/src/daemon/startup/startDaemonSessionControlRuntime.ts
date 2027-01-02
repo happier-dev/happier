@@ -7626,6 +7626,7 @@ export async function startDaemonSessionControlRuntime(
                 next,
                 previousBindings: continuityPreviousBindings,
                 normalizedBindings,
+                replacesExclusiveAccount,
                 connectedServiceMaterializationIdentityV1,
                 vendorResumeId,
                 runtimeAuthSelection,
@@ -7671,7 +7672,9 @@ export async function startDaemonSessionControlRuntime(
                       ) ?? continuityPreviousBindings)
                     : continuityPreviousBindings,
                   toBindings: normalizedBindings,
+                  replacesExclusiveAccount,
                   accountSettings: readSessionSettings(),
+                  processEnv: params.processEnv,
                   targetMaterializedRoot:
                     continuityContext.targetMaterializedRoot,
                   targetMaterializedEnv: continuityContext.targetMaterializedEnv,
@@ -19401,6 +19404,7 @@ export async function startDaemonSessionControlRuntime(
                 next,
                 previousBindings,
                 normalizedBindings,
+                replacesExclusiveAccount,
                 connectedServiceMaterializationIdentityV1,
                 vendorResumeId,
                 runtimeAuthSelection,
@@ -19447,6 +19451,7 @@ export async function startDaemonSessionControlRuntime(
                       previousBindings)
                     : previousBindings,
                   toBindings: normalizedBindings,
+                  replacesExclusiveAccount,
                   accountSettings: readSessionSettings(),
                   processEnv: params.processEnv,
                   targetMaterializedRoot:
