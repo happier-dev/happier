@@ -412,6 +412,141 @@ async function captureEncryptedActionHome(secret: Uint8Array, accountScopedWrite
     return account;
 }
 
+it.each(['matching', 'changed', 'unbound', 'failed', 'away'] as const)('waits for the cold Project Scripts installation pin (%s)', async outcome => {
+    const { createProjectManifestActionClient } = await import('@/components/projects/projectSetup/projectManifestActionClient');
+    const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+    const { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } = await import('@happier-dev/protocol/machines/machineReadBatchV1');
+    const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+    const { ServerScopedTransportUnavailableError } = await import('@/sync/runtime/homeCarrier');
+    await initializeRealAppRuntimeForTests();
+    installHomeGovernanceBoundaries(homes);
+    const { sync } = await import('@/sync/sync');
+    const secret = new Uint8Array(32).fill(61);
+    const captured = await captureEncryptedActionHome(secret, 1);
+    const homeId = binding.serverIdentityId;
+    const machineId = 'cold-scripts-machine';
+    const installationId = 'cold-scripts-installation';
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(63));
+    const recipient = installationRecipientAnswerFixture(installation, installationId);
+    const custodian = { accountId: 'scripts-custodian', displayName: 'Scripts custodian' };
+    const ownerProof = await signGuestComputerFixture({ installation: recipient, homeId, machineId, custodianAccountId: custodian.accountId });
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const checkout = { id: 'cold-scripts-checkout', serverId: homeId, machineId, rootPath: '/repo', createdAtMs: 1 };
+    const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', randomBytes: getRandomBytes,
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    });
+    const key = { kind: 'workspace-ref' as const, serverId: homeId, id: checkout.id };
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+        rows: [{ key, revision: 1, content: projectCipher.seal({ key, value: checkout }) }] } });
+    const workspace = { serverId, workspaceId: checkout.id, machineId, rootPath: checkout.rootPath };
+    const { encryption } = await captured.resolveAccountEncryption();
+    if (!encryption) throw new Error('Expected encrypted Account material');
+    const dataKey = new Uint8Array(32).fill(65);
+    const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }));
+    const pins = outcome === 'changed' ? installationKeyPairFixture(new Uint8Array(32).fill(67)) : installation;
+    const machine = createMachineFixture({ id: machineId, installationId,
+        metadata: createMachineMetadataFixture(outcome === 'unbound' ? {} : machineMetadataKeysFixture(pins.publicKey)) });
+    const [metadata] = await (await encryption.openEncryption(dataKey)).encrypt([machine.metadata]);
+    const row = {
+        ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId, machine }),
+        storageMode: 'e2ee' as const, metadata: encodeBase64(metadata!), dataEncryptionKey,
+        keyBasis: { dataEncryptionKey, metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
+        installationMlDsa65PublicKey: recipient.installationMlDsa65PublicKey,
+        installationXWingPublicKey: recipient.installationXWingPublicKey,
+        accessClass: 'restricted' as const,
+        access: AccessibleMachineAccessV1Schema.parse({ custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready' }),
+    };
+    const inventoryEntered = createDeferred<void>();
+    const releaseInventory = createDeferred<void>();
+    let inventoryRequestCount = 0;
+    const authorized = createDeferred<void>();
+    const actionId = 'projects.inspect';
+    const actionPath = `/v1/actions/${actionId}`;
+    const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const result = {
+        definition: { basis: { kind: 'absent' }, document: null },
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+        importCandidates: [],
+    };
+    homes.answer(serverId, 'GET /v1/machines', { body: [] });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, request) => {
+        if (new Headers(request.init?.headers).get('accept') !== MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1) {
+            inventoryRequestCount += 1;
+            inventoryEntered.resolve();
+            await releaseInventory.promise;
+            if (outcome === 'away') throw new ServerScopedTransportUnavailableError();
+            if (outcome === 'failed') return { status: 500, body: { error: 'internal_error' } };
+        }
+        return { body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json() };
+    } });
+    homes.answer(serverId, authorizationPath, { select: body => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        expect(envelope.target).toEqual({ kind: 'machine', machineId,
+            project: { machineId, directory: '.', workspaceRefId: checkout.id } });
+        authorized.resolve();
+        return { body: { v: 1, token: 'cold-script-authorization', binding: {
+            ...binding, actionId, requestId: envelope.requestId, target: envelope.target,
+            machineId, installationId, admittedMachineRole: 'use', restrictedTarget: true,
+            accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+        }, installationRecipient: { ...recipient, accessClass: 'restricted', ...ownerProof } } };
+    } });
+    homes.answer(serverId, actionPath, { select: body => {
+        const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the Home-admitted encrypted Project inspection');
+        const opened = openManagedControllerActionCodecV1({ authorization: executionAuthorization, machineId, installationId,
+            serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
+        if (!opened) throw new Error('Expected the Project inspection to open on its Machine');
+        const actionBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+        expect(openExternalActionRequestV2({ envelope, binding: actionBinding, material: opened.material,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual({
+            workspace: { ...workspace, serverId: homeId }, read: { kind: 'scripts' },
+        });
+        return { body: prepareExternalActionResponseV2({ request: envelope, binding: actionBinding, executedMachineId: machineId,
+            material: opened.material, randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
+    } });
+    await setActiveServerId(serverId, { scope: 'device' });
+    await restoreConnectionToActiveServer(captured.credentials);
+    try {
+        await sync.refreshMachines();
+        expect(storage.getState().machines[machineId]).toBeUndefined();
+        const inventory = sync.ensureMachineInventoryTarget({ serverId, machineId }).catch(error => error);
+        await inventoryEntered.promise;
+        const card = createProjectManifestActionClient({ workspace, expectedAccountId: captured.accountId });
+        const inspection = card.inspect().then(value => ({ value }), error => ({ error }));
+        await Promise.race([authorized.promise, inspection.then(settled => {
+            throw new Error('Project inspection settled before Home authorization', { cause: settled });
+        })]);
+        // Let the authorized call run while the Machine content is still held at the Home.
+        const whileLoading = await Promise.race([inspection, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+        expect(whileLoading).toBe('pending');
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        releaseInventory.resolve();
+        const settled = await inspection;
+        await inventory;
+        expect(inventoryRequestCount).toBe(1);
+        if (outcome === 'matching') {
+            expect(settled).toEqual({ value: result });
+            expect(homes.requestsFor(actionPath)).toHaveLength(1);
+        } else {
+            const code = {
+                away: 'transport_unavailable',
+                failed: 'machine_inventory_unavailable',
+                changed: 'installation_key_mismatch',
+                unbound: 'installation_key_unbound',
+            }[outcome];
+            expect(settled).toMatchObject({ error: { code, effectAttempted: false } });
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        }
+    } finally {
+        releaseInventory.resolve();
+        await disconnectActiveServerConnection();
+    }
+});
+
 it.each(['plain', 'e2ee'] as const)('reads no Role changes for a new %s Account with no overrides row', async mode => {
     const { readUiAccountRoleOverrides } = await import('@/sync/ops/roles/roleSources');
     const captured = mode === 'e2ee' ? await captureEncryptedActionHome(new Uint8Array(32).fill(46), 1) : account;

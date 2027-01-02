@@ -250,7 +250,8 @@ import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccoun
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { HappyError } from '@/utils/errors/errors';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
-import { ServerFetchWriteTimeoutError, type ServerFetch } from '@/sync/http/client';
+import { readHomeTransportFailure, ServerFetchWriteTimeoutError, type ServerFetch } from '@/sync/http/client';
+import { hasCurrentMachineMetadata, readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1,
@@ -503,6 +504,46 @@ export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | nul
     return readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.storageMode,
         installationKeyFingerprint: machine.metadata.installationKeyFingerprint,
         installationXWingKeyFingerprint: machine.metadata.installationXWingKeyFingerprint });
+}
+
+/** Join the inventory owner's exact read before handing a required pin to the installation sealer. */
+async function readRequiredOpenedExecutorKeyPin(
+    account: LazyActionAccountContext, machineId: string, signal?: AbortSignal,
+): Promise<ReturnType<typeof readOpenedExecutorKeyPin>> {
+    const { scope } = account.accountLifetime;
+    const state = storage.getState();
+    if (!areServerAccountScopesEqual(state.profileScope, scope)) return null;
+    const machine = state.machines[machineId];
+    if (!machine || (!hasCurrentMachineMetadata(machine) && readMachineInventoryRowReadiness(machine) === 'pending')) {
+        await withActionAccountRequestSignal(account, signal, async ownedSignal => {
+            const { sync } = await import('@/sync/sync');
+            account.assertCurrent();
+            ownedSignal?.throwIfAborted();
+            if (!sync || !areServerAccountScopesEqual(storage.getState().profileScope, scope)) return;
+            let onAbort: (() => void) | undefined;
+            try {
+                const read = sync.ensureMachineInventoryTarget({ serverId: account.serverId, machineId });
+                // Cancellation leaves the shared inventory read available to the Project and other callers.
+                const cancelled = new Promise<never>((_, reject) => {
+                    onAbort = () => reject(ownedSignal?.reason);
+                    ownedSignal?.addEventListener('abort', onAbort, { once: true });
+                });
+                await Promise.race([read, cancelled]);
+            } catch (error) {
+                account.assertCurrent();
+                ownedSignal?.throwIfAborted();
+                if (parseActionExecuteFailure(error)) throw error;
+                const code = readHomeTransportFailure(error) ?? 'machine_inventory_unavailable';
+                throw createActionExecuteFailureError({ ...failure(code), effectAttempted: false,
+                    failureCause: projectActionFailureCauseV1(error, 'machines.inventory') });
+            } finally {
+                if (onAbort) ownedSignal?.removeEventListener('abort', onAbort);
+            }
+            account.assertCurrent();
+            ownedSignal?.throwIfAborted();
+        });
+    }
+    return readOpenedExecutorKeyPinForScope(scope, machineId, true);
 }
 
 export function readActiveContentRoot(account: LazyActionAccountContext): Uint8Array | undefined {
@@ -1025,7 +1066,7 @@ export async function prepareUiSessionRunWorkKeyHandoff(input: Readonly<{
         if (!guestWorkKey)
             throw createActionExecuteFailureError({ ...failure('requester_account_material_unavailable'), effectAttempted: false });
         return sealSessionRunStartWorkKeyV1({ ...scope, ...recipient, request, requestId: randomUUID(),
-            executorKeyPin: readOpenedExecutorKeyPin(account, machineId, true), randomBytes: getRandomBytes, guestWorkKey });
+            executorKeyPin: await readRequiredOpenedExecutorKeyPin(account, machineId, signal), randomBytes: getRandomBytes, guestWorkKey });
     } finally {
         for (const key of keys) key.fill(0);
     }
@@ -4034,8 +4075,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
-                        : readOpenedExecutorKeyPin(account, root.machineId,
-                            Boolean(scopedScript) || encryptedReviewStart && !root.restrictedTarget && installationRecipient?.accessClass === 'full'),
+                        : root.accountEncryptionMode === 'e2ee' && (scopedScript
+                            || encryptedReviewStart && !root.restrictedTarget && installationRecipient?.accessClass === 'full')
+                            ? await readRequiredOpenedExecutorKeyPin(account, root.machineId, params.signal)
+                            : readOpenedExecutorKeyPin(account, root.machineId),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
                     ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
