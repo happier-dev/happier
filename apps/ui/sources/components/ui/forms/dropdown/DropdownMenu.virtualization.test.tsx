@@ -140,7 +140,7 @@ async function openMenu(
     await act(async () => {
       screen
         .findByTestId(`dropdown-option-${rowId}:scroll-frame`)!
-        .props.onKeyDown({
+        .props.onKeyDownCapture({
           nativeEvent: { key },
           preventDefault() {},
           stopPropagation() {},
@@ -242,7 +242,7 @@ describe('DropdownMenu with a very long list', () => {
     await act(async () => {
       screen
         .findByTestId(`dropdown-option-file-${LARGE - 1}:scroll-frame`)!
-        .props.onKeyDown({
+        .props.onKeyDownCapture({
           nativeEvent: { key: 'Enter' },
           preventDefault() {},
           stopPropagation() {},

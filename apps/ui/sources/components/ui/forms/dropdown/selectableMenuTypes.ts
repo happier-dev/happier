@@ -44,6 +44,7 @@ export type SelectableMenuItem = Readonly<{
     /** Optional left/right visuals (icon, shortcut chip, checkmark, etc). */
     left?: React.ReactNode;
     right?: React.ReactNode;
+    rightElementOutsidePressable?: boolean;
     hasSubmenu?: boolean;
     /** Tree nesting in levels: the row's content steps in by the shared tree step while its fill keeps the full row. */
     treeDepth?: number;
@@ -94,3 +95,8 @@ export type SelectableMenuCategoryDecorations = Readonly<Record<string, Readonly
     titleMeta?: string;
     note?: string;
 }>>>;
+
+/** The id a web listbox option carries, for the search field that points at it. */
+export function selectableMenuOptionId(listId: string, index: number): string {
+    return `${listId}-option-${index}`;
+}

@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
-import { ActionListSection } from '@/components/ui/lists/ActionListSection';
+import { ActionListMenu, ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
 import { t } from '@/text';
@@ -96,6 +96,7 @@ export function BrowserToolbarOverflowMenu(props: Readonly<{
             {open ? (
                 <Popover
                     open={open}
+                    autoFocusOnOpen={Platform.OS === 'web'}
                     anchorRef={anchorRef}
                     placement={props.placement ?? 'bottom'}
                     gap={6}
@@ -107,7 +108,7 @@ export function BrowserToolbarOverflowMenu(props: Readonly<{
                 >
                     {({ maxHeight }) => (
                         <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
-                            <View testID={`${props.testID}-panel`}>
+                            <ActionListMenu label={t('browserShell.overflow.open')} testID={`${props.testID}-panel`}>
                                 {sections.map((section, index) => (
                                     <ActionListSection
                                         key={section.id}
@@ -138,7 +139,7 @@ export function BrowserToolbarOverflowMenu(props: Readonly<{
                                         }))}
                                     />
                                 ))}
-                            </View>
+                            </ActionListMenu>
                         </FloatingOverlay>
                     )}
                 </Popover>

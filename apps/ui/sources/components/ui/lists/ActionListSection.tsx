@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
+import { useVerticalRailNavigation } from '@/components/ui/navigation/useVerticalRailNavigation';
 import { SelectableRow } from './SelectableRow';
 import { MENU_ROW_METRICS } from './itemDensityMetrics';
 import { MenuGroupSeparator } from './MenuGroupSeparator';
@@ -86,6 +87,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+const ActionListMenuContext = React.createContext(false);
+
+/** An action-only surface uses the shared vertical navigation owner on web. */
+export function ActionListMenu(props: React.PropsWithChildren<{ label: string; testID?: string }>) {
+    const menuRef = useVerticalRailNavigation();
+    if (Platform.OS !== 'web') return <>{props.children}</>;
+    return (
+        <View ref={menuRef} role="menu" accessibilityLabel={props.label} testID={props.testID}>
+            <ActionListMenuContext.Provider value={true}>{props.children}</ActionListMenuContext.Provider>
+        </View>
+    );
+}
+
 export function ActionListSection(props: {
     title?: string;
     /** Draws a hairline above the section, separating it from the menu section before it. */
@@ -95,6 +109,7 @@ export function ActionListSection(props: {
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const inMenu = React.useContext(ActionListMenuContext);
 
     const actions = React.useMemo(() => {
         return (props.actions ?? []).filter(Boolean) as ActionListItem[];
@@ -109,8 +124,11 @@ export function ActionListSection(props: {
         return icon;
     }, []);
 
-    const renderDefaultItem = React.useCallback((action: ActionListItemContent): React.ReactNode => (
-        <SelectableRow
+    const renderDefaultItem = React.useCallback((action: ActionListItemContent): React.ReactNode => {
+        const checkbox = action.checked ?? (inMenu ? action.selected : undefined);
+        const webRole = !inMenu ? undefined : action.singleChoice ? 'menuitemradio'
+            : checkbox !== undefined ? 'menuitemcheckbox' : 'menuitem';
+        return <SelectableRow
             ref={action.rowRef}
             testID={action.testID}
             destructive={action.destructive}
@@ -128,22 +146,25 @@ export function ActionListSection(props: {
             subtitleLeading={action.subtitleLeading}
             titleStyle={action.destructive ? [styles.label, styles.labelDestructive] : styles.label}
             selected={action.selected}
-            accessibilityButtonSelected={action.selected}
+            accessibilityButtonSelected={inMenu ? undefined : action.selected}
+            webRole={webRole}
             expanded={action.expanded}
             controls={action.controls}
-            {...(action.checked === undefined ? {} : { accessibilityRole: 'checkbox' as const, accessibilityChecked: action.checked })}
+            {...(checkbox === undefined ? {} : { accessibilityRole: 'checkbox' as const, accessibilityChecked: checkbox })}
             {...(action.singleChoice === true ? { accessibilityRole: 'radio' as const, accessibilityChecked: action.selected === true } : {})}
             variant="slim"
             presentation="menu"
-        />
-    ), [renderActionIcon, styles.label, styles.labelDestructive, theme.colors.text.primary]);
+        />;
+    }, [inMenu, renderActionIcon, styles.label, styles.labelDestructive, theme.colors.text.primary]);
 
     if (actions.length === 0) return null;
 
     return (
         <>
         {props.separatorAbove ? <MenuGroupSeparator style={styles.separatorAfterSection} /> : null}
-        <View style={[styles.section, props.separatorAbove ? styles.sectionAfterSeparator : null, props.style]}>
+        <View style={[styles.section, props.separatorAbove ? styles.sectionAfterSeparator : null, props.style]}
+            role={inMenu && props.title ? 'group' : undefined}
+            accessibilityLabel={inMenu ? props.title : undefined}>
             {/* One section label for popover menus: the list owner's, in the title's own case. */}
             {/* A section title stands on the menu's one text edge, with its heading and rows. */}
             {props.title ? (

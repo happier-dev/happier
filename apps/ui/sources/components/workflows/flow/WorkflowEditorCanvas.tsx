@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import {
   Platform,
@@ -882,7 +883,7 @@ function WorkflowCanvasZoomControls({
 }
 
 /** Interactive canvas content keeps its own press and drag; the bare ground pans. */
-const CANVAS_PAN_EXCLUDED = 'button, a, input, textarea, select, [role="button"], [role="link"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"], [role="menuitem"], [draggable="true"], [contenteditable="true"]';
+const CANVAS_PAN_EXCLUDED = `button, a, input, textarea, select, [role="button"], [role="link"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"], ${WEB_MENU_ROW_SELECTOR}, [draggable="true"], [contenteditable="true"]`;
 
 /**
  * Pressing and dragging the bare canvas ground moves the view (web): the scroll position follows the pointer,

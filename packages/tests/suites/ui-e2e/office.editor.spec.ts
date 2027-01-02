@@ -233,7 +233,7 @@ async function openReviewedEditor(page: Page, destination: string) {
         throw error;
     }
     await openFileMenu(page);
-    await page.getByTestId(/^file-menu-connected-editor-/).and(page.getByRole('button')).click();
+    await page.getByTestId(/^file-menu-connected-editor-/).and(page.getByRole('menuitem')).click();
     const dialog = page.getByTestId('connected-editor-dialog');
     await expect(dialog.getByRole('img', { name: fileName })).toBeVisible();
     await expect(dialog.getByTestId('connected-editor-server')).toHaveText(new URL(destination).host);

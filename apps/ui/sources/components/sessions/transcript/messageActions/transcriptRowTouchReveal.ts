@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import { Platform, type GestureResponderEvent } from 'react-native';
 import { gestureTokens } from '@/components/ui/motion/gestureTokens';
@@ -117,7 +118,7 @@ export function isTranscriptRowBodyTap(
   if (typeof Element === 'undefined' || !(target instanceof Element))
     return true;
   const control = target.closest(
-    'a,button,input,textarea,select,[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[contenteditable="true"]',
+    `a,button,input,textarea,select,[role="button"],[role="link"],[role="checkbox"],[role="switch"],${WEB_MENU_ROW_SELECTOR},[contenteditable="true"]`,
   );
   return (
     control === null ||

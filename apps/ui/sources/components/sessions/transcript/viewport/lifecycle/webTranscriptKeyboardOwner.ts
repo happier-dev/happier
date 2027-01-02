@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 
 import { withWebTranscriptScrollElementOnly } from '../../webTranscriptScrollMetrics';
@@ -63,6 +64,7 @@ const TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR = [
     '[role="menu"]',
     '[role="listbox"]',
     '[role="combobox"]',
+    WEB_MENU_ROW_SELECTOR,
 ].join(', ');
 
 const TRANSCRIPT_VIEWPORT_SPACE_CONTROL_SELECTOR = [

@@ -11,8 +11,8 @@ import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPrefer
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { t } from '@/text';
 import type { SelectableRowVariant } from '@/components/ui/lists/SelectableRow';
-import { SelectableMenuResults, type SelectableMenuResultsHandle } from '@/components/ui/forms/dropdown/SelectableMenuResults';
-import type { MenuItemSource, SelectableMenuItemSource, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuSegments, SelectableMenuSwatch } from '@/components/ui/forms/dropdown/selectableMenuTypes';
+import { SelectableMenuResults, type SelectableMenuResultsHandle, type SelectableMenuWebComposite } from '@/components/ui/forms/dropdown/SelectableMenuResults';
+import { selectableMenuOptionId, type MenuItemSource, type SelectableMenuItemSource, type SelectableMenuCategoryDecorations, type SelectableMenuItem, type SelectableMenuSegments, type SelectableMenuSwatch } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useSelectableMenu, CREATE_ITEM_ID } from '@/components/ui/forms/dropdown/useSelectableMenu';
 import { openedFromKeyboard } from '@/components/ui/forms/dropdown/dropdownKeyboardOpen';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
@@ -32,7 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { iconMatchedSpinnerSize } from '@happier-dev/plugin-ui/presentation';
+import { iconMatchedSpinnerSize, isHappierFocusVisible } from '@happier-dev/plugin-ui/presentation';
 import { handleSubmenuBackKey, SUBMENU_POPOVER_GAP_PX, useSubmenuHoverIntent } from '@/components/ui/forms/dropdown/useSubmenuHoverIntent';
 
 const DROPDOWN_ACTION_FRAME_FALLBACK_MS = 100;
@@ -78,6 +78,8 @@ export type DropdownMenuItem = Readonly<{
     /** A way out to a fuller search (a whole-list picker): listed after the matches while a query narrows the rest. */
     keepWhileSearching?: true;
     rightElement?: React.ReactNode;
+    /** A trailing control with its own action, outside the row’s web press target. */
+    rightElementOutsidePressable?: boolean;
     rowContainerStyle?: StyleProp<ViewStyle>;
     disabled?: boolean;
     disabledReason?: string | undefined;
@@ -254,6 +256,7 @@ export type DropdownMenuProps = Readonly<{
     onSelect: (itemId: string, selection?: DropdownMenuSelection) => void;
     /** Destination row decoration defers web activation until press, leaving mouse-down available for dragging. */
     wrapItem?: (item: SelectableMenuItem, content: React.ReactNode) => React.ReactNode;
+    /** Decorate the supplied row renderer. Declare independent controls in the item or row props. */
     renderItem?: React.ComponentProps<typeof SelectableMenuResults>['renderItem'];
     /** When false, selecting an item does not close the popover (useful for multi-select menus). */
     closeOnSelect?: boolean;
@@ -825,6 +828,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                         ? <KeyHint label={item.shortcut} tone="menu" />
                         : null,
             hasSubmenu,
+            rightElementOutsidePressable: item.rightElementOutsidePressable,
         };
     };
     const selectableItems = React.useMemo(() => {
@@ -896,6 +900,28 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         [backFromContent, contentTitle],
     );
     const searchable = props.search === true;
+    const compositeId = React.useId();
+    const webComposite = React.useMemo<SelectableMenuWebComposite | undefined>(() => {
+        if (Platform.OS !== 'web' || props.renderContent) return undefined;
+        let mixed = props.itemRowProps?.rightElementOutsidePressable === true;
+        let checkedCount = 0;
+        let hasCheckedChoices = false;
+        let multiSelectable = false;
+        for (const item of selectableItems) {
+            mixed ||= Boolean(item.segments || item.swatch || item.rightElementOutsidePressable);
+            hasCheckedChoices ||= item.checked !== undefined;
+            multiSelectable ||= item.multiSelect === true;
+            if (item.checked === true) checkedCount++;
+        }
+        return {
+            id: compositeId,
+            role: mixed ? 'group' : searchable ? 'listbox' : 'menu',
+            label: props.popoverAccessibilityLabel ?? props.itemTrigger?.title ?? t(searchable ? 'common.choose' : 'common.moreActions'),
+            hasCheckedChoices,
+            multiSelectable: multiSelectable || checkedCount > 1,
+        };
+    }, [compositeId, props.itemRowProps?.rightElementOutsidePressable, props.itemTrigger?.title, props.popoverAccessibilityLabel,
+        props.renderContent, searchable, selectableItems]);
     // A searched menu keeps the height it opened at: narrowing to a few rows (or none) never shrinks the
     // overlay, so it neither jumps away from its trigger nor re-places itself while the person types.
     const [resultsMinHeight, setResultsMinHeight] = React.useState(0);
@@ -904,7 +930,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         setResultsMinHeight((current) => (height > current ? height : current));
     }, []);
     const followKeyboardSelection = React.useCallback((index: number) => {
-        if (!searchable) resultsRef.current?.focusItem(index);
+        if (!searchable) resultsRef.current?.focusItem(index, { reveal: true });
     }, [searchable]);
     const {
         searchQuery,
@@ -957,12 +983,24 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         () => untitleSheetCategories(filteredCategories, props.popoverAccessibilityLabel),
         [filteredCategories, props.popoverAccessibilityLabel],
     );
-    const openingChoiceIndexRef = React.useRef(focusOpeningChoice && !searchable ? selectedIndex : -1);
+    const [keyboardOpening] = React.useState(() => Platform.OS === 'web' && (
+        focusOpeningChoice || (
+            isHappierFocusVisible() && openedFromKeyboard(typeof document === 'undefined' ? null : document.activeElement)
+        )
+    ));
+    const openingRowRef = React.useRef<{ focus: () => void } | null>(null);
+    const openingChoiceIndexRef = React.useRef(selectedIndex);
+    openingChoiceIndexRef.current = selectedIndex;
+    const submenuOpeningPendingRef = React.useRef(focusOpeningChoice && !searchable);
     const bindResults = React.useCallback((results: SelectableMenuResultsHandle | null) => {
         resultsRef.current = results;
-        if (!results || openingChoiceIndexRef.current < 0) return;
-        results.focusItem(openingChoiceIndexRef.current);
-        openingChoiceIndexRef.current = -1;
+        openingRowRef.current = results && openingChoiceIndexRef.current >= 0
+            ? { focus: () => results.focusItem(openingChoiceIndexRef.current) }
+            : null;
+        if (submenuOpeningPendingRef.current && openingRowRef.current) {
+            submenuOpeningPendingRef.current = false;
+            openingRowRef.current.focus();
+        }
     }, []);
     // Back from a content level gives focus to the row that opened it, once the rows are drawn again.
     React.useEffect(() => {
@@ -973,10 +1011,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     }, [activeSubmenu, filteredItems]);
     // A pointer open highlights no row until the person hovers or uses the keyboard: a resting highlight on the first
     // row reads as a choice already made. A menu opened from the keyboard shows where the keys will move from.
-    const [highlightVisible, setHighlightVisible] = React.useState(false);
-    React.useLayoutEffect(() => {
-        if (Platform.OS === 'web' && openedFromKeyboard(typeof document === 'undefined' ? null : document.activeElement)) setHighlightVisible(true);
-    }, []);
+    const [highlightVisible, setHighlightVisible] = React.useState(Boolean(keyboardOpening));
     const handleResultsSelectionChange = React.useCallback((index: number) => {
         setHighlightVisible(true);
         setSelectedIndex(index);
@@ -1014,9 +1049,9 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         if (anchorRef) handleOpenSubmenuRef.current(itemId, anchorRef, true);
     }, []);
     // Outside a swatch row, Right opens the highlighted submenu and Left returns to the parent menu.
-    const handleSubmenuCrossKey = React.useCallback((key: string): boolean => {
+    const handleSubmenuCrossKey = React.useCallback((key: string, index: number): boolean => {
         if (key === 'ArrowRight') {
-            const item = filteredItems[selectedIndex];
+            const item = filteredItems[index];
             if (!item?.hasSubmenu || item.disabled) return false;
             openSubmenuFromKeyboard(item.id);
             return true;
@@ -1026,11 +1061,11 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             return true;
         }
         return false;
-    }, [filteredItems, openSubmenuFromKeyboard, props.onKeyboardBack, selectedIndex]);
-    const handleKeyDown = React.useCallback((e: any) => {
+    }, [filteredItems, openSubmenuFromKeyboard, props.onKeyboardBack]);
+    const handleKeyDown = React.useCallback((event: unknown, index = selectedIndex) => {
         if (Platform.OS !== 'web') return;
-        setHighlightVisible(true);
-        const key = e?.nativeEvent?.key;
+        const e = event as { key?: string; nativeEvent?: { key?: string }; preventDefault?: () => void; stopPropagation?: () => void };
+        const key = e?.nativeEvent?.key ?? e?.key;
         if (typeof key !== 'string') return;
         // Search fields own ordinary typed text. An unsearched dropdown instead
         // delegates printable keys to the shared prefix-selection owner.
@@ -1047,11 +1082,12 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             // A segmented row is chosen in its own control (its arrows); the row itself names a setting, not a choice.
             if (item.segments) return;
             commitSelection(item.id);
-        }) || (!props.search && handleSubmenuCrossKey(key));
+        }, index) || (!props.search && handleSubmenuCrossKey(key, index));
         if (!handled) return;
+        setHighlightVisible(true);
         e.preventDefault?.();
         e.stopPropagation?.();
-    }, [commitSelection, handleCreate, handleKeyPress, handleSubmenuCrossKey, openSubmenuFromKeyboard, props.search]);
+    }, [commitSelection, handleCreate, handleKeyPress, handleSubmenuCrossKey, openSubmenuFromKeyboard, props.search, selectedIndex]);
     const handleOpenSubmenu = React.useCallback((itemId: string, itemAnchorRef: React.RefObject<unknown>, keyboard = false) => {
         const item = findMenuItem(itemId);
         if (!item?.submenu || item.disabled) return;
@@ -1131,6 +1167,15 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         }}>
             <CompactSearchField
                 menuSearch
+                {...(webComposite?.role === 'listbox' ? {
+                    role: 'combobox',
+                    'aria-autocomplete': 'list',
+                    'aria-expanded': true,
+                    'aria-controls': webComposite.id,
+                    'aria-activedescendant': highlightVisible && filteredItems[selectedIndex]
+                        ? selectableMenuOptionId(webComposite.id, selectedIndex)
+                        : undefined,
+                } : {})}
                 inputRef={inputRef}
                 value={searchQuery}
                 onChangeText={(text) => {
@@ -1141,7 +1186,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 placeholder={props.searchPlaceholder ?? t('common.search')}
                 trailing={props.searchShortcut && hasHardwareKeyboard && searchQuery.length === 0
                     ? <KeyHint label={props.searchShortcut} /> : undefined}
-                onKeyPress={handleKeyDown}
+                onKeyPress={(event) => handleKeyDown(event)}
             />
         </View>
     ) : null;
@@ -1154,7 +1199,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             <DropdownMenuLevel
                 open={true}
                 levelLayout={levelLayout}
-                focusOpeningChoice={submenu.inPlace && activeSubmenu.keyboard}
+                focusOpeningChoice={(Platform.OS === 'web' || submenu.inPlace) && activeSubmenu.keyboard}
                 onOpenChange={(next) => {
                     if (!next) {
                         if (submenu.inPlace) backFromContent();
@@ -1192,7 +1237,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                         paddingPx={contentOwnsHeader ? 0 : contentPadding}
                     />,
                 } : {})}
-                onKeyboardBack={submenu.inPlace ? backFromContent : () => setActiveSubmenu(null)}
+                onKeyboardBack={backFromContent}
                 onSurfacePointerChange={levelLayout ? undefined : handleSubmenuSurfacePointerChange}
             />
             </EnclosingMenuCloseContext.Provider>
@@ -1285,6 +1330,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 {props.leadingContent}
                 <SelectableMenuResults
                     ref={bindResults}
+                    webComposite={webComposite}
+                    expandedItemId={activeSubmenu?.itemId}
                     itemSource={selectableItemSource}
                     wrapItem={props.wrapItem}
                     renderItem={props.renderItem}
@@ -1331,6 +1378,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             followScrollRef={props.popoverFollowScrollRef}
             anchor={props.popoverAnchor}
             autoFocusOnOpen={!focusOpeningChoice || searchable}
+            initialFocusRef={Platform.OS === 'web' ? searchable ? inputRef : keyboardOpening ? openingRowRef : undefined : undefined}
             placement={requestedPlacement}
             gap={props.gap ?? (matchTriggerWidth ? 0 : DROPDOWN_MENU_TRIGGER_GAP_PX)}
             maxHeightCap={maxHeightCap}

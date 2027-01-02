@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import { Dimensions, Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
@@ -333,7 +334,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     const dom = useEntityDragDomBinding({ runtime, sourceId, enabled: hoverCapablePrimaryPointer && !props.readOnly, describe: () => latest.current.member.title,
         canStart: (event, host) => {
             const element = typeof Element !== 'undefined' && event.target instanceof Element ? event.target : null;
-            const control = element?.closest('button,input,textarea,a,[role="button"],[contenteditable="true"]');
+            const control = element?.closest(`button,input,textarea,a,[role="button"],${WEB_MENU_ROW_SELECTOR},[contenteditable="true"]`);
             if (control && control !== host) return false;
             if (typeof window !== 'undefined' && window.getSelection()?.toString()) return false;
             canvas.setGrab(member.key, { x: event.clientX, y: event.clientY });

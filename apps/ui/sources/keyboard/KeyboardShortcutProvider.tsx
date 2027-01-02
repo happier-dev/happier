@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import { followSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { isPrivateEntryOpen } from '@/components/ui/forms/privateEntry';
@@ -723,7 +724,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             // RN Web's Pressable stops every Enter at the button in focus, so a Mod+Enter command never reached
             // the bubble listener from there. Plain Enter stays the button's own press.
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)
-                && (event.target as HTMLElement | null)?.closest?.('button, a[href], [role="button"]')) dispatchEvent(event, false);
+                && (event.target as HTMLElement | null)?.closest?.(`button, a[href], [role="button"], ${WEB_MENU_ROW_SELECTOR}`)) dispatchEvent(event, false);
         };
         const handleKeyUp = (event: KeyboardEvent) => {
             if ([...gestures.current].reverse().some(gesture => gesture.keyUp(event))) {

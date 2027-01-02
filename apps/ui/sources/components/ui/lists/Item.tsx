@@ -297,7 +297,10 @@ export interface ItemProps {
     /** Standard disclosure header state; other accessibility facts keep their existing owners. */
     accessibilityState?: Pick<NonNullable<ViewProps['accessibilityState']>, 'expanded'>;
     accessibilityExpanded?: boolean;
-    webRole?: ViewProps['role'];
+    webRole?: ViewProps['role'] | 'menuitemcheckbox' | 'menuitemradio';
+    webHasPopup?: 'menu';
+    webSelected?: boolean;
+    webExpanded?: boolean;
     /** Explicit web Tab-order override for a parent-owned composite widget. */
     webTabIndex?: 0 | -1;
     accessibilityLevel?: number;
@@ -1082,6 +1085,9 @@ function ItemRow(props: ItemProps & Readonly<{
         accessibilityExpanded: explicitAccessibilityExpanded,
         accessibilityState,
         webRole: webRoleProp,
+        webHasPopup,
+        webSelected,
+        webExpanded,
         webTabIndex,
         accessibilityLevel,
         webKeyShortcuts,
@@ -2732,11 +2738,13 @@ function ItemRow(props: ItemProps & Readonly<{
     // for ordinary buttons or passive rows (for example settings destinations
     // and model-pack status rows). Keep `selected` as the visual owner while
     // omitting the invalid web semantic everywhere that has no selection role.
-    const interactiveAccessibilityState = isCheckboxRole
-        ? { ...sharedItemBehavior.accessibilityState, selected: undefined, checked: accessibilityChecked ?? selected === true }
-        : isWeb && !supportsSelectedAccessibilityState
-            ? { ...sharedItemBehavior.accessibilityState, selected: undefined }
-            : sharedItemBehavior.accessibilityState;
+    const interactiveAccessibilityState = isWeb && interactiveWebRole === 'option'
+        ? { ...sharedItemBehavior.accessibilityState, selected: webSelected ?? selected, checked: undefined }
+        : isCheckboxRole
+            ? { ...sharedItemBehavior.accessibilityState, selected: undefined, checked: accessibilityChecked ?? selected === true }
+            : isWeb && !supportsSelectedAccessibilityState
+                ? { ...sharedItemBehavior.accessibilityState, selected: undefined }
+                : sharedItemBehavior.accessibilityState;
     const webDisabledProps = isWeb && (disabled || loading)
         ? ({
             'data-disabled': 'true',
@@ -2811,7 +2819,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             onKeyDown?.(event);
                             if (!event.defaultPrevented && isKeyboardActivatableRole) handleSemanticKeyDown(event);
                         } : undefined}
-                        {...(interactiveWebRole ? { role: interactiveWebRole } : undefined)}
+                        {...(interactiveWebRole ? { role: interactiveWebRole as ViewProps['role'] } : undefined)}
                         accessibilityRole={interactiveAccessibilityRole}
                         accessibilityLabel={resolvedAccessibilityLabel}
                         accessibilityHint={accessibilityHint}
@@ -2822,9 +2830,10 @@ function ItemRow(props: ItemProps & Readonly<{
                         aria-live={accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion}
                         accessibilityState={interactiveAccessibilityState}
                         aria-current={isWeb ? accessibilityCurrent : undefined}
-                        aria-selected={interactiveWebRole === 'option' && selected !== undefined ? selected : undefined}
-                        aria-checked={isRadioRole || isCheckboxRole ? accessibilityChecked ?? selected === true : undefined}
-                        aria-expanded={accessibilityExpanded}
+                        aria-selected={interactiveWebRole === 'option' ? webSelected ?? selected : undefined}
+                        aria-checked={interactiveWebRole !== 'option' && (isRadioRole || isCheckboxRole) ? accessibilityChecked ?? selected === true : undefined}
+                        aria-expanded={webExpanded ?? accessibilityExpanded}
+                        aria-haspopup={webHasPopup}
                         aria-disabled={disabled || loading ? true : undefined}
                         tabIndex={interactiveTabIndex as 0 | -1 | undefined}
                         disabled={disabled || loading}
@@ -2912,7 +2921,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             onKeyDown?.(event);
                             if (!event.defaultPrevented && isKeyboardActivatableRole) handleSemanticKeyDown(event);
                         } : undefined}
-                {...(interactiveWebRole ? { role: interactiveWebRole } : undefined)}
+                {...(interactiveWebRole ? { role: interactiveWebRole as ViewProps['role'] } : undefined)}
                 accessibilityRole={interactiveAccessibilityRole}
                 accessibilityLabel={resolvedAccessibilityLabel}
                 accessibilityHint={accessibilityHint}
@@ -2923,9 +2932,10 @@ function ItemRow(props: ItemProps & Readonly<{
                 aria-live={accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion}
                 accessibilityState={interactiveAccessibilityState}
                 aria-current={isWeb ? accessibilityCurrent : undefined}
-                aria-selected={interactiveWebRole === 'option' && selected !== undefined ? selected : undefined}
-                aria-checked={isRadioRole || isCheckboxRole ? accessibilityChecked ?? selected === true : undefined}
-                aria-expanded={accessibilityExpanded}
+                aria-selected={interactiveWebRole === 'option' ? webSelected ?? selected : undefined}
+                aria-checked={interactiveWebRole !== 'option' && (isRadioRole || isCheckboxRole) ? accessibilityChecked ?? selected === true : undefined}
+                aria-expanded={webExpanded ?? accessibilityExpanded}
+                aria-haspopup={webHasPopup}
                 aria-disabled={disabled || loading ? true : undefined}
                 tabIndex={interactiveTabIndex as 0 | -1 | undefined}
                 disabled={disabled || loading}
@@ -2960,7 +2970,7 @@ function ItemRow(props: ItemProps & Readonly<{
             {...(isWeb && !disabled && !loading && (onHoverIn || onHoverOut)
                 ? { onPointerEnter: () => onHoverIn?.(), onPointerLeave: () => onHoverOut?.() }
                 : {})}
-            {...(passiveWebRole ? { role: passiveWebRole } : undefined)}
+            {...(passiveWebRole ? { role: passiveWebRole as ViewProps['role'] } : undefined)}
             accessibilityRole={isWeb ? undefined : accessibilityRole}
             accessibilityLabel={accessibilityLabel ?? (passiveWebRole ? generatedAccessibilityLabel : undefined)}
             accessibilityHint={accessibilityHint}
@@ -2971,9 +2981,10 @@ function ItemRow(props: ItemProps & Readonly<{
             aria-live={accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion}
             accessibilityState={interactiveAccessibilityState}
             aria-current={isWeb ? accessibilityCurrent : undefined}
-            aria-selected={interactiveWebRole === 'option' && selected !== undefined ? selected : undefined}
-            aria-checked={isRadioRole || isCheckboxRole ? accessibilityChecked ?? selected === true : undefined}
-            aria-expanded={accessibilityExpanded}
+            aria-selected={interactiveWebRole === 'option' ? webSelected ?? selected : undefined}
+            aria-checked={interactiveWebRole !== 'option' && (isRadioRole || isCheckboxRole) ? accessibilityChecked ?? selected === true : undefined}
+            aria-expanded={webExpanded ?? accessibilityExpanded}
+            aria-haspopup={webHasPopup}
             // Busy is not disabled: a row with no press of its own keeps its outside controls (a Cancel) live and
             // says it is working.
             aria-disabled={disabled ? true : undefined}

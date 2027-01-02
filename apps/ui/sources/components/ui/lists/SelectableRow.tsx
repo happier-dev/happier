@@ -88,6 +88,9 @@ export type SelectableRowProps = Readonly<{
     /** Disclosure state and the web ID of the region opened by the row. */
     expanded?: boolean;
     controls?: string;
+    hasPopup?: 'menu';
+    webId?: string;
+    webSelected?: boolean;
     /**
      * Exposes an applied choice while retaining button activation semantics.
      * Native accessibility uses `selected`; web uses the valid toggle-button
@@ -360,13 +363,14 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         props.onKeyDown?.(event);
     }, [props.onKeyDown]);
     // OptionRow forwards the control props to the same native or web Pressable.
-    const semanticProps: HappierOptionRowControlProps & Pick<React.AriaAttributes, 'aria-expanded' | 'aria-controls'> = {
+    const semanticProps: HappierOptionRowControlProps = {
         testID: props.testID,
         onKeyDown: Platform.OS === 'web' && props.onKeyDown
             ? handleKeyDown
             : undefined,
         accessibilityState: props.expanded === undefined ? accessibilityState : { ...accessibilityState, expanded: props.expanded },
-        ...(Platform.OS === 'web' ? { 'aria-expanded': props.expanded, 'aria-controls': props.controls } : undefined),
+        ...(Platform.OS === 'web' ? { nativeID: props.webId, 'aria-expanded': props.expanded, 'aria-controls': props.controls,
+            'aria-haspopup': props.hasPopup, 'aria-selected': props.webSelected } : undefined),
         accessibilityRole: Platform.OS === 'web' ? undefined : (props.accessibilityRole ?? (props.onPress ? 'button' : undefined)),
         accessibilityLabel,
         ...(webRole ? { role: webRole } : undefined),

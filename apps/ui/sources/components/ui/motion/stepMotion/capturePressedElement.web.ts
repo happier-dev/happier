@@ -1,7 +1,8 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import { captureElementFlightRect } from '../rectFlight';
 import type { StepAnchor } from './stepMotionTypes';
 
-const stepControls = 'button, a[href], input, textarea, select, [role="button"], [role="link"], [role="radio"], [role="tab"], [role="option"]';
+const stepControls = `button, a[href], input, textarea, select, [role="button"], [role="link"], [role="radio"], [role="tab"], ${WEB_MENU_ROW_SELECTOR}`;
 
 export function findInteractiveWebStepTarget(target: EventTarget | null): HTMLElement | null {
     return target instanceof Element ? target.closest<HTMLElement>(stepControls) : null;

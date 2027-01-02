@@ -8,14 +8,18 @@ import { SelectableRow, type SelectableRowVariant } from '@/components/ui/lists/
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { ItemGroupSelectionContext } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
-import type { SelectableMenuCategory, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuItemSource } from './selectableMenuTypes';
+import { selectableMenuOptionId, type SelectableMenuCategory, type SelectableMenuCategoryDecorations, type SelectableMenuItem, type SelectableMenuItemSource } from './selectableMenuTypes';
 import { Text } from '@/components/ui/text/Text';
 import type { ScrollItemLayoutHandler, ScrollItemLayoutRegistrar, ScrollViewportSource } from '@/components/ui/scroll/useScrollRectIntoView';
 import { MENU_ROW_METRICS, MENU_ROW_SHAPE } from '@/components/ui/lists/itemDensityMetrics';
 import { MenuGroupSeparator } from '@/components/ui/lists/MenuGroupSeparator';
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
 import { HAPPIER_MENU_ROW_TEXT, HappierSegmentedChoice, resolveHappierCollectionTreeChildIndentPx, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiHostPalette } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+
+// The RNW host accepts composite ARIA roles that the native View types omit.
+const CompositeView = View as React.ComponentType<Omit<React.ComponentProps<typeof View>, 'role'> & { role?: React.AriaRole }>;
 
 type RowFrameStyle = React.ComponentProps<typeof View>['style'];
 
@@ -60,6 +64,7 @@ const INTERACTIVE_DESCENDANT_SELECTOR = [
     '[role="link"]',
     '[role="checkbox"]',
     '[role="radio"]',
+    WEB_MENU_ROW_SELECTOR,
 ].join(',');
 
 const useBrowserLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect;
@@ -157,7 +162,8 @@ function SelectableMenuRowFrame(props: {
     testID: string;
     style: RowFrameStyle;
     onMouseDownCapture: ((event: unknown) => void) | undefined;
-    onKeyDown: ((event: unknown) => void) | undefined;
+    onKeyDown?: (event: unknown) => void;
+    onKeyDownCapture?: (event: unknown) => void;
     onPointerEnter: ((event: unknown) => void) | undefined;
     onLayout: ScrollItemLayoutHandler | undefined;
     /** Web: focus entered this row (focus events bubble in React). */
@@ -175,6 +181,7 @@ function SelectableMenuRowFrame(props: {
                 style: props.style as React.CSSProperties | undefined,
                 onMouseDownCapture: props.onMouseDownCapture,
                 onKeyDown: props.onKeyDown,
+                onKeyDownCapture: props.onKeyDownCapture,
                 onPointerEnter: props.onPointerEnter,
                 onFocus: props.onFocus,
             },
@@ -213,13 +220,14 @@ const SWATCH_FILL_SIZE = 18;
 type RenderedMenuEntry = Readonly<{ swatchGroup: string | null; node: React.ReactElement }>;
 
 /** Consecutive swatches of one group wrap together in a single row; every other entry stays a row. */
-function groupSwatchRuns(entries: readonly RenderedMenuEntry[], rowStyle: object): React.ReactNode[] {
+function groupSwatchRuns(entries: readonly RenderedMenuEntry[], rowStyle: object, webGroupLabel: string | undefined): React.ReactNode[] {
     const output: React.ReactNode[] = [];
     let run: React.ReactElement[] = [];
     let runGroup: string | null = null;
     const flush = () => {
         if (run.length === 0) return;
-        output.push(<View key={`swatch-row:${String(run[0]!.key)}`} style={rowStyle}>{run}</View>);
+        output.push(<View key={`swatch-row:${String(run[0]!.key)}`} style={rowStyle}
+            role={webGroupLabel ? 'radiogroup' : undefined} aria-label={webGroupLabel}>{run}</View>);
         run = [];
     };
     for (const entry of entries) {
@@ -524,9 +532,20 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export type SelectableMenuResultsHandle = Readonly<{ focusItem: (index: number) => void }>;
+/** `reveal` also scrolls the row into view: the keys may reach past the fold of whichever surface scrolls the rows. */
+export type SelectableMenuResultsHandle = Readonly<{ focusItem: (index: number, options?: Readonly<{ reveal?: boolean }>) => void }>;
+
+export type SelectableMenuWebComposite = Readonly<{
+    role: 'menu' | 'listbox' | 'group';
+    label: string;
+    id: string;
+    hasCheckedChoices: boolean;
+    multiSelectable: boolean;
+}>;
 
 type SelectableMenuResultsProps = {
+    webComposite?: SelectableMenuWebComposite;
+    expandedItemId?: string;
     /** Decorated destinations must remain mounted until press so browser dragging can start. */
     wrapItem?: (item: SelectableMenuItem, content: React.ReactNode) => React.ReactNode;
     /** Materialize live presentation only for rows demanded by the shared viewport. */
@@ -550,7 +569,7 @@ type SelectableMenuResultsProps = {
     >;
     registerItemLayout?: ScrollItemLayoutRegistrar;
     /** Shared DropdownMenu keyboard policy, delegated through each focusable row. */
-    onKeyDown?: (event: unknown) => void;
+    onKeyDown?: (event: unknown, index: number) => void;
     /**
      * Whether the highlighted row or swatch draws its highlight (default true). A menu opened by a pointer draws
      * none until the person hovers or uses the keyboard: a resting highlight on the first row reads as a choice.
@@ -589,6 +608,11 @@ function MenuCheckBox(props: Readonly<{ checked: boolean; rowKind: 'selectableRo
         : glyph;
 }
 
+function focusMenuRow(node: HTMLElement, reveal: boolean): void {
+    focusFirstEntryWithin(node);
+    if (reveal) node.scrollIntoView?.({ block: 'nearest' });
+}
+
 export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandle, SelectableMenuResultsProps>(function SelectableMenuResults(props, ref) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -600,24 +624,25 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
 
     const allItems = React.useMemo(() => props.categories.flatMap((c) => c.items), [props.categories]);
     // A row the keyboard moves focus to may not be mounted yet (End in a long menu): focus it once it is.
-    const pendingFocusIdRef = React.useRef<string | null>(null);
+    const pendingFocusRef = React.useRef<Readonly<{ id: string; reveal: boolean }> | null>(null);
     React.useImperativeHandle(ref, () => ({
-        focusItem(index) {
+        focusItem(index, options) {
             if (Platform.OS !== 'web') return;
             const item = allItems[index];
             if (!item || item.disabled) return;
             const node = rowAnchorRefs.current.get(String(item.id))?.current as unknown as HTMLElement | null;
-            pendingFocusIdRef.current = node ? null : String(item.id);
-            if (node) focusFirstEntryWithin(node);
+            const reveal = options?.reveal === true;
+            pendingFocusRef.current = node ? null : { id: String(item.id), reveal };
+            if (node) focusMenuRow(node, reveal);
         },
     }), [allItems]);
     useBrowserLayoutEffect(() => {
-        const pendingId = pendingFocusIdRef.current;
-        if (pendingId === null) return;
-        const node = rowAnchorRefs.current.get(pendingId)?.current as unknown as HTMLElement | null;
+        const pending = pendingFocusRef.current;
+        if (pending === null) return;
+        const node = rowAnchorRefs.current.get(pending.id)?.current as unknown as HTMLElement | null;
         if (!node) return;
-        pendingFocusIdRef.current = null;
-        focusFirstEntryWithin(node);
+        pendingFocusRef.current = null;
+        focusMenuRow(node, pending.reveal);
     });
 
     // Measured heights: rows by id (kept across filtering), group chrome by key. A new measurement re-places the rows
@@ -804,16 +829,24 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
         [allItems.length],
     );
 
+    const composite = props.webComposite;
+    const compositeProps = composite ? {
+        role: composite.role,
+        nativeID: composite.id,
+        'aria-label': composite.label,
+        'aria-multiselectable': composite.role === 'listbox' && composite.multiSelectable ? true : undefined,
+    } : undefined;
     if (props.categories.length === 0 || allItems.length === 0) {
-        if (!props.emptyLabel) return null;
+        const listbox = composite?.role === 'listbox' ? <CompositeView {...compositeProps} /> : null;
+        if (!props.emptyLabel) return listbox;
         // A composed empty state owns its own padding and type; a sentence takes the menu's.
-        if (typeof props.emptyLabel !== 'string') return <>{props.emptyLabel}</>;
+        if (typeof props.emptyLabel !== 'string') return <>{listbox}{props.emptyLabel}</>;
         return (
-            <View style={styles.emptyContainer}>
+            <>{listbox}<View style={styles.emptyContainer}>
                 <Text style={styles.emptyText}>
                     {props.emptyLabel}
                 </Text>
-            </View>
+            </View></>
         );
     }
 
@@ -821,7 +854,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
     const rowKind = props.rowKind ?? 'selectableRow';
 
     const content = (
-        <View style={styles.container}>
+        <CompositeView style={styles.container} {...compositeProps}>
             {props.categories.map((category, categoryIndex) => {
                 if (category.items.length === 0) return null;
 
@@ -850,6 +883,13 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                     const submenuAnchorRef = getSubmenuAnchorRef(String(item.id));
                     const testIdSafeItemId = String(item.id).replace(/[^a-zA-Z0-9_-]/g, '_');
                     const optionTestID = item.testID ?? `dropdown-option-${testIdSafeItemId}`;
+                    const handleRowKeyDown = Platform.OS === 'web' && props.onKeyDown
+                        ? (event: unknown) => {
+                            const keyboardEvent = asWebMouseDownActivationEvent(event);
+                            if (!item.segments && startsFromInteractiveDescendant(keyboardEvent, optionTestID)) return;
+                            props.onKeyDown?.(event, itemIndex);
+                        }
+                        : undefined;
                     const handleOptionMouseDownCapture =
                         Platform.OS === 'web' && !props.wrapItem
                             ? ((event: unknown) => {
@@ -887,7 +927,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                     rowAnchorRef={rowAnchorRef}
                                     style={undefined}
                                     onMouseDownCapture={undefined}
-                                    onKeyDown={Platform.OS === 'web' ? props.onKeyDown : undefined}
+                                    onKeyDown={handleRowKeyDown}
                                     onPointerEnter={undefined}
                                     onLayout={getRowLayoutHandler(String(item.id), itemIndex)}
                                 >
@@ -936,7 +976,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                     rowAnchorRef={rowAnchorRef}
                                     style={SWATCH_FRAME_STYLE}
                                     onMouseDownCapture={handleOptionMouseDownCapture}
-                                    onKeyDown={Platform.OS === 'web' ? props.onKeyDown : undefined}
+                                    onKeyDownCapture={handleRowKeyDown}
                                     onPointerEnter={undefined}
                                     onLayout={getRowLayoutHandler(String(item.id), itemIndex)}
                                 >
@@ -983,6 +1023,15 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                         };
                     }
                     const renderRow = (item: SelectableMenuItem): React.ReactNode => {
+                        const nativeCheckRole = item.checked === undefined ? undefined : checkRole;
+                        const listbox = composite?.role === 'listbox';
+                        const webRole = listbox ? 'option' : composite?.role === 'menu'
+                            ? (nativeCheckRole ? menuCheckRole : 'menuitem')
+                            : composite?.role === 'group' ? (nativeCheckRole ?? 'button') : undefined;
+                        const webId = listbox ? selectableMenuOptionId(composite.id, itemIndex) : undefined;
+                        const webSelected = listbox ? item.checked ?? (!composite.hasCheckedChoices && !composite.multiSelectable && isSelected) : undefined;
+                        const webExpanded = composite && item.hasSubmenu ? props.expandedItemId === item.id : undefined;
+                        const hasPopup = webExpanded !== undefined ? 'menu' : undefined;
                         const treeIndentPx = item.treeDepth ? item.treeDepth * resolveHappierCollectionTreeChildIndentPx() : 0;
                         return rowKind === 'item' ? (
                             <Item
@@ -1001,7 +1050,13 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 subtitleLines={item.rowSubtitleLines}
                                 accessibilityLabel={item.accessibilityLabel}
                                 accessibilityRole={item.checked === undefined ? props.itemProps?.accessibilityRole : checkRole}
-                                webRole={item.checked === undefined ? props.itemProps?.webRole : checkRole}
+                                webRole={webRole ?? (item.checked === undefined ? props.itemProps?.webRole : checkRole)}
+                                webId={webId ?? props.itemProps?.webId}
+                                webSelected={webSelected}
+                                webHasPopup={hasPopup}
+                                webExpanded={webExpanded}
+                                rightElementOutsidePressable={Platform.OS === 'web' && item.rightElementOutsidePressable
+                                    ? true : props.itemProps?.rightElementOutsidePressable}
                                 accessibilityChecked={item.checked ?? props.itemProps?.accessibilityChecked}
                                 icon={item.left ?? left}
                                 rightElement={trailingOf(item)}
@@ -1030,7 +1085,12 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 subtitleTrailing={item.subtitleTrailing}
                                 accessibilityLabel={item.accessibilityLabel}
                                 accessibilityRole={item.checked === undefined ? undefined : checkRole}
-                                webRole={item.checked === undefined ? undefined : menuCheckRole}
+                                webRole={webRole ?? nativeCheckRole}
+                                webId={webId}
+                                webSelected={webSelected}
+                                hasPopup={hasPopup}
+                                expanded={webExpanded}
+                                rightElementOutsidePressable={Platform.OS === 'web' && item.rightElementOutsidePressable}
                                 accessibilityChecked={item.checked}
                                 // A nested choice steps its content in from the menu's text edge; its fill keeps the full row.
                                 containerStyle={treeIndentPx > 0
@@ -1086,7 +1146,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             rowAnchorRef={rowAnchorRef}
                             style={item.hasSubmenu ? SUBMENU_ANCHOR_FRAME_STYLE : ROW_FRAME_STYLE}
                             onMouseDownCapture={handleOptionMouseDownCapture}
-                            onKeyDown={Platform.OS === 'web' ? props.onKeyDown : undefined}
+                            onKeyDownCapture={handleRowKeyDown}
                             onPointerEnter={rowFramePointerEnter}
                             onLayout={scrollFrameLayout}
                             onFocus={measuring && focusedIndex !== itemIndex
@@ -1132,7 +1192,8 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                 const separated = renderedCategories > 0 && (props.separateCategories === true || untitledAfterAnother);
                 renderedCategories++;
                 return (
-                    <View key={category.id}>
+                    <View key={category.id} role={composite && category.title.trim() ? 'group' : undefined}
+                        aria-label={composite && category.title.trim() ? category.title : undefined}>
                         {separated ? <MenuGroupSeparator onLayout={chromeLayout(`${category.id}:separator`, MENU_ROW_METRICS.groupSeparatorSpacingPx * 2)} /> : null}
                         {showCategoryTitles && category.title.trim().length > 0 ? (
                             decoration?.icon || decoration?.titleMeta ? (
@@ -1147,12 +1208,12 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 </Text>
                             )
                         ) : null}
-                        {groupSwatchRuns(categoryItems, styles.swatchRow)}
+                        {groupSwatchRuns(categoryItems, styles.swatchRow, composite ? category.title || composite.label : undefined)}
                         {decoration?.note ? <Text style={styles.categoryNote} onLayout={chromeLayout(`${category.id}:note`)}>{decoration.note}</Text> : null}
                     </View>
                 );
             })}
-        </View>
+        </CompositeView>
     );
 
     if (rowKind === 'item') {

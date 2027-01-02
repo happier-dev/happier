@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import { I18nManager, Platform, View, type LayoutChangeEvent, type ScrollView } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -678,7 +679,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
         if (!node?.addEventListener) return;
         const capture = (event: PointerEvent) => {
             const element = typeof Element !== 'undefined' && event.target instanceof Element ? event.target : null;
-            const control = element?.closest('button,input,textarea,a,[role="button"],[role="switch"],[role="radio"],[contenteditable="true"]');
+            const control = element?.closest(`button,input,textarea,a,[role="button"],[role="switch"],[role="radio"],${WEB_MENU_ROW_SELECTOR},[contenteditable="true"]`);
             allowBody.current = event.pointerType !== 'touch'
                 && (!control || control.getAttribute('data-entity-drag-body') === 'true')
                 && !(typeof window !== 'undefined' && window.getSelection()?.toString());

@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import {
   FloatingWindowResizeEdges,
@@ -201,7 +202,7 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
     if (
       !target ||
       !region?.contains(target) ||
-      target.closest('button, [role="button"], a, input, textarea')
+      target.closest(`button, [role="button"], ${WEB_MENU_ROW_SELECTOR}, a, input, textarea`)
     )
       return;
     start(event, 'move');

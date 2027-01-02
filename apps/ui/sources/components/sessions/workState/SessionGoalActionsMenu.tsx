@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
+import { ActionListMenu, ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { t } from '@/text';
@@ -69,6 +69,7 @@ export function SessionGoalActionsMenu(props: Readonly<{
                 accessibilityRole="button"
                 accessibilityLabel={t('common.moreActions')}
                 accessibilityHint={t('common.moreActionsHint')}
+                {...(Platform.OS === 'web' ? { hasPopup: 'menu' as const, expanded: open } : {})}
                 disabled={props.disabled}
                 onPress={() => setOpen((current) => !current)}
                 style={[styles.trigger, props.disabled ? { opacity: BUSY_DIM_OPACITY } : null]}
@@ -77,6 +78,7 @@ export function SessionGoalActionsMenu(props: Readonly<{
             </HappierPressable>
             <Popover
                 open={open}
+                autoFocusOnOpen={Platform.OS === 'web'}
                 anchorRef={anchorRef}
                 placement="left"
                 gap={8}
@@ -98,7 +100,9 @@ export function SessionGoalActionsMenu(props: Readonly<{
                         keyboardShouldPersistTaps="always"
                         edgeFades={Platform.OS === 'web' ? undefined : { top: true, bottom: true, size: 24 }}
                     >
-                        <ActionListSection actions={items} />
+                        <ActionListMenu label={t('common.moreActions')}>
+                            <ActionListSection actions={items} />
+                        </ActionListMenu>
                     </FloatingOverlay>
                 )}
             </Popover>

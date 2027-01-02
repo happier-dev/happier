@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { isHappierTextEntryTarget, resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
+import { WEB_MENU_ROW_SELECTOR } from './webFocusableElements';
 import { getKeyboardCommand, resolveKeyboardCommands } from './commands';
 import { formatKeybindingLabel, getKeybindingMatchFailure, isPrimaryModifierMouseEvent, parseKeybindingRule } from './bindings';
 import type { ParsedKeybindingRule } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
@@ -474,7 +475,7 @@ export function isKeyboardTargetHidden(target: EventTarget | null): boolean {
     return false;
 }
 
-const ENTER_PRESSES = ['button', 'a', ...['button', 'link', 'tab', 'switch', 'radio', 'checkbox', 'menuitem', 'option'].map(role => `[role="${role}"]`)].join(',');
+const ENTER_PRESSES = `button,a,[role="button"],[role="link"],[role="tab"],[role="switch"],[role="radio"],[role="checkbox"],${WEB_MENU_ROW_SELECTOR}`;
 
 /**
  * Whether Enter presses the control in focus. A surface that takes Enter for itself (a story's next page) leaves
@@ -492,8 +493,8 @@ export function readKeyboardContextFromEventTarget(target: EventTarget | null): 
         isEditableTarget,
         isComposerTarget: isEditableTarget && element?.closest?.('[data-testid="session-composer-input"], [data-testid="new-session-composer-input"]') != null,
         isInteractiveTarget: tagName === 'button' || tagName === 'a'
-            || element?.closest?.('[role="button"],[role="slider"],[role="menuitem"],[role="radio"],[role="checkbox"]') != null,
-        ownsMoveKeys: element?.closest?.('[role="slider"],[role="menuitem"]') != null,
+            || element?.closest?.(`[role="button"],[role="slider"],[role="radio"],[role="checkbox"],${WEB_MENU_ROW_SELECTOR}`) != null,
+        ownsMoveKeys: element?.closest?.(`[role="slider"],${WEB_MENU_ROW_SELECTOR}`) != null,
         isComposing: false,
     };
 }

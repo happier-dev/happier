@@ -25,7 +25,12 @@ export type HappierOptionRowControlProps = Readonly<{
     accessibilityRole?: 'button' | 'radio';
     accessibilityState?: Readonly<{ disabled?: boolean; selected?: boolean; checked?: boolean }>;
     role?: React.AriaRole;
+    nativeID?: string;
     'aria-checked'?: boolean;
+    'aria-controls'?: string;
+    'aria-expanded'?: boolean;
+    'aria-haspopup'?: 'menu';
+    'aria-selected'?: boolean;
     'aria-pressed'?: boolean;
     tabIndex?: -1 | 0;
     pointerEvents?: 'box-none' | 'auto';
@@ -35,6 +40,8 @@ export type HappierOptionRowControlProps = Readonly<{
     onMouseDownCapture?: (event: unknown) => void;
     onKeyDown?: (event: unknown) => void;
 }>;
+
+const OPTION_ROW_TOOLTIP_WEB_ROLES = ['button', 'checkbox', 'radio', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio'] as const;
 
 // The same host component is RNW on web, where role accepts the full ARIA union.
 // Keep that host-only extension here rather than narrowing the public control contract to native roles.
@@ -109,9 +116,16 @@ export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOption
         ? { role: role as React.ComponentProps<typeof Pressable>['role'] }
         : undefined;
     if (props.disabled && props.disabledReason !== undefined) {
+        const tooltipRole = Platform.OS === 'web' ? OPTION_ROW_TOOLTIP_WEB_ROLES.find(candidate => candidate === role) : undefined;
         return <HappierPressable
             themeSurface={props.themeSurface}
-            accessibilityRole={controlProps.accessibilityRole ?? 'menuitem'}
+            accessibilityRole={tooltipRole ?? controlProps.accessibilityRole ?? 'menuitem'}
+            nativeID={controlProps.nativeID}
+            checked={controlProps['aria-checked']}
+            selected={controlProps['aria-selected']}
+            expanded={controlProps['aria-expanded']}
+            controls={controlProps['aria-controls']}
+            hasPopup={controlProps['aria-haspopup']}
             accessibilityLabel={controlProps.accessibilityLabel}
             testID={controlProps.testID}
             tabIndex={-1}

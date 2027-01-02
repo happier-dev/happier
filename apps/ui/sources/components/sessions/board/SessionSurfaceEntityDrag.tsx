@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { I18nManager, Platform, View, type ScrollView, type LayoutChangeEvent } from 'react-native';
@@ -78,7 +79,7 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
         describe: () => latest.current?.title ?? '',
         canStart: event => {
             const element = typeof Element !== 'undefined' && event.target instanceof Element ? event.target : null;
-            return !element?.closest('button,input,textarea,a,[role="button"],[contenteditable="true"]')
+            return !element?.closest(`button,input,textarea,a,[role="button"],${WEB_MENU_ROW_SELECTOR},[contenteditable="true"]`)
                 && !(typeof window !== 'undefined' && window.getSelection()?.toString());
         },
     });

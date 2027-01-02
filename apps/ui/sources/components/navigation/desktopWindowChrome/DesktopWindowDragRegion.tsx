@@ -1,4 +1,5 @@
 import { useDesktopWindowChromePolicy } from '@/hooks/ui/useDesktopWindowChromePolicy';
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import { desktopWindowChromeUsesAppDragRegions } from '@/utils/platform/desktopWindowBridge';
 import * as React from 'react';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
@@ -47,6 +48,7 @@ const NON_DRAGGABLE_TARGET_SELECTOR = [
     'textarea',
     'select',
     '[role="button"]',
+    WEB_MENU_ROW_SELECTOR,
     // React Native Web Pressable hosts can be focusable divs without a button role.
     '[tabindex]:not([tabindex="-1"])',
     // Tabs in the title strip (the workspace bar) activate, reorder and open their menu; the gaps

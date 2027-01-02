@@ -96,7 +96,7 @@ const pause = async () => { await act(async () => { await new Promise(resolve =>
 
 async function press(name: string): Promise<void> {
   const control = await vi.waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLElement>('[role="button"],[role="menuitem"],[role="menuitemcheckbox"],[role="checkbox"]')]
+    const found = [...document.querySelectorAll<HTMLElement>('[role="button"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="checkbox"],[role="radio"],[role="option"]')]
       .filter(node => (node.getAttribute('aria-label') ?? node.textContent ?? '').startsWith(name)).at(-1);
     if (!found) throw new Error(`No control named ${name}`);
     return found;

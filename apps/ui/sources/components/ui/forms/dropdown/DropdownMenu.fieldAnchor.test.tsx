@@ -151,8 +151,8 @@ it('checks a searchable select’s current value, including an explicit None cho
       .findAllHostsByTestId(`member:${id}`)
       .map(
         (node) =>
-          (node.props.accessibilityState as { checked?: boolean } | undefined)
-            ?.checked ?? node.props['aria-checked'],
+          // A searched menu is a listbox: its options say "selected" for the choice in force.
+          node.props['aria-selected'],
       )
       .find((value) => value !== undefined);
   expect(checked('none')).toBe(true);

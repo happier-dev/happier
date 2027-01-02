@@ -123,7 +123,7 @@ export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: 
         ...(missing.data ? [{ ...item('data', t('workflowSuites.start.addData'), 'database', 'state'), submenu: { inPlace: true as const, maxWidthCap: DATA_MENU_PX, title: t('workflowSuites.start.data'), separateCategories: true,
             items: dataItems(state.data, <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />) } }] : []),
         ...(missing.services && offers.services ? [item('services', t('workflowSuites.start.addServices'), 'globe', 'state')] : []),
-        ...(moments.length < 2 ? [] : [{ id: 'when', title: t('workflowSuites.start.when'), category: 'when', keepMenuOpen: true }]),
+        ...(moments.length < 2 ? [] : [{ id: 'when', title: t('workflowSuites.start.when'), category: 'when', keepMenuOpen: true, rightElementOutsidePressable: true }]),
         item('step-script', t('workflowSuites.start.addScript'), 'terminal', 'steps'),
         item('step-service', t('workflowSuites.start.addService'), 'hard-drives', 'steps'),
         item('step-test', t('workflowSuites.start.addTest'), 'check-square', 'steps'),

@@ -47,6 +47,7 @@ it('lets a checkbox inside a menu row handle the pointer press and keeps the men
                     id: 'sessions',
                     title: 'Sessions',
                     testID: 'sessions-row',
+                    rightElementOutsidePressable: true,
                     rightElement: (
                         <span
                             role="checkbox"

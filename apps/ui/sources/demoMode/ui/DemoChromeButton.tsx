@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { ActionListSection } from '@/components/ui/lists/ActionListSection';
+import { ActionListMenu, ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -49,12 +49,13 @@ export const DemoChromeButton = React.memo(function DemoChromeButton(
   if (props.placement === 'phone' && shellPresent) return null;
   const listInMenu = !floats;
   const ink = theme.colors.state.neutral.foreground;
+  const menuLabel = t('common.demo.menuA11y');
   return (
     <View ref={anchorRef} collapsable={false} style={styles.anchor}>
       <HappierPressable
         testID={`demo-chrome-button-${props.placement}`}
         accessibilityRole="button"
-        accessibilityLabel={t('common.demo.menuA11y')}
+        accessibilityLabel={menuLabel}
         expanded={open}
         hasPopup="menu"
         onPress={toggle}
@@ -88,16 +89,10 @@ export const DemoChromeButton = React.memo(function DemoChromeButton(
           portal={MENU_PORTAL}
           maxWidthCap={DEMO_MENU_WIDTH_PX}
           onRequestClose={close}
+          autoFocusOnOpen={Platform.OS === 'web' && !listInMenu}
         >
-          {({ maxHeight, maxWidth }) => (
-            <FloatingOverlay
-              maxHeight={maxHeight}
-              surfaceChrome="theme"
-              containerStyle={{ width: Math.min(maxWidth, DEMO_MENU_WIDTH_PX) }}
-            >
-              {listInMenu ? (
-                <DemoTryThisCard presentation="menu" onNavigate={close} />
-              ) : null}
+          {({ maxHeight, maxWidth }) => {
+            const actions = (
               <ActionListSection
                 separatorAbove={listInMenu}
                 actions={[
@@ -131,8 +126,22 @@ export const DemoChromeButton = React.memo(function DemoChromeButton(
                   },
                 ]}
               />
-            </FloatingOverlay>
-          )}
+            );
+            return (
+              <FloatingOverlay
+                maxHeight={maxHeight}
+                surfaceChrome="theme"
+                containerStyle={{ width: Math.min(maxWidth, DEMO_MENU_WIDTH_PX) }}
+              >
+                {listInMenu ? (
+                  <>
+                    <DemoTryThisCard presentation="menu" onNavigate={close} />
+                    {actions}
+                  </>
+                ) : <ActionListMenu label={menuLabel}>{actions}</ActionListMenu>}
+              </FloatingOverlay>
+            );
+          }}
         </Popover>
       ) : null}
     </View>

@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX, type ItemAction } from '@/components/ui/lists/itemActions';
 import { Popover, type PopoverPlacement, type PopoverPortalOptions, type PopoverRenderProps } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
-import { ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
+import { ActionListMenu, ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { t } from '@/text';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
@@ -347,13 +347,16 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
         const accessibilityHint = t('common.moreActionsHint');
         const toggleOverflow = () => setShowOverflow((v) => !v);
         const onRequestClose = () => setShowOverflow(false);
-        const content = showOverflow ? <View ref={overflowRowsRef}>{overflowActionSections.map((section, index) => {
+        const sections = showOverflow ? overflowActionSections.map((section, index) => {
             const custom = props.renderOverflowSection?.(section);
             const separated = index > 0 && section.title.length === 0;
             return <React.Fragment key={section.id}>{custom === undefined
                 ? <ActionListSection title={section.title} actions={section.actions} separatorAbove={separated} />
                 : custom}</React.Fragment>;
-        })}</View> : null;
+        }) : null;
+        const content = sections && (props.renderOverflowSection
+            ? <View ref={overflowRowsRef}>{sections}</View>
+            : <ActionListMenu label={accessibilityLabel}>{sections}</ActionListMenu>);
 
         return (
             <View key="overflow" style={{ position: 'relative' }}>

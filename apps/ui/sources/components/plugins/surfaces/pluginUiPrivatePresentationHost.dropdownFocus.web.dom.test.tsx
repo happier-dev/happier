@@ -465,7 +465,7 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         expect(reads).toEqual(['Urgent']);
 
         await type(search, '');
-        const projects = document.querySelector<HTMLElement>('[role="button"][aria-label="Projects"]')!;
+        const projects = document.querySelector<HTMLElement>('[role="option"][aria-label="Projects"]')!;
         expect(projects).not.toBeNull();
         await act(async () => dispatchPointerPress(projects));
         const values = await vi.waitFor(() => {
@@ -489,26 +489,26 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         const onSelect = vi.fn();
         const trigger = await renderDropdown(<SubmenuHarness component={component} onSelect={onSelect} />, 'plugin-submenu');
         await act(async () => { dispatchPointerPress(trigger); await waitForPopoverCommit(); });
-        // Core DropdownMenu uses actionable button rows, including submenu parents.
-        await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Move to"]')).not.toBeNull());
-        const parent = document.querySelector<HTMLElement>('[role="button"][aria-label="Move to"]')!;
+        // DropdownMenu exposes both the submenu parent and its action as menu items.
+        await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Move to"]')).not.toBeNull());
+        const parent = document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Move to"]')!;
         await act(async () => {
             parent.focus();
             parent.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
         });
-        await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Work"]')).not.toBeNull());
-        expect(document.querySelector('[role="button"][aria-label="Work"] [data-testid="menu-item-face"]')).not.toBeNull();
+        await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Work"]')).not.toBeNull());
+        expect(document.querySelector('[role="menuitem"][aria-label="Work"] [data-testid="menu-item-face"]')).not.toBeNull();
         expect(onSelect).not.toHaveBeenCalled();
         await act(async () => {
-            const leaf = document.querySelector<HTMLElement>('[role="button"][aria-label="Work"]')!;
+            const leaf = document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Work"]')!;
             leaf.focus();
             leaf.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
         });
-        await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Work"]')).toBeNull());
+        await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Work"]')).toBeNull());
         expect(trigger.getAttribute('aria-expanded')).toBe('true');
         await act(async () => { dispatchPointerPress(parent); });
-        await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Work"]')).not.toBeNull());
-        await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Work"]')!.click(); });
+        await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Work"]')).not.toBeNull());
+        await act(async () => { document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Work"]')!.click(); });
         await vi.waitFor(() => expect(onSelect).toHaveBeenCalledWith('work', expect.anything()));
         expect(trigger.getAttribute('aria-expanded')).toBe('false');
     });
@@ -642,13 +642,13 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             </PluginUiProvider>;
         }
         const option = (id: string) => document.querySelector<HTMLElement>(`[data-testid="dropdown-option-${id}"]`);
-        const checks = () => ['mine', 'everyone'].map(id => option(id)?.getAttribute('aria-checked'));
+        const selection = () => ['mine', 'everyone'].map(id => option(id)?.getAttribute('aria-selected'));
 
         try {
             await renderContent(<AuthorMenu rows={initialRows} selectedId="mine" />);
-            await vi.waitFor(() => expect(checks()).toEqual(['true', 'false']));
+            await vi.waitFor(() => expect(selection()).toEqual(['true', 'false']));
             await act(async () => { root?.render(<AuthorMenu rows={initialRows} selectedId="everyone" />); });
-            expect(checks()).toEqual(['false', 'true']);
+            expect(selection()).toEqual(['false', 'true']);
             await act(async () => { root?.render(<AuthorMenu rows={updatedRows} selectedId="everyone" />); });
             const search = document.querySelector<HTMLInputElement>('input[placeholder="Search"]')!;
             await act(async () => {
@@ -724,12 +724,12 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             const onSelect = vi.fn();
             const trigger = await renderDropdown(<SubmenuHarness onSelect={onSelect} />, 'plugin-submenu');
             await act(async () => { dispatchPointerPress(trigger); await waitForPopoverCommit(); });
-            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Move to"]')).not.toBeNull());
+            await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Move to"]')).not.toBeNull());
             // Ordinary menus use the core phone panel; the public `sheet` option
             // instead applies choices in place and deliberately keeps them open.
             expect(document.querySelectorAll('[data-testid="popover-push.root"]')).toHaveLength(1);
             const openChild = async () => { await act(async () => {
-                document.querySelector<HTMLElement>('[role="button"][aria-label="Move to"]')!.click();
+                document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Move to"]')!.click();
             }); };
             await openChild();
             await vi.waitFor(() => expect(document.querySelector('[data-testid="popover-push.back"]')).not.toBeNull());
@@ -742,9 +742,9 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             await vi.waitFor(() => expect(document.querySelector('[data-testid="popover-push.view"]')).toBeNull());
             expect(trigger.getAttribute('aria-expanded')).toBe('true');
             await openChild();
-            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Work"]')).not.toBeNull());
-            expect(document.querySelector('[role="button"][aria-label="Work"] [data-testid="menu-item-face"]')).not.toBeNull();
-            await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Work"]')!.click(); });
+            await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Work"]')).not.toBeNull());
+            expect(document.querySelector('[role="menuitem"][aria-label="Work"] [data-testid="menu-item-face"]')).not.toBeNull();
+            await act(async () => { document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Work"]')!.click(); });
             // Submenu selection is deferred through the core menu's frame scheduler;
             // flush its parent close before observing the controlled trigger state.
             await vi.waitFor(async () => {
@@ -764,10 +764,10 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             expect(document.querySelector('[data-testid="draft-props.parent.value"]')).toBeNull();
             expect(document.querySelector('[data-testid="draft-props.labels.value"]')).not.toBeNull();
             await act(async () => { dispatchPointerPress(more); await waitForPopoverCommit(); });
-            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Parent"]')).not.toBeNull());
-            await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Parent"]')!.click(); });
-            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Bucket usage by time zone"]')).not.toBeNull());
-            await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Bucket usage by time zone"]')!.click(); });
+            await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Parent"]')).not.toBeNull());
+            await act(async () => { document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Parent"]')!.click(); });
+            await vi.waitFor(() => expect(document.querySelector('[role="option"][aria-label="Bucket usage by time zone"]')).not.toBeNull());
+            await act(async () => { document.querySelector<HTMLElement>('[role="option"][aria-label="Bucket usage by time zone"]')!.click(); });
             await vi.waitFor(async () => {
                 await act(async () => {});
                 expect(onParent).toHaveBeenCalledWith('task-1');
@@ -818,11 +818,11 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             await choose('Report back');
             await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
             await openPicker();
-            await vi.waitFor(() => expect(row('Alpha')?.getAttribute('aria-checked')).toBe('true'));
+            await vi.waitFor(() => expect(row('Alpha')?.getAttribute('aria-selected')).toBe('true'));
             await choose('Beta');
             await vi.waitFor(() => expect(commit).toHaveBeenLastCalledWith({ discussion: { serverId, discussionId: 'beta' } }));
             await openPicker();
-            await vi.waitFor(() => expect(row('Beta')?.getAttribute('aria-checked')).toBe('true'));
+            await vi.waitFor(() => expect(row('Beta')?.getAttribute('aria-selected')).toBe('true'));
             await choose('Unlink from Beta');
             await vi.waitFor(() => expect(commit).toHaveBeenLastCalledWith({ discussion: null }));
         } finally { dimensions.mockRestore(); }
@@ -834,8 +834,8 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             const onParent = vi.fn();
             const more = await renderDropdown(<PropertyMoreHarness onParent={onParent} empty />, 'draft-props.more');
             await act(async () => { dispatchPointerPress(more); await waitForPopoverCommit(); });
-            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Parent"]')).not.toBeNull());
-            await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Parent"]')!.click(); });
+            await vi.waitFor(() => expect(document.querySelector('[role="menuitem"][aria-label="Parent"]')).not.toBeNull());
+            await act(async () => { document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Parent"]')!.click(); });
             await vi.waitFor(() => expect(document.querySelector('[data-testid="popover-push.view"]')?.textContent).toContain('Nothing to choose yet'));
             expect(onParent).not.toHaveBeenCalled();
         } finally { dimensions.mockRestore(); }

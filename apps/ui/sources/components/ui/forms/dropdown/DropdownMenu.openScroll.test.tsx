@@ -71,7 +71,7 @@ describe('DropdownMenu opening scroll position', () => {
 
     it('follows the highlight once the user moves it with the keys', async () => {
         const { screen, scrollTo } = await openMenu(null);
-        await act(async () => { screen.findByTestId('row:c:scroll-frame')!.props.onKeyDown({ nativeEvent: { key: 'ArrowDown' }, preventDefault() {}, stopPropagation() {} }); });
+        await act(async () => { screen.findByTestId('row:c:scroll-frame')!.props.onKeyDownCapture({ nativeEvent: { key: 'ArrowDown' }, preventDefault() {}, stopPropagation() {} }); });
         expect(scrollTo).toHaveBeenCalled();
     });
 
@@ -88,7 +88,7 @@ describe('DropdownMenu opening scroll position', () => {
 
     it.each([null, 'c'])('leaves manual scroll alone when pointer hover follows keyboard navigation (opening choice %s), then resumes following the keyboard', async selectedId => {
         const { screen, scrollTo, scroller } = await openMenu(selectedId);
-        const key = (id: string, value: string) => screen.findByTestId(`row:${id}:scroll-frame`)!.props.onKeyDown({
+        const key = (id: string, value: string) => screen.findByTestId(`row:${id}:scroll-frame`)!.props.onKeyDownCapture({
             nativeEvent: { key: value }, preventDefault() {}, stopPropagation() {},
         });
         await act(async () => { key('c', 'ArrowDown'); });

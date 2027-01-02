@@ -88,7 +88,7 @@ it('moves through the options menu with the arrow keys, and to its last row with
             renderOverflowSurface={({ children }) => <div data-testid="open-menu">{children}</div>}
             actions={['rename', 'duplicate', 'remove'].map(id => ({ id, title: id, icon: 'pencil', onPress: () => {} }))} />));
         await act(async () => container.querySelector<HTMLElement>('[data-testid="options"]')!.click());
-        const rows = [...container.querySelectorAll<HTMLElement>('[data-testid="open-menu"] [role="button"], [data-testid="open-menu"] button')];
+        const rows = [...container.querySelectorAll<HTMLElement>('[data-testid="open-menu"] [role="menuitem"]')];
         expect(rows.map(row => row.textContent)).toEqual(['rename', 'duplicate', 'remove']);
         const press = (key: string) => act(async () => {
             document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
@@ -257,15 +257,12 @@ it.each([
         trigger.focus();
         await act(async () => trigger.click());
         await vi.waitFor(() => expect(document.querySelector(`[data-testid="${actionId}"]`)).not.toBeNull());
-        const option = document.querySelector<HTMLElement>(`[data-testid="${actionId}"]`)!;
+        const option = document.querySelector<HTMLElement>(`[role="menuitem"][data-testid="${actionId}"]`)!;
         await act(async () => {
             option.focus();
             if (input === 'keyboard') {
                 option.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
                 option.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
-                // jsdom does not perform a button's native Enter default action.
-                expect(option.tagName).toBe('BUTTON');
-                option.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
             } else {
                 option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
                 option.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));

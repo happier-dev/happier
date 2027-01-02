@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
-import { ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
+import { ActionListMenu, ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
 import type { AgentInputActionMenuAction } from '../actionMenuActions';
 import { t } from '@/text';
 
@@ -52,11 +52,13 @@ export function AgentInputActionMenuPopoverContent(props: AgentInputActionMenuPo
             accessibilityLabel={t('agentInput.actionMenu.title')}
             onPointerLeave={props.onPointerLeave}
         >
-            {groups.map((actions, index) => (
-                <ActionListSection key={actions[0]!.section} separatorAbove={index > 0} actions={actions}
-                    {...(actions[0]!.section === 'listing' ? { title: t('navigationPlacement.plusMenuListed') } : {})} />
-            ))}
-            {customizeActions.length > 0 ? <ActionListSection separatorAbove={hasActions} actions={customizeActions} /> : null}
+            <ActionListMenu label={t('agentInput.actionMenu.title')}>
+                {groups.map((actions, index) => (
+                    <ActionListSection key={actions[0]!.section} separatorAbove={index > 0} actions={actions}
+                        {...(actions[0]!.section === 'listing' ? { title: t('navigationPlacement.plusMenuListed') } : {})} />
+                ))}
+                {customizeActions.length > 0 ? <ActionListSection separatorAbove={hasActions} actions={customizeActions} /> : null}
+            </ActionListMenu>
             {props.children}
         </View>
     );

@@ -2,10 +2,12 @@ import * as React from 'react';
 import { Platform, type View } from 'react-native';
 import { isEligibleFocusTarget, resolveHappierTabKeySelection } from '@happier-dev/plugin-ui/presentation';
 
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
+
 // Include the real controls in destination, pin, footer and More compositions.
 // Eligibility stays with the shared focus owner; tabindex=-1 is how roving
 // controls leave the page's Tab order, not a reason to omit them from arrows. A menu's rows include its choices.
-const RAIL_CONTROLS = 'button, a[href], [role="button"], [role="link"], [role="checkbox"], [role="radio"]';
+const RAIL_CONTROLS = `button, a[href], [role="button"], [role="link"], [role="checkbox"], [role="radio"], ${WEB_MENU_ROW_SELECTOR}`;
 
 type ViewInstance = React.ComponentRef<typeof View>;
 

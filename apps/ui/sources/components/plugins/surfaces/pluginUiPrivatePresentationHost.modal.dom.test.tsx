@@ -611,7 +611,7 @@ describe('plugin private presentation carrier in BaseModal', () => {
                 menuTrigger?.click();
             });
             // The host renders public Menu rows through the shared DropdownMenu.
-            const menuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
+            const menuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="menuitem"]');
             expect(menuItem).not.toBeNull();
             expect(document.activeElement).toBe(menuItem);
             await act(async () => {
@@ -625,7 +625,7 @@ describe('plugin private presentation carrier in BaseModal', () => {
                 menuTrigger?.click();
                 await Promise.resolve();
             });
-            expect(document.querySelector('[data-testid="dropdown-option-refresh"][role="button"]')).not.toBeNull();
+            expect(document.querySelector('[data-testid="dropdown-option-refresh"][role="menuitem"]')).not.toBeNull();
             await act(async () => {
                 outsideTarget.focus();
                 outsideTarget.dispatchEvent(new MouseEvent('pointerdown', {
@@ -653,7 +653,7 @@ describe('plugin private presentation carrier in BaseModal', () => {
                     cancelable: true,
                 }));
             });
-            const contextMenuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
+            const contextMenuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="menuitem"]');
             expect(contextMenuItem).not.toBeNull();
             await act(async () => {
                 contextMenuItem?.click();
@@ -694,7 +694,7 @@ describe('plugin private presentation carrier in BaseModal', () => {
 
             const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
             const portalHost = document.querySelector<HTMLElement>('[data-happy-modal-portal-host]');
-            const menuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
+            const menuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="menuitem"]');
 
             expect(dialog).not.toBeNull();
             expect(portalHost?.contains(menuItem ?? null)).toBe(true);
@@ -718,7 +718,7 @@ describe('plugin private presentation carrier in BaseModal', () => {
             await act(async () => {
                 trigger?.click();
             });
-            const reopenedMenuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
+            const reopenedMenuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="menuitem"]');
             expect(reopenedMenuItem).not.toBeNull();
             expect(document.activeElement).toBe(reopenedMenuItem);
 

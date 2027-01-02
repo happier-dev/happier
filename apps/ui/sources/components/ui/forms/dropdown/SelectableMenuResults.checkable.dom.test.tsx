@@ -76,10 +76,10 @@ it.each(['slim'] as const)(
         const node = row === null ? null : row.hasAttribute('role') ? row : row.querySelector('[role]') ?? row.closest('[role]');
         return [node?.getAttribute('role'), node?.getAttribute('aria-checked')];
       };
-      expect(announced('where')).toEqual(['menuitemcheckbox', 'true']);
-      expect(announced('words')).toEqual(['menuitemcheckbox', 'false']);
-      expect(announced('lines_1')).toEqual(['menuitemradio', 'false']);
-      expect(announced('lines_2')).toEqual(['menuitemradio', 'true']);
+      expect(announced('where')).toEqual(['checkbox', 'true']);
+      expect(announced('words')).toEqual(['checkbox', 'false']);
+      expect(announced('lines_1')).toEqual(['radio', 'false']);
+      expect(announced('lines_2')).toEqual(['radio', 'true']);
     } finally {
       await act(async () => {
         root.unmount();

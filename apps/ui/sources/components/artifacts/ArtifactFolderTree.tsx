@@ -1,3 +1,4 @@
+import { WEB_MENU_ROW_SELECTOR } from '@/keyboard/webFocusableElements';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -964,7 +965,7 @@ function RowHost(
           ? event.target
           : null;
       return !element?.closest(
-        'button,input,[role="button"],[role="menuitem"]',
+        `button,input,[role="button"],${WEB_MENU_ROW_SELECTOR}`,
       );
     },
   });
