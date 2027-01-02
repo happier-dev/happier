@@ -174,6 +174,24 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('explains why a Workflow with positional Always cannot be published', async () => {
+    const wait = { kind: 'wait' as const, id: 'work', document: { text: 'Review', references: [], attachments: [] } };
+    const payload = freezeRegistryWorkflowV1({ version: '1', definition: {
+      version: 1, inputs: [], defaults: {}, blocks: [wait, { ...wait, id: 'cleanup', runWhen: 'always' }],
+    } });
+    if (!payload) throw new Error('Expected a portable Workflow');
+    const { screen, posts } = await open(() => Response.json({
+      error: 'legacy_run_when_requires_manual_migration',
+    }, { status: 400 }), undefined, 'Public Creator', { registryKind: 'workflow', payload });
+    try {
+      expect(screen.getTextContent()).toContain(t('workflows.issue.legacy_run_when_requires_manual_migration'));
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      expect(posts).toHaveLength(0);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('explains before publishing that recipients cannot add a bundle that needs the author’s Agent', async () => {
     const memberRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
     const payload = freezeRegistryWorkflowV1({

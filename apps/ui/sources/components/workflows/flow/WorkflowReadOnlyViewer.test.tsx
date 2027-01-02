@@ -53,16 +53,17 @@ const definition = WorkflowDefinitionV1Schema.parse({
 const mounted: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const release of mounted.splice(0)) await release(); });
 
-async function openPublicPage() {
+async function openPublicPage(workflow = definition, width = 1024) {
     const headerSlot = document.createElement('div');
     const root = document.createElement('div');
+    Object.defineProperty(root, 'clientWidth', { value: width });
     document.body.append(headerSlot, root);
     const controller = new AbortController();
     let dispose: (() => void) | null = null;
     await act(async () => {
         dispose = workflowReadOnlyViewer.mount(root, {
             title: 'Release notes', header: { kind: 'workflow-definition.v1' }, networkOff: true, signal: controller.signal,
-            body: { kind: 'text', text: JSON.stringify({ kind: 'workflow-definition.v1', definition }) },
+            body: { kind: 'text', text: JSON.stringify({ kind: 'workflow-definition.v1', definition: workflow }) },
             page: { headerSlot, appUrl: 'https://app.example.test/' },
         });
     });
@@ -138,6 +139,31 @@ it('hands the visitor a copy for their own Happier without the author’s enviro
     expect(JSON.parse(handed)).toMatchObject({ kind: 'happier.workflow', version: 1, definition: { blocks: [{ id: 'draft' }, { id: 'gate' }, { id: 'post' }] } });
     expect(handed).not.toContain('super-secret-value');
     expect(page.button('Run')).toBeUndefined();
+});
+
+it.each([420, 1024])('keeps a retained positional Always in the %dpx read-only page and raw Copy', async width => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
+    try {
+        const legacy = WorkflowDefinitionV1Schema.parse({
+            ...definition, blocks: [definition.blocks[0], { ...definition.blocks[2], runWhen: 'always' }],
+        });
+        const page = await openPublicPage(legacy, width);
+        const handoff = width === 420 ? page.root : page.headerSlot;
+        expect.soft(handoff.querySelector('a[href]')).toBeNull();
+        expect.soft(handoff.textContent).toContain('This older failure block needs a manual update before it can be edited.');
+        expect(page.button(width === 420 ? 'List' : 'Map')?.getAttribute('aria-pressed')).toBe('true');
+        expect(page.root.textContent).toContain('Draft the notes');
+        const copy = [...handoff.querySelectorAll('button')].find(button => button.textContent === 'Copy workflow');
+        expect(copy).toBeDefined();
+        await act(async () => copy!.click());
+        expect(JSON.parse(writeText.mock.calls[0]![0])).toMatchObject({
+            kind: 'happier.workflow', definition: { blocks: [{ id: 'draft' }, { id: 'post', runWhen: 'always' }] },
+        });
+        expect(legacy.blocks[1]).toHaveProperty('runWhen', 'always');
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });
 
 it.each(['workflow', 'step text'] as const)('reports a refused clipboard write for %s and clears it after a successful copy', async target => {

@@ -264,7 +264,11 @@ export function StorePublishSheet(
     setPhase({ ...receipt, kind: 'published', sourceLink: saved ? 'saved' : 'failed' });
   }, [onPublished]);
 
+  const { payload } = publication;
+  const workflowSetup = React.useMemo(() => readStoreWorkflowSetup(payload), [payload]);
+  const needsManualMigration = workflowSetup === 'legacy_run_when_requires_manual_migration';
   const publish = React.useCallback(async () => {
+    if (needsManualMigration) return;
     if (toFile) {
       if (!input) return;
       setPhase({ kind: 'publishing' });
@@ -279,8 +283,8 @@ export function StorePublishSheet(
     setPhase({ kind: 'publishing' });
     const result = listingSlug
       ? await publishCommunityListingVersionToDestination(selectedDestination, listingSlug, {
-          version: publication.payload.version,
-          payload: publication.payload,
+          version: payload.version,
+          payload,
           ...(expectedWorkflowVersion ? { expectedWorkflowVersion } : {}),
         })
       : await publishCommunityListingToDestination(selectedDestination, input!).then((created): CommunityIndexPublisherResult<CommunityIndexRepublishReceiptV1> =>
@@ -289,7 +293,7 @@ export function StorePublishSheet(
       await saveSourceLink({ ...result.value, destination: selectedDestination });
     }
     else setPhase({ kind: 'draft', failure: result });
-  }, [existingListing, expectedWorkflowVersion, input, publication.payload, listingSlug, saveSourceLink, selectedDestination, toFile, scope, onClose]);
+  }, [existingListing, expectedWorkflowVersion, input, listingSlug, needsManualMigration, onClose, payload, saveSourceLink, scope, selectedDestination, toFile]);
 
   const previewResult = activePreview?.result;
   const previewFailure = previewResult && !previewResult.ok ? previewResult : null;
@@ -305,7 +309,7 @@ export function StorePublishSheet(
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
   const listingTarget = usePublishedListingTarget(published && !restricted ? { ...phase, listingKind: publication.registryKind } : null);
-  const canPublish = phase.kind === 'draft' && settled
+  const canPublish = phase.kind === 'draft' && settled && !needsManualMigration
     && (existingListing !== undefined ? existingListing.status !== 'withdrawn' : input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
@@ -438,8 +442,6 @@ export function StorePublishSheet(
   // A catalog file is not a listing, so its words speak of the file.
   const wording = toFile ? 'capabilities.store.community.publish.file' : 'capabilities.store.community.publish';
 
-  const { payload } = publication;
-  const workflowSetup = React.useMemo(() => readStoreWorkflowSetup(payload), [payload]);
   const companionTitles = payload.kind === 'workflow' && 'format' in payload
     ? [...(payload.prompts ?? []).map(prompt => prompt.title), ...(payload.members ?? []).map(member => member.title)]
     : [];
@@ -681,10 +683,10 @@ export function StorePublishSheet(
           {companionTitles.length > 0 ? <Text variant="meta" style={styles.quiet} testID="store.publish.also-published">
             {t('capabilities.store.community.publish.alsoPublished', { titles: joinList(companionTitles) })}
           </Text> : null}
-          {workflowSetup === 'unavailable' ? <SurfaceStateCard
+          {needsManualMigration || workflowSetup === 'unavailable' ? <SurfaceStateCard
             kind="warning"
             size="line"
-            title={t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable)}
+            title={t(STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup])}
           /> : null}
           <HappierMetadata theme={pluginTheme} entries={facts} />
           {crewCopy ? <View testID="store.publish.included" style={styles.section}>

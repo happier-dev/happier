@@ -262,6 +262,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => {
             const { payload } = item;
             const workflowSetup = readStoreWorkflowSetup(payload);
+            const migrationReason = workflowSetup === 'legacy_run_when_requires_manual_migration'
+                ? t(STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup]) : null;
+            const canOpenCopy = opensHeldCopy || (heldCopy !== null && migrationReason !== null);
             const openBot = (version: string) => openRoute(buildBotTemplateRecipientRoute({
                 kind: 'registry', registryItem: { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version },
             }, recipient.serverId));
@@ -274,6 +277,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                     await content.adopt(source, lifetime, destination, refreshListing);
                     return null;
                 }
+                if (migrationReason) throw new HappyError(migrationReason, false, { code: workflowSetup });
                 if (workflowSetup === 'unavailable') {
                     throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
                 }
@@ -313,7 +317,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
             return {
                 provenance: <Text variant="meta" style={styles.consequence}>{copyReadFailure ?? (hasBotCopy
                     ? t('botTemplates.yourCopy') : heldCopy
-                    ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}${updateFailure ? ` · ${updateFailure}` : ''}`
+                    ? canOpenCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}${migrationReason || updateFailure ? ` · ${migrationReason ?? updateFailure}` : ''}`
                         : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(payload.kind === 'asset'
                     ? 'capabilities.store.community.listing.useAddsPack' : payload.kind === 'workflow'
                         ? STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup] : 'capabilities.store.community.listing.useCopies'))}</Text>,
@@ -330,14 +334,15 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                     {engagement.like ? <StoreListingLikeButton like={engagement.like} likes={item.summary.adoption?.likes ?? null} /> : null}
                 </> } : {}),
                 primary: {
-                    ...(copyReadFailure ? { disabledReason: copyReadFailure }
-                        : botCopiesResolving || (!hasBotCopy && (updatePending || copyResolving && !heldCopy))
+                    ...(migrationReason && !heldCopy ? { disabledReason: migrationReason }
+                        : copyReadFailure ? { disabledReason: copyReadFailure }
+                        : botCopiesResolving || (!hasBotCopy && (updatePending && !migrationReason || copyResolving && !heldCopy))
                             ? { disabledReason: t('common.loading') } : {}),
-                    label: content?.actionLabel ?? t(hasBotCopy || opensHeldCopy ? 'common.open' : heldCopy ? 'common.update' : 'common.use'),
+                    label: content?.actionLabel ?? t(hasBotCopy || canOpenCopy ? 'common.open' : heldCopy ? 'common.update' : 'common.use'),
                     onPress: hasBotCopy ? async () => {
                         openStoreBotCopy(botCopies, recipient, openRoute);
                         return null;
-                    } : !content && heldCopy && opensHeldCopy ? async () => {
+                    } : !content && heldCopy && canOpenCopy ? async () => {
                         if (payload.kind === 'workflow') {
                             openRoute(createWorkflowDefinitionRoute(heldCopy.artifactId, recipient.serverId));
                         } else if (payload.kind === 'botTemplate') {

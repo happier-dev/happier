@@ -20,6 +20,8 @@ import { REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActio
 import type { RegistrySourceStatusV1 } from '../registries/registryListV1.js';
 import type { RegistrySourceDescriptorV1 } from '../registries/registrySourcesV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
+import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from './executor/types.js';
 
 it('copies a pinned Store Workflow for the agent requester, protects saved edits, updates and keeps a separate copy without arming recipes', async () => {
@@ -924,6 +926,86 @@ it('keeps already saved Store setup members after a failed retry and completes w
   expect(await save()).toMatchObject({ ok: true, result: { definitionId, receipt: { definition: setup.definition } } });
   expect(stored).toEqual(originals);
 });
+
+it.each(['root', 'member', 'mixed bundle', 'edited setup', 'safe failure', 'Group Always'] as const)(
+  'checks Store editability for a %s before copying to a different Account',
+  async scenario => {
+    const source = { sourceId: 'community', itemId: 'retained-cleanup', version: '1' };
+    const sourcePromptId = randomUUID();
+    const document = { text: 'Review', references: [], attachments: [] };
+    const kind = MENTION_KIND_V1.artifact;
+    const ref = buildMentionRefForKindV1(kind, sourcePromptId);
+    const token = formatInlineReferenceTokenV1({ label: 'Prompt', ref });
+    const work = { kind: 'wait' as const, id: 'work', document };
+    const cleanup = { ...work, id: 'cleanup' };
+    const base = { version: 1 as const, inputs: [], defaults: {}, blocks: [work] };
+    const legacy = { ...base, blocks: [work, { ...cleanup, runWhen: 'always' as const }] };
+    const first = { key: randomUUID(), sourceRef: randomUUID(), title: 'First member',
+      definition: scenario === 'member' ? legacy : base };
+    const second = { key: randomUUID(), sourceRef: randomUUID(), title: 'Second member', definition: legacy };
+    const members = scenario === 'mixed bundle' ? [first, second]
+      : scenario === 'member' || scenario === 'edited setup' ? [first] : [];
+    const invocation = members.map(({ sourceRef: workflowRef }, index) => ({ kind: 'workflow' as const, id: 'call-' + index, workflowRef }));
+    const root = scenario === 'safe failure' ? { ...base, blocks: [work, { ...cleanup, runWhen: 'failure' as const }] }
+      : scenario === 'Group Always' ? { ...base, blocks: [{ kind: 'group' as const, id: 'group', body: [work], always: [cleanup] }] }
+      : members.length ? { ...base, blocks: [...invocation, ...(scenario === 'mixed bundle' ? [{
+        kind: 'wait' as const, id: 'read-prompt', document: { text: token, references: [{ kind, ref, token }], attachments: [] },
+      }] : [])] } : legacy;
+    const publication = freezeRegistryWorkflowV1({ version: source.version, definition: root, members,
+      prompts: scenario === 'mixed bundle' ? [{ key: randomUUID(), sourceRef: sourcePromptId, title: 'Prompt', markdown: 'Review carefully' }] : [] });
+    if (!publication) throw new Error('Invalid Store fixture');
+    if (scenario === 'mixed bundle') expect(publication.prompts).toHaveLength(1);
+    const frozenBytes = JSON.stringify(publication);
+    const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+    const effects: string[] = [];
+    const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', artifactStore: {
+      list: async () => ({ items: [] }), read: async id => stored.get(id) ?? null,
+      create: async input => {
+        effects.push('create Workflow');
+        stored.set(input.artifactId, { ...input, ownerAccountId: 'recipient', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } });
+      },
+      update: async () => { throw new Error('Unexpected Workflow update'); },
+      delete: async id => { effects.push('delete Workflow'); stored.delete(id); return { ok: true }; },
+    } });
+    const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true,
+      runs: { execute: async () => { throw new Error('Copy must not start a Run'); } } });
+    const executor = createActionExecutor({
+      workflowAction, randomUUID,
+      artifactAction: async ({ actionId }) => {
+        effects.push(actionId);
+        return { ok: false, errorCode: 'storage_unavailable', error: 'Unexpected library effect' };
+      },
+      registryActionExecute: async ({ context }) => {
+        expect(context.runtimeAccountId).toBe('recipient');
+        return { item: { summary: { ...source, kind: 'workflow', title: 'Cleanup' },
+          payload: publication, fetchedAt: 1 } };
+      },
+    });
+    const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'recipient', serverId: 'home' } satisfies ActionExecutorContext;
+    const memberCopyId = randomUUID();
+    const setup = scenario === 'edited setup' ? {
+      title: 'Edited cleanup', definitionId: randomUUID(), memberIds: { [first.key]: memberCopyId }, promptIds: {},
+      definition: { ...legacy, blocks: [{ kind: 'workflow' as const, id: 'member', workflowRef: memberCopyId }, ...legacy.blocks] },
+    } : undefined;
+    const copied = await executor.execute(ids.adopt, { source, ...(setup ? { setup } : {}) }, context);
+    expect(JSON.stringify(publication)).toBe(frozenBytes);
+    if (scenario !== 'safe failure' && scenario !== 'Group Always') {
+      expect.soft(copied).toMatchObject({ ok: false, errorCode: 'legacy_run_when_requires_manual_migration', effectAttempted: false });
+      expect(effects).toEqual([]);
+      expect(stored.size).toBe(0);
+      return;
+    }
+    expect(copied).toMatchObject({ ok: true });
+    if (!copied.ok) throw new Error(copied.error);
+    const { definitionId } = WorkflowActionOutputSchemasV1[ids.adopt].parse(copied.result);
+    const reopened = await executor.execute('workflow.definition.get', { definitionId }, context);
+    expect(reopened).toMatchObject({ ok: true, result: { definition: { blocks: scenario === 'safe failure'
+      ? [{ id: 'work', onFailure: { then: 'continue', steps: [cleanup] } }]
+      : [{ kind: 'group', body: [work], always: [cleanup] }],
+    } } });
+    expect(effects).toEqual(['create Workflow']);
+  },
+);
 
 it('explains in the Store setup approval what supplies the root and the bundle members', () => {
   const spec = getActionSpec(ids.adopt);

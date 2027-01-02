@@ -648,6 +648,27 @@ describe('Community Index through the server API', () => {
             expect((await recipientVersion(separateSlug, '1')).statusCode).toBe(404);
             expect((await recipientVersion(slug, '3')).statusCode).toBe(404);
 
+            const work = { kind: 'wait' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] } };
+            const legacy = { version: 1 as const, inputs: [], defaults: {},
+                blocks: [work, { ...work, id: 'cleanup', runWhen: 'always' as const }] };
+            const frozenRoot = freezeRegistryWorkflowV1({ version: '1', definition: legacy });
+            const frozenBundle = freezeRegistryWorkflowV1({ version: '3',
+                definition: { ...legacy, blocks: [{ kind: 'workflow', id: 'child', workflowRef: memberRef }] },
+                members: [{ sourceRef: memberRef, key: memberKey, title: 'Legacy cleanup', definition: legacy }],
+            });
+            expect(frozenRoot?.definition.blocks[1]).toHaveProperty('runWhen', 'always');
+            expect(frozenBundle?.members?.[0]?.definition.blocks[1]).toHaveProperty('runWhen', 'always');
+            const legacySlug = 'legacy-cleanup-root';
+            for (const response of [
+                await publish('/v1/community-index/listings', { ...metadata, slug: legacySlug, version: '1', payload: frozenRoot }),
+                await publish(`${listing}/versions`, { version: '3', payload: frozenBundle, expectedWorkflowVersion: '2' }),
+            ]) {
+                expect.soft(response.statusCode).toBe(400);
+                expect.soft(response.json()).toEqual({ error: 'legacy_run_when_requires_manual_migration' });
+            }
+            expect(await preview()).toBe('2');
+            expect((await recipientVersion(legacySlug, '1')).statusCode).toBe(404);
+
             const reopened = await publish(`${listing}/versions`, { ...firstEdit, expectedWorkflowVersion: '2' });
             expect(reopened.statusCode).toBe(201);
             expect(reopened.json()).toEqual({ slug, version: '2', status: 'live' });

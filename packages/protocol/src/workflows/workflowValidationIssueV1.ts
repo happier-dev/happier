@@ -1,9 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+export const LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1 = 'legacy_run_when_requires_manual_migration';
 const LEGACY_WORKFLOW_RUN_WHEN_ISSUE_CODES_V1 = [
   'legacy_run_when_requires_save',
-  'legacy_run_when_requires_manual_migration',
+  LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1,
 ] as const;
 
 export const WORKFLOW_VALIDATION_ISSUE_CODES = [

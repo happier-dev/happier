@@ -117,6 +117,8 @@ export function storePublishFailureMessage(failure: CommunityIndexPublisherFailu
   // Only the verification check answers this one, never a publisher's own request.
   if (failure.code === 'community_index_publication_changed')
     return t('capabilities.store.community.publish.errors.failed');
+  if (failure.code === 'legacy_run_when_requires_manual_migration')
+    return t('workflows.issue.legacy_run_when_requires_manual_migration');
   const code = failure.code === 'community_index_not_found' ? 'not_found' : failure.code;
   return t(`capabilities.store.community.publish.errors.${code}`);
 }

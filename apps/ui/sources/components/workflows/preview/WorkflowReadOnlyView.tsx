@@ -4,6 +4,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import type { ArtifactReadOnlyPageV1 } from '@happier-dev/plugin-sdk/ui';
 import { projectPortableWorkflowDefinitionV1 } from '@happier-dev/protocol/registries/registryWorkflowPublicationV1';
+import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -128,17 +129,22 @@ function Sentence(props: Readonly<{ definition: WorkflowDefinitionV1; selected: 
 
 /** The one way out of the page: a copy of this Workflow, without its author's own setup, in the reader's Happier. */
 function Handoff(props: Readonly<{ definition: WorkflowDefinitionV1; appUrl?: string; boxed?: boolean }>) {
-    // Import is where this document is validated; the page only writes down the definition it opened.
-    const portable = React.useMemo(() => JSON.stringify({
-        kind: 'happier.workflow', version: 1, definition: projectPortableWorkflowDefinitionV1(props.definition),
-    } satisfies WorkflowDocumentV1), [props.definition]);
+    const { portable, editability } = React.useMemo(() => {
+        const definition = projectPortableWorkflowDefinitionV1(props.definition);
+        return {
+            portable: JSON.stringify({ kind: 'happier.workflow', version: 1, definition } satisfies WorkflowDocumentV1),
+            editability: prepareEditableWorkflowDefinitionV1(definition).editability,
+        };
+    }, [props.definition]);
     const { copied, failure, copy } = useCopy(() => portable);
-    const copyButton = <button type="button" className={props.appUrl === undefined ? 'wfv-primary' : 'wfv-secondary'} onClick={copy}>
+    const appUrl = editability ? undefined : props.appUrl;
+    const copyButton = <button type="button" className={appUrl === undefined ? 'wfv-primary' : 'wfv-secondary'} onClick={copy}>
         {copied ? t('common.copied') : t('workflowPreview.copy')}
     </button>;
-    const open = props.appUrl === undefined ? null
-        : <a className="wfv-primary" href={buildWorkflowImportLink(props.appUrl, portable)} target="_blank" rel="noopener noreferrer">
-            {t('workflowPreview.open')}<Glyph name="arrow-square-out" /></a>;
+    const open = editability ? <span className="wfv-note">{t(`workflows.issue.${editability.issue.code}`)}</span>
+        : appUrl === undefined ? null
+            : <a className="wfv-primary" href={buildWorkflowImportLink(appUrl, portable)} target="_blank" rel="noopener noreferrer">
+                {t('workflowPreview.open')}<Glyph name="arrow-square-out" /></a>;
     const hint = <p className="wfv-hint" role="status">{copied ? t('workflowPreview.copied') : failure}</p>;
     return props.boxed
         ? <section className="wfv-use"><h2>{t('workflowPreview.useTitle')}</h2><p>{t('workflowPreview.useBody')}</p>

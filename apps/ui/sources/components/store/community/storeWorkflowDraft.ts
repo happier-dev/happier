@@ -10,11 +10,14 @@ export const STORE_WORKFLOW_SETUP_MESSAGE = {
   ready: 'capabilities.store.community.listing.useWorkflowCaution',
   draft: 'capabilities.store.community.listing.useWorkflowFillIn',
   unavailable: 'capabilities.store.community.listing.workflowNeedsMoreThanCopy',
+  legacy_run_when_requires_manual_migration: 'workflows.issue.legacy_run_when_requires_manual_migration',
 } as const;
 
 /** Whether the frozen Workflow can be added as-is or finished in one recipient draft. */
 export function readStoreWorkflowSetup(payload: RegistryItemV1['payload']): keyof typeof STORE_WORKFLOW_SETUP_MESSAGE {
-  return payload.kind === 'workflow' && 'format' in payload ? readRegistryWorkflowSetupV1(payload) : 'ready';
+  if (payload.kind !== 'workflow' || !('format' in payload)) return 'ready';
+  const setup = readRegistryWorkflowSetupV1(payload);
+  return typeof setup === 'object' ? setup.issue.code : setup;
 }
 
 /** Open the unsaved copy after the setup decision selects a recipient draft. */

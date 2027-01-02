@@ -8,6 +8,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActi
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
 import type { RegistryWorkflowPublicationV1 } from '../../registries/registryWorkflowPublicationV1.js';
+import type { WorkflowDefinitionEditabilityV1 } from '../../workflows/workflowValidationIssueV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowStoreApplyResultV1Schema, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
@@ -346,6 +347,12 @@ function keepRecipientAgent(published: WorkflowDefinitionV1, copy: WorkflowDefin
   return kept;
 }
 
+function refuseReadOnlyStoreWorkflow({ issue }: WorkflowDefinitionEditabilityV1): never {
+  throw createActionExecuteFailureError({
+    ok: false, errorCode: issue.code, error: issue.message, details: { issues: [issue] }, effectAttempted: false,
+  });
+}
+
 /**
  * Applies a Store update to a copied Workflow either by replacing the unedited copy in place (keeping bundled
  * Automation recipes inert with `intendedTriggers: []`) or by creating a separate copy when locally modified.
@@ -388,7 +395,8 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   const retainedDefinitionId = separate ? undefined : input.definitionId;
   const prepared = await prepareStoreWorkflowCopy({ publication, ports, setup, retainedDefinitionId });
   const definition = setup?.definition ?? keepRecipientAgent(prepared.bundle.definition, saved.definition);
-  const readiness = readRegistryWorkflowSetupV1({ ...publication, definition });
+  const readiness = readRegistryWorkflowSetupV1(publication, definition);
+  if (typeof readiness === 'object') refuseReadOnlyStoreWorkflow(readiness);
   if (readiness === 'unavailable' || (readiness === 'draft' && setup)) throw new Error('invalid_payload');
   const storeCopy = buildStoreWorkflowCopyMetadataV1({
     source: nextSource, definition: prepared.bundle.definition, automations: prepared.bundle.automations,
@@ -495,11 +503,12 @@ export async function adoptStoreWorkflow(
   setup?: WorkflowStoreSetupV1,
 ): Promise<WorkflowDefinitionCreateResultV1> {
   const { title, publication } = await readStoreCopyWorkflowPublication({ source, ports });
-  if (readRegistryWorkflowSetupV1(publication) === 'unavailable') throw new Error('invalid_payload');
+  const readiness = readRegistryWorkflowSetupV1(publication, setup?.definition);
+  if (typeof readiness === 'object') refuseReadOnlyStoreWorkflow(readiness);
+  if (readiness !== 'ready') throw new Error('invalid_payload');
   const prepared = await prepareStoreWorkflowCopy({ publication, ports, setup });
   const { bundle, definitionId } = prepared;
   const definition = setup?.definition ?? bundle.definition;
-  if (!validateWorkflowDefinition(definition).valid) throw new Error('invalid_payload');
 
   return writePreparedStoreWorkflowCopy(ports, source, prepared, setup, true, writeRoot => writeRoot(() => ports.createWorkflowDefinition({
     definitionId, definition, intendedTriggers: [],

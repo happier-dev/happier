@@ -1141,16 +1141,18 @@ it.each([
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
-it('says why a Store Workflow bundle that lost its Agent cannot be added, and saves nothing', async () => {
+it.each(['missing Agent', 'positional Always'] as const)('explains why a Store Workflow member with %s cannot be added', async problem => {
     const { answer, fixture, sourceId } = await setup('workflow-inner-agent', 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const { t } = await import('@/text');
     const source = { sourceId, itemId: 'nested-review', version: '1' };
     const memberRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const wait = { kind: 'wait' as const, id: 'work', document: { text: 'Review', references: [], attachments: [] } };
     const payload = freezeRegistryWorkflowV1({ version: source.version, definition: { version: 1, inputs: [], defaults: {},
         blocks: [{ kind: 'workflow', id: 'child', workflowRef: memberRef, input: {} }] },
         members: [{ sourceRef: memberRef, key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Review', definition: { version: 1, inputs: [], defaults: {},
-            blocks: [{ kind: 'step', id: 'review', document: { text: 'Review it', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } }] });
+            blocks: problem === 'positional Always' ? [wait, { ...wait, id: 'cleanup', runWhen: 'always' }]
+                : [{ kind: 'step', id: 'review', document: wait.document, input: [], result: { kind: 'text' } }] } }] });
     answer(`/v1/community-index/listings/${source.itemId}/versions/1`, { body: { fetchedAt: 1, summary: { ...source, kind: 'workflow', title: 'Nested' }, payload } });
     let state: ListingState = { kind: 'unavailable' };
     await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'workflow', ...source }}
@@ -1158,8 +1160,11 @@ it('says why a Store Workflow bundle that lost its Agent cannot be added, and sa
     await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'workflow', item: expect.anything() }));
     const selected = state as ListingState;
     if (selected.kind !== 'workflow' || !selected.item || !selected.config.detailFooter) throw new Error('Expected the Workflow Use action');
-    await expect(selected.config.detailFooter(selected.item).primary.onPress())
-        .rejects.toThrow(t('capabilities.store.community.listing.workflowNeedsMoreThanCopy'));
+    const { primary } = selected.config.detailFooter(selected.item);
+    const reason = t(problem === 'positional Always' ? 'workflows.issue.legacy_run_when_requires_manual_migration'
+        : 'capabilities.store.community.listing.workflowNeedsMoreThanCopy');
+    if (problem === 'positional Always') expect.soft(primary.disabledReason).toBe(reason);
+    await expect(primary.onPress()).rejects.toThrow(reason);
     expect(fixture.boundary.list()).toEqual([]);
 });
 
@@ -1226,6 +1231,20 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(updated.metadata.storeCopy?.lineage.source.version).toBe('2');
     expect(updated.definition.blocks).toMatchObject([{ document: { text: 'Updated review' } }]);
     expect(fixture.boundary.list().map(artifact => artifact.id)).toEqual([copy.id]);
+
+    const retained = publication('3', 'Retained review');
+    if (!retained.payload) throw new Error('Expected the retained Workflow');
+    const retainedDefinition = retained.payload.definition;
+    const cleanup = { kind: 'wait' as const, id: 'cleanup', runWhen: 'always' as const,
+        document: { text: 'Clean up', references: [], attachments: [] } };
+    answer(`${listingPath}/versions/3`, { body: { ...retained, payload: { ...retained.payload,
+        definition: { ...retainedDefinition, blocks: [...retainedDefinition.blocks, cleanup] } } } });
+    await expect(applyStoreCopyWorkflowUpdate({ definitionId: copy.id, expectedRevision: updated.revision,
+        latestVersion: '3', mode: 'copy_separate', recipient })).rejects.toMatchObject({
+        code: 'legacy_run_when_requires_manual_migration', effectAttempted: false,
+    });
+    expect(fixture.boundary.list().map(artifact => artifact.id)).toEqual([copy.id]);
+    await expect(getWorkflowDefinition({ definitionId: copy.id, accountLifetime: recipient })).resolves.toEqual(updated);
 
     const report = { kind: 'abuse' as const, details: 'Unexpected advertising.' };
     const receivedReports: unknown[] = [];

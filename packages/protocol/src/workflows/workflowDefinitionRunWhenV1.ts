@@ -1,23 +1,24 @@
 import type { WorkflowBlock, WorkflowDefinitionV1 } from './workflowV1.js';
 import { walkWorkflowBlocks } from './workflowV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
-import type { WorkflowDefinitionEditabilityV1 } from './workflowValidationIssueV1.js';
+import { LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1, type WorkflowDefinitionEditabilityV1 } from './workflowValidationIssueV1.js';
 
 type DefinitionFields = Pick<WorkflowDefinitionV1, 'inputs' | 'defaults' | 'roles' | 'blocks' | 'finalOutput' | 'onRunFailure' | 'alwaysAtEnd' | 'observationFingerprint'>;
 type LegacyLocation = Readonly<{ blockId: string; path: string }>;
+type ManualMigration = WorkflowDefinitionEditabilityV1 & { issue: { code: typeof LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1 } };
 
 /** Projects authored content only. Frozen execution and portable serialization use their exact readers. */
 export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
   definition: T,
-): Readonly<{ definition: T; editability?: WorkflowDefinitionEditabilityV1 }> {
+): Readonly<{ definition: T; editability?: ManualMigration }> {
   const all = [definition.blocks, definition.onRunFailure, definition.alwaysAtEnd].flatMap(list => list ? walkWorkflowBlocks(list) : []);
   if (!all.some(block => block.runWhen !== undefined)) return { definition };
 
   let firstMove: LegacyLocation | undefined;
-  let editability: WorkflowDefinitionEditabilityV1 | undefined;
+  let editability: ManualMigration | undefined;
   const blockLocation = (block: WorkflowBlock, path: string, index: number): LegacyLocation => ({ blockId: block.id, path: `${path}/${index}/runWhen` });
   const manual = (location: LegacyLocation, message: string) => {
-    editability = { kind: 'read_only', issue: { ...location, code: 'legacy_run_when_requires_manual_migration', message, severity: 'error' } };
+    editability = { kind: 'read_only', issue: { ...location, code: LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1, message, severity: 'error' } };
   };
 
   const migrateList = (list: readonly WorkflowBlock[], path: string): readonly WorkflowBlock[] => {

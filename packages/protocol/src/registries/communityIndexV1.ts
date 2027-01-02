@@ -2,6 +2,7 @@ import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchem
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { HomeAuditListResultV1Schema } from '../home/governance/audit.js';
+import { LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1 } from '../workflows/workflowValidationIssueV1.js';
 import { CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexAssetAddressV1.js';
 import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
 import { CommunityIndexIndexedTextV1Schema as indexedText, CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
@@ -224,7 +225,7 @@ export const CommunityIndexLikeInputV1Schema = z.strictObject({ liked: z.boolean
 export const CommunityIndexFollowInputV1Schema = z.strictObject({ following: z.boolean() });
 export const CommunityIndexModerationReceiptV1Schema = z.strictObject({ ok: z.literal(true) });
 export const CommunityIndexActionErrorV1Schema = createAnswerReadSchema(z.strictObject({ error: z.enum([
-  'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken',
+  'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken', LEGACY_RUN_WHEN_MANUAL_MIGRATION_V1,
   'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key', 'gallery_changed', 'community_index_publication_changed',
 ]) }));
 export const CommunityIndexFollowingV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(RegistryItemSummaryV1Schema) }));

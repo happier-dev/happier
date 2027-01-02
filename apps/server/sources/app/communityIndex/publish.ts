@@ -101,23 +101,28 @@ function versionPayloadBytes(payload: CommunityIndexVersionInputV1['payload'], v
 
 function prepareVersion(input: CommunityIndexVersionInputV1, version = input.version) {
     const { payload, changelog } = input;
-    if (!isStorePublishAllowedRegistryKindV1(payload.kind)) return null;
-    if (!('version' in payload) || payload.version !== input.version) return null;
+    if (!isStorePublishAllowedRegistryKindV1(payload.kind)) return invalidPayload;
+    if (!('version' in payload) || payload.version !== input.version) return invalidPayload;
     // Generic catalogs also support executable documents with local operands.
-    if (payload.kind === 'workflow' && (!('format' in payload) || readRegistryWorkflowSetupV1(payload) === 'unavailable')) return null;
+    if (payload.kind === 'workflow') {
+        if (!('format' in payload)) return invalidPayload;
+        const setup = readRegistryWorkflowSetupV1(payload);
+        if (typeof setup === 'object') return { status: 400, body: { error: setup.issue.code } } as const;
+        if (setup === 'unavailable') return invalidPayload;
+    }
     if (payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
         try {
             decodePublishedDesignContentV1(payload.kind, Buffer.from(payload.contentBase64, 'base64'));
         } catch (error) {
-            if (error instanceof PluginError && (error.code === 'design_invalid_snapshot' || error.code === 'design_package_invalid')) return null;
+            if (error instanceof PluginError && (error.code === 'design_invalid_snapshot' || error.code === 'design_package_invalid')) return invalidPayload;
             throw error;
         }
     }
     if ('artifactKind' in payload) {
-        if (payload.artifactKind !== payload.header.kind) return null;
+        if (payload.artifactKind !== payload.header.kind) return invalidPayload;
         const portable = freezeWave2StoreArtifactContentV1(payload.kind, payload);
         // The body text is stored verbatim, including content hidden from a JSON parser.
-        if (!portable || portable.body !== payload.body || !sameStrictJsonValue(portable.header, payload.header)) return null;
+        if (!portable || portable.body !== payload.body || !sameStrictJsonValue(portable.header, payload.header)) return invalidPayload;
     }
     const payloadBytes = versionPayloadBytes(payload, version);
     return {
@@ -176,8 +181,9 @@ function isPublishedVersion(
 export async function publishCommunityIndexListing(accountId: string, input: CommunityIndexPublishInputV1, env: NodeJS.ProcessEnv) {
     const { version, changelog, payload, galleryMedia, galleryKeys, cover, ...metadata } = input;
     const prepared = prepareVersion(input);
+    if ('status' in prepared) return prepared;
     const uploads = prepareGalleryUploads(galleryMedia);
-    if (!prepared || !uploads || payload.kind !== metadata.kind) return invalidPayload;
+    if (!uploads || payload.kind !== metadata.kind) return invalidPayload;
     const gallery = projectListingGallery(galleryKeys, cover, uploads, []);
     if (!gallery) return unknownGalleryKey;
     return inTx(async tx => {
@@ -220,7 +226,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
     const version = expectedVersion === undefined ? input.version : nextCompositeStoreVersion(input.payload.kind, expectedVersion);
     if (!version) return invalidPayload;
     const prepared = prepareVersion(input, version);
-    if (!prepared) return invalidPayload;
+    if ('status' in prepared) return prepared;
     return inTx(async tx => {
         await admitPublisher(tx, accountId);
         const listing = await tx.communityIndexListing.findUnique({
