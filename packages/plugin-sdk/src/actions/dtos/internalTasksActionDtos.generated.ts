@@ -244,6 +244,7 @@ export type InternalTasksActionResultById = {
         todo: ActionDtoShape_ed90b6921648a72a;
         preview?: ActionDtoShape_1699307357bcb923;
         returnedAtMs?: number | undefined;
+        startedByWorkflowRunId?: string | undefined;
         sharePreviewGroup?: 'job' | 'phase' | undefined;
         start?: ActionDtoShape_01b6d9f756b0f580;
     } | {
