@@ -43,7 +43,7 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializations
 import { COMMUNITY_INDEX_ACTION_IDS_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
-import { isDesignScreenshotActionV1, readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { isContributedActionRoot, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REMOVE_ACTION_ID_V1, MACHINE_REPLACEMENT_SET_ACTION_ID_V1, MACHINE_REPLACEMENT_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
@@ -1040,7 +1040,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         && !input.sessionActionOrigin && !native?.sessionActionOrigin && !native?.workflowActionOrigin
         && (native ? 'authentication' in native && native.authentication.kind === 'account'
             : input.authentication?.authenticationAuthority === 'present_user');
-    let contributedMachineRole: ReturnType<typeof readContributedActionMachineAdmissionV1> =
+    let contributedMachineRole: 'use' | undefined =
         input.ownSessionReviewCountInstallationId ? 'use' : undefined;
     if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.envelope?.target?.kind === 'machine'
         && input.envelope.target.machineId === input.machineId) {
@@ -1051,10 +1051,11 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             return { kind: 'denied', code: 'invalid_envelope',
                 failureCause: projectActionFailureCauseV1(error, 'external_action.envelope_admission') };
         }
-        // Design may draw from a checkout with Full Use. Restricted keeps the wrapper's role.
-        if (contribution && (!isDesignScreenshotActionV1(contribution)
-            || await resolveEffectiveMachineAccessClassInTx(reader, input) === 'full')) {
-            contributedMachineRole = readContributedActionMachineAdmissionV1(contribution);
+        if (contribution) {
+            const admission = readContributedActionMachineAdmissionV1(contribution);
+            if (admission !== 'use_on_full' || await resolveEffectiveMachineAccessClassInTx(reader, input) === 'full') {
+                contributedMachineRole = admission && 'use';
+            }
         }
     }
     // This Machine carries an Account Action; it does not execute its domain

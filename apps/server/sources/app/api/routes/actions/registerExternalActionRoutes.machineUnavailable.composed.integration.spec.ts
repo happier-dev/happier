@@ -308,7 +308,7 @@ it('lets the App draw a repository Design again when the same Full Use share is 
             const withdrawn = await press(crypto.randomUUID());
             await mutateShare('PUT');
             const reshared = await press(restored);
-            const unclassified = await press(crypto.randomUUID(), 'styles/read');
+            const unclassified = await press(crypto.randomUUID(), 'undeclared-checkout-action');
             await mutateShare('PUT', 'restricted');
             const restricted = await press(crypto.randomUUID());
             expect(daemon.connected).toBe(true);
@@ -323,6 +323,42 @@ it('lets the App draw a repository Design again when the same Full Use share is 
         } finally {
             resetRuntimeFetch();
         }
+    });
+});
+
+it.each([
+    { localId: 'repo/read', actionInput: {} },
+])('admits Design $localId for Full Use and refuses Restricted Use at Home', async ({ localId, actionInput }) => {
+    await withActionRelayFixture({ active: true }, async ({ account, app, machine, connectDaemon }) => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(account.id, requester.id);
+        const grant = { actorAccountId: account.id, machineId: machine.id,
+            principal: { kind: 'account' as const, accountId: requester.id }, level: 'view' as const };
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await connectDaemon();
+
+        const mint = async (accessClass: 'full' | 'restricted') => {
+            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, accessClass })))
+                .toMatchObject({ kind: 'saved' });
+            return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: machine.id, envelope: {
+                    v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
+                    input: { action: { pluginId: 'happier.design', localId }, input: {
+                        ref: { kind: 'repo', workspaceId: 'checkout', machineId: machine.id, path: '.happier/designs/checkout/work.json' },
+                        ...actionInput,
+                    } },
+                } } });
+        };
+
+        const restricted = await mint('restricted');
+        expect(restricted.statusCode, restricted.body).toBe(403);
+        expect(ExternalActionHttpErrorSchema.parse(restricted.json())).toMatchObject({ error: 'credential_scope_denied' });
+
+        const full = await mint('full');
+        expect(full.statusCode, full.body).toBe(200);
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(full.json()).binding)
+            .toMatchObject({ accountId: requester.id, custodianAccountId: account.id });
     });
 });
 

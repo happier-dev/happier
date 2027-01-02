@@ -1223,7 +1223,7 @@ export async function machinePluginStructuredMessageActionExecute(
         // The raw Machine RPC asks for Manage. A guest's Action that its owner opens to Machine Use goes through Home's
         // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC, unless the work needs their own data (below).
         const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
-            && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
+            && readContributedActionMachineAdmissionV1(action) !== undefined && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
         // Their computer needs this person's own Project folders or selected data in the sealed request.
         const requestedWork = action && { kind: 'actions' as const, contribution: action, input: actionInput?.input ?? null };

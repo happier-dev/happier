@@ -1350,7 +1350,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const action = typeof parsed.data.action === 'string'
             ? { pluginId: input.facts.pluginId, localId: parsed.data.action } : parsed.data.action;
         if (!foreign && isOwnAccountWork(action, parsed.data.input, () => resolveCurrentContributedAction(action))) return true;
-        return isExecution && (readContributedActionMachineAdmissionV1(action) === 'use'
+        return isExecution && (readContributedActionMachineAdmissionV1(action) !== undefined
             || isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
                 { action, input: parsed.data.input })));
     };

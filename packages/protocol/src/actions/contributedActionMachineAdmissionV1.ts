@@ -2,17 +2,20 @@ import {
   ANALYTICS_VIEW_MACHINE_ADMISSION_V1,
   ANALYTICS_VIEWS_PLUGIN_ID,
 } from '../artifacts/artifactActionIdsV1.js';
-import { DESIGN_SCREENSHOT_ACTION_REF_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
+import { DESIGN_REPO_LIST_LOCAL_IDS_V1, DESIGN_SCREENSHOT_ACTION_REF_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
 import { DOCUMENT_PREVIEWS_PLUGIN_ID, readDocumentPreviewsActionMachineAdmissionV1 } from './documentPreviewsActionMetadata.js';
 import { OFFICE_EDITOR_PLUGIN_ID, readOfficeEditorActionMachineAdmissionV1 } from './officeEditorActionMetadata.js';
 
-export function isDesignScreenshotActionV1(action: PluginContributionIdentityV1): boolean {
-  return action.pluginId === DESIGN_SCREENSHOT_ACTION_REF_V1.pluginId
-    && action.localId === DESIGN_SCREENSHOT_ACTION_REF_V1.localId;
-}
+const DESIGN_FULL_USE_ACTIONS: ReadonlySet<string> = new Set([
+  DESIGN_SCREENSHOT_ACTION_REF_V1.localId,
+  'repo/read',
+  DESIGN_REPO_LIST_LOCAL_IDS_V1.onCheckout,
+  'lint',
+  'sources/extract',
+]);
 
 export function isOwnSessionReviewCountActionV1(action: PluginContributionIdentityV1): boolean {
   return action.localId === 'count'
@@ -26,13 +29,15 @@ export function isOwnSessionReviewCountActionV1(action: PluginContributionIdenti
  */
 export function readContributedActionMachineAdmissionV1(
   action: PluginContributionIdentityV1,
-): 'use' | undefined {
+): 'use' | 'use_on_full' | undefined {
   if (action.pluginId === ANALYTICS_VIEWS_PLUGIN_ID) {
     return Object.hasOwn(ANALYTICS_VIEW_MACHINE_ADMISSION_V1, action.localId)
       ? ANALYTICS_VIEW_MACHINE_ADMISSION_V1[action.localId]
       : undefined;
   }
-  if (isDesignScreenshotActionV1(action)) return 'use';
+  if (action.pluginId === DESIGN_SCREENSHOT_ACTION_REF_V1.pluginId) {
+    return DESIGN_FULL_USE_ACTIONS.has(action.localId) ? 'use_on_full' : undefined;
+  }
   return readOfficeEditorActionMachineAdmissionV1(action)
     ?? readDocumentPreviewsActionMachineAdmissionV1(action)
     ?? readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(action));
