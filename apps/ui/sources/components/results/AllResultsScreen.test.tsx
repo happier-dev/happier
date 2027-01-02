@@ -11,6 +11,7 @@ import { ReviewGetHttpBodyV1Schema, ReviewListHttpBodyV1Schema, type ReviewListR
 import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -109,7 +110,9 @@ describe('/projects/results', () => {
     const artifactRequests = () => fixture.network.httpRequests
         .map(request => new URL(request.url))
         .filter(url => url.pathname === '/v1/artifacts' || url.pathname.startsWith('/v1/artifacts/'));
-    const listRequests = () => artifactRequests().filter(url => url.pathname === '/v1/artifacts');
+    /** The list of Documents; the items of other sources are one list of their own beside it. */
+    const listRequests = () => artifactRequests().filter(url => url.pathname === '/v1/artifacts' && url.searchParams.get('browserListed') === 'true');
+    const documentPages = () => fixture.pages.filter(page => page.kinds === null).map(page => page.headers);
 
     function document(index: number, title: string,
         { returned: result, projectKey, ...header }: Readonly<Record<string, unknown>> & ArtifactRevisionProvenanceV1 = { returned },
@@ -479,6 +482,73 @@ describe('/projects/results', () => {
         expect(said).not.toContain(t('artifacts.browser.provenance.agentWork'));
     });
 
+    const itemUrl = 'https://tasks.example.test/garden/42';
+    function sourceItem(index: number, title: string, item: Readonly<Record<string, unknown>> = { kind: 'source_item', title, address: { kind: 'url', url: itemUrl } }) {
+        return createPlainArtifactHttpFixture({
+            id: id(index), rawHeader: { kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title, item },
+            provenance: { returned }, access: 'owner', ownerAccountId: fixture.accountId,
+            title, isDecrypted: true, headerVersion: 1, bodyVersion: 1, body: null,
+            seq: index, createdAt: updatedAt - 1000, updatedAt,
+        }, fixture.accountId);
+    }
+
+    it.each([1440, 390])('lists an item of another source by its name and place, and opens it there, at width %i', async width => {
+        const pullRequestUrl = 'https://github.com/example/garden/pull/12';
+        fixture.inventory = [sourceItem(1, 'Plant the cedar'), document(2, 'Checklist'), sourceItem(3, pullRequestUrl, { kind: 'pull_request', url: pullRequestUrl })];
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const said = () => textOf(page.findHostByTestId(row(1))!);
+        expect(said()).toContain('Plant the cedar');
+        expect(said()).toContain('tasks.example.test');
+        expect(said().split(t('sessionInstructions.currentVersion'))).toHaveLength(2);
+        expect(said()).not.toContain(t('artifacts.browser.history.version', { n: 1 }));
+        expect(page.findHostByTestId(`${row(1)}:standing`)).toBeNull();
+        expect(textOf(page.findHostByTestId(row(2))!)).toContain(t('artifacts.browser.history.version', { n: 1 }));
+
+        const open = vi.spyOn(ReactNative.Linking, 'openURL').mockRejectedValueOnce(new Error('No browser')).mockResolvedValue(true);
+        await page.pressByTestIdAsync(row(1));
+        await vi.waitFor(() => expect(said()).toContain(t('common.unavailable')));
+        await page.pressByTestIdAsync(row(1));
+        await vi.waitFor(() => expect(open.mock.calls).toEqual([[itemUrl], [itemUrl]]));
+        await vi.waitFor(() => expect(said()).not.toContain(t('common.unavailable')));
+        expect(textOf(page.findHostByTestId(row(3))!)).toContain('example/garden');
+        expect(textOf(page.findHostByTestId(row(3))!)).not.toContain(pullRequestUrl);
+        await page.pressByTestIdAsync(row(3));
+        await vi.waitFor(() => expect(open).toHaveBeenLastCalledWith(pullRequestUrl));
+        expect(navigation.pushRetainingCurrent).not.toHaveBeenCalled();
+        expect(navigation.push).not.toHaveBeenCalled();
+        expect(page.findHostByTestId('results:detail')).toBeNull();
+    });
+
+    it.each([1440, 390])('offers only to take an item of another source out of the list, at width %i', async width => {
+        fixture.inventory = [sourceItem(1, 'Plant the cedar'), document(2, 'Checklist')];
+        const deleted: string[] = [];
+        answer = async (url, init) => {
+            if (init?.method !== 'DELETE' || !url.pathname.startsWith('/v1/artifacts/')) return null;
+            deleted.push(url.pathname);
+            return Response.json({ success: true });
+        };
+        const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        if (width === 390) {
+            expect(page.findHostByTestId(`${row(2)}:menu`)).toBeNull();
+            await page.pressByTestIdAsync(`${row(1)}:menu`);
+            await page.pressByTestIdAsync(`${row(1)}:menu.delete`);
+        } else {
+            const menus = page.findAll(node => node.props.testID === `${row(1)}:menu` || Array.isArray(node.props.secondaryActions) && node.props.secondaryActions.length > 0);
+            expect(menus).not.toHaveLength(0);
+            const actions = menus.find(node => Array.isArray(node.props.secondaryActions))!;
+            expect(actions.props.secondaryActions.map((action: { id: string }) => action.id)).toEqual(['delete']);
+            await act(async () => { await actions.props.onSecondaryAction('delete'); });
+        }
+        await vi.waitFor(() => expect(deleted).toEqual([expect.stringContaining(id(1))]));
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).toBeNull());
+        expect(page.findHostByTestId(row(2))).not.toBeNull();
+        expect(navigation.replace).not.toHaveBeenCalled();
+    });
+
     it('closes a withdrawn result beside the table and leaves the other row', async () => {
         fixture.inventory = [document(1, 'Withdrawn return', { returned }, 1), document(2, 'Kept return')];
         const page = await openPage({ serverId: serverId(), sessionId });
@@ -530,7 +600,7 @@ describe('/projects/results', () => {
         expect(storage.getState().settingsScope).toMatchObject({ serverId: resolveServerProfileScopeIdForIdentifier(home.id), accountId });
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.getTextContent()).toContain('Readable encrypted return'));
-        expect(fixture.pages.map(page => page.headers)).toEqual([2]);
+        expect(documentPages()).toEqual([2]);
         expect(page.findHostByTestId(row(2))).toBeNull();
         expect(page.getTextContent()).not.toContain('Locked encrypted return');
         // It came back again in version 2, and somebody has edited it since.
@@ -538,13 +608,13 @@ describe('/projects/results', () => {
         expect(textOf(page.findHostByTestId(row(1))!)).toContain(t('sessionWork.allResults.latest', { n: 3 }));
     });
 
-    it('opens a 200-return inventory in one list request, and reads nothing for a row that is not on screen', async () => {
+    it('opens a 200-return inventory in one list request beside the one for items, and reads nothing for a row that is not on screen', async () => {
         fixture.inventory = Array.from({ length: 200 }, (_, index) => document(index + 1, `Return ${index + 1}`));
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId(row(200))).not.toBeNull());
-        expect(fixture.pages.map(page => page.headers)).toEqual([200]);
-        // One list of results and, once, the person's own list of kept live pages.
-        expect(artifactRequests().map(url => url.pathname)).toEqual(['/v1/artifacts', expect.stringMatching(/^\/v1\/artifacts\/(?!11111111)/u)]);
+        expect(documentPages()).toEqual([200]);
+        // One list of results, one of items of other sources and, once, the person's own list of kept live pages.
+        expect(artifactRequests().map(url => url.pathname).sort()).toEqual(['/v1/artifacts', '/v1/artifacts', expect.stringMatching(/^\/v1\/artifacts\/(?!11111111)/u)]);
     });
 
     type HeldReview = Parameters<typeof createReviewListResponseFixture>[0][number];

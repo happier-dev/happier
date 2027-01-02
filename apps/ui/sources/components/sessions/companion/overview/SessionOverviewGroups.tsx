@@ -10,6 +10,7 @@ import { decisionHistoryRoute } from '@/components/inbox/history/decisionHistory
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
+import { useReturnedItemOpener } from '@/components/results/useReturnedItemOpener';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
 import { newestCameBack, useSessionReviews, type PlacedReviews } from '@/components/results/useFinishedReviews';
@@ -136,16 +137,19 @@ function useOverviewOpeners(address: SessionAddress, work: SessionWorkSources | 
 function CameBackGroup({ address, reviews, demanded, testID }: Readonly<{ address: SessionAddress; reviews: PlacedReviews; demanded: boolean; testID: string }>) {
     const router = useRouter();
     const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'session', ...address }), [address]);
-    const { rows, failed, retry } = useReturnedResults(scope, { enabled: demanded, reuseCurrent: true });
-    const items = React.useMemo(() => newestCameBack(rows.slice(0, CAME_BACK_ROWS).map(row => ({
+    const { rows, failed, retry } = useReturnedResults(scope, { enabled: demanded, reuseCurrent: true, items: true });
+    const references = React.useMemo(() => rows.slice(0, CAME_BACK_ROWS).map(row => readReturnedArtifactReference(row.artifact, row.returnedVersion)), [rows]);
+    const itemOf = useReturnedItemOpener(address.serverId, references);
+    const items = React.useMemo(() => newestCameBack(rows.slice(0, CAME_BACK_ROWS).map((row, index) => ({
         key: row.key,
         testID: `${testID}:${row.key}`,
-        reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
+        reference: references[index]!,
         cameBack: { at: row.returned.at },
         onOpen: () => {
             router.push(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
             return true;
         },
+        ...itemOf(references[index]!),
     })), reviews.rounds.map(round => ({
         key: round.key,
         testID: `${testID}:${round.key}`,
@@ -155,7 +159,7 @@ function CameBackGroup({ address, reviews, demanded, testID }: Readonly<{ addres
             router.push(round.route as never);
             return true;
         },
-    })), CAME_BACK_ROWS), [reviews.rounds, router, rows, testID]);
+    })), CAME_BACK_ROWS), [itemOf, references, reviews.rounds, router, rows, testID]);
     const missing = failed || reviews.failed;
     if (items.length === 0 && !missing) return null;
     return (

@@ -1,12 +1,13 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isReturnedItemReferenceV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import {
   formatWorkerSourceItemV1,
   SessionUpdatePostInputV1Schema,
   WorkerDeliverableReferenceV1Schema,
-  readVersionedArtifactReportV1,
+  isVersionedArtifact,
   readWorkerReportTextV1,
   workerDeliverablesBelongToSessionV1,
   type SessionUpdatePostInputV1,
@@ -45,8 +46,8 @@ type StepReportInput = ReportInput & Readonly<{
   recordReportOutcome?: (outcome: WorkflowRunReportOutcomeV1) => void;
 }>;
 
-type Publication = Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn' | 'projectKey'>;
-type ReturnPublication = Omit<Publication, 'publish'>;
+type Publication = Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'publishItem' | 'recordReturn' | 'projectKey'>;
+type ReturnPublication = Omit<Publication, 'publish'> & Partial<Pick<Publication, 'publish'>>;
 type OpenPublication = (input: Pick<StepReportInput, 'runId' | 'recordId' | 'directory' | 'origin'> & Readonly<{ sessionId: string }>,
   signal?: AbortSignal) => Promise<Publication>;
 
@@ -157,12 +158,12 @@ function renderIncompleteReport(candidate: unknown): string | undefined {
 
 function unavailable(errorCode: string): Publication {
   const failure = { ok: false as const, errorCode, error: errorCode };
-  return { publish: async () => failure, recordReturn: async () => failure };
+  return { publish: async () => failure, publishItem: async () => failure, recordReturn: async () => failure };
 }
 
 async function settleReport(report: SessionUpdatePostInputV1,
   { runId, recordId, signal, sessionId, origin }: Pick<StepReportInput, 'runId' | 'recordId' | 'signal' | 'sessionId' | 'origin'>,
-  open: () => Promise<ReturnPublication & Partial<Pick<Publication, 'publish'>>>) {
+  open: () => Promise<ReturnPublication>) {
   let publication: Awaited<ReturnType<typeof open>>;
   try {
     signal?.throwIfAborted();
@@ -206,8 +207,11 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
     const { result, signal } = input;
     if (!isWorkflowJsonObject(result)) return undefined;
     const nested = Object.hasOwn(result, WORKFLOW_FINAL_REPORT_RESULT_V1);
-    const report = readVersionedArtifactReportV1(nested ? result[WORKFLOW_FINAL_REPORT_RESULT_V1] : result);
-    if (!report) return undefined;
+    const parsed = SessionUpdatePostInputV1Schema.safeParse(nested ? result[WORKFLOW_FINAL_REPORT_RESULT_V1] : result);
+    if (!parsed.success || !parsed.data.deliverables?.some(item => isVersionedArtifact(item) || isReturnedItemReferenceV1(item))) {
+      return undefined;
+    }
+    const report = parsed.data;
     const kept = await settleReport(report, { ...input, origin: params.origin }, async () => {
       const context = params.buildContext(input);
       const attribution = readWorkflowOriginRequester(params.origin);
@@ -220,6 +224,8 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
         serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: params.serverHttpBaseUrl,
       });
       return {
+        projectKey,
+        publishItem: (item, publication, signal) => actions.publishReturnedItem(item, publication, { ...context, signal }),
         recordReturn: publication => actions.recordArtifactReturn({ ...publication, ...(projectKey ? { projectKey } : {}) },
           { ...context, signal: publication.signal }),
       };
@@ -288,12 +294,15 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
     if (!workerDeliverablesBelongToSessionV1(report.deliverables, sessionId)) {
       return { result: storeText(renderReport(report, { failureCode: 'permission_denied' })) };
     }
-    if (!directory) return { result: storeText(renderReport(report, { failureCode: 'requester_account_context_unavailable' })) };
+    if (!directory && !report.deliverables.some(isReturnedItemReferenceV1)) {
+      return { result: storeText(renderReport(report, { failureCode: 'requester_account_context_unavailable' })) };
+    }
 
     return { storeText, wait: async () => {
       const kept = await settleReport(report, { runId, recordId, sessionId, origin, signal },
         () => openPublication({ sessionId, runId, recordId, directory, origin }, signal));
-      return renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles });
+      return directory ? renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles })
+        : renderReport(report, { failureCode: 'requester_account_context_unavailable' });
     } };
   };
 }
@@ -327,7 +336,6 @@ export function createWorkflowStepReportPublication(params: PublicationAccount &
     const attribution = readWorkflowOriginRequester(origin, sessionId);
     const refusal = reportAccountFailure(params, attribution && (attribution.requester?.accountId ?? null));
     if (refusal) return unavailable(refusal);
-    if (!directory) return unavailable('requester_account_context_unavailable');
 
     const session = await resolveWorkflowAuthorizedSession({ credentials, sessionId, signal });
     if (!session) return unavailable('requester_account_context_unavailable');
@@ -338,7 +346,7 @@ export function createWorkflowStepReportPublication(params: PublicationAccount &
       ...(target.mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: target.ctx }),
       serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: params.serverHttpBaseUrl,
       rawSession: target.rawSession, getCurrentSessionMetadata: () => session.metadata,
-      admittedRunWorkspace: { runId, directory }, admitRequesterArtifactCheckout: params.admitRequesterArtifactCheckout,
+      ...(directory ? { admittedRunWorkspace: { runId, directory } } : {}), admitRequesterArtifactCheckout: params.admitRequesterArtifactCheckout,
     });
     const context = {
       surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: accountId, runtimeRunId: runId,
@@ -349,11 +357,14 @@ export function createWorkflowStepReportPublication(params: PublicationAccount &
     return {
       projectKey,
       // The public remote Action carries the file input but cannot carry the private return publication.
-      publish: session.machineId !== params.machineId ? unavailable(sourceOnAnotherComputer).publish
+      publish: !directory ? unavailable('requester_account_context_unavailable').publish
+        : session.machineId !== params.machineId ? unavailable(sourceOnAnotherComputer).publish
         : (input, returnPublication, signal) => actions.artifactAction!({
           actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input, returnPublication, context: { ...context, signal }, signal,
         }),
-      recordReturn: input => actions.recordArtifactReturn(input, { ...context, signal: input.signal }),
+      publishItem: (item, publication, signal) => actions.publishReturnedItem(item, publication, { ...context, signal }),
+      recordReturn: directory ? input => actions.recordArtifactReturn(input, { ...context, signal: input.signal })
+        : async () => ({ recorded: false }),
     };
   };
 }

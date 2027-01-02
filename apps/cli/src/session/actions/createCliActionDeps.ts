@@ -352,6 +352,7 @@ export type CliActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDep
   prepareSessionSpawnTarget: PrepareSessionSpawnTarget;
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
   prepareSessionInitialAutomations: CliWorkflowFamily['prepareSessionInitialAutomations'];
+  publishReturnedItem: ReturnType<typeof createCliArtifactsActionDeps>['publishReturnedItem'];
   recordArtifactReturn: ReturnType<typeof createCliArtifactsActionDeps>['recordArtifactReturn'];
 }>;
 
@@ -1726,7 +1727,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const tasksDeps = createCliTasksActionDeps(params, { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId,
     readWorkflowActionReplayPolicy: workflowFamily.readWorkflowActionReplayPolicy,
     readDeps: () => readEffectiveDeps?.() ?? actionDeps });
-  const { sessionUpdatePost, sessionManagerSet, sessionOrganizationPinSet, sessionAttentionSet, sessionApprovalReviewerSet, prepareSessionStateFieldApproval, sessionStateFieldSet, currentSessionPresentationApply } = createCliMetadataActionDeps(params, { artifactAction: artifactsDeps.artifactAction!, recordArtifactReturn: artifactsDeps.recordArtifactReturn, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings: roleSettingsProvider.getAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
+  const { sessionUpdatePost, sessionManagerSet, sessionOrganizationPinSet, sessionAttentionSet, sessionApprovalReviewerSet, prepareSessionStateFieldApproval, sessionStateFieldSet, currentSessionPresentationApply } = createCliMetadataActionDeps(params, { artifactAction: artifactsDeps.artifactAction!, publishReturnedItem: artifactsDeps.publishReturnedItem, recordArtifactReturn: artifactsDeps.recordArtifactReturn, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings: roleSettingsProvider.getAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
   const launchProfilesDeps = createCliLaunchProfilesActionDeps(params, { artifactCallerContext, projectAccountAdmission, roleArtifactStore });
   const { sessionModelUnarm, sessionModelSet } = createCliSessionModelActionDeps(params, { projectHomeId, resolveServerRequestHeaders });
   const agentCatalogDeps = createCliAgentCatalogActionDeps(params, { todoHomeBaseUrl });
@@ -2708,6 +2709,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     }) } : {}),
     allocateLibraryArtifactId: artifactsDeps.allocateLibraryArtifactId,
     prepareArtifactWorkspacePublication: artifactsDeps.prepareArtifactWorkspacePublication,
+    publishReturnedItem: artifactsDeps.publishReturnedItem,
     recordArtifactReturn: artifactsDeps.recordArtifactReturn,
     artifactAction: args => {
       const context = args.context;

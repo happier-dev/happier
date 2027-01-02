@@ -1,3 +1,4 @@
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -7474,6 +7475,20 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     await screen.pressByTestIdAsync('workflow-run-came-back-all');
     expect(screen.findByTestId(`workflow-run-came-back:${id(1)}`)).not.toBeNull();
     expect(screen.findByTestId('workflow-run-came-back-all')).toBeNull();
+
+    // An item of another source opens there, not as a Document.
+    const item = { kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title: 'Plant the cedar', item: {
+      kind: 'source_item', title: 'Plant the cedar', address: { kind: 'url', url: 'https://tasks.example.test/garden/42' } } };
+    await act(async () => { getStorage().getState().applyArtifacts([{ ...kept(6, 'Plant the cedar', 'run-1'), header: item, rawHeader: item, kindHint: item.kind }] as never); });
+    expect(screen.getTextContent()).toContain('tasks.example.test');
+    routerPush.mockClear();
+    const open = vi.fn(() => ({}));
+    vi.stubGlobal('open', open);
+    try {
+      await screen.pressByTestIdAsync(`workflow-run-came-back:${id(6)}`);
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://tasks.example.test/garden/42', '_blank', 'noopener,noreferrer'));
+    } finally { vi.unstubAllGlobals(); }
+    expect(routerPush).not.toHaveBeenCalled();
     await screen.unmount();
   });
 

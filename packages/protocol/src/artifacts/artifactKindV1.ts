@@ -44,6 +44,7 @@ export const ASSET_PACK_ARTIFACT_KIND_V1 = 'asset_pack.v1';
 export const APPROVAL_PROFILE_ARTIFACT_KIND_V1 = 'approval-profile.v1';
 export { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 export const REVIEW_ARTIFACT_KIND_V1 = 'review.v1';
+export const RETURNED_ITEM_ARTIFACT_KIND_V1 = 'returned-item.v1';
 export const DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 = 'deployment-environment.v1';
 export const DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 = 'deployment-target-link.v1';
 export const DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 = 'deployment-domain.v1';
@@ -133,7 +134,7 @@ function fitsArtifactKindStorage(value: string): boolean {
  */
 export function isArtifactKindAlwaysStoredV1(kind: unknown): boolean {
   return kind === CREW_ARTIFACT_KIND_V1 || kind === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1
-    || kind === PUBLIC_PAGE_ARTIFACT_KIND_V1;
+    || kind === PUBLIC_PAGE_ARTIFACT_KIND_V1 || kind === RETURNED_ITEM_ARTIFACT_KIND_V1;
 }
 
 /** Legacy coarse/null values remain unclassified. Exact kinds preserve the complete suffix. */

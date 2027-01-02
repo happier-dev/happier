@@ -268,7 +268,7 @@ describe('workflow review pipeline', () => {
     const coordinator = createWorkflowCoordinator({
       store, resolveWorkspace: async () => ({ ok: true, workspace }),
       settleStepResult: createCoordinatorReportSettlement(async () => ({
-        projectKey: 'project', publish, recordReturn: async () => ({ ok: true }),
+        projectKey: 'project', publish, publishItem: async () => ({ ok: true }), recordReturn: async () => ({ ok: true }),
       })),
       executeStep: async (params) => {
         await params.beforeInputAdmission();
@@ -335,7 +335,7 @@ describe('workflow review pipeline', () => {
       ].join('\n') },
     ])('settles $step.id', async ({ step, result, expected }) => {
       const publish = vi.fn(async () => ({ ok: false as const, errorCode: 'ENOENT', error: 'ENOENT' }));
-      const settle = createCoordinatorReportSettlement(async () => ({ publish, recordReturn: async () => ({ ok: true }) }));
+      const settle = createCoordinatorReportSettlement(async () => ({ publish, publishItem: async () => ({ ok: true }), recordReturn: async () => ({ ok: true }) }));
       const store = createInMemoryWorkflowCoordinatorStore();
       const coordinator = createWorkflowCoordinator({
         store, resolveWorkspace: async () => ({ ok: true, workspace }), settleStepResult: settle,
@@ -359,6 +359,7 @@ describe('workflow review pipeline', () => {
           const errorCode = files.find(file => file[0] === path)![2];
           return { ok: false as const, errorCode, error: errorCode };
         },
+        publishItem: async () => ({ ok: true }),
         recordReturn: async () => ({ ok: true }),
       }));
       const text = await settle({ step: leaf('several'), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory,
@@ -376,6 +377,7 @@ describe('workflow review pipeline', () => {
       let sent = 0;
       const settle = createWorkflowStepReportSettlement(async () => ({
         publish: () => { if (++sent === count) stop.abort('workflow_cancel_requested'); return new Promise(() => {}); },
+        publishItem: async () => ({ ok: true }),
         recordReturn: async () => ({ ok: true }),
       }));
       const text = await settle({ step: leaf('stopped'), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory,
@@ -405,6 +407,7 @@ describe('workflow review pipeline', () => {
         entries.set(eventId, artifactId);
         return { artifactId, revision: { bodyVersion: 1 } };
       },
+      publishItem: async () => ({ ok: true }),
       recordReturn: async () => ({ ok: true }),
     }));
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -442,6 +445,7 @@ describe('workflow review pipeline', () => {
         started.resolve();
         return await stopped;
       },
+      publishItem: async () => ({ ok: true }),
       recordReturn: async () => ({ ok: true }),
     }));
     const store = createInMemoryWorkflowCoordinatorStore();

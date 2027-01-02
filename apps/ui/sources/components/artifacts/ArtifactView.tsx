@@ -7,6 +7,7 @@ import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-d
 import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { readArtifactReviewTextV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readReturnedItemArtifactV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { Platform, View, type ViewStyle } from 'react-native';
@@ -42,6 +43,7 @@ import { artifactEditRoute, artifactViewRoute } from './artifactViewRoute';
 import { ArtifactOfficeComputerAway } from './ArtifactOfficeComputerAway';
 import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
 import { ArtifactNotFound } from './ArtifactNotFound';
+import { ReturnedItemAddress } from './ReturnedItemAddress';
 
 import {
     readArtifactBodyText,
@@ -185,6 +187,8 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
         return props.presentation === 'page'
             ? <><NavigationChromeTitle title={t('artifacts.kind')} pageTitle={t('teams.entry.ssoRequiredTitle')} />{card}</> : card;
     }
+    const item = readReturnedItemArtifactV1(readArtifactKindRefusalHeader(body) ?? (artifact?.isDecrypted ? artifact.rawHeader ?? artifact.header : null));
+    if (item) return <ReturnedItemAddress item={item} serverId={props.lifetime?.scope.serverId ?? activeServerId} page={props.presentation === 'page'} />;
     if (props.lifetime) {
         const serverId = props.lifetime.scope.serverId;
         // A kind this reader refuses (an approval) still opens on its own page there.

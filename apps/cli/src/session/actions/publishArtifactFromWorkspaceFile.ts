@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
-import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import type { ArtifactReturnPublicationV1, ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { configuration } from '@/configuration';
@@ -18,6 +18,8 @@ import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionS
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+
+import { publishReturnedArtifact } from './publishReturnedArtifact';
 
 export type ArtifactSessionWorkspaceCaller = Readonly<{
   sessionId: string; machineId: string; directory: string; runId?: string; rootPath?: never;
@@ -264,26 +266,19 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   returnPublication?: ArtifactReturnPublicationV1;
   signal?: AbortSignal;
 }>) {
-  const { returnPublication, store } = params;
-  const options = { savedBy: params.savedBy, checks: params.input.checks, ...(params.signal ? { signal: params.signal } : {}) };
-  // The same output of the same report is one entry, even if its file changed, was renamed or is gone. Home could test
-  // guesses against the id of a sealed entry, so the file's name isn't part of it.
-  let artifactId: string | undefined;
-  if (returnPublication) {
-    const { returned: { by }, eventId, outputIndex } = returnPublication;
-    const source = JSON.stringify(['returned', by.kind, by.id, eventId, outputIndex]);
-    const existing = await store.lookupReturnedFile(source, ARTIFACT_RETURNED_BODY_VERSION_V1, params.signal);
-    artifactId = existing.artifactId;
-    if (existing.kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: ARTIFACT_RETURNED_BODY_VERSION_V1 },
-      ...(existing.mime ? { mime: existing.mime } : {}) };
-  }
-  const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
-    ...(returnPublication ? { folderEntrypoint: 'index.html' } : {}), signal: params.signal });
-  const { bundle: _bundle, ...content } = file.content;
-  params.signal?.throwIfAborted();
-  if (!returnPublication) return await store.create({ ...content, ...options });
-  const { returned, projectKey } = returnPublication;
-  const created = await store.create({ ...content, ...options, artifactId,
-    returned, ...(projectKey ? { filing: { projectKey } } : {}) });
-  return { ...created, mime: content.header.mime };
+  const { returnPublication, store, savedBy, signal } = params;
+  const { checks } = params.input;
+  const readContent = async () => {
+    const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
+      ...(returnPublication ? { folderEntrypoint: 'index.html' } : {}), signal });
+    const { bundle: _bundle, ...content } = file.content;
+    const sourcePath = returnPublication?.fileSourcePath;
+    if (sourcePath === undefined) return content;
+    return { ...content, source: { ...content.source, path: sourcePath },
+      header: { ...content.header, title: params.input.title ?? sourcePath.split('/').at(-1) ?? content.header.title } };
+  };
+  if (returnPublication) return await publishReturnedArtifact({ store, publication: returnPublication, readContent, savedBy, checks, signal });
+  const content = await readContent();
+  signal?.throwIfAborted();
+  return await store.create({ ...content, savedBy, checks, ...(signal ? { signal } : {}) });
 }

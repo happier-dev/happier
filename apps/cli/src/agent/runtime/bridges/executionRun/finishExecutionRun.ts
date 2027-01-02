@@ -47,7 +47,7 @@ import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, readConnectedServi
 import { resolveExecutionRunLaunchAuthority } from './requesterScope';
 
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
-export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn'>;
+export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'publishItem' | 'recordReturn'>;
 
 export const explicitExecutionRunReportStop = createActionExecuteFailureError({
   ok: false, errorCode: 'cancelled', error: 'cancelled',
@@ -234,9 +234,9 @@ export async function finishExecutionRun(args: Readonly<{
         publicationSignal: args.reportPublicationSignal,
         ...args.reportArtifacts(existing),
       });
-      // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
-      if (!returningPublishedAnswer && args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
       if (kept !== report) {
+        // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
+        if (!returningPublishedAnswer && args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
         terminalEventId = eventId ?? terminalEventId;
         const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
         if (delegate?.workerReport) {

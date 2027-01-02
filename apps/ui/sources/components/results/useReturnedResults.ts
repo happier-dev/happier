@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { matchesReturnedResultSelectionV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useAccountSettingsScope, useArtifactsLoaded, useStorage } from '@/sync/domains/state/storage';
+import { selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
 import { EMPTY_WORKSPACE_REFS, readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import type { StorageState } from '@/sync/store/types';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -29,15 +31,18 @@ export type ReturnedResultRow = Readonly<{
 }>;
 
 const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
+const ITEM_KINDS: readonly string[] = Object.freeze([RETURNED_ITEM_ARTIFACT_KIND_V1]);
 const NO_ROWS: readonly ReturnedResultRow[] = Object.freeze([]);
 const INVENTORY_OPTIONS = { includeProvenance: true } as const;
 
 /** A view of the current Account's admitted browser inventory. Disabled views still read held store rows. */
-export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent, snapshots }: Readonly<{
+export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent, snapshots, items }: Readonly<{
     enabled: boolean;
     reuseCurrent?: true;
     /** Also the snapshots people posted. Nobody gave those back, so only a list of everything asks for them. */
     snapshots?: true;
+    /** Also the items of other sources that came back: an address with a name, never a Document. Only a list that can open one asks for them. */
+    items?: true;
 }>): Readonly<{
     rows: readonly ReturnedResultRow[];
     loaded: boolean;
@@ -52,9 +57,15 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
     // The browser inventory lives in the active Account. Its list cannot serve another Home.
     const inventoryServerId = accountScope && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId)
         ? accountScope.serverId : null;
-    const inventoryLoaded = useArtifactsLoaded('browserListed');
+    const browserLoaded = useArtifactsLoaded('browserListed');
+    const itemsLoaded = useArtifactsLoaded(items ? ITEM_KINDS : NO_ARTIFACT_KINDS);
+    const inventoryLoaded = browserLoaded && (!items || itemsLoaded);
     const admitted = enabled && inventoryServerId !== null;
     const inventory = useArtifactInventoryRead(admitted && !reuseCurrent, admitted ? 'browserListed' : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
+    const itemInventory = useArtifactInventoryRead(admitted && items === true && !reuseCurrent, admitted && items ? ITEM_KINDS : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
+    const retryBrowser = inventory.retry;
+    const retryItems = itemInventory.retry;
+    const retry = React.useCallback(() => { retryBrowser(); retryItems(); }, [retryBrowser, retryItems]);
 
     const previousRows = React.useRef(NO_ROWS);
     const selectRows = React.useMemo(() => {
@@ -66,6 +77,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
         }
         const selection = { sessionIds: sessionId === undefined ? undefined : new Set([sessionId]), includeAccount: snapshots };
         let lastArtifacts: StorageState['artifactBrowserArtifacts'] | undefined;
+        let lastHeld: StorageState['artifacts'] | undefined;
         let lastWorkspaceRefs: ReturnType<typeof readProjectWorkspaceRefs> | undefined;
         let lastResolveProject: ((home: string, key: string) => string) | undefined;
         let lastProject: string | undefined;
@@ -73,8 +85,9 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
 
         return (state: StorageState): readonly ReturnedResultRow[] => {
             const artifacts = state.artifactBrowserArtifacts;
+            const held = items ? state.artifacts : undefined;
             const workspaceRefs = projectKey !== undefined ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACE_REFS;
-            if (lastRows !== undefined && artifacts === lastArtifacts && workspaceRefs === lastWorkspaceRefs) {
+            if (lastRows !== undefined && artifacts === lastArtifacts && held === lastHeld && workspaceRefs === lastWorkspaceRefs) {
                 return lastRows;
             }
             if (projectKey !== undefined && (lastResolveProject === undefined || workspaceRefs !== lastWorkspaceRefs)) {
@@ -85,9 +98,11 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
                 lastProject = lastResolveProject(serverId, projectKey);
             }
             lastArtifacts = artifacts;
+            lastHeld = held;
             lastWorkspaceRefs = workspaceRefs;
             const matching: ReturnedResultRow[] = [];
-            for (const artifact of Object.values(artifacts)) {
+            const listed = Object.values(artifacts);
+            for (const artifact of items ? [...listed, ...Object.values(selectArtifactInventoryRows(state, ITEM_KINDS))] : listed) {
                 if (artifact.draft) continue;
                 if (!artifact.rawHeader) continue;
                 const details = artifact.provenance;
@@ -109,7 +124,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
             previousRows.current = lastRows;
             return lastRows;
         };
-    }, [accountScope?.accountId, inventoryServerId, projectKey, runId, serverId, sessionId, snapshots]);
+    }, [accountScope?.accountId, inventoryServerId, items, projectKey, runId, serverId, sessionId, snapshots]);
     const rows = useStorage(selectRows);
-    return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
+    return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && (inventory.failed || itemInventory.failed), retry };
 }

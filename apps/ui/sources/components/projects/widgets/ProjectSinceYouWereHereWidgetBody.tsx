@@ -20,6 +20,7 @@ import { useProjectSinceYouWereHere, type ProjectSinceYouWereHereRow } from '@/c
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedRunsRead } from '@/components/results/returnedRunName';
+import { useReturnedItemOpener } from '@/components/results/useReturnedItemOpener';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
 import { newestCameBack, useProjectReviews } from '@/components/results/useFinishedReviews';
@@ -85,21 +86,24 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const { serverId } = scope;
     const { needsYou, didntWork, belongsToProject, sessionIds, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
     const waitingWork = React.useMemo(() => [{ items: needsYou.filter(row => 'kind' in row) }], [needsYou]);
-    const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
+    const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true, items: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
     const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
     useReturnedRunsRead(shown, presented);
     const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
     const reviews = useProjectReviews({ serverId, projectKey: scope.projectKey, sessionIds, enabled: presented, limit: GROUP_ROWS });
-    const items = React.useMemo(() => newestCameBack(shown.map(row => ({
+    const references = React.useMemo(() => shown.map(row => readReturnedArtifactReference(row.artifact, row.returnedVersion)), [shown]);
+    const itemOf = useReturnedItemOpener(serverId, references);
+    const items = React.useMemo(() => newestCameBack(shown.map((row, index) => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
-        reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
+        reference: references[index]!,
         cameBack: { at: row.returned.at, by: row.returned.by, to: { serverId: row.serverId, sessionId: row.returned.forSessionId ?? row.returned.by.sessionId ?? null } },
         onOpen: () => {
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
             return true;
         },
+        ...itemOf(references[index]!),
     })), reviews.rounds.map(round => ({
         key: round.key,
         testID: `${testID}.cameBack.${round.key}`,
@@ -109,7 +113,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             navigate(round.route);
             return true;
         },
-    })), GROUP_ROWS), [navigate, reviews.rounds, serverId, shown, testID]);
+    })), GROUP_ROWS), [itemOf, navigate, references, reviews.rounds, serverId, shown, testID]);
     const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });
     const waiting = loading || !results.loaded || kept.loading || reviews.loading;
     useWidgetFrameResourceActivity(waiting);

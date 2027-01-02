@@ -62,6 +62,13 @@ export function createExecutionRunReportArtifacts(args: Readonly<{
                     context: { ...context, signal }, signal,
                 });
             },
+            publishItem: async (item, publication, signal) => {
+                const admitted = await (admission ??= admit());
+                signal?.throwIfAborted();
+                if (!admitted) return denied;
+                const { deps, context, projectKey } = admitted;
+                return deps.publishReturnedItem(item, projectKey ? { ...publication, projectKey } : publication, { ...context, signal });
+            },
             recordReturn: async input => {
                 const admitted = await (admission ??= admit());
                 input.signal.throwIfAborted();

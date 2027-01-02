@@ -32,6 +32,10 @@ import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/pr
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { RETURNED_ITEM_ARTIFACT_KIND_V1, ReturnedItemArtifactHeaderV1Schema, type ReturnedItemReferenceV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
+import { publishReturnedArtifact } from '../publishReturnedArtifact';
+
 type PrepareArtifactWorkspacePublication = NonNullable<ActionExecutorDeps['prepareArtifactWorkspacePublication']>;
 type RoleSettingsCustody = Readonly<{
   readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
@@ -56,12 +60,14 @@ export function createCliArtifactsActionDeps(
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
 ): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction' | 'prepareArtifactWorkspacePublication'> & {
+  publishReturnedItem: (item: ReturnedItemReferenceV1, publication: ArtifactReturnPublicationV1, context: ActionExecutorContext) =>
+    Promise<Awaited<ReturnType<typeof publishReturnedArtifact>> | Readonly<{ ok: false; errorCode: string; error: string }>>;
   recordArtifactReturn: (input: Omit<Parameters<AccountArtifactStore['recordReturn']>[0], 'savedBy'>, context: ActionExecutorContext) =>
     Promise<Awaited<ReturnType<AccountArtifactStore['recordReturn']>> | Readonly<{ ok: false; errorCode: string; error: string }>>;
 } {
-  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isReturnedFile = false) => {
+  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isPrivateReturn = false) => {
     const callerContext = artifactCallerContext(caller);
-    if (isReturnedFile && isUnapprovedWorkForAnotherPersonV1(callerContext)) {
+    if (isPrivateReturn && isUnapprovedWorkForAnotherPersonV1(callerContext)) {
       return { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
     }
     const authorization = caller.externalActionExecutionAuthorization;
@@ -91,7 +97,7 @@ export function createCliArtifactsActionDeps(
     // Signed acceptance changes revision attribution at Home without opening Artifact content.
     if (!requesterStore && (signedPluginArtifact || needsForeignContent && authorization?.binding.accountEncryptionMode !== 'plain'))
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
-    if (foreignRequester && !requesterStore && (isReturnedFile || actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1))
+    if (foreignRequester && !requesterStore && (isPrivateReturn || actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1))
       return { ok: false as const, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
     if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
@@ -149,6 +155,24 @@ export function createCliArtifactsActionDeps(
   };
   return {
     prepareArtifactWorkspacePublication,
+    publishReturnedItem: async (item, publication, context) => {
+      const admitted = await resolveArtifactCaller(context, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, true);
+      if (!admitted.ok) return admitted;
+      const header = ReturnedItemArtifactHeaderV1Schema.safeParse({
+        kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title: item.kind === 'source_item' ? item.title : item.url, item,
+      });
+      if (!header.success) return { ok: false as const, errorCode: 'invalid_arguments', error: 'invalid_arguments' };
+      const publish = () => publishReturnedArtifact({
+        store: admitted.store, publication, signal: context.signal,
+        savedBy: artifactSavedByFromActionContextV1(admitted.context),
+        checks: header.data.item.kind === 'source_item' ? header.data.item.checks : undefined,
+        readContent: () => ({
+          header: header.data,
+          body: '',
+        }),
+      });
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, publish) : publish();
+    },
     recordArtifactReturn: async (input, context) => {
       const admitted = await resolveArtifactCaller(context, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, true);
       if (!admitted.ok) return admitted;

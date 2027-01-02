@@ -16,6 +16,8 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
 import { keepReportFiles } from './keepReportFiles';
 import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
@@ -43,6 +45,10 @@ it.each([
   { mode: 'plain', custody: 'background Run in the owner’s Session', samePerson: true },
   { mode: 'e2ee', custody: 'retained' },
   { mode: 'plain', custody: 'workflow' },
+  { mode: 'plain', custody: 'retained', itemReturn: true },
+  { mode: 'e2ee', custody: 'retained', itemReturn: true },
+  { mode: 'plain', custody: 'background Run in the owner’s Session', itemReturn: true },
+  { mode: 'plain', custody: 'workflow', itemReturn: true },
   { mode: 'plain', custody: 'retained', separateUser: true, notKept: 'filesystem_identity_custody_unavailable' },
   { mode: 'plain', custody: 'background Run in the owner’s Session', separateUser: true, notKept: 'filesystem_identity_custody_unavailable' },
   { mode: 'plain', custody: 'workflow', separateUser: true, notKept: 'filesystem_identity_custody_unavailable' },
@@ -53,7 +59,7 @@ it.each([
   { mode: 'plain', custody: 'workflow', repair: 'F1', outside: true, notKept: 'ENOENT' },
   { mode: 'plain', custody: 'workflow', repair: 'F1', missing: true, notKept: 'requester_account_context_unavailable' },
   { mode: 'plain', custody: 'workflow', repair: 'R2', notKept: 'requester_account_context_unavailable' },
-] as const)('commits a $mode report with $custody requester authority $repair', async ({ mode, custody, ...expected }) => {
+] as const)('commits a $mode report with $custody requester authority $repair (outside item: $itemReturn)', async ({ mode, custody, ...expected }) => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'report-requester-')));
   try {
     const machineId = 'installed-machine';
@@ -125,6 +131,10 @@ it.each([
       error: 'Requester-bound filesystem IO is unavailable on this Machine',
       details: { reason: 'requester_identity_unavailable' as const },
     }) : null);
+    const item = { kind: 'source_item', title: 'Release checklist',
+      address: { kind: 'url', url: 'https://work.example/checklist' } } as const;
+    const itemReturn = 'itemReturn' in expected;
+
     if (custody === 'workflow') {
       const admittedDirectory = 'outside' in expected ? join(workspace, 'admitted') : workspace;
       if ('outside' in expected) await mkdir(admittedDirectory);
@@ -146,7 +156,7 @@ it.each([
         executeStep: async params => {
           await params.beforeInputAdmission();
           await params.onInputAccepted({ kind: 'session', sessionId, localInputId: 'input' });
-          return { kind: 'completed', result: JSON.stringify({ summary: 'Returned a report', deliverables: [file] }) };
+          return { kind: 'completed', result: JSON.stringify({ summary: 'Returned a report', deliverables: [itemReturn ? { ...item, checks } : file] }) };
         },
       });
       const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => coordinator.run({
@@ -175,7 +185,8 @@ it.each([
       } else {
         expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
         const [artifactId] = created.keys();
-        expect(result).toBe(`Returned a report\nresult.md, version 1 (Artifact ${artifactId})`);
+        expect(result).toBe(itemReturn ? `Returned a report\n${item.title} (${item.address.url})`
+          : `Returned a report\nresult.md, version 1 (Artifact ${artifactId})`);
         expect(openPlainArtifactRevisionDetailsV1({ artifactId: String(artifactId), bodyVersion: 1, provenance: String(createdProvenance) }))
           .toMatchObject({ checks: { items: checks } });
       }
@@ -224,8 +235,8 @@ it.each([
     if (custody === 'background Run in the owner’s Session') {
       if (!authorization) throw new Error('Expected the Run requester to have retained authority');
       const runId = 'returned-run';
-      const report = { summary: 'Returned a report', deliverables: [file] as WorkerDeliverableReferenceV1[] };
-      const publication = createExecutionRunReportArtifacts({ sessionActionParams, runtimeAccountId: custodian })({
+      const report = { summary: 'Returned a report', deliverables: [itemReturn ? item : file] };
+      const run: ExecutionRunState = {
         runId, callId: 'call', sidechainId: 'sidechain', sessionId, depth: 0, intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
         instructions: 'Return a report', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
@@ -233,8 +244,22 @@ it.each([
         launch: { cwd: workspace, launchOrigin: { kind: 'session', sessionId },
           actionRequestAttributionV1: context.actionRequestAttributionV1 },
         executionAuthorization: authorization,
-      });
-      const kept = await keepReportFiles({ report, by: { kind: 'execution_run', id: runId }, ...publication });
+      };
+      const reportArtifacts = createExecutionRunReportArtifacts({ sessionActionParams, runtimeAccountId: custodian });
+      if (itemReturn) {
+        const runs = new Map([[runId, run]]);
+        expect(await finishExecutionRun({
+          runId, next: { status: 'succeeded', finishedAtMs: 2 }, toolResult: { output: report },
+          runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'codex',
+          sendAcp: async () => {}, enqueueMarkerWrite: async (_runId, write) => write(),
+          terminalMarkerWritePromises: new Map(), reportArtifacts,
+        })).toBe(true);
+        expect(runs.get(runId)?.latestToolResult).toEqual(report);
+        expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
+        expect(admitRequesterArtifactCheckout).not.toHaveBeenCalled();
+        return;
+      }
+      const kept = await keepReportFiles({ report, by: { kind: 'execution_run', id: runId }, ...reportArtifacts(run) });
       expect(admitRequesterArtifactCheckout).toHaveBeenCalledTimes('samePerson' in expected ? 0 : 1);
       if ('notKept' in expected) {
         expect(kept.report).toEqual({ summary: report.summary, deliverables: [{ ...file, notKept: { code: expected.notKept } }] });
@@ -248,9 +273,17 @@ it.each([
     }
     const executor = createActionExecutor(createCliActionDeps(sessionActionParams));
     const result = await executor.execute(SESSION_UPDATE_POST_ACTION_ID_V1, {
-      summary: 'Returned a report', deliverables: [file],
+      summary: 'Returned a report', deliverables: [itemReturn ? item : file],
     }, context);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { persisted: true, localId: 'report-1' } });
+    if (itemReturn) {
+      expect(committed).toEqual([item]);
+      expect([...created.values()]).toEqual([expect.objectContaining({ token: requesterCredentials.token })]);
+      const [artifact] = created.values();
+      expect(artifact?.dataEncryptionKey === ARTIFACT_PLAIN_DATA_KEY_MARKER).toBe(mode === 'plain');
+      expect(admitRequesterArtifactCheckout).not.toHaveBeenCalled();
+      return;
+    }
     if (custody === 'owner') expect(admitRequesterArtifactCheckout).not.toHaveBeenCalled();
     if (custody !== 'owner' && 'separateUser' in expected) expect(admitRequesterArtifactCheckout).toHaveBeenCalledOnce();
     if ('notKept' in expected) {

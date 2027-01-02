@@ -1,3 +1,4 @@
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -121,8 +122,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
             || url.pathname === `/v1/artifacts/${keptLayout.artifactId}/access/grants`)) {
             return keptLayout.request(url, init);
         }
-        if (url.pathname !== '/v1/artifacts' || url.searchParams.get('browserListed') !== 'true') return null;
-        inventoryReads.push(url);
+        const ofDocuments = url.searchParams.get('browserListed') === 'true';
+        if (url.pathname !== '/v1/artifacts' || (!ofDocuments && !url.searchParams.has('kinds'))) return null;
+        if (ofDocuments) inventoryReads.push(url);
         if (inventoryStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: inventoryStatus });
         const rows = returned ? [returned] : workflowReturns;
         return createArtifactListHttpResponse(url, rows.map(row => createPlainArtifactHttpFixture(row, accountId)));
@@ -308,6 +310,31 @@ describe('Session Overview groups', () => {
             await act(async () => { workerUpdate('settled', 2); });
             expect(testIdsInOrder(screen, ids)).toEqual(ids.filter(id => id !== 'overview-didnt-work'));
         } finally { await screen.unmount(); }
+    });
+
+    it('shows an item of another source that came back and opens it there', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        const itemId = '33333333-3333-4333-8333-333333333333';
+        const header = { kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title: 'Plant the cedar', item: {
+            kind: 'source_item', title: 'Plant the cedar', address: { kind: 'url', url: 'https://tasks.example.test/garden/42' } } };
+        returned = { id: itemId, title: 'Plant the cedar', isDecrypted: true, sourceServerId: runtime.serverId,
+            headerVersion: 1, bodyVersion: 1, body: null, seq: 1, createdAt: 1, updatedAt: 2, rawHeader: header,
+            provenance: { returned: { v: 1, at: 2, by: { kind: 'session', id: leadId } } } };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        const open = vi.fn(() => ({}));
+        vi.stubGlobal('open', open);
+        try {
+            const rowId = `overview-came-back:${itemId}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(rowId)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('Plant the cedar');
+            expect(screen.getTextContent()).toContain('tasks.example.test');
+            await screen.pressByTestIdAsync(rowId);
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://tasks.example.test/garden/42', '_blank', 'noopener,noreferrer'));
+            expect(router.push).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            await screen.unmount();
+        }
     });
 
     it("says under the Bot's Automations since when its date waits for its computer, and lets it be skipped but not moved", async () => {

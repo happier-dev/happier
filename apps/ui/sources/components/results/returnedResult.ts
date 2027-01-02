@@ -1,6 +1,7 @@
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { readReturnedItemArtifactV1, RETURNED_ITEM_ARTIFACT_KIND_V1, type ReturnedItemReferenceV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -81,6 +82,16 @@ function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonl
     }
 }
 
+/** Where an item of another source is: its host, its repository, or the plugin that has it. */
+export function describeReturnedItemSource(reference: ReturnedItemReferenceV1, sourceName?: string): string {
+    if (reference.kind === 'pull_request') {
+        const { host, pullRequest } = readAddress(reference.url);
+        return pullRequest?.repository ?? host;
+    }
+    const { address } = reference;
+    return sourceName ?? (address.kind === 'url' ? readAddress(address.url).host : address.open.destination.pluginId);
+}
+
 /**
  * A Workflow step's file without a kept entry. Its report can't say where the file is: the Run decides that after the
  * answer. `settling`: not decided, or not known here. `not_kept`: the Run is done with the step and kept no entry.
@@ -113,24 +124,29 @@ export function presentReturnedResult(reference: ReturnedResultReference | Retur
         case 'review':
             return { icon: reference.icon, title: reference.title, fact: reference.fact, open: t('reviewWalkthrough.detail.openReview'), problem: null };
         case 'pull_request': {
-            const { host, pullRequest } = readAddress(reference.url);
+            const { pullRequest } = readAddress(reference.url);
             return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),
-                fact: pullRequest?.repository ?? host, open: t('sessionWork.cameBack.open.link'), problem: null };
+                fact: describeReturnedItemSource(reference), open: t('sessionWork.cameBack.open.link'), problem: null };
         }
-        case 'source_item': {
-            const { address } = reference;
-            const source = sourceName ?? (address.kind === 'url' ? readAddress(address.url).host : address.open.destination.pluginId);
-            return { icon: 'link', title: reference.title, fact: joinHappierFacts(source, t('sessionInstructions.currentVersion')),
+        case 'source_item':
+            return { icon: 'link', title: reference.title, fact: joinHappierFacts(describeReturnedItemSource(reference, sourceName), t('sessionInstructions.currentVersion')),
                 open: t('sessionWork.cameBack.open.link'), problem: null };
-        }
         case 'preview_url':
             return { icon: 'browsers', title: readAddress(reference.url).host, fact: t('sessionWork.cameBack.kind.preview'),
                 open: t('sessionWork.cameBack.open.link'), problem: null };
     }
 }
 
+/** The item of another source a kept entry stands for; null for anything that is kept here itself. */
+export function readReturnedItem(artifact: DecryptedArtifact): ReturnedItemReferenceV1 | null {
+    const header = artifact.rawHeader ?? artifact.header;
+    return header?.kind === RETURNED_ITEM_ARTIFACT_KIND_V1 ? readReturnedItemArtifactV1(header) : null;
+}
+
 /** A kept result named as the worker's report names it, so every place gives it the same words and mark. */
 export function readReturnedArtifactReference(artifact: DecryptedArtifact, bodyVersion?: number): ReturnedResultReference {
+    const item = readReturnedItem(artifact);
+    if (item) return item;
     const mime = artifact.header?.mime;
     return {
         kind: 'artifact', artifactId: artifact.id,

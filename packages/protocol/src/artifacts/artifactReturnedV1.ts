@@ -63,6 +63,8 @@ export type ArtifactReturnPublicationV1 = Readonly<{
   eventId: string;
   /** Where the output stands in that report. The entry's id comes from it, never from the file's name. */
   outputIndex: number;
+  /** Masked workspace-relative path for stored metadata. The file lookup uses the admitted raw path. */
+  fileSourcePath?: string;
   projectKey?: string;
 }>;
 

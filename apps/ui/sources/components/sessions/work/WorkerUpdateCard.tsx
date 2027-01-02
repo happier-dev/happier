@@ -24,18 +24,11 @@ import { useCurrentWorkerUpdate } from '@/components/sessions/transcript/source/
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import {
-    usePluginSurfaceDestinationNavigationBinding,
-    type PluginSurfaceDestinationNavigationBinding,
-} from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
-import { projectPluginUiOpenSurfaceFailureCauseV1, type PluginUiOpenSurfaceRequestV1 } from '@happier-dev/protocol/plugins/ui';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isReturnedItemReferenceV1, type ReturnedItemReferenceV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
 import type { UnkeptStepFile } from '@/components/results/returnedResult';
 import { ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
+import { useReturnedItemOpener } from '@/components/results/useReturnedItemOpener';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
@@ -176,58 +169,13 @@ const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: Work
     return <Icon name={WORKER_KIND_GLYPHS[props.update.workerKind]} size={MARK_SIZE} color={theme.colors.text.secondary} />;
 });
 
-/** Why it didn't open, in the App's words for that refusal. */
-async function describeOpenRefusal(failure: Extract<ActionExecuteResult, { ok: false }>): Promise<Readonly<{ reason: string }>> {
-    const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
-    return { reason: resolveActionExecutionFailureMessage(failure, t('common.unavailable')) ?? t('common.unavailable') };
-}
-
-async function openDestination(navigation: PluginSurfaceDestinationNavigationBinding, scope: ServerAccountScope,
-    request: PluginUiOpenSurfaceRequestV1): Promise<true | Readonly<{ reason: string }>> {
-    const opened = await navigation.openSurface(request, scope);
-    return opened.ok || describeOpenRefusal({ ok: false, errorCode: opened.code, error: opened.reason,
-        failureCause: projectPluginUiOpenSurfaceFailureCauseV1(opened.reason) });
-}
-
 /** Opening is a press: the destination owns its read, its access and its failures. False: there was nothing to open. */
-async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId: string, navigate: ((href: string) => void) | null,
-    openArtifact: ReturnType<typeof useArtifactOpener>,
-    navigation: PluginSurfaceDestinationNavigationBinding | null,
-    scope: ServerAccountScope | null): Promise<boolean | Readonly<{ reason: string }>> {
+async function openDeliverable(reference: Exclude<WorkerDeliverableReferenceV1, ReturnedItemReferenceV1>, serverId: string, navigate: ((href: string) => void) | null,
+    openArtifact: ReturnType<typeof useArtifactOpener>): Promise<boolean> {
     switch (reference.kind) {
-        case 'pull_request':
         case 'preview_url': {
             const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
             return requestOpenExternalUrl(reference.url, { serverId });
-        }
-        case 'source_item': {
-            const { address } = reference;
-            if (address.kind === 'plugin') {
-                if (!scope || !navigation) return false;
-                return openDestination(navigation, scope, address.open);
-            }
-            if (scope && navigation) {
-                const [{ createFrontDoorActionExecute }, triage] = await Promise.all([
-                    import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'), import('@happier-dev/triage-protocol/v1'),
-                ]);
-                const resolved = await createFrontDoorActionExecute()(ACTION_INVOKE_ACTION_ID_V1, {
-                    action: triage.TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1,
-                    input: { v: 1, kind: 'conversationAmongLinks', links: [{ url: address.url }] },
-                }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: scope.accountId })
-                    .catch(() => null);
-                if (resolved?.ok) {
-                    const result = triage.TriageResolveResourceActionResultV1Schema.safeParse(resolved.result);
-                    if (result.success && result.data.kind === 'resolved') {
-                        const { pluginId, localId, subPath } = triage.buildTriageEntryPageV1(result.data.entryRef);
-                        return openDestination(navigation, scope, { destination: { pluginId, localId }, subPath });
-                    }
-                }
-            }
-            const { requestOpenExternalUrlResult } = await import('@/utils/url/requestOpenExternalUrl');
-            const opened = await requestOpenExternalUrlResult(address.url, { serverId, expectedAccountId: scope?.accountId });
-            if (!opened.ok) return describeOpenRefusal(opened);
-            return typeof opened.result === 'object' && opened.result !== null
-                && 'status' in opened.result && opened.result.status === 'opened';
         }
         case 'workspace_file':
             navigate?.(buildScopedSessionRouteHref({ sessionId: reference.sessionId, serverId, suffix: '/file', query: { path: reference.path } }));
@@ -284,21 +232,13 @@ export function WorkerDeliverables(props: Readonly<{ deliverables: readonly Work
     const { navigate, sessionId } = useSessionTranscriptSource();
     const { deliverables, serverId, enabled, stepFile } = props;
     const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
-    const navigation = usePluginSurfaceDestinationNavigationBinding();
-    const needsScope = enabled && navigation !== null && deliverables.some(ref => ref.kind === 'source_item');
-    const { binding } = useServerCredentialAccountScopeBinding(needsScope ? serverId : null);
-    const projection = navigation?.projection;
+    const itemOf = useReturnedItemOpener(enabled ? serverId : null, deliverables);
     const items = React.useMemo(() => deliverables.map((reference, index): ReturnedResultsItem => {
-        const address = reference.kind === 'source_item' ? reference.address : null;
-        const pluginId = address?.kind === 'plugin' ? address.open.destination.pluginId : null;
-        const sourceName = pluginId && binding ? projection?.installedPackagesById[pluginId]?.displayName : undefined;
-        const opens = enabled && serverId && (address?.kind === 'plugin'
-            ? Boolean(binding && navigation)
-            : address?.kind === 'url' || 'url' in reference || navigate !== null);
-        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference, stepFile, sourceName,
-            ...(opens ? { onOpen: () => address && binding && !binding.isCurrent()
-                ? false : openDeliverable(reference, serverId, navigate, openArtifact, navigation, binding?.scope ?? null) } : {}) };
-    }), [binding, deliverables, enabled, navigate, navigation, openArtifact, projection, serverId, stepFile]);
+        const shared = { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference, stepFile };
+        if (isReturnedItemReferenceV1(reference)) return { ...shared, ...itemOf(reference) };
+        const opens = enabled && serverId && ('url' in reference || navigate !== null);
+        return { ...shared, ...(opens ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
+    }), [deliverables, enabled, itemOf, navigate, openArtifact, serverId, stepFile]);
     return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} pictures={props.pictures} />;
 }
 

@@ -8,6 +8,7 @@ import {
 } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 
 vi.mock('react-native', async () => {
@@ -139,6 +140,32 @@ describe('Returned results from the Artifact browser inventory', () => {
             expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(10)]);
             const all = await hook.rerender({ snapshots: true });
             expect(all.rows.map(row => row.key)).toEqual([artifactId(11), artifactId(10)]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('leaves an item of another source out, unless the list asks for items, which is one list request more', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        const item = createPlainArtifactHttpFixture({
+            id: artifactId(11), rawHeader: { kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title: 'Plant the cedar', item: {
+                kind: 'source_item', title: 'Plant the cedar', address: { kind: 'url', url: 'https://tasks.example.test/42' } } },
+            provenance: { returned: { ...returnedToSession, at: 40 } },
+            title: 'Plant the cedar', isDecrypted: true, headerVersion: 1, bodyVersion: 1, body: null, seq: 11, createdAt: 11, updatedAt: 11,
+        }, fixture.accountId);
+        fixture.inventory = [document(10, { returned: returnedToSession }), item];
+        const scope = { kind: 'session', serverId, sessionId } as const;
+        const hook = await renderHook(({ items }: { items?: true }) => useReturnedResults(scope, { enabled: true, items }),
+            { initialProps: {} });
+        try {
+            await fixture.settleInventory();
+            expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(10)]);
+            const before = fixture.pages.length;
+            await hook.rerender({ items: true });
+            await vi.waitFor(() => expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(11), artifactId(10)]));
+            expect(hook.getCurrent().loaded).toBe(true);
+            expect(fixture.pages.length - before).toBe(1);
+            // Held now, it still isn't a Document for the lists and pickers that never asked for it.
+            expect(Object.keys(storage.getState().artifactBrowserArtifacts)).not.toContain(artifactId(11));
+            expect((await hook.rerender({ items: undefined })).rows.map(row => row.key)).toEqual([artifactId(10)]);
         } finally { await hook.unmount(); }
     });
 

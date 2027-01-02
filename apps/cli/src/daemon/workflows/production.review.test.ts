@@ -860,6 +860,7 @@ describe('durable review coordinator', () => {
         await finishKeeping.promise;
         return { artifactId: 'kept-file', revision: { bodyVersion: 1 } };
       },
+      publishItem: async () => ({ ok: true }),
       recordReturn: async () => ({ ok: true }),
     }));
     const coordinator = createWorkflowCoordinator({

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
-import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, joinHappierFacts, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -17,6 +17,7 @@ import { ArtifactVersionChoice } from '@/components/artifacts/ArtifactVersionCho
 import { ArtifactView } from '@/components/artifacts/ArtifactView';
 import { opensInArtifactView, readArtifactProvenance, resolveArtifactOpenRoute } from '@/components/artifacts/artifactBrowserModel';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { readArtifactOperationCapabilities, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
@@ -27,11 +28,13 @@ import { useKeptPages, type KeptPage } from '@/components/sessions/board/kept/us
 import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
+import { CollectionRowMenu } from '@/components/ui/lists/collection/CollectionRowMenu';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
@@ -39,15 +42,18 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { createProjectSessionListMatcher } from '@/sync/domains/session/listing/projectSessionList';
 import { useAccountSettingsScope, useProjectSessions, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
-import { ResultRow, ResultSheet } from './ReturnedResults';
+import { openReturnedResult, ResultRow, ResultSheet } from './ReturnedResults';
 import { describeResultAcceptance, describeResultReview } from './resultAcceptance';
-import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
+import { describeReturnedItemSource, presentReturnedResult, readReturnedArtifactReference, readReturnedItem } from './returnedResult';
 import { useReturnedRunsRead } from './returnedRunName';
 import { useListedReviews, type DocumentReviewOutcome, type ListedReview, type ListedReviews } from './useListedReviews';
+import { useReturnedItemOpener } from './useReturnedItemOpener';
 import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
 
 const LIST_MIN_WIDTH_PX = 320;
@@ -119,7 +125,7 @@ type ReadConversations = Pick<ListedReviews, 'loading' | 'failed' | 'more' | 're
 
 function ScopedResults({ scope, sessionIds, conversations, belongs, purpose }: Readonly<{ scope: ReturnedResultsScope; sessionIds: readonly string[]; conversations?: ReadConversations; belongs: (sessionId: string) => boolean; purpose: string | null }>) {
     const focused = useIsFocused();
-    const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true, snapshots: true });
+    const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true, snapshots: true, items: true });
     const kept = useKeptPages({ serverId: scope.serverId, belongs, enabled: focused });
     // One that is gone or can't be opened now stays in "You keep here", where it can be taken out.
     const pages = React.useMemo(() => kept.entries.flatMap((page): LivePageRow[] => page.availability === 'available' && page.title !== null
@@ -181,6 +187,23 @@ export function AllResults(props: Readonly<{
         isResult(row) && readArtifactProvenance(row.artifact) !== null), [listed]);
     useReturnedRunsRead(namedResults, focused);
     const rowByKey = React.useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
+    const items = React.useMemo(() => rows.flatMap(row => itemOf(row) ?? []), [rows]);
+    const openerOf = useReturnedItemOpener(rows[0]?.serverId, items);
+    const [refused, setRefused] = React.useState<Readonly<{ key: string; reason: string }> | null>(null);
+    const itemFacts = React.useMemo((): ItemFacts => ({
+        sourceOf: row => {
+            const item = itemOf(row);
+            return item && describeReturnedItemSource(item, openerOf(item).sourceName);
+        },
+        refusalOf: row => refused?.key === row.key ? refused.reason : null,
+    }), [openerOf, refused]);
+    const { removeArtifact, deletingArtifactIds } = useArtifactOperations(null, NOTHING_TO_LEAVE);
+    const deleteItem = useEventCallback((row: ReturnedResultRow) => fireAndForget(removeArtifact(row.artifact), { tag: 'AllResults.deleteItem' }));
+    const itemActions = React.useCallback((row: ListedRow): CollectionRowActions => canDeleteItem(row) ? {
+        busy: deletingArtifactIds.has(row.key),
+        secondaryActions: [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: deletingArtifactIds.has(row.key) }],
+        onSecondaryAction: () => deleteItem(row),
+    } : NO_ROW_ACTIONS, [deleteItem, deletingArtifactIds]);
     const open = React.useCallback((key: string | null) => {
         const page = pages.find(row => row.key === key);
         if (page) { router.pushRetainingCurrent(keptPageHref(page.livePage) as never); return; }
@@ -188,6 +211,12 @@ export function AllResults(props: Readonly<{
         if (review) { router.pushRetainingCurrent(review.route as never); return; }
         const row = key === null ? undefined : rowByKey.get(key);
         if (!row) { setOpenedAt(null); return; }
+        const item = itemOf(row);
+        if (item) {
+            setRefused(null);
+            fireAndForget(openReturnedResult(openerOf(item).onOpen).then(reason => { if (reason) setRefused({ key: row.key, reason }); }), { tag: 'AllResults.openItem' });
+            return;
+        }
         // The page stays behind whatever opens over it, so Back finds the search, the open result and the scroll.
         if (!opensInArtifactView(row.artifact)) router.pushRetainingCurrent(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
         else {
@@ -195,14 +224,15 @@ export function AllResults(props: Readonly<{
             if (besidePage) setOpenedAt({ key: row.key, ...address });
             else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, ...address }) as never);
         }
-    }, [besidePage, outcomes, pages, rounds, router, rowByKey]);
+    }, [besidePage, openerOf, outcomes, pages, rounds, router, rowByKey]);
     const close = React.useCallback(() => setOpenedAt(null), []);
     const opened = openedAt === null ? null : rowByKey.get(openedAt.key) ?? null;
     // The version that came back, until another one is chosen in the head.
     const shownVersion = openedAt?.bodyVersion ?? opened?.returnedVersion ?? 1;
     const showVersion = (bodyVersion: number) => { if (opened) setOpenedAt({ key: opened.key, bodyVersion }); };
     const model = useHappierCollection<ListedRow>({ items: listed, keyOf, window, openKey: opened?.key ?? null, onOpenChange: open });
-    const anatomy = useAllResultsAnatomy(rows, pages, reviews);
+    const anatomy = useAllResultsAnatomy(rows, pages, reviews, itemFacts);
+    const cardFacts = React.useMemo(() => ({ outcomes, itemFacts }), [itemFacts, outcomes]);
     const search = React.useMemo(() => held === 0 ? null
         : { value: query, onChangeText: setQuery, placeholder: t('sessionWork.allResults.search'), testID: 'results:search' }, [held, query]);
 
@@ -236,12 +266,13 @@ export function AllResults(props: Readonly<{
                     {head}
                     <View style={[styles.rows, phone && styles.phoneRows]}>
                         {phone ? listed.length > 0
-                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} extraData={outcomes} keyExtractor={keyOf} contentContainerStyle={styles.cards}
+                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} extraData={cardFacts} keyExtractor={keyOf} contentContainerStyle={styles.cards}
                                 onEndReachedThreshold={0.35} onEndReached={more && !more.busy ? more.load : undefined}
-                                renderItem={({ item }) => <ResultCard row={item} review={outcomes.get(item.key)} onOpen={open} />} />
+                                renderItem={({ item }) => <ResultCard row={item} review={outcomes.get(item.key)} itemFacts={itemFacts} onOpen={open}
+                                    onDelete={canDeleteItem(item) ? () => deleteItem(item) : undefined} />} />
                             : state === 'reading' && held === 0 ? <SkeletonRows testID="results:loading" rows={4} rowHeight={RESULT_PICTURE_SIZE.regular.height + 24} accessibilityLabel={t('common.loading')} /> : empty
                         : <CoreCollectionScope>
-                            <Collection<ListedRow> testID="results:collection" model={model} anatomy={anatomy}
+                            <Collection<ListedRow> testID="results:collection" model={model} anatomy={anatomy} useRowActions={itemActions}
                                 accessibilityLabel={t('sessionWork.allResults.title')} presentation="table" detail="none"
                                 minListWidth={LIST_MIN_WIDTH_PX} minDetailWidth={LIST_MIN_WIDTH_PX} preferredListRatio={1}
                                 loading={state === 'reading' && held === 0} empty={empty}
@@ -276,6 +307,18 @@ const isReview = (row: ListedRow): row is ListedReview => 'reference' in row;
 
 const isResult = (row: ListedRow): row is ReturnedResultRow => 'artifact' in row;
 
+/** An item that stays in another source: an address and a name, without versions, a Review or a picture. */
+const itemOf = (row: ListedRow) => isResult(row) ? readReturnedItem(row.artifact) : null;
+
+/** Nothing opens beside the table for it, so its row is where the entry can be taken out. */
+const canDeleteItem = (row: ListedRow): row is ReturnedResultRow => itemOf(row) !== null && isResult(row) && readArtifactOperationCapabilities(row.artifact).canManage;
+
+const NO_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+const NOTHING_TO_LEAVE = () => {};
+
+/** Where an item is, and why it didn't open when it was pressed last. Both null for any other row. */
+type ItemFacts = Readonly<{ sourceOf: (row: ListedRow) => string | null; refusalOf: (row: ListedRow) => string | null }>;
+
 const rowTestID = (row: ListedRow) => isPage(row) ? `results:page:${row.livePage.itemId}` : `results:row:${row.key}`;
 
 const changedAt = (row: ListedRow) => isPage(row) ? row.livePage.changedAt ?? 0 : isReview(row) ? row.at : row.artifact.updatedAt;
@@ -295,7 +338,7 @@ const present = (row: ListedRow) => {
 };
 
 /** The picture of a live page is the page as it is now. A Review has none: its mark stands there. */
-const pictureOf = (row: ListedRow) => isPage(row) ? { livePage: row.livePage.page } : isReview(row) ? {} : { entry: entryOf(row) };
+const pictureOf = (row: ListedRow) => isPage(row) ? { livePage: row.livePage.page } : isReview(row) || itemOf(row) ? {} : { entry: entryOf(row) };
 
 /** The picture says what kind of thing it is; a snapshot looks like the page it was taken of, and a Review has no picture. */
 const saysKind = (row: ListedRow) => isReview(row) || isSnapshotRow(row);
@@ -305,15 +348,16 @@ const isSnapshotRow = (row: ListedRow) => isResult(row) && isSnapshot(row.return
 const isSnapshot = (returned: ReturnedResultRow['returned']) => returned.by.kind === 'account';
 
 const versionWords = (row: ListedRow) => isPage(row) ? t('sessionWork.allResults.alwaysNewest')
-    : isReview(row) ? row.round : t('artifacts.browser.history.version', { n: row.returnedVersion });
+    : isReview(row) ? row.round : itemOf(row) ? t('sessionInstructions.currentVersion') : t('artifacts.browser.history.version', { n: row.returnedVersion });
 
 /** Said beside the returned version once somebody has saved a newer one; the opened result offers it. */
-const latestWords = (row: ListedRow) => isResult(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
+const latestWords = (row: ListedRow) => isResult(row) && !itemOf(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
     ? t('sessionWork.allResults.latest', { n: row.latestVersion }) : null;
 
 /** Whether somebody accepted it, then how its Review came out. A live page has no version anybody could accept. */
 const standingWords = (row: ListedRow, review: DocumentReviewOutcome | undefined): readonly string[] => {
     if (!isResult(row)) return isReview(row) && row.outcome ? [row.outcome] : [];
+    if (itemOf(row)) return [];
     return [describeResultAcceptance(row), review ? describeResultReview(row, review) : null].filter(words => words !== null);
 };
 
@@ -344,15 +388,26 @@ function ResultMadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
 const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
 
 /** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
-function ResultCard({ row, review, onOpen }: Readonly<{ row: ListedRow; review: DocumentReviewOutcome | undefined; onOpen: (key: string) => void }>) {
+function ResultCard({ row, review, itemFacts, onOpen, onDelete }: Readonly<{ row: ListedRow; review: DocumentReviewOutcome | undefined; itemFacts: ItemFacts; onOpen: (key: string) => void; onDelete?: () => void }>) {
     const said = present(row);
     const standing = standingWords(row, review);
-    return <View style={styles.card}><ResultSheet>
-        <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
-            fact={joinHappierFacts(saysKind(row) ? said.fact : null, isSnapshotRow(row) ? null : versionWords(row), latestWords(row), changedWords(row))}
+    const card = <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
+            fact={itemFacts.refusalOf(row) ?? joinHappierFacts(itemFacts.sourceOf(row), saysKind(row) ? said.fact : null, isSnapshotRow(row) ? null : versionWords(row), latestWords(row), changedWords(row))}
             below={<><Standing row={row} words={standing} />{isReview(row) ? <ReviewedConversation row={row} /> : <MadeBy row={row} />}</>}
-            open={{ label: [...standing, said.open ?? said.title].join('. '), onPress: () => onOpen(row.key) }} />
-    </ResultSheet></View>;
+            open={{ label: [...standing, said.open ?? said.title].join('. '), onPress: () => onOpen(row.key) }} />;
+    return <View style={styles.card}><ResultSheet>{onDelete ? <View style={styles.cardWithMenu}>
+        <View style={styles.cardRow}>{card}</View>
+        <View style={styles.cardMenu}><ItemMenu testID={`${rowTestID(row)}:menu`} onDelete={onDelete} /></View>
+    </View> : card}</ResultSheet></View>;
+}
+
+function ItemMenu({ testID, onDelete }: Readonly<{ testID: string; onDelete: () => void }>) {
+    return <CollectionRowMenu testID={testID} renderMenu={({ anchorRef, onClose }) =>
+        <DropdownMenu open trigger={null} popoverAnchorRef={anchorRef} popoverAnchorAlign="end"
+            variant="slim" matchTriggerWidth={false} showCategoryTitles={false} popoverPortalWebTarget="body"
+            onOpenChange={open => { if (!open) onClose(); }}
+            items={[{ id: 'delete', title: t('artifacts.delete'), destructive: true, testID: `${testID}.delete` }]}
+            onSelect={() => { onClose(); onDelete(); }} />} />;
 }
 
 /** One line each: whether it was accepted, and how its Review came out. */
@@ -362,7 +417,7 @@ function Standing({ row, words }: Readonly<{ row: ListedRow; words: readonly str
     </View>;
 }
 
-function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[], { rounds, outcomes }: Pick<ListedReviews, 'rounds' | 'outcomes'>): CollectionAnatomy<ListedRow> {
+function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[], { rounds, outcomes }: Pick<ListedReviews, 'rounds' | 'outcomes'>, { sourceOf, refusalOf }: ItemFacts): CollectionAnatomy<ListedRow> {
     // A column nobody has a fact for isn't drawn.
     const origins = pages.length > 0 || rows.some(hasOrigin);
     const standings = outcomes.size > 0 || [...rows, ...rounds].some(row => standingWords(row, undefined).length > 0);
@@ -371,7 +426,9 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
         glyph: row => <ResultPicture icon={present(row).icon} {...pictureOf(row)} size="regular" />,
         glyphPicture: PICTURE,
         title: row => present(row).title,
-        titleSuffix: (row: ListedRow) => isReview(row) ? <ReviewKind row={row} /> : saysKind(row) ? present(row).fact : null,
+        titleSuffix: (row: ListedRow) => isReview(row) ? <ReviewKind row={row} />
+            : itemOf(row) ? <Text testID={`${rowTestID(row)}:source`} variant="meta" numberOfLines={2} style={styles.standing}>{refusalOf(row) ?? sourceOf(row)}</Text>
+            : saysKind(row) ? present(row).fact : null,
         ...(origins ? { where: (row: ListedRow) => <MadeBy row={row} /> } : {}),
         // All five columns fit a page of ordinary width; the room beyond their narrowest goes to them and the title.
         fields: [...(versions ? [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 128, maxWidth: 160, priority: 8, leading: true,
@@ -381,10 +438,10 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
         // A field, not the narrow age slot: its heading needs the room.
         { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 72, maxWidth: 120, priority: 9, align: 'end',
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
-        accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row), ...standingWords(row, outcomes.get(row.key))].filter(Boolean).join(', '),
+        accessibilityLabel: row => [present(row).title, refusalOf(row) ?? sourceOf(row) ?? present(row).fact, versionWords(row), latestWords(row), ...standingWords(row, outcomes.get(row.key))].filter(Boolean).join(', '),
         testID: rowTestID,
         columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },
-    }), [origins, outcomes, standings, versions]);
+    }), [origins, outcomes, refusalOf, sourceOf, standings, versions]);
 }
 
 const PICTURE = { widthPx: RESULT_PICTURE_SIZE.regular.width, heightPx: RESULT_PICTURE_SIZE.regular.height } as const;
@@ -399,6 +456,9 @@ const styles = StyleSheet.create(theme => ({
     phoneRows: { paddingHorizontal: theme.space.s16 },
     cards: { paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx },
     card: { paddingBottom: theme.space.s8 },
+    cardWithMenu: { flexDirection: 'row', alignItems: 'center' },
+    cardRow: { flex: 1, minWidth: 0 },
+    cardMenu: { paddingRight: theme.space.s12 },
     fact: { color: theme.colors.text.secondary, flexShrink: 0 },
     // A table cell lays its content out at its own width; the words wrap within the column instead of being cut.
     standings: { maxWidth: '100%' },

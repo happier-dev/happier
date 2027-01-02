@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -6,13 +6,24 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { ArtifactReturnedV1, ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+
+import { createActionExecutor } from '@happier-dev/protocol';
+import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ARTIFACT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
+import { redactTranscriptSecrets, registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createWorkflowFinalActionReportSettlement, createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { logger } from '@/ui/logger';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -24,7 +35,7 @@ const sessionId = 'first-worker';
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
 const legacyReturn = { v: 1, at: 1, by: { kind: 'session', id: 'previous-worker' }, forSessionId: 'previous-lead' } as const;
 
-describe('existing entries listed in a worker report', () => {
+describe('entries listed in a worker report', () => {
   let enrolled: Awaited<ReturnType<typeof createEnrolledAccountFixture>>;
   let seal: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>>;
   let directory: string;
@@ -34,6 +45,8 @@ describe('existing entries listed in a worker report', () => {
   let entryReads: string[];
   let beforeWrite: (() => Promise<void>) | undefined;
   let refuseWrite: boolean;
+  let createAttempts: number;
+  let createDisposition: 'available' | 'refuse' | 'lose_ack';
   let hidden: Set<string>;
   const credentials = () => ({ token, encryption: mode === 'plain' ? null : enrolled.encryption });
   const store = () => createAccountArtifactStore({
@@ -54,14 +67,17 @@ describe('existing entries listed in a worker report', () => {
     entryReads = [];
     beforeWrite = undefined;
     refuseWrite = false;
+    createAttempts = 0;
+    createDisposition = 'available';
     hidden = new Set();
     await updateMachineRegistration(() => ({ machineId, accountId }));
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const { pathname, searchParams } = new URL(url);
+      if (pathname === '/v1/features') return { status: 200, data: { features: {}, capabilities: {} } };
       if (pathname.startsWith('/v2/sessions/')) {
         const id = pathname.split('/').at(-1)!;
         const record = createSessionRecordFixture({ id, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: directory }) });
-        return { status: 200, data: { session: { ...record, manager: { sessionId: `${id}-lead` } } } };
+        return { status: 200, data: { session: { ...record, projectKey: 'shop', manager: { sessionId: `${id}-lead` } } } };
       }
       if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (pathname === '/v1/account/encryption/currentness') {
@@ -77,9 +93,15 @@ describe('existing entries listed in a worker report', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, input, config) => {
       const { pathname } = new URL(url);
       if (pathname === '/v1/artifacts' || pathname === ARTIFACT_UPLOAD_PATH_V1) {
+        createAttempts++;
+        if (createDisposition === 'refuse') return { status: 503, data: { error: 'unavailable' } };
         const response = home.handle('POST', '/v1/artifacts', input, config);
         const row = home.rows.get(String(readCarrierMutation(input).id))!;
         row.encryptionMode = mode;
+        if (createDisposition === 'lose_ack') {
+          createDisposition = 'available';
+          throw Object.assign(new Error('The connection closed after the write'), { code: 'ECONNRESET' });
+        }
         return response;
       }
       const id = pathname.split('/')[3]!;
@@ -153,6 +175,247 @@ describe('existing entries listed in a worker report', () => {
     await expect(outcome).resolves.toMatchObject({ persisted: true });
     expect(committed).toEqual([{ summary: 'Returned a result', deliverables: [refused ? { ...item, notKept: { code: refused } } : item] }]);
   };
+
+  const sourceItem = {
+    kind: 'source_item', title: 'Release checklist',
+    address: { kind: 'url', url: 'https://work.example/checklist' },
+    checks: [{ name: 'Opened the checklist', outcome: 'passed' }],
+  } satisfies NonNullable<SessionUpdatePostInputV1['deliverables']>[number];
+  const pullRequest = { kind: 'pull_request', url: 'https://code.example/pull/42' } as const;
+  const server = { serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://report-home.test' };
+
+  async function sendReport(host: 'session' | 'run' | 'workflow', report: SessionUpdatePostInputV1, requester = accountId, withDirectory = true) {
+    const committed: SessionUpdatePostInputV1[] = [];
+    const session = {
+      ...server, token, credentials: credentials(), sessionId, mode: 'plain' as const, ctx: null,
+      getCurrentSessionMetadata: () => ({ machineId, path: directory }),
+      getCurrentSessionProjectKey: () => 'shop',
+      postSessionUpdate: async (posted: SessionUpdatePostInputV1) => {
+        committed.push(posted);
+        return { persisted: true, localId: 'report' };
+      },
+    };
+    const attribution = { requestRef: 'requester-input', requester: { serverId: 'home', accountId: requester },
+      persona: { serverId: 'home', sessionId }, origin: null };
+    if (host === 'session') {
+      const result = await createActionExecutor(createCliActionDeps(session)).execute(SESSION_UPDATE_POST_ACTION_ID_V1, report, {
+        surface: 'agent', defaultSessionId: sessionId, actionRequestId: 'item-report',
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: attribution,
+      });
+      expect(result).toMatchObject({ ok: true, result: { persisted: true } });
+      expect(committed).toHaveLength(1);
+      return committed[0];
+    }
+    if (host === 'run') {
+      const runId = 'returned-run';
+      const run: ExecutionRunState = {
+        runId, callId: 'call', sidechainId: 'sidechain', sessionId, depth: 0, intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Return a report', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+        launch: { cwd: directory, launchOrigin: { kind: 'session', sessionId: 'run-lead' },
+          actionRequestAttributionV1: attribution },
+      };
+      const runs = new Map([[runId, run]]);
+      const finished = await finishExecutionRun({
+        runId, next: { status: 'succeeded', finishedAtMs: 2 }, toolResult: { output: report },
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'codex',
+        sendAcp: async () => {}, enqueueMarkerWrite: async (_runId, write) => write(),
+        terminalMarkerWritePromises: new Map(),
+        reportArtifacts: createExecutionRunReportArtifacts({
+          sessionActionParams: session, runtimeAccountId: accountId, readOwnerAccountCredentials: async () => credentials(),
+        }),
+      });
+      expect(finished).toBe(true);
+      return runs.get(runId)?.latestToolResult;
+    }
+    const settle = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+      ...server, machineId, accountId, credentials: credentials(),
+    }));
+    return runWithServerHttpBaseUrl(server.serverHttpBaseUrl, () => settle({
+      runId: 'workflow-run', recordId: 'report-step', sessionId, directory: withDirectory ? directory : undefined,
+      origin: { kind: 'direct', originSessionId: 'workflow-lead', actionRequestAttributionV1: attribution },
+      step: { kind: 'step', id: 'report', name: 'Report',
+        document: { text: 'Write a report', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+      result: JSON.stringify(report),
+    }));
+  }
+
+  it.each([
+    { host: 'session', encryption: 'plain', forSessionId: `${sessionId}-lead`, by: { kind: 'session', id: sessionId } },
+    { host: 'session', encryption: 'e2ee', forSessionId: `${sessionId}-lead`, by: { kind: 'session', id: sessionId } },
+    { host: 'run', encryption: 'plain', forSessionId: 'run-lead', by: { kind: 'execution_run', id: 'returned-run', sessionId } },
+    { host: 'run', encryption: 'e2ee', forSessionId: 'run-lead', by: { kind: 'execution_run', id: 'returned-run', sessionId } },
+    { host: 'workflow', encryption: 'plain', forSessionId: 'workflow-lead', by: { kind: 'workflow_run', id: 'workflow-run', sessionId } },
+    { host: 'workflow', encryption: 'e2ee', forSessionId: 'workflow-lead', by: { kind: 'workflow_run', id: 'workflow-run', sessionId } },
+  ] as const)('keeps one $encryption item from $host and finds it again after a lost acknowledgement', async ({ host, encryption, forSessionId, by }) => {
+    mode = encryption;
+    createDisposition = 'lose_ack';
+    const report = { summary: 'Returned a result', deliverables: [sourceItem] };
+    const expected = host === 'workflow' ? `${report.summary}
+${sourceItem.title} (${sourceItem.address.url})` : report;
+    expect(await sendReport(host, report)).toEqual(expected);
+    expect(home.rows.size).toBe(1);
+    const [id] = home.rows.keys();
+    expect(createAttempts).toBe(1);
+    expect(await sendReport(host, report)).toEqual(expected);
+    expect(createAttempts).toBe(1);
+    expect([...home.rows.keys()]).toEqual([id]);
+    const opened = await reopen(id);
+    expect(opened).toMatchObject({
+      header: { kind: 'returned-item.v1', title: sourceItem.title, item: sourceItem },
+      body: '',
+      revision: { bodyVersion: 1 },
+      provenance: { projectKey: 'shop', returned: { by, forSessionId },
+        checks: { by: { kind: 'agent', accountId, sessionId }, items: sourceItem.checks } },
+    });
+    expect(decodeArtifactKindV1(home.rows.get(id)?.kind).kindHint).toBe('returned-item.v1');
+  });
+
+  it.each(['session', 'run', 'workflow'] as const)('commits the %s report when its item cannot be kept', async host => {
+    const report = { summary: 'Returned a result', deliverables: [pullRequest] };
+    const expected = host === 'workflow' ? `${report.summary}
+Pull request: ${pullRequest.url}` : report;
+    expect(await sendReport(host, report, 'unapproved-requester')).toEqual(expected);
+    expect(createAttempts).toBe(0);
+    createDisposition = 'refuse';
+    expect(await sendReport(host, report)).toEqual(expected);
+    expect(createAttempts).toBe(1);
+    expect(home.rows.size).toBe(0);
+  });
+
+  it('keeps a file beside a pull request in one report', async () => {
+    await writeFile(join(directory, 'result.md'), 'A report file');
+    const report = { summary: 'Returned a result',
+      deliverables: [{ kind: 'workspace_file' as const, sessionId, path: 'result.md' }, pullRequest] };
+    const committed = await sendReport('session', report);
+    expect(home.rows.size).toBe(2);
+    expect(committed).toMatchObject({ deliverables: [
+      { kind: 'artifact', bodyVersion: 1, sourcePath: 'result.md' },
+      pullRequest,
+    ] });
+    const opened = await Promise.all([...home.rows.keys()].map(reopen));
+    expect(opened).toEqual(expect.arrayContaining([
+      expect.objectContaining({ header: expect.objectContaining({ kind: 'returned-item.v1', title: pullRequest.url, item: pullRequest }) }),
+    ]));
+  });
+
+  it.each(['plain', 'e2ee'] as const)('masks report metadata before storing headers and details in a %s Account', async encryption => {
+    mode = encryption;
+    const secret = 'fixture-report-secret-329';
+    const mask = TRANSCRIPT_SECRET_REDACTED;
+    const relativePath = `result-${secret}.md`;
+    const bytes = 'The report file contents';
+    await writeFile(join(directory, relativePath), bytes);
+    const defaultTitlePath = `untitled-${secret}.md`;
+    await writeFile(join(directory, defaultTitlePath), bytes);
+    const { id } = await publish();
+    const removeSecret = registerTranscriptSecret(secret);
+    try {
+      const checks = [{ name: `Ran check ${secret}`, outcome: 'passed' }] as const;
+      const safeChecks = [{ name: `Ran check ${mask}`, outcome: 'passed' }];
+      const title = `Result ${secret}`;
+      const safeTitle = `Result ${mask}`;
+      const url = `https://work.example/items?name=${secret}`;
+      const safeUrl = `https://work.example/items?name=${mask}`;
+      const open = { destination: { pluginId: 'acme.review', localId: 'details' }, input: { itemId: secret } };
+      await sendReport('session', { summary: 'Returned a result', deliverables: [
+        { kind: 'source_item', title, address: { kind: 'url', url }, checks: [...checks] },
+        { kind: 'source_item', title: 'Review', address: { kind: 'plugin', open } },
+        { kind: 'workspace_file', sessionId, path: relativePath, title, checks: [...checks] },
+        { kind: 'artifact', artifactId: id, bodyVersion: 2, checks: [...checks] },
+        { kind: 'workspace_file', sessionId, path: defaultTitlePath },
+      ] });
+
+      expect(home.rows.size).toBe(5);
+      const entries = await Promise.all([...home.rows.keys()].filter(key => key !== id).map(reopen));
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ header: { kind: 'returned-item.v1', title: safeTitle, item: {
+          kind: 'source_item', title: safeTitle, address: { kind: 'url', url: safeUrl }, checks: safeChecks,
+        } }, provenance: expect.objectContaining({ checks: expect.objectContaining({ items: safeChecks }) }) }),
+        expect.objectContaining({ header: { kind: 'returned-item.v1', title: 'Review', item: {
+          kind: 'source_item', title: 'Review', address: { kind: 'plugin', open: { ...open, input: { itemId: mask } } },
+        } } }),
+        expect.objectContaining({ header: expect.objectContaining({ title: `untitled-${mask}.md` }), body: bytes }),
+        expect.objectContaining({ header: expect.objectContaining({ title: safeTitle }), body: bytes,
+          provenance: expect.objectContaining({
+            source: expect.objectContaining({ path: `result-${mask}.md` }),
+            checks: expect.objectContaining({ items: safeChecks }),
+          }) }),
+      ]));
+      expect(await reopen(id)).toMatchObject({ provenance: { checks: { items: safeChecks } } });
+      expect(redactTranscriptSecrets(entries)).toEqual(entries);
+    } finally {
+      removeSecret();
+    }
+  });
+
+  it('keeps the Session report and logs only a code when the masked item address cannot open', async () => {
+    const secret = 'fixture-private-host-606';
+    const removeSecret = registerTranscriptSecret(secret);
+    const log = vi.spyOn(logger, 'infoFile');
+    try {
+      const report = { summary: 'Returned a result', deliverables: [
+        { ...sourceItem, address: { kind: 'url' as const, url: `https://${secret}.example/checklist` } },
+      ] };
+      expect(await sendReport('session', report)).toEqual(report);
+      expect(createAttempts).toBe(0);
+      expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', { code: 'invalid_arguments' });
+    } finally {
+      log.mockRestore();
+      removeSecret();
+    }
+  });
+
+  it('keeps a Workflow final Action item-only report', async () => {
+    const settle = createWorkflowFinalActionReportSettlement({
+      ...server, accountId, credentials: credentials(),
+      buildContext: () => ({ surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId }),
+      resolveProjectKey: async () => 'shop',
+    });
+    const report = { summary: 'Returned a result', deliverables: [sourceItem] };
+    expect(await runWithServerHttpBaseUrl(server.serverHttpBaseUrl, () => settle({
+      runId: 'workflow-run', recordId: 'final-action', result: report,
+    }))).toEqual({ result: { kind: 'text', value: `${report.summary}\n${sourceItem.title} (${sourceItem.address.url})` } });
+    expect(home.rows.size).toBe(1);
+    expect(await reopen([...home.rows.keys()][0])).toMatchObject({
+      header: { item: sourceItem },
+      provenance: { projectKey: 'shop', returned: { by: { kind: 'workflow_run', id: 'workflow-run' } } },
+    });
+  });
+
+  it('keeps an item from a Workflow step without a directory and leaves its files alone', async () => {
+    await writeFile(join(directory, 'result.md'), 'A report file');
+    const { id } = await publish();
+    const report = { summary: 'Returned a result', deliverables: [
+      { kind: 'workspace_file' as const, sessionId, path: 'result.md' },
+      { kind: 'artifact' as const, artifactId: id, bodyVersion: 2 },
+      sourceItem,
+    ] };
+    expect(await sendReport('workflow', report, accountId, false)).toEqual(
+      `${report.summary}\nArtifact, version 2 (Artifact ${id})\nresult.md: Not kept. It is still on that computer.\n${sourceItem.title} (${sourceItem.address.url})`,
+    );
+    expect(attempted).toEqual([]);
+    expect(home.rows.size).toBe(2);
+    const itemId = [...home.rows.keys()].find(key => key !== id)!;
+    expect(await reopen(itemId)).toMatchObject({
+      header: { item: sourceItem },
+      provenance: { projectKey: 'shop', returned: { by: { kind: 'workflow_run', id: 'workflow-run', sessionId } } },
+    });
+  });
+
+  it('refuses generic Artifact creation of returned items', async () => {
+    const executor = createActionExecutor(createCliActionDeps({
+      ...server, token, credentials: credentials(), sessionId, mode: 'plain', ctx: null,
+    }));
+    const result = await executor.execute(ARTIFACT_CREATE_ACTION_ID_V1, {
+      header: { kind: 'returned-item.v1', title: sourceItem.title, item: sourceItem }, body: '',
+    }, { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId, bypassApprovals: true,
+      defaultSessionId: sessionId, actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    expect(createAttempts).toBe(0);
+  });
 
   it.each(['plain', 'e2ee'] as const)('records the new version and attribution together in %s, then ignores forwards, repeats and older versions', async encryption => {
     mode = encryption;

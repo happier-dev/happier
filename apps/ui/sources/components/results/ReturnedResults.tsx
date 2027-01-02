@@ -35,6 +35,12 @@ export type ReturnedResultsItem = Readonly<{
 /** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
 export type ReturnedResultsLayout = 'sheet' | 'cards';
 
+/** Opens it, and says why it did not open; null once it did. */
+export async function openReturnedResult(onOpen: ReturnedResultsItem['onOpen']): Promise<string | null> {
+    const opened = onOpen ? await Promise.resolve().then(onOpen).catch(() => false as const) : false;
+    return opened === true ? null : opened === false ? t('common.unavailable') : opened.reason;
+}
+
 /** What a conversation shows of many results at first, as Came back does; "Show all" has the rest, never just one more. */
 const FOLDED_ROWS = 3;
 
@@ -118,8 +124,7 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference, item.stepFile, item.sourceName);
     const press = onOpen && open ? async () => {
         setUnavailable(null);
-        const opened = await Promise.resolve().then(onOpen).catch(() => false as const);
-        if (opened !== true) setUnavailable(opened === false ? t('common.unavailable') : opened.reason);
+        setUnavailable(await openReturnedResult(onOpen));
     } : undefined;
     const artifactId = kept?.artifactId;
     const version = kept?.bodyVersion;

@@ -1,3 +1,4 @@
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -1416,6 +1417,31 @@ describe('Artifact composed view reads', () => {
             expect(served.requests.filter(request => request.path === `/v1/artifacts/${row.id}`
                 || request.path === '/v1/artifacts/read')).toHaveLength(0);
         } finally {
+            await screen.unmount();
+        }
+    });
+    it.each([['its row is held', true], ['only its address is known', false]] as const)('says what an item of another source is and leads there when %s', async (_case, held) => {
+        const { head, row } = await setup('file');
+        const header = { kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title: 'Plant the cedar', item: {
+            kind: 'source_item', title: 'Plant the cedar', address: { kind: 'url', url: 'https://tasks.example.test/garden/42' } } };
+        head.header = encodePlainArtifactStoredContent(header);
+        head.body = null as never;
+        const artifact: DecryptedArtifact = { ...row, title: header.title, header, rawHeader: header, body: null };
+        if (held) getStorage().getState().addArtifact(artifact);
+        else getStorage().getState().deleteArtifact(row.id);
+        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={held ? artifact : null} />);
+        const open = vi.fn(() => ({}));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:returnedItem')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('Plant the cedar');
+            expect(screen.getTextContent()).toContain('tasks.example.test');
+            expect(screen.findByTestId('artifact:bodyFailed')).toBeNull();
+            expect(screen.findByTestId('artifact:history')).toBeNull();
+            vi.stubGlobal('open', open);
+            await screen.pressByTestIdAsync('artifact:returnedItem:open');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://tasks.example.test/garden/42', '_blank', 'noopener,noreferrer'));
+        } finally {
+            vi.unstubAllGlobals();
             await screen.unmount();
         }
     });

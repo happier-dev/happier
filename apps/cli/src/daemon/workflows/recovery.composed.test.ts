@@ -850,7 +850,7 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
     const open = vi.fn(async (...args: Parameters<typeof openForRequester>) => {
       if (scenario === 'requester' || scenario === 'other-sign-in') return openForRequester(...args);
       if (scenario === 'unavailable') throw new Error('Artifact transport unavailable');
-      return { projectKey: 'project', publish, recordReturn: async () => ({ ok: true }) };
+      return { projectKey: 'project', publish, publishItem: async () => ({ ok: true }), recordReturn: async () => ({ ok: true }) };
     });
     const prepareStepReport = createWorkflowStepReportPreparation(open);
     let revisionMoved = false;

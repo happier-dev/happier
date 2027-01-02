@@ -64,8 +64,9 @@ type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionM
 
 export function createCliMetadataActionDeps(
   params: CliActionDepsParams,
-  { artifactAction, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, recordArtifactReturn, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
+  { artifactAction, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, publishReturnedItem, recordArtifactReturn, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
     artifactAction: NonNullable<ActionExecutorDeps['artifactAction']>;
+    publishReturnedItem: ReturnType<typeof createCliArtifactsActionDeps>['publishReturnedItem'];
     recordArtifactReturn: ReturnType<typeof createCliArtifactsActionDeps>['recordArtifactReturn'];
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
@@ -145,6 +146,7 @@ export function createCliMetadataActionDeps(
         projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
         publish: (file, returnPublication, signal) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
           returnPublication, context, signal }),
+        publishItem: (item, publication, signal) => publishReturnedItem(item, publication, { ...context, signal }),
         recordReturn: input => recordArtifactReturn(input, context) });
       const committed = await params.postSessionUpdate({ ...report,
         ...(leadSessionId && reportsOccurrence ? { directionReport: { leadSessionId, occurrence: reportsOccurrence } } : {}),
