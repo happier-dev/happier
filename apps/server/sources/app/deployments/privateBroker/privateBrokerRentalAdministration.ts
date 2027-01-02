@@ -10,6 +10,7 @@ import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLA
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { MANAGED_NATIVE_NO_MATCH_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineProvisionerCheckResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
@@ -18,7 +19,8 @@ import { readBrokerEntryWrappingKey } from './privateBrokerEntrySecret';
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { enrollPrivateBrokerPersonPermissions, TeamComputeOfferRefusal, teamComputePermissionsMatch } from './privateBrokerPermissions';
 import { admitBrokerPress } from './privateBrokerJobs';
-import { listBrokerRentalEntryVersions, listStandingBrokerRentals } from './privateBrokerRentalStore';
+import { reconcileBrokerRental, type createBrokerRentalControl } from './privateBrokerRentalControl';
+import { listBrokerRentalEntryVersions, listStandingBrokerRentals, type StandingRentalEntry } from './privateBrokerRentalStore';
 import { openRentalProvider, type BrokerRentalSettings } from './privateBrokerRentals';
 import { isRentalEntrySuccessor, type BrokerPinnedEntryRow, type connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
@@ -26,7 +28,8 @@ import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 const providerRead = z.strictObject({ kind: z.literal('rental-entry-read'), selectors: z.optional(z.record(z.string(), StrictJsonValueSchema)) });
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 
-export function createBrokerRentalAdministration(store: Store, settings: BrokerRentalSettings) {
+export function createBrokerRentalAdministration(store: Store, settings: BrokerRentalSettings,
+    withRentalMutation: ReturnType<typeof createBrokerRentalControl>['withRentalMutation']) {
     return (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => {
         const { actionId } = job.press.request;
         const invocation = (): Invocation => ({
@@ -119,23 +122,42 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         const rentals = await listStandingBrokerRentals(store.pool, { entryDigests: versions.map(row => row.entry_digest) });
         const proven = new Set<string>();
         const unanswered = new Set<string>();
-        for (const { entry_digest, provider, native_result } of rentals) {
-            if (proven.has(entry_digest) || native_result?.kind !== 'bound' || !isJsonObject(native_result.resource.value)) continue;
+        for (const rental of rentals) {
+            const { entry_digest, managed_id, native_result } = rental;
+            // A recorded refusal means the provider made nothing.
+            if (proven.has(entry_digest) || native_result?.kind === 'rejected') continue;
             try {
-                const opened = await openRentalProvider(settings, candidate, provider);
-                if (!opened) continue;
-                const { provisioner, invoke } = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
-                const inspect = provisioner.actions?.inspect;
-                if (!inspect) continue;
-                const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource: native_result.resource.value }));
-                if (observation.availability === 'present') proven.add(entry_digest);
-                else if (observation.availability !== 'absent') unanswered.add(entry_digest);
+                const look = () => lookWithCandidate(rental, candidate, fetch, signal);
+                // A Start on its way holds its rental. Its computer can still appear after any answer given now.
+                const availability = native_result?.kind === 'bound' ? await look() : await withRentalMutation(managed_id, look);
+                if (availability === 'present') proven.add(entry_digest);
+                else if (availability !== 'absent') unanswered.add(entry_digest);
             } catch {
                 unanswered.add(entry_digest);
             }
         }
         for (const digest of unanswered) if (!proven.has(digest)) return undefined;
         return [...proven];
+    }
+
+    async function lookWithCandidate(rental: StandingRentalEntry, candidate: BrokerPinnedEntryRow,
+        fetch: Invocation['fetch'], signal: AbortSignal): Promise<'present' | 'absent' | 'unavailable'> {
+        let native = rental.native_result;
+        // A Start that failed, or whose paid time is over, doesn't hold the replacement back unless its computer is found.
+        const unproven = native?.kind !== 'bound' && (rental.start_result !== null || Date.now() >= Number(rental.ends_at))
+            ? 'absent' : 'unavailable';
+        const opened = await openRentalProvider(settings, candidate, rental.provider);
+        if (!opened) return unproven;
+        const host = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
+        if (native?.kind !== 'bound') {
+            native = await reconcileBrokerRental(rental, host) ?? null;
+            if ((native?.kind === 'unknown' && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1)
+                || (native?.kind === 'rejected' && native.code === 'managed_not_found')) return 'absent';
+            if (native?.kind !== 'bound') return unproven;
+        }
+        const inspect = host.provisioner.actions?.inspect;
+        if (!inspect || !isJsonObject(native.resource.value)) return 'unavailable';
+        return MachineProvisionerObservationV1Schema.parse(await host.invoke(inspect, { resource: native.resource.value })).availability;
     }
 
     async function read({ job, reply, fetch, signal, authenticatedHome }: Invocation, role: 'check' | 'options',

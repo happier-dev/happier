@@ -144,6 +144,10 @@ it('serializes the SSH repair refusal for an older rental at the Home route', as
 
 it.each([
     { title: 'lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', failedState: null },
+    { title: 'retries replacement after the only standing rental binds', failedState: null, pendingReplacement: true },
+    { title: 'replaces a refused key after every Start on it failed', failedState: null, refusedStart: 'refused' },
+    { title: 'finds a rental whose answer was lost with the replacement key', failedState: null, refusedStart: 'after' },
+    { title: 'replaces a refused key after a create that never arrived', failedState: null, refusedStart: 'before' },
     { title: 'orders one fallback when two later positions arrive together', failedState: null, fallbackCase: 'concurrent' },
     { title: 'refuses a later position while absence is unconfirmed', failedState: null, fallbackCase: 'unconfirmed' },
     { title: 'lets a plain Account use automatic computer repair', failedState: null, plainRepair: true },
@@ -192,6 +196,7 @@ it.each([
         const rentalKeyAccounts = new Map<string, string>();
         let failedInspectionKey: string | undefined;
         let refuseDeletionFor: string | undefined;
+        let revokeAfterCreate = false;
         let blockedRequest: { suffix: string; entered: () => void; released: Promise<void> } | undefined;
         const enrollmentCommands: Array<{ command: string; stdin: string }> = [];
         let sealedEnrollment: { machineId: string; oldGuest: boolean } | undefined;
@@ -232,8 +237,12 @@ it.each([
                 deletionKeys.push(credential);
                 if (credential === refuseDeletionFor) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
             }
-            return revoked.has(credential)
-                ? Response.json({ ok: false, code: 'unauthorized' }, { status: 401 }) : provider.request(url, init);
+            if (revoked.has(credential)) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
+            if (revokeAfterCreate && init?.method === 'POST' && String(url).endsWith('/sandboxes')) {
+                revokeAfterCreate = false;
+                revoked.add(credential);
+            }
+            return provider.request(url, init);
         };
         const rentalReceiptSeed = randomBytes(32);
         closing.push(() => { rentalReceiptSeed.fill(0); });
@@ -754,6 +763,113 @@ it.each([
             expect(response.statusCode, response.body).toBe(status);
             return { response, payload, input: { ...input, lease: routing.lease }, managedId, operationId, answerKey };
         };
+        const expectIndependent = async <T>(suffix: string, busy: () => Promise<T>, peer: () => Promise<unknown>) => {
+            const entered = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            blockedRequest = { suffix, entered: entered.resolve, released: release.promise };
+            const first = busy();
+            await Promise.race([entered.promise, first.then(() => { throw new Error('Provider request did not reach the barrier'); })]);
+            const timeout = setTimeout(() => release.resolve(), 30_000);
+            const blocked = Symbol('blocked');
+            try {
+                const second = await Promise.race([peer(), release.promise.then(() => blocked)]);
+                expect(second).not.toBe(blocked);
+            } finally {
+                clearTimeout(timeout);
+                release.resolve();
+                await first;
+            }
+            return first;
+        };
+        if ('refusedStart' in testCase) {
+            const { refusedStart } = testCase;
+            const providerId = randomUUID();
+            const scope = { ...header, entryId: providerId, ref: { ...header.ref, accountId: providerId },
+                settings: { rental: { ...header.settings.rental, provider: { ...header.settings.rental.provider, id: providerId } } } };
+            const original = await prepareRentalKey(scope, operator, 'key-of-original');
+            const connected = await sendRoutedJob(original.payload);
+            expect(connected.statusCode, connected.body).toBe(200);
+            const startRefused = (explicit?: Parameters<typeof start>[6]) =>
+                start(original.digest, operator, 86_400_000, undefined, 409, undefined, explicit, { providerId });
+            const createdBefore = provider.state.created;
+            if (refusedStart === 'refused') {
+                revoked.add('Bearer key-of-original');
+                await startRefused();
+            } else {
+                provider.state.losesCreate = refusedStart;
+                revokeAfterCreate = true;
+            }
+            // Boat reads its snapshot list before the create, so a refusal there leaves the Start without a provider answer.
+            const launch = { provider: service, schemaVersion: 1,
+                choices: { size: 'small', source: { kind: 'named-snapshot', name: 'ready-one' } } };
+            const failed = await startRefused(refusedStart === 'refused'
+                ? { digest: digestBrokerRentalPresetLaunchV1(launch), launch } : undefined);
+            expect(failed.response.json()).toMatchObject({ ok: false, errorCode: 'credential_unavailable' });
+            const { rows: [standing] } = await storage.database.query(
+                'SELECT native_result, gone FROM broker_rental WHERE managed_id = $1', [failed.managedId]);
+            expect(standing).toMatchObject({ native_result: { kind: refusedStart === 'refused' ? 'unknown' : 'pending' }, gone: false });
+
+            const next = await prepareRentalKey({ ...scope, entryVersion: 2 }, operator, 'key-of-replacement', original.digest);
+            const replaced = await sendRoutedJob(next.payload);
+            expect(replaced.statusCode, `replacement after the old key stopped working: ${replaced.body}`).toBe(200);
+            const found = refusedStart === 'after';
+            expect.soft(await rentalBinding(failed.managedId)).toEqual({ entry_digest: found ? next.digest : original.digest, gone: false });
+            if (found) {
+                const deletion = await signed(MANAGED_DELETE_ACTION_ID_V1,
+                    { kind: 'rental-control', command: 'delete', managedIds: [failed.managedId] }, [original.digest], operator);
+                expect.soft((await sendRoutedJob(deletion)).json()).toMatchObject({
+                    ok: true, result: { rentals: [{ managedId: failed.managedId, availability: 'absent' }] },
+                });
+                expect.soft(deletionKeys).toEqual(['Bearer key-of-replacement']);
+                expect.soft(provider.sandboxes.size).toBe(0);
+            } else {
+                const fresh = await start(next.digest, operator, 86_400_000, undefined, 200, undefined, undefined, { providerId });
+                expect.soft([...provider.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([fresh.managedId]);
+            }
+            expect.soft(provider.state.created - createdBefore).toBe(1);
+            return;
+        }
+        if ('pendingReplacement' in testCase) {
+            const providerId = randomUUID();
+            const scope = { ...header, entryId: providerId, ref: { ...header.ref, accountId: providerId },
+                settings: { rental: { ...header.settings.rental, provider: { ...header.settings.rental.provider, id: providerId } } } };
+            const original = await prepareRentalKey(scope, operator, 'key-of-original');
+            const connected = await sendRoutedJob(original.payload);
+            expect(connected.statusCode, connected.body).toBe(200);
+            const next = await prepareRentalKey({ ...scope, entryVersion: 2 }, operator, 'key-of-replacement', original.digest);
+            const createdBefore = provider.state.created;
+            const rental = await expectIndependent('/sandboxes',
+                () => start(original.digest, operator, 86_400_000, undefined, 200, undefined, undefined, { providerId }),
+                async () => {
+                    const { rows } = await storage.database.query(
+                        'SELECT entry_digest, native_result FROM broker_rental WHERE NOT gone AND NOT abandoned');
+                    expect(rows).toEqual([{ entry_digest: original.digest, native_result: null }]);
+                    const refused = await sendRoutedJob(next.payload);
+                    expect.soft(refused.statusCode, 'replacement while the only rental is pending').toBe(503);
+                    expect.soft(refused.json()).toMatchObject({ ok: false, errorCode: 'home_compute_provider_unavailable' });
+                    expect.soft((await storage.database.query('SELECT 1 FROM broker_credential_binding WHERE entry_digest = $1',
+                        [next.digest])).rowCount).toBe(0);
+                });
+            expect.soft(await rentalBinding(rental.managedId)).toEqual({ entry_digest: original.digest, gone: false });
+            const replaced = await sendRoutedJob(next.payload);
+            expect(replaced.statusCode, replaced.body).toBe(200);
+            expect.soft(await rentalBinding(rental.managedId)).toEqual({ entry_digest: next.digest, gone: false });
+            expect.soft((await sendRoutedJob(next.payload)).json()).toEqual(replaced.json());
+            expect.soft((await sendRoutedJob(rental.payload)).json()).toEqual(rental.response.json());
+
+            revoked.add('Bearer key-of-original');
+            const stopped = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [rental.managedId] });
+            expect.soft(await stopped.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: rental.managedId, power: 'stopped' }] } });
+            const deletion = await signed(MANAGED_DELETE_ACTION_ID_V1,
+                { kind: 'rental-control', command: 'delete', managedIds: [rental.managedId] }, [original.digest], operator);
+            expect.soft((await sendRoutedJob(deletion)).json()).toMatchObject({
+                ok: true, result: { rentals: [{ managedId: rental.managedId, availability: 'absent' }] },
+            });
+            expect.soft(deletionKeys.at(-1)).toBe('Bearer key-of-replacement');
+            expect.soft(provider.state.created - createdBefore).toBe(1);
+            expect.soft((await storage.database.query('SELECT managed_id FROM broker_rental')).rows).toEqual([{ managed_id: rental.managedId }]);
+            return;
+        }
         if ('fallbackCase' in testCase) {
             const laterEntries = await Promise.all(['second', 'third'].map(position => enroll(1, `key-of-${position}`, operator, {
                 ...header, entryId: randomUUID(), ref: { ...header.ref, accountId: `${position}-boat` },
@@ -904,24 +1020,6 @@ it.each([
             return;
         }
 
-        const expectIndependent = async <T>(suffix: string, busy: () => Promise<T>, peer: () => Promise<unknown>) => {
-            const entered = Promise.withResolvers<void>();
-            const release = Promise.withResolvers<void>();
-            blockedRequest = { suffix, entered: entered.resolve, released: release.promise };
-            const first = busy();
-            await Promise.race([entered.promise, first.then(() => { throw new Error('Provider request did not reach the barrier'); })]);
-            const timeout = setTimeout(() => release.resolve(), 30_000);
-            const blocked = Symbol('blocked');
-            try {
-                const second = await Promise.race([peer(), release.promise.then(() => blocked)]);
-                expect(second).not.toBe(blocked);
-            } finally {
-                clearTimeout(timeout);
-                release.resolve();
-                await first;
-            }
-            return first;
-        };
         const thirdPartyDigest = await enroll(1, 'key-of-stranger', stranger);
         const callsBeforeRefusal = provider.calls.length;
         const unauthorised = await start(thirdPartyDigest, renter, undefined, undefined, 403);
@@ -2358,14 +2456,12 @@ it.each([
         } finally {
             withoutInspect.mockRestore();
         }
-        expect.soft(savedSecond.statusCode, 'a provider without Inspect can still replace its key').toBe(200);
-        expect.soft(await rentalBinding(onA.managedId), 'a provider without Inspect keeps its standing rental on the old key')
+        expect.soft(savedSecond.statusCode, 'a standing rental without Inspect leaves the replacement unanswered').toBe(503);
+        expect.soft(savedSecond.json()).toMatchObject({ ok: false, errorCode: 'home_compute_provider_unavailable' });
+        const afterAbsence = await sendRoutedJob(nextKey.payload);
+        expect(afterAbsence.statusCode, afterAbsence.body).toBe(200);
+        expect.soft(await rentalBinding(onA.managedId), 'confirmed absence under the new key keeps the rental on the old key')
             .toEqual({ entry_digest: firstKey.digest, gone: false });
-        // Keep the remaining independent cases runnable if missing Inspect refuses the first press.
-        if (savedSecond.statusCode !== 200) {
-            const retry = await sendRoutedJob(nextKey.payload);
-            expect(retry.statusCode, retry.body).toBe(200);
-        }
         const onB = await startOn(nextKey.digest);
         const recovering = await startOn(nextKey.digest);
         const closingRental = await startOn(nextKey.digest);
@@ -2416,7 +2512,9 @@ it.each([
         expect.soft(await controlRotation(onB, nextKey.digest, 'extend', MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { storageMs: 90_000_000 }),
             'old pin can extend storage').toMatchObject({ ok: true });
         expect.soft((await sendRoutedJob(onB.payload)).json(), '(d) settled start replays its original answer').toEqual(onB.response.json());
+        const createsBeforeRecovery = provider.calls.filter(call => call === 'POST /api/v1/sandboxes').length;
         const resumed = await sendRoutedJob(recovering.payload);
+        expect.soft(provider.calls.filter(call => call === 'POST /api/v1/sandboxes')).toHaveLength(createsBeforeRecovery);
         expect.soft(resumed.statusCode, '(d) interrupted start uses the moved key').toBe(200);
         if (resumed.statusCode === 200) {
             const receipt = openBrokerAnswerV1(recovering.answerKey, recovering.operationId, 'rental-start',

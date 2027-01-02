@@ -215,17 +215,20 @@ export async function abandonBrokerRentalEntry(client: PoolClient, entryDigests:
       WHERE rental.entry_digest = ended.entry_digest AND NOT rental.gone`, [entryDigests]);
 }
 
-type StandingRentalEntry = Pick<BrokerRentalRow, 'entry_digest' | 'provider' | 'native_result'>;
+/** `start_result` is the settled answer of the Start, or null while it has none. */
+export type StandingRentalEntry = BrokerRentalRow & Readonly<{ start_result: unknown }>;
 type StandingRentalId = Pick<BrokerRentalRow, 'managed_id'>;
 
 export function listStandingBrokerRentals(database: Pool, scope: { entryDigests: readonly string[] }): Promise<StandingRentalEntry[]>;
 export function listStandingBrokerRentals(database: Pool, scope: { homeId: string }): Promise<StandingRentalId[]>;
 export async function listStandingBrokerRentals(database: Pool, scope: { entryDigests: readonly string[] } | { homeId: string }) {
     const byHome = 'homeId' in scope;
-    const columns = byHome ? 'managed_id' : 'entry_digest, provider, native_result';
+    const source = byHome ? 'managed_id FROM broker_rental'
+        : `rental.*, operation.result AS start_result FROM broker_rental rental
+            JOIN broker_operation operation ON operation.operation_id = rental.start_operation_id`;
     const match = byHome ? 'home_id = $1' : 'entry_digest = ANY($1::text[])';
     const { rows } = await database.query<StandingRentalEntry | StandingRentalId>(
-        `SELECT ${columns} FROM broker_rental WHERE ${match} AND NOT gone AND NOT abandoned`,
+        `SELECT ${source} WHERE ${match} AND NOT gone AND NOT abandoned`,
         [byHome ? scope.homeId : scope.entryDigests],
     );
     return rows;

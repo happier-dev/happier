@@ -95,6 +95,19 @@ export function registerBrokerRentalClosePreview(app: FastifyInstance, store: St
     });
 }
 
+/** Asks the provider what became of a Start without a recorded computer. Undefined when it offers no such question. */
+export async function reconcileBrokerRental(rental: BrokerRentalRow,
+    { provisioner, invoke }: Pick<ReturnType<typeof openManagedMachineProviderEffectHost>, 'provisioner' | 'invoke'>) {
+    const action = provisioner.reconciliation?.action;
+    if (!action) return undefined;
+    const native = rental.native_result;
+    return AcquireResultV1Schema.parse(await invoke(action, native?.kind === 'pending'
+        ? { nativeOperation: native.nativeOperationRef.value }
+        : { correlation: { managedId: rental.managed_id, requestId: rental.start_operation_id,
+            launch: rental.choices, deadlineAt: Number(rental.ends_at),
+            ...(rental.retention.kind === 'run' ? { finiteRun: true } : {}) } }));
+}
+
 export function createBrokerRentalControl(store: Store, settings: BrokerRentalSettings, open: typeof openRentalProvider) {
     const mutating = new Set<string>();
     return { press, register, authorizeClose, withRentalMutation, async closeAccount(homeId: string, accountId: string, signal: AbortSignal) {
@@ -551,13 +564,9 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             if (now < renewal(recorded, deleteAt)) return parked(pausedAt, deleteAt, recorded);
         }
         let native = rental.native_result;
-        if ((!native || native.kind === 'pending' || native.kind === 'unknown') && provisioner.reconciliation?.action) {
-            native = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, native?.kind === 'pending'
-                ? { nativeOperation: native.nativeOperationRef.value }
-                : { correlation: { managedId: rental.managed_id, requestId: rental.start_operation_id,
-                    launch: rental.choices, deadlineAt: Number(rental.ends_at),
-                    ...(rental.retention.kind === 'run' ? { finiteRun: true } : {}) } }));
-            if (command !== 'inspect' && command !== 'lookup' && native.kind === 'bound') await recordBrokerRentalNative(store.pool, rental.managed_id, native);
+        if (!native || native.kind === 'pending' || native.kind === 'unknown') {
+            native = await reconcileBrokerRental(rental, { provisioner, invoke }) ?? native;
+            if (command !== 'inspect' && command !== 'lookup' && native?.kind === 'bound') await recordBrokerRentalNative(store.pool, rental.managed_id, native);
         }
         const gone = async (confirmedEndAt?: number) => {
             if (deleting || command === 'due' || command === 'run-finished' || command === 'wake') {

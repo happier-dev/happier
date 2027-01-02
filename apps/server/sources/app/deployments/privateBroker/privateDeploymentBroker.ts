@@ -176,7 +176,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             app.addHook('preValidation', async request => {
                 if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);
             });
-            const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome });
+            const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome }, rentals.withRentalMutation);
             entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome, webhook: deployments, analyticsHomeId,
                 runBuiltInPress: (job, request, reply, fetchProvider, readCredential) => deployments.press(job, request, reply, fetchProvider)
                     ?? rentalAdministration(job, request, reply, fetchProvider)
