@@ -4179,16 +4179,19 @@ definition:
       persona: { serverId: 'home', sessionId: 'shared' }, origin: null });
 
     /** One Agent step failed; `startedBy` is the person whose turn started the Run, or null when nobody was recorded. */
-    async function recover(startedBy: string | null, caller: string | null, args: object, approvedBy?: string, state = 'interrupted') {
+    async function recover(startedBy: string | null, caller: string | null, args: object, approvedBy?: string, state = 'interrupted',
+      run: Readonly<{ originSessionId?: string; authorization?: object; callerPermissionMode?: ActionExecutorContext['callerPermissionMode'];
+        externalActionCredential?: ActionExecutorContext['externalActionCredential'] }> = {}) {
       if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
       const accepted = acceptedSnapshotResult.snapshot;
       const snapshot = runSnapshot();
-      snapshot.run = { ...snapshot.run, origin: { kind: 'direct', originSessionId: 'shared' }, state, revision: 2 };
+      const originSessionId = run.originSessionId ?? 'shared';
+      snapshot.run = { ...snapshot.run, origin: { kind: 'direct', originSessionId }, state, revision: 2 };
       snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
         acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({ ...accepted,
-          authorization: { ...accepted.authorization, principal: { kind: 'session', sessionId: 'shared' } },
-          origin: { ...accepted.origin, ...(startedBy ? { actionRequestAttributionV1: requestedBy(startedBy) } : {}) } }),
+          authorization: { ...accepted.authorization, principal: { kind: 'session', sessionId: 'shared' }, ...run.authorization },
+          origin: { ...accepted.origin, originSessionId, ...(startedBy ? { actionRequestAttributionV1: requestedBy(startedBy) } : {}) } }),
       }));
       const root = storedRootInvocation(snapshot);
       const index = WorkflowRunInvocationIndexV1Schema.parse({ id: recordId, runId, sequence: '1', parentRecordId: root.index.id,
@@ -4223,9 +4226,11 @@ definition:
         return { disposition: 'accepted', run: { ...snapshot.run, state: 'queued', revision: 3 },
           invocations: [{ ...index, id: recovery!.newInvocationId, attempt: '1', sequence: '2', lifecycle: 'pending' }] };
       } }), observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }) });
-      const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo', serverId: 'home',
+      const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation',
+        callerPermissionMode: run.callerPermissionMode ?? 'yolo', serverId: 'home',
         runtimeAccountId: 'account-1', defaultSessionId: 'shared', actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
         actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse(requestedBy(caller)),
+        ...(run.externalActionCredential ? { externalActionCredential: run.externalActionCredential } : {}),
         ...(approvedBy ? { presentUserApproval: { decidingAccountId: approvedBy } as ActionExecutorContext['presentUserApproval'] } : {}) };
       const outcome = await owner.execute({ ...args, context } as Parameters<typeof owner.execute>[0])
         .then(() => 'accepted', (error: unknown) => readActionErrorCodeV1(error));
@@ -4256,6 +4261,48 @@ definition:
       for (const caller of [null, 'guest']) expect(await recover('account-1', caller, args, undefined, 'running'), String(caller)).toEqual(refused);
       expect(await recover('account-1', 'account-1', args, undefined, 'running')).toEqual(accepted);
       expect(await recover('account-1', null, args, 'account-1', 'running')).toEqual(accepted);
+    });
+
+    describe('a Run its person started themselves', () => {
+      const person = { authorization: { principal: { kind: 'host' } } };
+      const original = retry({ kind: 'original' });
+      const steps = () => {
+        if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+        const { authoredDefinition } = acceptedSnapshotResult.snapshot;
+        return { actionId: 'workflow.run.update', input: { runId, requestId: '44444444-4444-4444-8444-444444444444', expectedRevision: 0,
+          definition: { ...authoredDefinition, blocks: authoredDefinition.blocks.map(block => block.kind === 'step' ? { ...block, document: text.document } : block) } } };
+      };
+      const denied = { outcome: 'run_access_denied', changed: [] };
+
+      it('is tried again and continued by the Agent of its Session in that person\u2019s turn', async () => {
+        for (const startedBy of ['account-1', null]) {
+          expect(await recover(startedBy, 'account-1', original, undefined, 'interrupted', person)).toEqual({ outcome: 'accepted', changed: [false] });
+          expect(await recover(startedBy, 'account-1', continued, undefined, 'interrupted', person)).toEqual({ outcome: 'accepted', changed: [true] });
+        }
+      });
+
+      const sourceAuthority = { mediatorPluginId: 'acme.chat', sourceRef: 'chat-1', sourceRevisionOrEpoch: '1', remoteApprovalMaxScope: 'request' };
+      const key = { accountId: 'account-1', principalId: 'key', credentialId: 'key-1' };
+      it.each([
+        ['from another of their Sessions', 'account-1', 'account-1', { ...person, originSessionId: 'other' }],
+        ['in another person\u2019s turn', 'account-1', 'guest', person],
+        ['in a turn nobody is named for', 'account-1', null, person],
+        ['another person started', 'guest', 'account-1', person],
+        ['a connection started', 'account-1', 'account-1', { authorization: { principal: { kind: 'host' }, sourceAuthority } }],
+        ['a token started', 'account-1', 'account-1', { authorization: { principal: { kind: 'api', ...key } } }],
+        ['with more rights than its Session has', 'account-1', 'account-1', { ...person, callerPermissionMode: 'read-only' as const }],
+        ['when the caller holds a token instead of the Session', 'account-1', 'account-1', { ...person, externalActionCredential: key as never }],
+      ] as const)('stays refused to an Agent: %s', async (_name, startedBy, caller, run) => {
+        expect((await recover(startedBy, caller, steps(), undefined, 'running', run)).changed).toEqual([]);
+        expect(await recover(startedBy, caller, original, undefined, 'interrupted', run)).toEqual(denied);
+      });
+
+      it('still leaves its steps, and the answer a step waits for, to the person', async () => {
+        expect(await recover('account-1', 'account-1', steps(), undefined, 'running', person)).toEqual(denied);
+        const step = { ...target, expectedContentRevision: '0' };
+        expect(await recover('account-1', 'account-1', { actionId: 'workflow.run.invocations.complete_review',
+          input: { ...step, mode: 'use_result' } }, undefined, 'interrupted', person)).toEqual(denied);
+      });
     });
 
     it('lets another person retry with the original text', async () => {

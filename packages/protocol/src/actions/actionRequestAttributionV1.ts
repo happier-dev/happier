@@ -94,7 +94,7 @@ export function sameActionRequestPersonV1(
 }
 
 /** Whether a cause is another person's than this Account's, by name or because Home says so without one. */
-export function isFromAnotherPersonV1(cause: ActionRequestAttributionV1 | undefined, accountId: string | null | undefined): boolean {
+export function isFromAnotherPersonV1(cause: Pick<ActionRequestAttributionV1, 'requester' | 'fromAnotherPerson'> | undefined, accountId: string | null | undefined): boolean {
   return Boolean(cause?.fromAnotherPerson || cause?.requester && cause.requester.accountId !== accountId);
 }
 

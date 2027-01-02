@@ -65,7 +65,7 @@ import { projectWorkflowProducerResultApprovalStep } from './workflowTriggerCons
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
 import { deriveBackupReceiverSetupRunIdV1, deriveReviewWorkflowNewRoundRunIdV1, deriveWorkflowReplacementId, followReviewWorkflowContinuationV1 } from '../../workflows/workflowInvocationIdentityV1.js';
-import { isSharedRequesterActionV1, readAccountChangeRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
+import { isFromAnotherPersonV1, isSharedRequesterActionV1, readAccountChangeRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -1060,6 +1060,28 @@ export async function assertControllerDominates(
   await assertAcceptedAuthorizationCurrent(accepted.authorization, args.context.signal, isAcceptedAuthorizationCurrent);
 }
 
+/**
+ * A person started this Run themselves from the Session an Agent works in, and the Agent acts in that same person's turn:
+ * asking the Agent there is their yes to try a step again or to continue it. Changing its steps isn't included: an added
+ * step would run on the person's yes to the start. What a step waits for the person to answer, and how many helpers may
+ * work, stay theirs. A Run of a token, a connection, another Session or another person stays refused.
+ */
+function isRunOfAgentsOwnPerson(
+  args: RunArgs,
+  current: ReturnType<typeof currentControllerAuthorization>,
+  accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>,
+): boolean {
+  if (args.actionId !== 'workflow.run.invocations.retry' && args.actionId !== 'workflow.run.resume') return false;
+  const { authorization, origin } = accepted;
+  if (current.principal.kind !== 'session' || 'sourceAuthority' in current
+    || authorization.principal.kind !== 'host' || authorization.sourceAuthority || authorization.externalActionExecutionAuthorization
+    || origin?.originSessionId !== current.principal.sessionId) return false;
+  const accountId = readActionPrincipalAccountIdV1(args.context);
+  return accountId !== undefined
+    && !isFromAnotherPersonV1(origin.actionRequestAttributionV1 ?? origin.authenticatedStarterV1, accountId)
+    && !isFromAnotherPersonV1(args.context.actionRequestAttributionV1, accountId);
+}
+
 async function assertRunControllerAuthority(
   args: RunArgs,
   accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>,
@@ -1077,7 +1099,7 @@ async function assertRunControllerAuthority(
   }
 
   if (args.context.authority !== 'present_user') {
-    if (!sameStrictJsonValue(current.principal, accepted.authorization.principal)) {
+    if (!sameStrictJsonValue(current.principal, accepted.authorization.principal) && !isRunOfAgentsOwnPerson(args, current, accepted)) {
       throw workflowError('run_access_denied');
     }
     if (accepted.authorization.sourceAuthority
