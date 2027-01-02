@@ -58,6 +58,8 @@ export type StorePublishDestination =
       scope: ServerAccountScope;
       endpoint: string;
       serverIdentityId: string;
+      /** Local sign-in identity for retaining or replacing a mounted publisher read. */
+      publisherSubject?: string;
     }>;
 
 export function storePublishDestinationIndexUrl(destination: StorePublishDestination): string {
@@ -133,7 +135,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
   cloudCommunityPublishEnabled: boolean;
   homeLabel: string;
   accountServiceLabel: string;
-  accountServiceTarget?: Readonly<{ endpoint: string; serverIdentityId: string }> | null;
+  accountServiceTarget?: Readonly<{ endpoint: string; serverIdentityId: string; publisherSubject?: string | null }> | null;
 }>): readonly StorePublishDestination[] {
   const destinations: StorePublishDestination[] = [];
   if (input.homeCommunityIndexEnabled) {
@@ -153,6 +155,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
       scope: input.scope,
       endpoint: accountService.endpoint,
       serverIdentityId: accountService.serverIdentityId,
+      ...(accountService.publisherSubject ? { publisherSubject: accountService.publisherSubject } : {}),
     });
   }
   return destinations;

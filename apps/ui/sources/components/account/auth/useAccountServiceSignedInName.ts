@@ -5,6 +5,7 @@ import {
     subscribeAccountDirectoryCredentialMutations,
 } from '@/auth/accountDirectory/accountDirectoryCredentialStorage';
 import { useAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 
 export type AccountServiceSignIn = Readonly<{
     /** How the app names the selected sign-in service, or null when it has no name to offer. */
@@ -13,6 +14,8 @@ export type AccountServiceSignIn = Readonly<{
     credentialReadKind: Awaited<ReturnType<typeof accountDirectoryCredentialStorage.read>>['kind'] | null;
     /** Whether this device holds a sign-in; null while unread or storage cannot answer. */
     signedIn: boolean | null;
+    /** The subject named by the stored sign-in, when it can be read. */
+    subjectId: string | null;
 }>;
 
 /**
@@ -34,6 +37,7 @@ export function useStoredAccountServiceSignIn(
     const [read, setRead] = React.useState<Readonly<{
         key: string;
         kind: NonNullable<AccountServiceSignIn['credentialReadKind']>;
+        subjectId: string | null;
     }> | null>(null);
     const key = `${endpoint.url}|${serverIdentityId ?? ''}`;
     const [mutationGeneration, setMutationGeneration] = React.useState(0);
@@ -45,7 +49,8 @@ export function useStoredAccountServiceSignIn(
         let cancelled = false;
         void accountDirectoryCredentialStorage.read({ endpoint: endpoint.url, serverIdentityId })
             .then((result) => {
-                if (!cancelled) setRead({ key, kind: result.kind });
+                if (!cancelled) setRead({ key, kind: result.kind,
+                    subjectId: result.kind === 'valid' ? readTokenAccountId(result.value) ?? null : null });
             });
         return () => {
             cancelled = true;
@@ -53,6 +58,7 @@ export function useStoredAccountServiceSignIn(
     }, [endpoint.url, key, mutationGeneration, rereadKey, serverIdentityId]);
     const credentialReadKind = read?.key === key ? read.kind : null;
     const signedIn = credentialReadKind === 'valid' ? true : credentialReadKind === 'absent' ? false : null;
-    return React.useMemo(() => ({ serviceName, signedIn, credentialReadKind }), [serviceName, signedIn, credentialReadKind]);
+    const subjectId = read?.key === key ? read.subjectId : null;
+    return React.useMemo(() => ({ serviceName, signedIn, credentialReadKind, subjectId }), [serviceName, signedIn, credentialReadKind, subjectId]);
 }
 

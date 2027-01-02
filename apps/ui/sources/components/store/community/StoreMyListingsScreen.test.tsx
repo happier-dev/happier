@@ -119,6 +119,7 @@ async function open(
   homeAlsoOffersIndex = false,
   restored?: {
     target?: 'home' | 'service';
+    linkedPublisher?: () => string;
     homeFeatureStatus?: () => 'error' | 'on' | 'off';
     signedOut?: boolean;
     refuseCommunityFeatures?: () => Promise<boolean>;
@@ -169,7 +170,7 @@ async function open(
       }
       // Signing in to the Account Service linked this Home to that identity; every change reads the link back.
       if (remote && request.home === 'home' && request.path === buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) {
-        return Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: 'publisher-at-service' }));
+        return Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: restored?.linkedPublisher?.() ?? 'publisher-at-service' }));
       }
       if (!request.path.startsWith('/v1/community-index/')) return undefined;
       if (remote && !(homeAlsoOffersIndex && request.home === 'home')
@@ -338,6 +339,44 @@ describe('Store → My listings', () => {
     const { screen } = await open(null, true, undefined, LISTINGS, undefined, undefined, community);
     await vi.waitFor(() => expect(screen.findByTestId('store.mine.unavailable')).toBeTruthy(), { timeout: 5000 });
     expect(screen.getTextContent()).toContain(reason);
+  });
+
+  it.each([null, 'warm-paper'])('drops the previous publisher’s private listings after a credential replacement (%s)', async slug => {
+    const publisher = { endpoint: 'https://community.example.test', serverIdentityId: 'srv_community_publisher' };
+    const installToken = (sub: string, signature: string) => TokenStorage.accountDirectoryAuthCredentials.set(publisher,
+      { token: `header.${btoa(JSON.stringify({ sub }))}.${signature}` });
+    const received = createDeferred<void>();
+    const respond = createDeferred<void>();
+    let nextPublisher = false;
+    const { screen, reads } = await open(slug, true, undefined, LISTINGS, async request => {
+      if (request.path !== '/v1/community-index/mine') return Response.json({ error: 'not_found' }, { status: 404 });
+      if (!nextPublisher) return Response.json({ listings: [LISTINGS[0]] });
+      received.resolve();
+      await respond.promise;
+      return Response.json({ listings: [{ ...LISTINGS[0], title: 'Private to the second publisher' }] });
+    }, undefined, undefined, false, {
+      ...(slug ? { target: 'service' } : {}),
+      linkedPublisher: () => nextPublisher ? 'other-publisher-at-service' : 'publisher-at-service',
+    });
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Warm Paper'));
+      const firstReads = reads();
+      await act(async () => { await installToken('publisher-at-service', 'renewed'); });
+      await flushHookEffects();
+      expect(reads()).toBe(firstReads);
+      expect(screen.getTextContent()).toContain('Warm Paper');
+
+      nextPublisher = true;
+      await act(async () => { await installToken('other-publisher-at-service', 'sig'); });
+      await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Warm Paper'));
+      await vi.waitFor(() => expect(reads()).toBe(firstReads + 1));
+      await received.promise;
+      await act(async () => respond.resolve());
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Private to the second publisher'));
+    } finally {
+      respond.resolve();
+      await screen.unmount();
+    }
   });
 
   it('shows that the listing is unavailable after a successful empty read', async () => {

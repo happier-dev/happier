@@ -251,6 +251,7 @@ export function StoreMyListingsScreen(
     : previous?.id === destination.id
       && areServerAccountScopesEqual(previous.scope, destination.scope)
       && storePublishDestinationIndexUrl(previous) === storePublishDestinationIndexUrl(destination)
+      && (destination.kind !== 'account_service' || previous.kind === 'account_service' && previous.publisherSubject === destination.publisherSubject)
       ? lastExactRequest.current
       : [destination];
   React.useLayoutEffect(() => {

@@ -40,9 +40,9 @@ export function useStorePublishDestinations(
     homeLabel: t('capabilities.store.community.publish.listedOnValue'),
     accountServiceLabel: t('capabilities.store.community.publish.destinationAccountService'),
     accountServiceTarget: signIn.signedIn && community.open && service.serverIdentityId
-      ? { endpoint: service.url, serverIdentityId: service.serverIdentityId }
+      ? { endpoint: service.url, serverIdentityId: service.serverIdentityId, publisherSubject: signIn.subjectId }
       : null,
-  }) : [], [scope, enabled, homeCommunityIndexEnabled, cloudCommunityPublishEnabled, service, signIn.signedIn, community.open]);
+  }) : [], [scope, enabled, homeCommunityIndexEnabled, cloudCommunityPublishEnabled, service, signIn.signedIn, signIn.subjectId, community.open]);
   const loading = cloudCommunityPublishEnabled && !!service.serverIdentityId && signIn.credentialReadKind === null || community.reading;
   const communityRefusal = !cloudCommunityPublishEnabled || signIn.signedIn !== true || community.reading || community.open ? null
     : community.answered ? 'notOpen' as const : 'unreachable' as const;
