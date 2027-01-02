@@ -20,8 +20,7 @@ export type WorkPieceRef =
     | Readonly<{ kind: 'source'; entryRef: TriageEntryRefV1 }>
     /** A Session of a folder nobody leads: it is its own piece of work. */
     | Readonly<{ kind: 'session'; sessionId: string }>
-    | Readonly<{ kind: 'workflow_item'; runId: string; path: WorkflowInvocationPathV1 }>
-    | (Readonly<{ kind: 'assignment'; name: string }> & (Readonly<{ sessionId: string }> | Readonly<{ runId: string }>));
+    | Readonly<{ kind: 'workflow_item'; runId: string; path: WorkflowInvocationPathV1 }>;
 
 /** From here on a list no longer says at one look how far the whole is. */
 export const WORK_OVERVIEW_MIN = 7;
@@ -126,9 +125,6 @@ export function readWorkPieceKey(ref: WorkPieceRef): string {
         case 'source': return `source:${buildTriageEntryRouteSegmentV1(ref.entryRef)}`;
         case 'session': return readWorkSessionKey(ref.sessionId);
         case 'workflow_item': return savedWorkWorkflowPartNameV1(ref.runId, ref.path);
-        case 'assignment': return 'sessionId' in ref
-            ? `assignment:session:${JSON.stringify([ref.sessionId, ref.name])}`
-            : `assignment:run:${JSON.stringify([ref.runId, ref.name])}`;
     }
 }
 

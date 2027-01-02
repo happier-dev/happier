@@ -478,7 +478,7 @@ describe('the Session Work operation source', () => {
             agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
             pieceSources: reports.map(({ id }) => ({
-                ref: { kind: 'assignment', sessionId: id, name: id }, title: id,
+                ref: { kind: 'task', ownerAccountId: 'owner', taskId: id }, title: id,
                 classification: { state: 'started' }, workerKeys: [`session:${id}`],
             })),
         });

@@ -32,8 +32,7 @@ it('offers direct assignments and preserves their identity through return and la
             native('waiting', 'subagent', 'waiting', 3), native('retry', 'execution_run', 'failed', 5, 'run-failed'),
             native('question', 'execution_run', 'running', 0, 'run-side-question'),
             native('saved-run', 'execution_run', 'running', 0, 'run-saved'),
-            native('flow', 'workflow_run', 'running', 0, 'workflow-run'),
-            native('assignment', 'workflow_run', 'running', 8, 'assigned-workflow')],
+            native('flow', 'workflow_run', 'running', 0, 'workflow-run')],
         pieceSources: [
             { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved' }, title: 'Saved',
                 classification: { state: 'started' }, workerKeys: ['session:already-saved'] },
@@ -41,8 +40,6 @@ it('offers direct assignments and preserves their identity through return and la
                 classification: { state: 'started' }, workerRunId: 'run-saved' },
             { ref: { kind: 'workflow_item', runId: 'workflow-run', path: { blockId: 'no-attempt', scope: [] } },
                 title: 'Workflow step without its own worker', classification: { running: true } },
-            { ref: { kind: 'assignment', runId: 'assigned-workflow', name: 'assignment' }, title: 'Assigned Work',
-                classification: { running: true }, workerKeys: ['run:assigned-workflow'] },
         ],
         workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
         describeAgentStatus: entry => entry.status, describeProgress: () => '',
@@ -59,8 +56,6 @@ it('offers direct assignments and preserves their identity through return and la
         { key: 'session:working', workerKey: 'session:working', title: 'working', group: 'working', work: { state: 'working', attempt: { sessionId: 'working' } } },
         { key: 'run:run-failed', workerKey: 'agent:retry', title: 'retry', group: 'waiting',
             endedAttempt: { sessionId: 'lead', runId: 'run-failed' } },
-        { key: 'run:assigned-workflow', workerKey: 'run:assigned-workflow', title: 'Assigned Work', group: 'working',
-            work: { state: 'working', attempt: { sessionId: 'lead', runId: 'assigned-workflow' } } },
     ] });
 
     const update = WorkerUpdateV1Schema.parse({

@@ -12,7 +12,7 @@ import type { LatestWorkerUpdates } from '@/sync/store/latestWorkerUpdates';
 import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
 import { projectSessionWorkTaskPiece } from './sessionWorkTaskItems';
 import { readWorkItemGroupInput } from './workBoardProjection';
-import { isOnWorkPiece, projectWorkPieces, type WorkPiece } from './workPieces';
+import { isOnWorkPiece, projectWorkPieces } from './workPieces';
 import { readWorkSessionKey, type WorkItem, type WorkProjection } from './workProjection';
 
 type PlanTask = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['tasks'][number];
@@ -35,21 +35,19 @@ export type WorkTasksToSaveInput = Readonly<{
     readRunIntent: (item: WorkItem) => ExecutionRunIntent | undefined;
 }>;
 
-function readAttempt(item: WorkItem, lead: string, piece: WorkPiece | undefined): Attempt | undefined {
+function readAttempt(item: WorkItem, lead: string): Attempt | undefined {
     const { open } = item;
     if (open.kind === 'session') return { sessionId: open.sessionId };
     if (open.kind === 'agent_activity') {
         if (item.kind === 'agent') return { sessionId: lead };
         if (open.runId) return { sessionId: lead, runId: open.runId };
     }
-    if (open.kind === 'workflow_run' && piece?.ref.kind === 'assignment'
-        && 'runId' in piece.ref && piece.ref.runId === open.runId) return { sessionId: lead, runId: open.runId };
 }
 
 function readUpdate(input: WorkTasksToSaveInput, item: WorkItem, attempt: Attempt): WorkerUpdateV1 | undefined {
     // A native in-session helper has its lead's address but has no Session worker-update identity.
     if (item.kind === 'agent') return undefined;
-    const kind = item.kind === 'session' ? 'session' : item.kind === 'workflow_run' ? 'workflow_run' : 'execution_run';
+    const kind = item.kind === 'session' ? 'session' : 'execution_run';
     const workerId = attempt.runId ?? attempt.sessionId;
     const messageId = input.latestWorkerUpdates?.[kind]?.[workerId]?.messageId;
     const message = messageId ? input.readMessage?.(messageId) : undefined;
@@ -97,7 +95,7 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
         // A single, exact piece can supply the title. The key is always the worker's own address: the writer
         // makes one Task per worker from it, on every device.
         const piece = represented?.length === 1 && represented[0]?.workerKeys.length === 1 ? represented[0] : undefined;
-        const attempt = readAttempt(item, sessionId, piece);
+        const attempt = readAttempt(item, sessionId);
         if (!attempt) continue;
         const title = piece?.sourceUnavailable ? item.title : piece?.title || item.title;
         const groupInput = readWorkItemGroupInput(item);

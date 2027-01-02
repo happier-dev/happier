@@ -155,7 +155,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
             sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
             agentEntries: [], describeAgentStatus: entry => entry.status, describeProgress: () => '',
             pieceSources: [...managedRuns.map(({ run }): WorkPieceSource => ({
-                ref: { kind: 'assignment', runId: run.id, name: run.id }, title: run.id, workerRunId: run.id,
+                ref: { kind: 'task', ownerAccountId: 'owner', taskId: run.id }, title: run.id, workerRunId: run.id,
                 classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
             })), ...['a', 'b', 'c', 'd'].map(id => task(id, 'completed'))],
         });

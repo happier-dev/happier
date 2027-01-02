@@ -60,7 +60,7 @@ function readWork(turn: string, signedOut = false) {
         agentEntries: runs.map(id => ({ id, kind: 'execution_run', status: 'failed', title: id, metaDetail: null, startedAtMs: now, endedAtMs: now, provenance: 'local', detailState: 'loaded',
             parentId: null, runId: id, sidechainId: null, subagentId: id, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION })),
         readExecutionRunFailure: id => ({ code: id === 'payment' ? 'team_credential' : 'workspace_unavailable', message: id, ...(id === 'payment' ? { runtimeIssueV1: issue('run') } : {}) }),
-        pieceSources: [...HELPERS, ...runs].map((id): WorkPieceSource => ({ ref: { kind: 'assignment', sessionId: 'lead', name: id }, title: `Screen ${id}`, classification: { state: 'started' },
+        pieceSources: [...HELPERS, ...runs].map((id): WorkPieceSource => ({ ref: { kind: 'task', ownerAccountId: 'person', taskId: id }, title: `Screen ${id}`, classification: { state: 'started' },
             ...(runs.includes(id) ? { workerRunId: id } : { workerKeys: [`session:${id}`] }) })),
     });
     const rows = new Map([...projection.sessions, ...projection.backgroundRuns].map(item => [item.key, item.open.kind !== 'session' ? item

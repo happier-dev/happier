@@ -52,7 +52,7 @@ describe('time to go in Session Work', () => {
         });
         const read = (sample: ReturnType<typeof run>[], paused = false, nowMs = 41 * 60_000, helperStart?: number) => {
             const input = workInput('lead', sample.map(({ run }): WorkPieceSource => ({
-                ref: { kind: 'assignment', runId: run.id, name: run.id },
+                ref: { kind: 'task', ownerAccountId: 'owner', taskId: run.id },
                 title: run.id, workerRunId: run.id,
                 classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
                 ...(run.id === 'third' && helperStart !== undefined ? { workerKeys: ['session:earlier'] } : {}),
@@ -92,7 +92,7 @@ describe('failed pieces on the Work board', () => {
     it('groups five equal causes, preserves a different cause and an unknown, and drops a successful retry', () => {
         const runIds = ['first', 'second', 'third', 'fourth', 'fifth', 'different', 'unknown'];
         const sources = runIds.map((runId): WorkPieceSource => ({
-            ref: { kind: 'assignment', runId, name: runId }, title: runId,
+            ref: { kind: 'task', ownerAccountId: 'owner', taskId: runId }, title: runId,
             classification: { state: 'started' }, workerRunId: runId,
         }));
         const managedRuns = runIds.map((id, index) => ({
@@ -128,7 +128,7 @@ describe('failed pieces on the Work board', () => {
         const { entries } = deriveAgentActivityEntries({ headline: null, local: subagents.map(subagent => toLocalAgentActivityEntry({ subagent })) });
         const projection = projectWork({
             ...workInput('lead', runIds.map(runId => ({
-                ref: { kind: 'assignment', runId, name: runId }, title: runId,
+                ref: { kind: 'task', ownerAccountId: 'owner', taskId: runId }, title: runId,
                 classification: { state: 'started' }, workerRunId: runId,
             }))),
             agentEntries: entries,
@@ -144,7 +144,7 @@ describe('pieces in Session Work', () => {
         const run = createWorkflowRunSummaryFixture({ id: 'release', stepProgress: { completed: 2, total: 6 } });
         const projection = projectWork({
             ...workInput('lead', [
-                { ref: { kind: 'assignment', runId: run.id, name: 'Release' }, title: 'Release',
+                { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'release' }, title: 'Release',
                     workerRunId: run.id, classification: { state: 'started' } },
                 { ref: { kind: 'workflow_item', runId: run.id, path: { blockId: 'verify', scope: [] } }, title: 'Verify',
                     workerRunId: run.id, classification: { state: 'started' } },
@@ -180,8 +180,8 @@ describe('pieces in Session Work', () => {
         expect(groupWorkForBoard(coldFailure).find(row => row.key === 'session:earlier')).toBeUndefined();
     });
 
-    it('uses exact assignment and occurrence refs, displays a worker on each piece, and counts it once', () => {
-        const verification = { kind: 'assignment', sessionId: 'earlier', name: 'verification' } as const;
+    it('uses exact Task and occurrence refs, displays a worker on each piece, and counts it once', () => {
+        const verification = { kind: 'task', ownerAccountId: 'owner', taskId: 'verification' } satisfies WorkPieceRef;
         const shipping = { kind: 'workflow_item', runId: 'release', path: { blockId: 'ship', scope: [] } } satisfies WorkPieceRef;
         const projection = projectWork(workInput('lead', [
             { ref: verification, title: 'Release', classification: { state: 'canceled' }, workerKeys: ['session:earlier'] },
@@ -203,19 +203,19 @@ describe('pieces in Session Work', () => {
     });
 
     it('follows a retained origin through a Task conversion and a lead change, without folding independent same-title Tasks', () => {
-        const assignment = { kind: 'assignment', sessionId: 'earlier', name: 'verification' } as const;
+        const occurrence = { kind: 'workflow_item', runId: 'release', path: { blockId: 'verification', scope: [] } } satisfies WorkPieceRef;
         const saved = { kind: 'task', ownerAccountId: 'one', taskId: 'verify' } as const;
         const independent = { kind: 'task', ownerAccountId: 'two', taskId: 'verify' } as const;
-        const original = { ref: assignment, title: 'Check', classification: { running: true }, workerKeys: ['session:earlier', 'session:active'] } as const;
+        const original = { ref: occurrence, title: 'Check', classification: { running: true }, workerKeys: ['session:earlier', 'session:active'] } as const;
         const before = projectWork(workInput('lead', [original]));
         const reopened = projectWork(workInput('new-lead', [
             original,
-            { ref: saved, title: 'Check', classification: { state: 'completed' }, savedFrom: assignment },
+            { ref: saved, title: 'Check', classification: { state: 'completed' }, savedFrom: occurrence },
             { ref: independent, title: 'Check', classification: { state: 'unstarted', readiness: { ready: true } } },
         ]), before);
         expect(reopened.pieces.map(({ ref }) => ref)).toEqual([saved, independent]);
         expect(reopened.pieces[0]).toMatchObject({ group: 'done', workerKeys: ['session:active', 'session:earlier'] });
-        expect(reopened.pieceKeyByOrigin.get(readWorkPieceKey(assignment))).toBe(readWorkPieceKey(saved));
+        expect(reopened.pieceKeyByOrigin.get(readWorkPieceKey(occurrence))).toBe(readWorkPieceKey(saved));
         expect(reopened.pieces[1]?.workerKeys).toEqual([]);
     });
 

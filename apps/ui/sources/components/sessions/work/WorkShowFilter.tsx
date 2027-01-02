@@ -8,7 +8,7 @@ import { selectWorkPieces, type WorkPiece, type WorkPieceFilter } from './workPi
 import type { WorkProjection } from './workProjection';
 import { useWorkShowPreference } from './workViewPreference';
 
-const PIECE_NOUN = { session: 'sessions', task: 'tasks', source: 'issues', workflow_item: 'pieces', assignment: 'pieces' } as const;
+const PIECE_NOUN = { session: 'sessions', task: 'tasks', source: 'issues', workflow_item: 'pieces' } as const;
 
 /** The job's own word for its pieces; a mixed job has only the general one. */
 export function readWorkPieceNoun(pieces: readonly WorkPiece[]): 'sessions' | 'tasks' | 'issues' | 'pieces' {
