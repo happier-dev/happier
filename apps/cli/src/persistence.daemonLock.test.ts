@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirname, join } from 'node:path';
-import { mkdir, readFile, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
@@ -91,6 +92,95 @@ describe('acquireDaemonLock', () => {
     } finally {
       await incumbent.kill();
       await unrelated.kill();
+    }
+  });
+
+  it.each(['unrelated', 'daemon-shaped'])('starts despite a live %s process born after the legacy lock was written', async (kind) => {
+    const { configuration } = await import('@/configuration');
+    const { acquireDaemonStartupLock } = await import('@/daemon/startup/acquireDaemonStartupLock');
+    const { ensureDaemonStartupOwnership } = await import('@/daemon/startup/ensureDaemonStartupOwnership');
+    const { stopDaemon } = await import('@/daemon/controlClient');
+    const { readPublishedDaemonRunState } = await import('@/daemon/controlLiveness');
+    const { readDaemonState, releaseDaemonLock, writeDaemonState } = await import('@/persistence');
+    const httpPort = await reserveEphemeralPort();
+    await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
+    await writeFile(configuration.daemonLockFile, '1234');
+    const original = await stat(configuration.daemonLockFile);
+    // Allow for a whole-second start timestamp and Linux's whole-second boot epoch.
+    await delay(1_100);
+    const unrelated = kind === 'unrelated'
+      ? spawnSleepyDetachedProcess()
+      : spawnStoppableHttpDaemon(await reserveEphemeralPort());
+    try {
+      // The OS assigns the PID at spawn. Substitute it while preserving the original write time.
+      const writeLegacyLock = async () => {
+        await writeFile(configuration.daemonLockFile, String(unrelated.pid));
+        await utimes(configuration.daemonLockFile, original.atime, original.mtime);
+      };
+      await writeLegacyLock();
+      // With no old state, startup itself has to reclaim the bare lock.
+      if (kind === 'unrelated') {
+        const lock = await acquireDaemonStartupLock();
+        expect(lock).not.toBeNull();
+        if (lock) await releaseDaemonLock(lock);
+        await writeLegacyLock();
+        await expect(stopDaemon()).resolves.toMatchObject({ status: 'not_running' });
+        expect(existsSync(configuration.daemonLockFile)).toBe(false);
+        await writeLegacyLock();
+      }
+
+      writeDaemonState({
+        pid: unrelated.pid,
+        httpPort,
+        startedAt: Math.floor(original.mtimeMs),
+        startedWithCliVersion: '0.2.30',
+        controlToken: 'former-daemon-token',
+      });
+
+      const before = await readDaemonState();
+      expect(before?.pid).toBe(unrelated.pid);
+      await expect(readPublishedDaemonRunState(before, configuration.daemonLockFile)).resolves.toMatchObject({ running: false });
+      await expect(ensureDaemonStartupOwnership({
+        takeoverRequested: false, startupSource: 'background-service', runtimeId: 'legacy-lock-upgrade',
+      }, (code) => { throw new Error(`Startup exited with code ${code}`); })).resolves.toEqual({ action: 'continue' });
+      const lock = await acquireDaemonStartupLock();
+      try {
+        expect(lock).not.toBeNull();
+        await expect(readDaemonState()).resolves.toBeNull();
+        expect(JSON.parse(await readFile(configuration.daemonLockFile, 'utf8'))).toMatchObject({ pid: process.pid });
+        expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
+      } finally {
+        if (lock) await releaseDaemonLock(lock);
+      }
+    } finally {
+      await unrelated.kill();
+    }
+  });
+
+  it.skipIf(process.platform !== 'linux')('keeps a legacy lock when the process birth cannot be read', async () => {
+    const child = spawnSleepyDetachedProcess();
+    try {
+      const procfs = await import('@/processes/census/linuxProcfs');
+      const read = procfs.readLinuxProcFileSync;
+      vi.spyOn(procfs, 'readLinuxProcFileSync').mockImplementation((path, encoding) => {
+        if (path === `/proc/${child.pid}/stat`) {
+          throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        }
+        return read(path, encoding);
+      });
+      const { configuration } = await import('@/configuration');
+      const { inspectDaemonLockOwner } = await import('@/persistence');
+      await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
+      await writeFile(configuration.daemonLockFile, String(child.pid));
+      const older = new Date(Date.now() - 120_000);
+      await utimes(configuration.daemonLockFile, older, older);
+
+      await expect(inspectDaemonLockOwner()).resolves.toEqual({
+        status: 'starting', pid: child.pid, evidence: 'live-unclassified',
+      });
+      expect(await readFile(configuration.daemonLockFile, 'utf8')).toBe(String(child.pid));
+    } finally {
+      await child.kill();
     }
   });
 
@@ -236,6 +326,7 @@ describe('acquireDaemonLock', () => {
       if (fileHandle) await releaseDaemonLock(fileHandle);
     } finally {
       platformSpy.mockRestore();
+      vi.doUnmock('@/daemon/processIdentity');
     }
   }, 120_000);
 
@@ -272,19 +363,25 @@ describe('acquireDaemonLock', () => {
     });
   });
 
-  it('does not replace an old live unclassified lock holder', async () => {
-    await denyCurrentProcessCommandRead();
-
+  it('keeps the bare lock a live legacy daemon writes after starting', async () => {
     const { configuration } = await import('@/configuration');
-    await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
-    await writeFile(configuration.daemonLockFile, String(process.pid), 'utf8');
-    const old = new Date(Date.now() - 120_000);
-    await utimes(configuration.daemonLockFile, old, old);
-
-    const { acquireDaemonLock } = await import('@/persistence');
-
-    await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
-    expect(existsSync(configuration.daemonLockFile)).toBe(true);
+    const { acquireDaemonLock, clearReplaceableDaemonLock, inspectDaemonLockOwner } = await import('@/persistence');
+    const httpPort = await reserveEphemeralPort();
+    const daemon = spawnStoppableHttpDaemon(httpPort, 200, { lockFile: configuration.daemonLockFile });
+    try {
+      expect(await waitForHttpReady(httpPort)).toBe(true);
+      await expect(inspectDaemonLockOwner()).resolves.toEqual({
+        status: 'starting', pid: daemon.pid, evidence: 'live-unclassified',
+      });
+      // A file clock ahead of the observed birth still provides no evidence of reuse.
+      const future = new Date(Date.now() + 60_000);
+      await utimes(configuration.daemonLockFile, future, future);
+      await clearReplaceableDaemonLock();
+      await expect(acquireDaemonLock(1, 1)).resolves.toBeNull();
+      expect(await readFile(configuration.daemonLockFile, 'utf8')).toBe(String(daemon.pid));
+    } finally {
+      await daemon.kill();
+    }
   });
 
   it('does not replace a lock holder when PID liveness is denied with EPERM', async () => {

@@ -60,6 +60,7 @@ import {
   withJsonOwnerFileLock,
 } from './utils/fs/jsonOwnerFileLock';
 import { readProcessRunState } from './daemon/processRunState';
+import { legacyDaemonLockProvesPidReuse, type DaemonLockFileSnapshot } from './daemon/ownership/legacyDaemonLock';
 import { decodeJwtPayload, sameAccountSignIn } from './cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ensurePrivateDirectoryPreservingTraversal } from './utils/fs/protectedLocalState';
@@ -2077,7 +2078,7 @@ async function readDaemonStateFallbackFromServersDir(): Promise<DaemonLocallyPer
     }
 
     const dirents = await readdir(configuration.serversDir, { withFileTypes: true });
-    const candidates: DaemonLocallyPersistedState[] = [];
+    const candidates: Array<{ state: DaemonLocallyPersistedState; lockFile: string }> = [];
     for (const dirent of dirents) {
       if (!dirent.isDirectory()) continue;
       if (allowedServerIds.size > 0 && !allowedServerIds.has(dirent.name)) continue;
@@ -2089,7 +2090,7 @@ async function readDaemonStateFallbackFromServersDir(): Promise<DaemonLocallyPer
           const content = await readFile(candidatePath, 'utf-8');
           const parsed = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(content));
           if (!parsed.success) continue;
-          candidates.push(normalizeDaemonState(parsed.data));
+          candidates.push({ state: normalizeDaemonState(parsed.data), lockFile: `${candidatePath}.lock` });
           break;
         } catch {
           continue;
@@ -2099,7 +2100,17 @@ async function readDaemonStateFallbackFromServersDir(): Promise<DaemonLocallyPer
 
     if (candidates.length === 0) return null;
 
-    const alive = candidates.filter((state) => isPidPresent(state.pid));
+    const alive: DaemonLocallyPersistedState[] = [];
+    for (const { state, lockFile } of candidates) {
+      if (!isPidPresent(state.pid)) continue;
+      if (await legacyDaemonLockProvesPidReuse(state.pid, lockFile)) {
+        if (!state.controlToken) continue;
+        const { inspectPublishedDaemonPresence } = await import('./daemon/controlLiveness');
+        const presence = await inspectPublishedDaemonPresence(state);
+        if (presence.status !== 'running' || !presence.controlVerified) continue;
+      }
+      alive.push(state);
+    }
 
     if (candidates.length === 1) return alive[0] ?? null;
 
@@ -2335,7 +2346,11 @@ export function readDaemonLockOwnerIdentity(): Readonly<{
     : null;
 }
 
-async function inspectDaemonLockSnapshotOwner(snapshot: DaemonLockSnapshot, options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {}): Promise<DaemonLockOwnerInspection> {
+async function inspectDaemonLockSnapshotOwner(
+  snapshot: DaemonLockSnapshot,
+  options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {},
+  file: DaemonLockFileSnapshot | null = null,
+): Promise<DaemonLockOwnerInspection> {
   const pid = snapshot.pid;
   if (!pid) return { status: 'replaceable', pid: null, reason: 'invalid' };
 
@@ -2346,9 +2361,12 @@ async function inspectDaemonLockSnapshotOwner(snapshot: DaemonLockSnapshot, opti
   }
   if (liveness === 'access_denied') return { status: 'starting', pid, evidence: 'live-unclassified' };
 
-  // A local process with the same PID cannot disprove ownership of a legacy
-  // lock, whose owner may be in a different PID namespace.
-  if (!snapshot.record) return { status: 'starting', pid, evidence: 'live-unclassified' };
+  if (!snapshot.record) {
+    if (await legacyDaemonLockProvesPidReuse(pid, file)) {
+      return { status: 'replaceable', pid, reason: 'unrelated' };
+    }
+    return { status: 'starting', pid, evidence: 'live-unclassified' };
+  }
 
   const currentIdentity = await (await import('@/daemon/processIdentity')).readProcessIdentityByPid(pid);
   if (currentIdentity
@@ -2376,20 +2394,21 @@ async function inspectDaemonLockSnapshotOwner(snapshot: DaemonLockSnapshot, opti
 }
 
 export async function inspectDaemonLockOwner(lockPath = configuration.daemonLockFile, options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {}): Promise<DaemonLockOwnerInspection> {
-  const snapshot = readDaemonLockSnapshot(lockPath);
-  return snapshot ? await inspectDaemonLockSnapshotOwner(snapshot, options) : { status: 'missing' };
+  const file = await readJsonOwnerFileLockSnapshot(lockPath);
+  const snapshot = file ? parseDaemonLockSnapshot(file.raw) : readDaemonLockSnapshot(lockPath);
+  return snapshot ? await inspectDaemonLockSnapshotOwner(snapshot, options, file) : { status: 'missing' };
 }
 
 export async function clearReplaceableDaemonLock(): Promise<void> {
   const lock = await readJsonOwnerFileLockSnapshot(configuration.daemonLockFile);
   if (!lock) return;
-  const owner = await inspectDaemonLockSnapshotOwner(parseDaemonLockSnapshot(lock.raw));
+  const owner = await inspectDaemonLockSnapshotOwner(parseDaemonLockSnapshot(lock.raw), {}, lock);
   if (owner.status === 'replaceable') {
     await reclaimJsonOwnerFileLockSnapshot(configuration.daemonLockFile, lock);
   }
 }
 
-/** Reclaim only a proven-dead publication whose observed state and lifecycle lock are unchanged. */
+/** Reclaim a departed daemon’s publication only while its observed state and lock still match. */
 export async function reclaimDeadDaemonPublication(options: Readonly<{
   stateFile?: string;
   expectedState?: Readonly<{ pid: number; httpPort: number; startedAt?: number; controlToken?: string }> | null;
@@ -2414,9 +2433,9 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
     const lockPid = lock ? parseDaemonLockSnapshot(lock.raw).pid : null;
     const pid = expected?.pid ?? lockPid;
     if (options.expectedPid !== undefined && pid !== options.expectedPid) return false;
-    if (!pid || !Number.isSafeInteger(pid) || pid <= 0 || !isPidProvablyAbsent(pid)) return false;
-    if (lock && lockPid !== pid) return false;
-    if (!await lockStillMatches()) return false;
+    if (!pid || !Number.isSafeInteger(pid) || pid <= 0 || (lock && lockPid !== pid)) return false;
+    const ownerGone = async () => isPidProvablyAbsent(pid) || await legacyDaemonLockProvesPidReuse(pid, lock);
+    if (!await ownerGone() || !await lockStillMatches()) return false;
     const stateRaw = readOptional(stateFile);
     if (stateRaw !== null) {
       const parsed = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(stateRaw));
@@ -2425,7 +2444,7 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
       if (!daemonStateMatchesOwner(current, { ...expected, startedAt: expected.startedAt ?? current.startedAt })) return false;
       const reclaimed = await reclaimJsonOwnerFileLockSnapshot(stateFile, stateRaw, async (quarantinePath) => {
         const raw = await readFile(quarantinePath, 'utf8');
-        if (!isPidProvablyAbsent(pid) || !await lockStillMatches()) throw new Error('Daemon owner changed during cleanup');
+        if (!await ownerGone() || !await lockStillMatches()) throw new Error('Daemon owner changed during cleanup');
         return raw;
       });
       if (reclaimed !== 'reclaimed') return false;
@@ -2433,7 +2452,7 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
     if (!lock) return true;
     return await reclaimJsonOwnerFileLockSnapshot(lockFile, lock, async (quarantinePath) => {
       const raw = await readFile(quarantinePath, 'utf8');
-      if (!isPidProvablyAbsent(pid) || readOptional(stateFile) !== null) throw new Error('Daemon publication changed during cleanup');
+      if (!await ownerGone() || readOptional(stateFile) !== null) throw new Error('Daemon publication changed during cleanup');
       return raw;
     }) === 'reclaimed';
   } catch {
@@ -2494,7 +2513,7 @@ export async function acquireDaemonLock(
         try {
           const lock = await readJsonOwnerFileLockSnapshot(configuration.daemonLockFile);
           if (lock) {
-            const owner = await inspectDaemonLockSnapshotOwner(parseDaemonLockSnapshot(lock.raw));
+            const owner = await inspectDaemonLockSnapshotOwner(parseDaemonLockSnapshot(lock.raw), {}, lock);
             if (owner.status === 'replaceable') {
               const reclaim = await reclaimJsonOwnerFileLockSnapshot(configuration.daemonLockFile, lock);
               if (reclaim === 'ownership_unknown') return null;

@@ -36,7 +36,7 @@ async function readDaemonAndServiceStatus() {
     (async () => {
       const daemonState = await readDaemonState().catch(() => null);
       const pid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
-      return { daemonState, pid, runState: await readPublishedDaemonRunState(pid != null ? daemonState : null) };
+      return { daemonState, pid, runState: await readPublishedDaemonRunState(pid != null ? daemonState : null, configuration.daemonLockFile) };
     })(),
   ]);
   const { daemonState, pid, runState } = daemonObservation;

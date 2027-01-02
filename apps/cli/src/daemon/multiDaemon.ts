@@ -132,7 +132,7 @@ async function resolveDaemonStateForServer(serverId: string | null): Promise<Rea
       continue;
     }
     const { state } = entry;
-    const presence = await inspectPublishedDaemonPresence(state);
+    const presence = await inspectPublishedDaemonPresence(state, `${candidatePath}.lock`);
     if (presence.status === 'running') {
       return {
         daemonStatePath: candidatePath,
@@ -295,7 +295,7 @@ export async function resolveLiveDaemonExternalActionEndpoint(
   const targets = new Map<string, Readonly<{ machineId: string; accountId?: string }>>();
   const resolved = await Promise.all(statePaths.map(async (statePath) => {
     const state = await readDaemonStateFromPath(statePath);
-    if (!state || state.httpPort !== port || (await inspectPublishedDaemonPresence(state)).status !== 'running') return null;
+    if (!state || state.httpPort !== port || (await inspectPublishedDaemonPresence(state, `${statePath}.lock`)).status !== 'running') return null;
     if (!state.machineId) return null;
     return { machineId: state.machineId, ...(state.accountId ? { accountId: state.accountId } : {}) };
   }));

@@ -1,4 +1,5 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import { legacyDaemonLockProvesPidReuse, type DaemonLockFileSnapshot } from './ownership/legacyDaemonLock';
 import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonPingTimeoutMs } from './controlHttp';
 
 export type DaemonControlLivenessProbeResult =
@@ -83,6 +84,7 @@ export type DaemonPublicationPresenceInspection = Readonly<
 /** Coarse publication presence, shared by status projections and confirmed stop. */
 export async function inspectDaemonPublicationPresence(
   input: DaemonPublicationCoordinates & Readonly<{ timeoutMs: number }>,
+  lock: string | DaemonLockFileSnapshot | null = null,
 ): Promise<DaemonPublicationPresenceInspection> {
   const pidPresent = isPidPresent(input.pid);
   const liveness = input.controlToken
@@ -110,6 +112,8 @@ export async function inspectDaemonPublicationPresence(
     }
   }
 
+  if (await legacyDaemonLockProvesPidReuse(input.pid, lock)) return { status: 'not_running' };
+
   // A reused PID is not the published daemon. Keep platform identity discovery
   // at this owner so status, start and stop consume the same evidence.
   const { classifyDaemonLifecycleProcessByPid } = await import('./processInspection');
@@ -130,8 +134,9 @@ export async function inspectDaemonPublicationPresence(
 
 export async function inspectPublishedDaemonPresence(
   state: DaemonPublicationCoordinates,
+  lock: string | DaemonLockFileSnapshot | null = null,
 ): Promise<DaemonPublicationPresenceInspection> {
-  return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
+  return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() }, lock);
 }
 
 /**
@@ -140,9 +145,10 @@ export async function inspectPublishedDaemonPresence(
  */
 export async function readPublishedDaemonRunState(
   state: Parameters<typeof inspectPublishedDaemonPresence>[0] | null,
+  lockFile?: string,
 ): Promise<Readonly<{ running: boolean; healthy: boolean | null; controlVerified: boolean }>> {
   if (!state) return { running: false, healthy: false, controlVerified: false };
-  const pidPresent = isPidPresent(state.pid);
+  const pidPresent = isPidPresent(state.pid) && !await legacyDaemonLockProvesPidReuse(state.pid, lockFile ?? null);
   const presence = state.controlToken && (!pidPresent || state.machineControlReady === true)
     ? await inspectPublishedDaemonPresence(state).catch(() => null) : null;
   const controlVerified = presence?.status === 'running' && presence.controlVerified;

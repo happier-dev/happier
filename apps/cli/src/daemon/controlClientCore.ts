@@ -24,6 +24,7 @@ import type { ProcessOwnerRef } from '@/processes/ownerTag';
 import type { StopSessionResult } from './sessions/stopSessionContract';
 import { daemonPost, resolveDaemonStopAcknowledgementTimeoutMs, type DaemonControlRequestOptions } from './controlHttp';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
+import { legacyDaemonLockProvesPidReuse } from './ownership/legacyDaemonLock';
 import {
   readLightweightDaemonStateSync,
   resolveLightweightActiveServerContext,
@@ -152,7 +153,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
     if (lightState.ok && lightState.state) {
       const state = lightState.state;
       if (!state.controlToken || (typeof state.httpPort === 'number' && state.httpPort > 0)) {
-        const presence = await inspectPublishedDaemonPresence(state);
+        const presence = await inspectPublishedDaemonPresence(state, lightCtx.daemonLockFile);
         if (presence.status === 'running') {
           return state.httpPort === 0
             ? { status: 'starting', state, processPresent: true }
@@ -184,7 +185,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   }
 
   const observedLock = await readDaemonLockFileSnapshot(configuration.daemonLockFile);
-  const presence = await inspectPublishedDaemonPresence(state);
+  const presence = await inspectPublishedDaemonPresence(state, observedLock);
   if (presence.status === 'running') {
     return state.httpPort === 0
       ? { status: 'starting', state, processPresent: true }
@@ -711,7 +712,7 @@ export async function stopDaemon(params: {
       return await stopObservedDaemon(state, observation, params);
     }
   }
-  const [{ readDaemonLockPid, readDaemonState }, { configuration }, { logger }] = await Promise.all([
+  const [{ readDaemonLockPid, readDaemonState, reclaimDeadDaemonPublication }, { configuration }, { logger }] = await Promise.all([
     import('@/persistence'),
     import('@/configuration'),
     import('@/ui/logger'),
@@ -729,6 +730,12 @@ export async function stopDaemon(params: {
       const lockPid = readDaemonLockPid();
       if (!lockPid) {
         logger.debug('No daemon state found');
+        return await notRunning(params.stopSessions === true);
+      }
+
+      const observedLock = await readDaemonLockFileSnapshot(configuration.daemonLockFile);
+      if (await legacyDaemonLockProvesPidReuse(lockPid, observedLock)) {
+        await reclaimDeadDaemonPublication({ expectedPid: lockPid, expectedLock: observedLock });
         return await notRunning(params.stopSessions === true);
       }
 
@@ -793,7 +800,7 @@ export function createPublishedDaemonOwnerObservation(
       const owner = await observedOwner;
       // A replacement can still discover the departing PID after its lock is gone.
       if (shutdownAcknowledged && !hiddenPid) return !isPidProvablyAbsent(state.pid);
-      const inspection = await inspectPublishedDaemonPresence(state);
+      const inspection = await inspectPublishedDaemonPresence(state, owner);
       if (inspection.status === 'running') {
         if (inspection.hiddenPid) hiddenPid = true;
         return true;

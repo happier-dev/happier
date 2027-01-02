@@ -9,21 +9,25 @@ import * as multiDaemon from './multiDaemon';
 
 const probe = vi.hoisted(() => ({ deniedPid: 0 }));
 
-// Process command-line reads are OS boundaries. Keep the lifecycle classifier real
-// while reproducing an owner whose process presence is visible but identity is unreadable.
+function processIdentityFileIsDenied(path: unknown): boolean {
+  return probe.deniedPid !== 0
+    && (String(path) === `/proc/${probe.deniedPid}/cmdline` || String(path) === `/proc/${probe.deniedPid}/stat`);
+}
+
+// Liveness is visible, but neither a command nor an OS birth timestamp is readable.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
     open: (...args: Parameters<typeof actual.open>) => {
-      if (String(args[0]) === `/proc/${probe.deniedPid}/cmdline`) {
-        throw Object.assign(new Error('command line unavailable'), { code: 'EACCES' });
+      if (processIdentityFileIsDenied(args[0])) {
+        throw Object.assign(new Error('process identity unavailable'), { code: 'EACCES' });
       }
       return actual.open(...args);
     },
     readFile: (...args: Parameters<typeof actual.readFile>) => {
-      if (String(args[0]) === `/proc/${probe.deniedPid}/cmdline`) {
-        throw Object.assign(new Error('command line unavailable'), { code: 'EACCES' });
+      if (processIdentityFileIsDenied(args[0])) {
+        throw Object.assign(new Error('process identity unavailable'), { code: 'EACCES' });
       }
       return actual.readFile(...args);
     },
@@ -33,8 +37,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return { ...actual, readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
-    if (probe.deniedPid && String(args[0]) === `/proc/${probe.deniedPid}/cmdline`) {
-      throw Object.assign(new Error('command line unavailable'), { code: 'EACCES' });
+    if (processIdentityFileIsDenied(args[0])) {
+      throw Object.assign(new Error('process identity unavailable'), { code: 'EACCES' });
     }
     return actual.readFileSync(...args);
   }) as typeof actual.readFileSync };

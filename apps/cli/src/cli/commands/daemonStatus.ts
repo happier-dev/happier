@@ -34,7 +34,7 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
   }
 
   const { running: daemonRunning, healthy: daemonHealthy } = daemonState
-    ? await (await import('@/daemon/controlLiveness')).readPublishedDaemonRunState(daemonState)
+    ? await (await import('@/daemon/controlLiveness')).readPublishedDaemonRunState(daemonState, ctx.daemonLockFile)
     : { running: false, healthy: false };
 
   const localServerUrl = ctx.apiServerUrl !== ctx.serverUrl ? ctx.apiServerUrl : null;
