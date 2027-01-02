@@ -1580,9 +1580,10 @@ period. An in-place edit to the same file does not start the Workflow.
 Files added while the folder isn’t being watched do not create Events. Each time
 watching begins again, after a restart, a plugin reload or a lost watch, the
 trigger’s **History** gets one entry dated at that moment, also when nothing in the
-folder changed. The first start of a watch adds no entry. Turning the last trigger
-of a folder off and on adds one only if new files arrived in between, or if Happier
-restarted in the meantime. When Folder Watch is paused, choose **Open observing Machine**
+folder changed. The first start of a watch adds no entry. When you turn the last
+trigger for a folder off, the next start uses the files already there as its
+starting point. History stays quiet for that pause, including when Happier
+restarts while the trigger is off. When a watch loses its connection, choose **Open observing Machine**
 from the warning to inspect the Machine that watches the folder.
 
 To run on another computer you own, choose a Machine Pool under **Triggers run

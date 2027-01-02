@@ -343,8 +343,6 @@ export function createFolderArrivalEventSourceAdapter(
         directoryIdentity?: string;
         watcherError: string | null;
         observationGap: boolean;
-        /** Attaching ends a time in which a saved watch was lost; not so right after its last trigger was turned on again. */
-        attachEndsGap: boolean;
         recipients: FolderRecipients;
         /** The triggers that were watching when the latest gap was found and have stayed since. */
         gapTriggers: Set<string>;
@@ -359,8 +357,6 @@ export function createFolderArrivalEventSourceAdapter(
     const liveWatchers = new Map<string, LiveWatchState>();
     const pendingListeners = new Map<string, Set<() => void>>();
     const folderRefreshes = new Map<string, FolderRefresh>();
-    /** Watches whose last trigger was turned off in this service: nobody expected them to watch. */
-    const turnedOff = new Set<string>();
     let writeOrder = 0;
     let wakeCallback: ((sourceInstanceId?: string) => Promise<void>) | null = null;
 
@@ -545,7 +541,6 @@ export function createFolderArrivalEventSourceAdapter(
             watcher: null,
             watcherError: null,
             observationGap: false,
-            attachEndsGap: !turnedOff.delete(stateKey),
             recipients: new Map(definitions.map(definition => [folderRecipientKey(definition), definition])),
             gapTriggers: new Set(),
             pendingCheckpoint: null,
@@ -736,9 +731,10 @@ export function createFolderArrivalEventSourceAdapter(
                     const watching = new Set([...recipients.values()].map(folderTriggerKey));
                     for (const trigger of state.gapTriggers) if (!watching.has(trigger)) state.gapTriggers.delete(trigger);
                 } else {
+                    // With no trigger watching, the next attachment starts from a fresh scan.
+                    await context.services.storage.daemon.delete(checkpointKey(key), { signal: context.signal });
                     disposeWatchState(state);
                     liveWatchers.delete(key);
-                    turnedOff.add(key);
                     state.folderRefresh.watchKeys.delete(key);
                     if (state.folderRefresh.watchKeys.size === 0) folderRefreshes.delete(state.directoryPath);
                 }
@@ -821,7 +817,6 @@ export function createFolderArrivalEventSourceAdapter(
                     nextEligibleAt: null,
                     ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
                 };
-                state.attachEndsGap = true;
                 state.pendingCheckpoint = result;
                 return result;
             }
@@ -856,8 +851,7 @@ export function createFolderArrivalEventSourceAdapter(
                     scanArrivals?.delete(name);
                 }
             }
-            const gap = (newlyAttached && state.attachEndsGap) || (scanArrivals !== undefined && scanArrivals.size > 0);
-            state.attachEndsGap = true;
+            const gap = newlyAttached || (scanArrivals !== undefined && scanArrivals.size > 0);
             const gapTriggers = new Set([...state.recipients.values()].map(folderTriggerKey));
             if (gap) state.gapTriggers = gapTriggers;
             const status = gap

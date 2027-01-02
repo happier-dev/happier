@@ -1172,8 +1172,10 @@ ids and error codes for setup, or installed/upstream reference digests for MCP;
 scripts, configuration, registry URLs and private evidence remain outside Events.
 
 Folder Watch keeps its directory checkpoint in the daemon storage of the Machine
-that watches. It reads a checkpoint from Account storage once, when daemon
-storage has none. A file's snapshot can include its birth time as the optional
+that watches. When the last trigger stops watching, the observer deletes that
+watch's checkpoint. The next attachment scans the folder as on first start,
+including after a daemon restart while the trigger was off. A file's snapshot
+can include its birth time as the optional
 decimal nanosecond string `birthTimeNs`. The watcher compares the filesystem
 identity and birth times to recognize replacements. A Linux birth time equal to
 the change time can also be the runtime's fallback value. The watcher uses that
