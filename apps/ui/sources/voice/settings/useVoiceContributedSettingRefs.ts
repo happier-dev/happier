@@ -36,6 +36,10 @@ export function useVoiceContributedSettingsDeclarations(pageId: 'voiceDictation'
 export function useVoiceContributedSettingRefs(providerId: string): (path: string) => SettingRef | undefined {
     const pathname = usePathname();
     const declarations = useVoiceContributedSettingsDeclarations(pathname === SETTINGS_ROUTES.voiceDictation ? 'voiceDictation' : 'voiceConversations');
+    return React.useCallback((path) => readVoiceContributedSettingRef(declarations, providerId, path), [declarations, providerId]);
+}
+
+export function readVoiceContributedSettingRef(declarations: readonly SettingsPageDeclaration[], providerId: string, path: string): SettingRef | undefined {
     const declaration = declarations.find((page) => page.sections[`provider.${providerId}`]);
-    return React.useCallback((path) => declaration?.settings[`provider.${providerId}.${path}`], [declaration, providerId]);
+    return declaration?.settings[`provider.${providerId}.${path}`];
 }

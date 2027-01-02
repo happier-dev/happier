@@ -1,3 +1,4 @@
+import { readSpeechEndpointConsentFieldId } from '@happier-dev/protocol/voice/settings/speechProvider';
 import type { VoiceProviderSettingsActionDeclaration } from '@happier-dev/protocol/plugins/contributions/voice';
 
 import type { VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
@@ -173,11 +174,7 @@ export function readBundledSpeechSettingsDescriptorFromEntry(
     const catalogs = new Map(
       (entry.declaration.catalogs ?? []).map((catalog) => [catalog.settingFieldId, catalog] as const),
     );
-    const endpointFieldId = declaredFields.has('baseUrl')
-      && declaredFields.get('insecureLocalOriginConsent')?.presentation?.hidden === true
-      && declaredFields.get('insecureLocalConsentMachineId')?.presentation?.hidden === true
-      ? 'baseUrl' as const
-      : null;
+    const endpointFieldId = readSpeechEndpointConsentFieldId(entry.providerSettings.fields);
     const fields = (presentation.fields ?? []).map((fieldPresentation): BundledSpeechSettingsField => {
       const field = declaredFields.get(fieldPresentation.fieldId);
       if (!field) throw new Error('bundled_speech_presentation_field_undeclared');

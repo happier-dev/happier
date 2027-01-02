@@ -5,7 +5,7 @@ import { BUNDLED_FIRST_PARTY_SYSTEM_TOOL_LAUNCH_PLUGIN_IDS } from '@/plugins/pro
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
-function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
+export function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
   const activeRegistry = pluginReloadController.getState().activeRegistry;
   if (activeRegistry && pluginReloadController.isRuntimeRegistryCurrent(activeRegistry)) {
     return activeRegistry.contributes;

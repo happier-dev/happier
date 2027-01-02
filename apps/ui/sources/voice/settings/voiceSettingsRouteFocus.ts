@@ -6,6 +6,8 @@ import { SETTING_ANCHOR_QUERY_PARAM } from '@/components/settings/catalog/settin
 import { VOICE_ADVANCED_SETTINGS, VOICE_CONVERSATIONS_SETTINGS } from './voiceSettingsDeclarations';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { projectVoiceProviderSettings } from '@/voice/registry/providerRegistry';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 
 type RouteParamValue = string | string[] | undefined;
 
@@ -50,8 +52,8 @@ export function resolveVoiceSettingsRecoveryFocus(
 type RecoveryReadiness = Pick<VoiceRoleReadiness, 'status' | 'code' | 'recoveryAction'> & Partial<Pick<VoiceRoleReadiness, 'providerId' | 'role'>>;
 
 export function resolveVoiceSettingsRecoveryTarget(readiness: RecoveryReadiness, providerId?: string | null): Href | null;
-export function resolveVoiceSettingsRecoveryTarget(action: string, providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null;
-export function resolveVoiceSettingsRecoveryTarget(input: string | RecoveryReadiness, providerId?: string | null, role?: VoiceRoleReadiness['role']): Href | null {
+export function resolveVoiceSettingsRecoveryTarget(action: string, providerId?: string | null, role?: VoiceRoleReadiness['role'], voice?: Pick<VoiceSettings, 'providers'>): Href | null;
+export function resolveVoiceSettingsRecoveryTarget(input: string | RecoveryReadiness, providerId?: string | null, role?: VoiceRoleReadiness['role'], voice?: Pick<VoiceSettings, 'providers'>): Href | null {
   // An unsettled observation has no setup destination; its owner will publish the result.
   if (typeof input !== 'string' && (input.status === 'ready'
     || (input.status === 'unavailable' && input.code.endsWith('_unknown')))) return null;
@@ -63,10 +65,17 @@ export function resolveVoiceSettingsRecoveryTarget(input: string | RecoveryReadi
     const agentAction = entry?.presentation?.agentAction;
     // Both create and update are anchored on the same state-selected control.
     // Keep provisioning and confirmation with the contributed settings Action.
-    const setting = agentAction ? getSettingsDeclarationCatalogV1(registry).find(row =>
-      row.operation?.owner === 'voiceProviderSettingsAction'
-      && row.operation.options?.[0] === selectedProviderId
-      && row.operation.options?.[1] === agentAction.createActionId) : null;
+    const missingSettingId = voice && entry?.kind === 'voice.conversation-provider.v1' && entry.source.kind === 'external'
+      ? projectVoiceProviderSettings(entry, voice.providers[selectedProviderId] ?? null)?.missingSettingId
+      : undefined;
+    const setting = (agentAction || missingSettingId) ? getSettingsDeclarationCatalogV1(registry).find(row =>
+      row.pageId === 'voiceConversations' && (agentAction
+        ? row.operation?.owner === 'voiceProviderSettingsAction'
+          && row.operation.options?.[0] === selectedProviderId
+          && row.operation.options?.[1] === agentAction.createActionId
+        : row.storage?.owner === 'voiceProviderFieldBinding'
+          && row.storage.options?.[0] === selectedProviderId
+          && row.storage.options?.[1] === missingSettingId)) : null;
     if (setting) return { pathname: SETTINGS_ROUTES.voiceConversations,
       params: { [SETTING_ANCHOR_QUERY_PARAM]: setting.anchor } };
   }

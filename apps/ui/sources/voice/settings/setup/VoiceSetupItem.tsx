@@ -168,7 +168,7 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
     const actions = React.useMemo((): VoiceSetupPanelActions => ({
         onSelectService: readinessModel.selectService,
         onRecover: () => recoverVoiceSettingsReadiness(recoveryAction, (action) => {
-            const target = resolveVoiceSettingsRecoveryTarget(action, voiceSettings.providerId);
+            const target = resolveVoiceSettingsRecoveryTarget(action, voiceSettings.providerId, readiness?.role, voiceSettings);
             if (target) router.push(target);
         }, { selectedAgent: readiness?.selectedAgent, navigate: href => router.push(href as Parameters<typeof router.push>[0]) },
         () => readiness ? readinessModel.retryReadinessCheck(readiness) : false),
@@ -186,7 +186,7 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         },
         onClose: closePanel,
         onOpenSettings: () => router.push(SETTINGS_ROUTES.voice as never),
-    }), [allow, closePanel, dismiss, executeValue, readiness, readinessModel.retryReadinessCheck, readinessModel.selectService, recoveryAction, router, tryIt, voiceSettings.providerId]);
+    }), [allow, closePanel, dismiss, executeValue, readiness, readinessModel.retryReadinessCheck, readinessModel.selectService, recoveryAction, router, tryIt, voiceSettings]);
 
     // Step 2 names its fact once ready: where the speech models live, when the service keeps them on a machine.
     const executionMachinePresentation = useVoiceExecutionMachinePresentation();

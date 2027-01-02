@@ -154,6 +154,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   voiceBindingContext?: PortableVoiceSettingsBindingContextV1;
   readBotSettingsMetadata?: ReadBotSettingsMetadata;
+  readMachineVoiceProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
   /** Saves the person's schedules on other computers again, whose sealed start holds their Action choices. */
   renewKeptWorkflowStarts?: () => Promise<Readonly<{ keepsEarlierChoice: boolean }>>;
@@ -260,12 +261,35 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         throw error;
       }
     }
-    const voiceBindingContext = params.voiceBindingContext
-      ?? (await import('./settingsCatalogServices')).createCliVoiceSettingsBindingContext();
-    const declarations = getSettingsDeclarationCatalogV1(voiceBindingContext.registry);
+    const { createCliVoiceSettingsBindingContext } = await import('./settingsCatalogServices');
+    let voiceBindingContext = params.voiceBindingContext ?? createCliVoiceSettingsBindingContext();
+    const readInstalledVoiceDeclarations = async () => {
+      if (params.voiceBindingContext || !params.readMachineVoiceProjection) return;
+      const { readAdmittedContributions } = await import('@/agent/catalog/snapshot');
+      if (readAdmittedContributions()) return;
+      const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
+      if (custody.kind !== 'installed' || params.isCredentialCurrent && !await params.isCredentialCurrent()) return;
+      const accountId = readAccountIdFromToken(custody.credentials.token);
+      const serverId = params.serverId ?? context.serverId;
+      if (!accountId || !serverId) return;
+      const { readMachineRegistration, resolveRegisteredMachineId } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const registration = await readMachineRegistration(serverId);
+      context.signal?.throwIfAborted();
+      // A released single-Machine registration can fall back to its unscoped ID.
+      if (!registration.machineIdByAccountId && registration.accountId !== accountId) return;
+      const machineId = resolveRegisteredMachineId(registration, accountId);
+      if (!machineId) return;
+      const projection = await params.readMachineVoiceProjection(machineId, context);
+      context.signal?.throwIfAborted();
+      if (projection) voiceBindingContext = createCliVoiceSettingsBindingContext(projection);
+    };
     if (actionId === 'settings.list') {
       const { query, ...requested } = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
-      const candidates = declarations.filter(item => !requested.pageId || item.pageId === requested.pageId);
+      if (!requested.pageId || requested.pageId === 'voiceConversations' || requested.pageId === 'voiceDictation') {
+        await readInstalledVoiceDeclarations();
+      }
+      const candidates = getSettingsDeclarationCatalogV1(voiceBindingContext.registry)
+        .filter(item => !requested.pageId || item.pageId === requested.pageId);
       const resolveLabel = (key: string) => SETTINGS_DISCOVERY_ENGLISH[key] ?? SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES[key];
       const matches = query ? new Set(createSettingsCatalogSearch(candidates.map(item => ({
         anchor: item.anchor,
@@ -380,7 +404,11 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         throw error;
       }
     }
-    const declaration = readSettingsCatalogDeclarationV1(declarations, parsed.anchor);
+    let declaration = readSettingsCatalogDeclarationV1(getSettingsDeclarationCatalogV1(voiceBindingContext.registry), parsed.anchor);
+    if (!declaration) {
+      await readInstalledVoiceDeclarations();
+      declaration = readSettingsCatalogDeclarationV1(getSettingsDeclarationCatalogV1(voiceBindingContext.registry), parsed.anchor);
+    }
     if (!declaration) return refuse('setting_not_found');
     if (setting && actionId !== 'settings.invoke') {
       const intent = prepareLeveledSettingIntent(setting, parsed);

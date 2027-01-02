@@ -20,7 +20,7 @@ import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRo
 import { Switch } from '@/components/ui/forms/Switch';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
-import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { getVoiceContributedSettingRefs, readVoiceContributedSettingRef, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
 import {
   PluginSettingSelectField,
   PluginSettingSwitchField,
@@ -61,12 +61,13 @@ import { inspectVoiceProviderReadiness, projectVoiceRawSpeechReadinessTargets } 
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
   readVoiceProviderSettingsConfig,
-  writeVoiceProviderSettingsConfig,
+  voiceSettingsOwner,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t, tLoose, usePreferredLanguage } from '@/text';
 import { VoiceServiceMark, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
 import { ExternalVoiceServiceField, HappierVoicePersonaField, resolveVoiceSelectionRowMode, VoiceConversationModeChoices } from '@/voice/settings/panels/VoiceConversationModeChoices';
+import { createVoiceProviderFieldBinding } from '@happier-dev/protocol/voice/settings/providerFieldBinding';
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
@@ -878,10 +879,12 @@ export function useVoiceConversationsReadinessModel(props: {
       });
       return;
     }
-    select(writeVoiceProviderSettingsConfig(voice, selectedDeclarativeSettingsRow.providerId, {
-      ...selectedDeclarativeConfig,
-      [fieldId]: value,
-    }));
+    const binding = createVoiceProviderFieldBinding({
+      entry: selectedDeclarativeSettingsRow.entry, path: fieldId, owner: voiceSettingsOwner, registry,
+      unavailableValue: undefined,
+    });
+    const mutation = binding?.mutateConfig({ voice }, value);
+    if (mutation) select(mutation.voice);
   };
 
   const checkProviderReadiness = (mode: 'provider' | 'localAgent' | 'manual'): void => {
@@ -1497,39 +1500,26 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
             {declarativeSettingsGroup.fields.map((field) => {
               const control = field.presentation?.control;
               if (!control || field.presentation?.hidden === true) return null;
-              if (control === 'select') return (
-                <PluginSettingSelectField
-                  key={field.key}
-                  pluginId={selectedDeclarativeSettingsSource.pluginId}
-                  group={declarativeSettingsGroup}
-                  field={field}
-                  value={selectedDeclarativeConfig[field.key]}
-                  disabled={false}
-                  popoverBoundaryRef={props.popoverBoundaryRef}
-                  onChangeValue={(value) => writeExternalSetting(field.key, value)}
-                />
-              );
-              if (control === 'switch') return (
-                <PluginSettingSwitchField
-                  key={field.key}
-                  pluginId={selectedDeclarativeSettingsSource.pluginId}
-                  group={declarativeSettingsGroup}
-                  field={field}
-                  value={selectedDeclarativeConfig[field.key] === true}
-                  disabled={false}
-                  onChangeValue={(_field, value) => writeExternalSetting(field.key, value)}
-                />
-              );
-              return (
-                <VoiceDeclarativeTextSettingField
-                  key={field.key}
-                  pluginId={selectedDeclarativeSettingsSource.pluginId}
-                  group={declarativeSettingsGroup}
-                  field={field}
-                  value={selectedDeclarativeConfig[field.key]}
-                  onChangeValue={(value) => writeExternalSetting(field.key, value)}
-                />
-              );
+              const setting = readVoiceContributedSettingRef(declarations, selectedDeclarativeSettingsRow.providerId, field.key);
+              const fieldProps = {
+                pluginId: selectedDeclarativeSettingsSource.pluginId,
+                group: declarativeSettingsGroup,
+                field,
+              };
+              const value = selectedDeclarativeConfig[field.key];
+              const writeValue = (nextValue: unknown) => writeExternalSetting(field.key, nextValue);
+              let row: React.ReactElement;
+              if (control === 'select') {
+                row = <PluginSettingSelectField {...fieldProps} value={value} disabled={false}
+                  popoverBoundaryRef={props.popoverBoundaryRef} onChangeValue={writeValue} />;
+              } else if (control === 'switch') {
+                row = <PluginSettingSwitchField {...fieldProps} value={value === true} disabled={false}
+                  onChangeValue={(_field, enabled) => writeValue(enabled)} />;
+              } else {
+                row = <VoiceDeclarativeTextSettingField {...fieldProps} value={value} onChangeValue={writeValue} />;
+              }
+              return setting ? <SettingAnchor key={field.key} setting={setting}>{row}</SettingAnchor>
+                : <React.Fragment key={field.key}>{row}</React.Fragment>;
             })}
           </ItemGroup>
         )}

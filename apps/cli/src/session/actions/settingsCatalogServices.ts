@@ -35,6 +35,7 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, isCustomAcpAgentContribution
 import { resolveVoiceAgentCatalogSelectionV1, type VoiceAgentCatalogEntryV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
 import { listSelectableBundledAgentExecutionTargets } from '@happier-dev/agents/definitions';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { getAgentStaticModels } from '@happier-dev/agents/models';
 import { readProviderStateSharingRiskAgentIdsV1, type ProviderStateSharingAgentV1 } from '@happier-dev/protocol/actions/settings/providerStateSharingMutations';
 import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
@@ -70,31 +71,42 @@ export function projectCliProviderStateSharingRiskAgentIdsV1(
     return readProviderStateSharingRiskAgentIdsV1(agents);
 }
 
-/** Catalog declarations come from the actual current native projection, never a UI-only fallback. */
-export function createCliVoiceSettingsBindingContext(): PortableVoiceSettingsBindingContextV1 {
+/** The portable settings owner consumes the admitted Voice declarations. */
+export function createCliVoiceSettingsBindingContext(projection?: PluginProjectionV2 | null): PortableVoiceSettingsBindingContextV1 {
     const current = readCurrentContributionRegistry();
-    const voiceProviders = current.voiceProviders ?? [];
     const generation = pluginReloadController.getState().generation;
     const entries = new Map<string, VoiceSettingsRegistryEntry>(BUILT_IN_VOICE_SETTINGS_REGISTRY_ENTRIES.map(entry => [entry.providerId, entry]));
-    const contributions = voiceProviders.map(contribution => {
-        const providerId = buildQualifiedPluginContributionKey(contribution.identity);
-        const declaration = contribution.definition;
+    function addProvider(providerId: string, pluginId: string, declaration: NonNullable<VoiceSettingsRegistryEntry['declaration']>, firstParty: boolean) {
         const providerSettings = declaration.settings ? createExternalVoiceProviderSettingsDescriptor(declaration.settings) : null;
-        entries.set(providerId, Object.freeze({ providerId, pluginId: contribution.pluginId, declaration,
+        entries.set(providerId, Object.freeze({ providerId, pluginId, declaration,
+            source: { kind: firstParty ? 'bundled' as const : 'external' as const },
             kind: declaration.kind === 'conversation' ? 'voice.conversation-provider.v1' : 'voice.speech-engine.v1',
             ...projectVoiceProviderDeclarationRegistryBase({ declaration, providerSettings,
-                ...(contribution.provenance === 'first_party' ? { selectionOptions: BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS[providerId] } : {}),
+                ...(firstParty ? { selectionOptions: BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS[providerId] } : {}),
             }),
         }));
-        return { pluginId: contribution.pluginId, providerId, declaration };
-    });
+    }
+    const bundledContributions = [];
+    for (const contribution of current.voiceProviders ?? []) {
+        const providerId = buildQualifiedPluginContributionKey(contribution.identity);
+        const firstParty = contribution.provenance === 'first_party';
+        addProvider(providerId, contribution.pluginId, contribution.definition, firstParty);
+        if (firstParty) bundledContributions.push({ pluginId: contribution.pluginId, providerId, declaration: contribution.definition });
+    }
+    for (const entry of Object.values(projection?.familiesById.voiceProviders?.entriesById ?? {})) {
+        const declaration = VoiceProviderContributionSchema.safeParse(entry.definition);
+        if (!entry.pluginId || !declaration.success || entries.has(entry.id)) continue;
+        const providerId = buildQualifiedPluginContributionKey({ pluginId: entry.pluginId, localId: declaration.data.id });
+        if (providerId === entry.id && providerId === entry.contributionKey) {
+            addProvider(providerId, entry.pluginId, declaration.data, false);
+        }
+    }
     const registry = {
         get: (providerId: string) => BUILT_IN_VOICE_SETTINGS_REGISTRY_ENTRIES.find(entry => entry.providerId === providerId)
             ?? (readCurrentContributionRegistry() === current ? entries.get(providerId) ?? null : null),
         list: () => readCurrentContributionRegistry() === current ? [...entries.values()] : BUILT_IN_VOICE_SETTINGS_REGISTRY_ENTRIES,
     };
-    const owner = createVoiceSettingsOwner({ bundledContributions: contributions.filter(contribution =>
-        voiceProviders.some(entry => entry.provenance === 'first_party' && entry.pluginId === contribution.pluginId)),
+    const owner = createVoiceSettingsOwner({ bundledContributions,
         resolveExternalProviderSettingsOwner: providerId => createExternalVoiceProviderSettingsOwner(providerId, registry.get(providerId)?.providerSettings),
     });
     return { owner, registry, isCurrent: () => readCurrentContributionRegistry() === current && pluginReloadController.getState().generation === generation,

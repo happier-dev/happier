@@ -16,8 +16,8 @@ export function createVoiceProviderFieldBinding<T extends Readonly<{ voice: Voic
     const { entry, path, owner, registry } = input;
     const descriptor = entry.providerSettings;
     if (!descriptor) return null;
-    const segments = path.split('.');
     const field = descriptor.fields.find(field => field.id === path);
+    const segments = field && !descriptor.presentation ? [field.id] : path.split('.');
     if (field?.secret) return null;
     const schema = field?.schema;
     const schemaType = record(schema) ? schema.type : undefined;
@@ -45,6 +45,13 @@ export function createVoiceProviderFieldBinding<T extends Readonly<{ voice: Voic
         if (envelope && envelope.schemaVersion !== descriptor.schemaVersion) return null;
         return envelope ? owner.readVoiceProviderSettingsConfig(settings.voice, entry.providerId) : descriptor.defaultConfig;
     };
+    const mutateConfig = (settings: T, value: unknown): Readonly<{ voice: VoiceSettings }> | null => {
+        if (registry.get(entry.providerId)?.providerSettings !== descriptor) return null;
+        const config = readConfig(settings);
+        if (!config) return null;
+        const next = updateRealtimeProviderConfig(configOwner, config, segments, value);
+        return next ? { voice: owner.writeVoiceProviderSettingsConfig(settings.voice, entry.providerId, next) } : null;
+    };
     return {
         scope: 'account' as const, kind: 'owner' as const, access: 'read_write' as const,
         read: (settings: T) => {
@@ -55,13 +62,10 @@ export function createVoiceProviderFieldBinding<T extends Readonly<{ voice: Voic
         },
         parse,
         decode,
+        mutateConfig,
         mutate: (settings: T, value: SettingDomainValueV1): Readonly<{ voice: VoiceSettings }> | null => {
             const parsed = parse(value);
-            if (!parsed.success || registry.get(entry.providerId)?.providerSettings !== descriptor) return null;
-            const config = readConfig(settings);
-            if (!config) return null;
-            const next = updateRealtimeProviderConfig(configOwner, config, segments, decode(parsed.value));
-            return next ? { voice: owner.writeVoiceProviderSettingsConfig(settings.voice, entry.providerId, next) } : null;
+            return parsed.success ? mutateConfig(settings, decode(parsed.value)) : null;
         },
     };
 }

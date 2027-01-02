@@ -7,6 +7,7 @@ import type { SessionVoiceDeclarationV1 } from '../../sessions/instructions/sess
 
 const VoiceProviderSettingsProjectionSchema = z.strictObject({
     status: z.enum(['ready', 'missing_required_setting', 'needs_migration', 'invalid', 'unsupported_version']),
+    missingSettingId: z.optional(z.string()),
     modeId: z.nullable(z.string().check(z.minLength(1), z.maxLength(64), z.regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/u))),
     requirements: z.optional(z.array(z.enum(['server_feature', 'execution_machine', 'credential', 'endpoint', 'runtime', 'model'])).check(z.maxLength(6), z.superRefine((values, context) => {
             if (new Set(values).size !== values.length) context.addIssue({ code: 'custom', message: 'Expected unique requirements' });
@@ -23,6 +24,7 @@ export type VoiceProviderSelectionOption = Readonly<{
 export type VoiceSettingsRegistryEntry = Readonly<{
     providerId: string;
     pluginId?: string;
+    source?: Readonly<{ kind: 'built_in' | 'bundled' | 'external' }>;
     declaration?: VoiceProviderContribution;
     kind: 'voice.conversation-provider.v1' | 'voice.speech-engine.v1' | 'voice.turn-support.v1';
     roles: readonly VoiceReadinessRole[];
@@ -72,12 +74,10 @@ function isNonEmptySetting(value: unknown): boolean {
     if (value && typeof value === 'object') return Object.keys(value).length > 0;
     return value !== null && value !== undefined;
 }
-function projectDeclaredSettingsReadiness(declaration: VoiceProviderContribution, config: Readonly<Record<string, unknown>>): 'ready' | 'missing_required_setting' {
-    for (const requirement of declaration.settings?.readiness ?? []) {
-        if (requirement.when && config[requirement.when.settingId] !== requirement.when.equals) continue;
-        if (!isNonEmptySetting(config[requirement.settingId])) return 'missing_required_setting';
-    }
-    return 'ready';
+function findMissingDeclaredSetting(declaration: VoiceProviderContribution, config: Readonly<Record<string, unknown>>): string | undefined {
+    return declaration.settings?.readiness?.find(requirement =>
+        (!requirement.when || config[requirement.when.settingId] === requirement.when.equals)
+        && !isNonEmptySetting(config[requirement.settingId]))?.settingId;
 }
 export function projectVoiceProviderDeclarationRequirements(declaration: VoiceProviderContribution): readonly VoiceReadinessRequirement[] {
     const requirements: VoiceReadinessRequirement[] = [];
@@ -112,9 +112,10 @@ export function createDeclaredSettingsProjector(declaration: VoiceProviderContri
             const modeId = options.find((option) => option.configPatch && isConfigPatchMatch(config.data, option.configPatch))?.modeId
                 ?? options[0]?.modeId ?? projection.modeId;
             const requirements = projectDeclaredSettingsRequirements(declaration, config.data);
-            return Object.freeze({ ...projection,
-                status: projection.status === 'ready' ? projectDeclaredSettingsReadiness(declaration, config.data) : projection.status,
-                modeId, ...(requirements ? { requirements: [...requirements] } : {}),
+            const missingSettingId = projection.status === 'ready' ? findMissingDeclaredSetting(declaration, config.data) : undefined;
+            return Object.freeze({ ...projection, modeId,
+                ...(missingSettingId ? { status: 'missing_required_setting' as const, missingSettingId } : {}),
+                ...(requirements ? { requirements: [...requirements] } : {}),
             });
         });
     };

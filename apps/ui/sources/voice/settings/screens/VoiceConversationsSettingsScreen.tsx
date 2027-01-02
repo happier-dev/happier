@@ -49,12 +49,12 @@ export function VoiceConversationsSettingsScreen() {
   const recoverProviderSettings = useVoiceProviderSettingsRecovery(voice);
   const focusRecovery = React.useCallback((action: VoiceRoleReadiness['recoveryAction'], role?: VoiceRoleReadiness['role']) => {
     if (recoverProviderSettings(action)) return;
-    const target = resolveVoiceSettingsRecoveryTarget(action, voice.providerId, role);
+    const target = resolveVoiceSettingsRecoveryTarget(action, voice.providerId, role, voice);
     if (typeof target === 'string') router.push(target);
     // A target on this page focuses it in place; another page (the Voice machine lives in Advanced) is pushed.
     else if (target && target.pathname !== SETTINGS_ROUTES.voiceConversations) router.push(target);
     else if (target) router.setParams(target.params ?? {});
-  }, [recoverProviderSettings, router, voice.providerId]);
+  }, [recoverProviderSettings, router, voice]);
   const {
     happierVoiceSupported,
     hostedVoiceUnavailableCause,

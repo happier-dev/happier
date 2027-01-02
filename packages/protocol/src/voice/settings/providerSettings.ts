@@ -109,8 +109,8 @@ export type VoiceProviderSettingsCatalog = Readonly<{
 }>;
 
 /**
- * Resolves an active external provider through the one activation-owned
- * registration source. No migration or alias is inferred for the public V1
+ * Builds the settings owner for an admitted external provider declaration.
+ * No migration or alias is inferred for the public V1
  * envelope; unavailable and future versions remain opaque and fail closed.
  */
 export function createExternalVoiceProviderSettingsOwner(

@@ -45,6 +45,8 @@ export type PortableSettingStorageV1 = Readonly<{
   owner?: string;
   options?: readonly unknown[];
   mode?: string;
+  /** This contributed Account setting has a portable write binding without client preparation. */
+  nativeWrite?: true;
   /** Some settings require the answering client's platform or picture release catalog. */
   prerequisite?: 'ui_platform' | 'ui_picture_catalog' | 'ui_account_encryption_requirement';
 }>;
@@ -114,7 +116,7 @@ export function settingsDeclarationRequiresClientV1(
 ): boolean {
   return storage?.scope === 'local' || storage?.scope === 'project'
     || storage?.prerequisite !== undefined
-    || Boolean(contribution && actionId !== 'settings.get');
+    || Boolean(contribution && actionId !== 'settings.get' && !storage?.nativeWrite);
 }
 
 /** Keyed owners dispatch separately. An exact scalar Voice anchor already selects the written field. */

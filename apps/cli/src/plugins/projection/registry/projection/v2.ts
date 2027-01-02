@@ -1103,6 +1103,12 @@ export function buildPluginSettingsProjectionV2(params: Readonly<{
     return {
         ...createEmptyPluginProjectionV2(params.generation),
         settingsById: buildSettingsById(params.registry, diagnostics),
+        familiesById: {
+            voiceProviders: buildPluginProjectionFamilyV2({
+                ...params,
+                registry: { ...params.registry, voiceProviders: params.registry.voiceProviders?.filter(entry => entry.provenance === 'external') },
+            }, voiceProviderProjectionFamily),
+        },
         diagnostics,
     };
 }

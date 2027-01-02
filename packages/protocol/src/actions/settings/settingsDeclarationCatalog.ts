@@ -1,5 +1,6 @@
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, type PortableSettingDeclarationV1 } from './settingsDeclarations.js';
 import { VoiceProviderSettingsPresentationSchema, type VoiceProviderSettingsPresentationField } from '../../plugins/contributions/voiceProviders.js';
+import { readSpeechEndpointConsentFieldId } from '../../voice/settings/speechProvider.js';
 import type { VoiceSettingsRegistry, VoiceSettingsRegistryEntry } from '../../voice/settings/providerRegistry.js';
 import type { PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 
@@ -33,6 +34,8 @@ function projectContributedDeclarations(entry: VoiceSettingsRegistryEntry, local
     if (!declaration || !entry.pluginId || !descriptor && !declaration.credentials) return [];
     const contribution = { pluginId: entry.pluginId, localId: declaration.id };
     const presentation = descriptor?.presentation ? VoiceProviderSettingsPresentationSchema.safeParse(descriptor.presentation) : null;
+    const speechEndpointConsentFieldId = declaration.kind === 'speech' && descriptor
+        ? readSpeechEndpointConsentFieldId(descriptor.fields) : null;
     const fields = new Map<string, Omit<SettingsCatalogDeclarationV1, 'anchor' | 'pageId' | 'sectionId'>>();
     const text = (value: unknown, fallback = '') => localize ? localize(entry, value) || fallback : typeof value === 'string' ? value
         : value && typeof value === 'object' && 'fallback' in value && typeof value.fallback === 'string' ? value.fallback : fallback;
@@ -47,7 +50,9 @@ function projectContributedDeclarations(entry: VoiceSettingsRegistryEntry, local
             ...(sensitive ? { storage: { scope: 'account', kind: 'owner', access: 'sensitive' },
                 operation: { kind: 'interaction', requiresHumanInteraction: true } }
                 : { storage: { scope: 'account', kind: 'owner', access: 'read_write',
-                    owner: 'voiceProviderFieldBinding', options: [entry.providerId, path] } }),
+                    owner: 'voiceProviderFieldBinding', options: [entry.providerId, path],
+                    ...(entry.source?.kind === 'external' && !descriptor?.presentation && path !== speechEndpointConsentFieldId
+                        ? { nativeWrite: true } : {}) } }),
         });
     };
     const operation = (path: string, title: unknown, owner: string, options: readonly string[],
