@@ -113,7 +113,7 @@ type ProjectionRequest = Readonly<{
 }>;
 const LATEST_PROJECTION_REQUEST = new Map<string, ProjectionRequest>();
 type PendingProjectionBatchWaiter = {
-    params: LoadDaemonMergedProjectionCacheEntryParams;
+    params: LoadDaemonMergedProjectionCacheEntryBaseParams;
     sections: readonly string[] | undefined;
     reuseFreshReady: boolean;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
@@ -333,7 +333,7 @@ type DaemonMergedProjectionDemand = Readonly<
     | { selection: 'connectedAccountAdmission'; sections?: never }
 >;
 
-type LoadDaemonMergedProjectionCacheEntryParams = Readonly<{
+type LoadDaemonMergedProjectionCacheEntryBaseParams = Readonly<{
     machineId: string;
     serverId?: string | null;
     /** Exact routed Account lifetime; required for background descriptor publication. */
@@ -346,7 +346,10 @@ type LoadDaemonMergedProjectionCacheEntryParams = Readonly<{
     signal?: AbortSignal;
     /** Mounted surfaces share this exact question, never the full-catalogue answer. */
     mountedActions?: MountedActionsSelection;
-}> & DaemonMergedProjectionDemand;
+}>;
+
+type LoadDaemonMergedProjectionCacheEntryParams =
+    LoadDaemonMergedProjectionCacheEntryBaseParams & DaemonMergedProjectionDemand;
 
 export async function loadDaemonMergedProjectionCacheEntry(
     params: LoadDaemonMergedProjectionCacheEntryParams,
@@ -532,7 +535,14 @@ async function executeLoadDaemonMergedProjectionCacheEntry(
             let onAbort: (() => void) | undefined;
             let retirement: Readonly<{ dispose(): void }> | undefined;
             const waiter: PendingProjectionBatchWaiter = {
-                params,
+                params: {
+                    machineId: params.machineId,
+                    serverId: params.serverId,
+                    accountLifetime,
+                    reuseFreshReady,
+                    shareRetryCadence: params.shareRetryCadence,
+                    signal: params.signal,
+                },
                 sections,
                 reuseFreshReady,
                 accountLifetime,
