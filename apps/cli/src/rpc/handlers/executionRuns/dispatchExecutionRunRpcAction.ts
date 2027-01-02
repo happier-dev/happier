@@ -1525,12 +1525,35 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const listRequest = ExecutionRunListRequestSchema.parse(request);
-      const requester = readRunObservationAccountId(sessionId, opts);
+      const caller = opts?.runtimeAccountContext;
+      const protectedAccount = readProtectedObservationAccountId(sessionId, caller);
+      const observation = readRunObservationAccountId(sessionId, opts);
+      if (caller?.sessionAroundRunOptions) {
+        const around = caller.sessionAroundRunOptions;
+        const runId = caller.runtimeRunId;
+        if (sessionId === null ? (!runId || caller.authority !== 'account_automation') : !isBoundAgentRunCaller(sessionId, caller)) {
+          return executionRunNotFound();
+        }
+        const serverId = opts?.serverId ?? params.context.serverId;
+        const mayUseLocalAccount = !caller.actionRequestAttributionV1?.fromAnotherPerson
+          && !caller.actionRequestAttributionV1?.requester && !carriesNonLocalRequesterAuthority(caller);
+        const requester = sessionId === null ? observation
+          : observation ?? (caller.actionRequestAttributionV1?.fromAnotherPerson ? undefined
+            : readSessionObservationAccountId(sessionId, caller)
+              ?? (mayUseLocalAccount ? params.context.runtimeAccountId : undefined));
+        if (!serverId || !requester || caller.actionRequestAttributionV1?.requester?.accountId
+          && caller.actionRequestAttributionV1.requester.accountId !== requester) return executionRunNotFound();
+        await params.manager.waitForRetainedRunRecovery();
+        return params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
+          protectedAccount === undefined ? undefined : protectedAccount ?? observation ?? null,
+          readDetachedWorkProof(sessionId, caller), requester,
+          { options: around, callerRunId: runId, serverId }) ?? executionRunNotFound();
+      }
+      await params.manager.recoverRetainedRuns();
+      const requester = observation;
       const list = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
-        readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext),
-        readDetachedWorkProof(sessionId, opts?.runtimeAccountContext), requester);
+        protectedAccount, readDetachedWorkProof(sessionId, caller), requester);
       if (!list) return executionRunNotFound();
       if (sessionId === null) return list;
       if (!requester || requester !== params.context.runtimeAccountId) return list;

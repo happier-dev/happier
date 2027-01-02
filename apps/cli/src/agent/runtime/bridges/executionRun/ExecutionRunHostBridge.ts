@@ -1,3 +1,4 @@
+import { projectExecutionRunAround, type ExecutionRunAroundRequest } from './projectExecutionRunAround';
 import type { SessionTurnHelpersOutV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -3599,15 +3600,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // Only the lead's own starts: not a Workflow's, another Run's or a person's.
       if (run.sessionId !== sessionId || run.originWorkflowRunId || run.parentRunId || run.personStarterAccountId
         || stoppingRunIds?.has(run.runId)) continue;
-      if (!isExecutionRunActive({ status: run.status, runClass: run.runClass })) continue;
-      const controller = this.controllers.get(run.runId);
-      if (isExecutionRunWaitingForUsageLimit(run, controller)) continue;
-      const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
-      const turnInFlight = readExecutionRunTurnInFlight(projected, controller ?? null,
-        controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined);
-      if (isExecutionRunActive({ status: run.status, runClass: run.runClass, turnInFlight })) active++;
+      if (this.isRunWorking(run)) active++;
     }
     return active;
+  }
+
+  private isRunWorking(run: ExecutionRunState): boolean {
+    if (!isExecutionRunActive({ status: run.status, runClass: run.runClass })) return false;
+    const controller = this.controllers.get(run.runId);
+    if (isExecutionRunWaitingForUsageLimit(run, controller)) return false;
+    const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
+    const turnInFlight = readExecutionRunTurnInFlight(projected, controller ?? null,
+      controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined);
+    return isExecutionRunActive({ status: run.status, runClass: run.runClass, turnInFlight });
   }
 
   private captureRetainedState(runId: string): ExecutionRunState | null {
@@ -3659,6 +3664,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.retainedRunWaitRecovery = recovery;
     recovery.signal?.addEventListener('abort', this.retireDetachedRunWaits, { once: true });
     await this.recoverRetainedRuns(isPidAlive);
+  }
+
+  async waitForRetainedRunRecovery(): Promise<void> {
+    await this.retainedRunRecovery;
   }
 
   async recoverRetainedRuns(isPidAlive?: (pid: number) => boolean): Promise<void> {
@@ -4304,6 +4313,25 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return out;
   }
 
+  private isRunInputUnavailable(run: ExecutionRunState, returningWaitingInputs = false): boolean {
+    const controller = this.controllers.get(run.runId);
+    // A one-shot Run takes messages only while it works, and only where its profile allows it.
+    if (run.runClass === 'bounded') {
+      return run.status !== 'running' || Boolean(controller && (controller.cancelled || controller.kind !== 'backend'
+        || (controller.runtimeId !== null && !controller.boundedInput)));
+    }
+    // Lifecycle owns ordinary-input admission as well as retained recovery.
+    // A scheduled return can outlive the occurrence that ended.
+    if (returningWaitingInputs && run.status === 'running') return false;
+    const lifecycle = resolveExecutionRunLifecycle(run, returningWaitingInputs ? null : controller ?? null, 'input').projection.state;
+    if (lifecycle === 'unavailable') return true;
+    // A retiring controller belongs to recovery. Only a current Agent can rule out input by capability.
+    if (lifecycle !== 'current' || !controller) return false;
+    return controller.kind !== 'backend'
+      // Lazy runtime capabilities are unknown until this occurrence is provisioned.
+      || (controller.runtimeId !== null && controller.backend.interaction == null);
+  }
+
   listPublicForRequest(
     request: ExecutionRunListRequest,
     scopeSessionId: string | null,
@@ -4311,10 +4339,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     protectedObservationAccountId: string | null | undefined,
     scopedWorkProof: DetachedWorkProof | null | undefined,
     requesterAccountId?: string,
-  ): ExecutionRunListResponse | null {
+    around?: ExecutionRunAroundRequest,
+  ): ReturnType<ExecutionRunHostBridgeContract['listPublicForRequest']> {
     if (scopeSessionId === null && !requester) return null;
     const selected: ExecutionRunState[] = [];
-    const checkedKeys = scopedWorkProof ? new Map<string, boolean>() : undefined;
     for (const run of this.runs.values()) {
       if (!this.isRunInRequestScope(run, scopeSessionId, requester)) {
         continue;
@@ -4323,10 +4351,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         && !isExecutionRunInRequesterAccountScope(run, protectedObservationAccountId ?? undefined)) {
         continue;
       }
+      if (around && !isExecutionRunInRequesterAccountScope(run, requesterAccountId,
+        protectedObservationAccountId === undefined ? this.runtimeAccountId : undefined)) continue;
       selected.push(run);
     }
 
+    if (around) {
+      if (!requesterAccountId) return null;
+      let proof = scopedWorkProof;
+      if (scopeSessionId === null && proof === undefined) {
+        const caller = selected.find(run => run.runId === around.callerRunId);
+        if (!caller) return null;
+        // An admitted detached Run without new ingress proof carries its own retained work key.
+        proof = { key: caller.guestWorkKey };
+      }
+      const checkedKeys = proof ? new Map<string, boolean>() : undefined;
+      const projection = projectExecutionRunAround(
+        selected.filter(run => this.matchesScopedWorkProof(run, proof, checkedKeys)),
+        around, scopeSessionId, this.machineId, run => this.isRunWorking(run), run => !this.isRunInputUnavailable(run),
+      );
+      return projection ? { runs: [], around: projection } : null;
+    }
+
     let runsOmittedForProof = 0;
+    const checkedKeys = scopedWorkProof ? new Map<string, boolean>() : undefined;
     const visible = applyExecutionRunListRequest(selected, request, run => {
       if (this.matchesScopedWorkProof(run, scopedWorkProof, checkedKeys)) return true;
       runsOmittedForProof++;
@@ -6896,22 +6944,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const isPositivelyUnavailable = (): boolean => {
       const run = this.runs.get(runId);
       if (!run || run.sessionId !== host.sessionId) return false;
-      const controller = this.controllers.get(runId);
-      // A one-shot Run takes messages only while it works, and only where its profile allows it.
-      if (run.runClass === 'bounded') {
-        return run.status !== 'running' || Boolean(controller && (controller.cancelled || controller.kind !== 'backend'
-          || (controller.runtimeId !== null && !controller.boundedInput)));
-      }
-      // Lifecycle owns ordinary-input admission as well as retained recovery.
-      // A scheduled return can outlive the occurrence that ended.
-      if (returningWaitingInputs && run.status === 'running') return false;
-      const lifecycle = resolveExecutionRunLifecycle(run, returningWaitingInputs ? null : controller ?? null, 'input').projection.state;
-      if (lifecycle === 'unavailable') return true;
-      // A retiring controller belongs to recovery. Only a current Agent can rule out input by capability.
-      if (lifecycle !== 'current' || !controller) return false;
-      return controller.kind !== 'backend'
-        // Lazy runtime capabilities are unknown until this occurrence is provisioned.
-        || (controller.runtimeId !== null && controller.backend.interaction == null);
+      return this.isRunInputUnavailable(run, returningWaitingInputs);
     };
 
     // A report admitted while the starter worked keeps its original Pending action.

@@ -70,6 +70,7 @@ function createUnusedExecutionRunBridge(
 ): ExecutionRunHostBridgeContract {
   return {
     recoverRetainedRuns: async () => {},
+    waitForRetainedRunRecovery: async () => {},
     get: () => null,
     async getForRequest(runId, sessionId) {
       const run = this.get(runId);

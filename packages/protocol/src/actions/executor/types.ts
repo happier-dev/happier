@@ -1320,6 +1320,8 @@ export type ActionExecutorContext = Readonly<{
     authority?: 'sessionOwner' }>;
   /** Exact current runtime occurrence, when the admitted Action is Run-bound. */
   runtimeRunId?: string;
+  /** In-process Run observation for the admitted caller of session.list around. */
+  sessionAroundRunOptions?: import('../../sessions/awareness/aroundV1.js').SessionAroundOptionsV1;
   /** This local Run host will deliver the child Session's result to the Run. */
   sessionStartRunNamespace?: import('../../sessions/creation/sessionCreationIdentityV1.js').SessionCreationTagV1;
   runtimeRunOccurrenceId?: string;
@@ -3930,6 +3932,8 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     project?: import('../../workspaces/workspaceRefV1.js').QualifiedProjectKeyV1 | 'current';
     query?: SessionListQueryV1;
+    /** Internal projection of the same admitted Session list rows. */
+    aroundRows?: Readonly<{ callerSessionId: string; includeFinished?: boolean }>;
     view?: SessionListViewV1;
     limit?: number;
     cursor?: string | null;

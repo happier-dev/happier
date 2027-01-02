@@ -1664,6 +1664,60 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
+  it('finds detached Workflow peers only for the verified requester', async () => {
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => ({
+      ...createProviderHarness({ sendPrompt: () => {} }).runtime,
+      interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+    }));
+    const bridge = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, machineId: 'machine',
+      runtimeAccountId: 'installed', sendAcp: async () => {} });
+    const requester = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'install' };
+    const workKey = Buffer.alloc(32, 1).toString('base64');
+    const start = (title: string, accountId: string, workflowRunId?: string, guestWorkKey = workKey) => bridge.start({
+      sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+      instructions: 'Stay ready for the next turn.', modelSelection: null, permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'request_response', display: { title },
+      requesterWorkAttributionV1: { ...requester, accountId }, guestWorkKey,
+      workflowRunId,
+    });
+    try {
+      const workflow = 'workflow';
+      const caller = await start('Calling Run', 'guest', workflow);
+      const peer = await start('Published peer title', 'guest', workflow);
+      const ended = await start('Ended peer', 'guest', workflow);
+      expect(await bridge.stop(ended.runId)).toMatchObject({ ok: true });
+      expect(bridge.getPublic(ended.runId)).toMatchObject({ status: 'cancelled' });
+      await start('Other person’s Run', 'installed', workflow);
+      await start('Same requester, different admitted work', 'guest', workflow, Buffer.alloc(32, 2).toString('base64'));
+      await start('Different Workflow', 'guest', 'other-workflow');
+      const standalone = await start('No admitted relation', 'guest');
+      const { createExecutionRunRpcActionExecutor } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
+      const { registerExecutionRunActionRpcHandlers } = await import('@/rpc/handlers/executionRuns/actionRpcRegistration');
+      const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+      const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+      const rpc = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain' });
+      const executor = createExecutionRunRpcActionExecutor({ manager: bridge, context: {
+        sessionId: null, cwd: directory, serverId: 'home', runtimeAccountId: 'installed', machineId: 'machine',
+      }, isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+        reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+      registerExecutionRunActionRpcHandlers(rpc, { executor, defaultSessionId: null, machineId: 'machine', serverId: 'home' });
+      const readAround = (accountId: string, includeFinished?: true, runId = caller.runId) => rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, {
+        localActionContext: { surface: 'agent', authority: 'account_automation', runtimeRunId: runId,
+          requesterWorkAttributionV1: { ...requester, accountId }, sessionAroundRunOptions: { includeFinished } },
+      });
+      const visiblePeer = { name: 'Published peer title', relation: 'peer', state: 'running',
+        address: { serverId: 'home', sessionId: null, machineId: 'machine', runId: peer.runId } };
+      expect(await readAround('guest')).toMatchObject({ around: { entries: [visiblePeer] } });
+      expect(await readAround('guest', true)).toMatchObject({ around: { entries: [
+        visiblePeer, { name: 'Ended peer', relation: 'peer', state: 'cancelled', unavailable: 'This Run cannot be written to.' },
+      ] } });
+      expect(await readAround('guest', true, standalone.runId)).toMatchObject({ around: { entries: [] } });
+      expect(await readAround('installed')).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it('forwards the owning Happier Session id to the runtime backend for a Session-scoped run', async () => {
     const sent = vi.fn(async () => {});
     const createdRuntimeOptions: Array<Record<string, unknown>> = [];

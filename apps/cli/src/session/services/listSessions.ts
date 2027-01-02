@@ -1,3 +1,4 @@
+import { projectSessionAroundRows } from './projectSessionAroundRows';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { SESSION_LIST_PREVIEW_TEXT_LIMIT } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import type { AccountSettings } from '@happier-dev/protocol';
@@ -271,16 +272,20 @@ type ListSessionsParams = SessionListRegistryOptions & Readonly<{
   }>;
   /** Host-admitted corpus; applied before any row, awareness, or preview projection. */
   allowedSessionIds?: readonly string[];
+  aroundRows?: NonNullable<Parameters<NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['sessionList']>>[0]['aroundRows']>;
   /** Private current-fact projection for Follow preview; never part of an Action list DTO. */
   filterCandidates?: Readonly<{
     serverId: string; viewerAccountId?: string; filters?: readonly SessionListFilterV1[]; collect: (candidate: FollowRulePreviewCandidateV1) => void;
   }>;
 }>;
 
-export function listSessions(params: ListSessionsParams & { view: 'awareness' }): Promise<SessionAwarenessListResultV1>;
-export function listSessions(params: ListSessionsParams & { view?: 'summary' }): Promise<ListSessionsResult>;
-export function listSessions(params: ListSessionsParams): Promise<ListSessionsResult | SessionAwarenessListResultV1>;
-export async function listSessions(params: ListSessionsParams): Promise<ListSessionsResult | SessionAwarenessListResultV1> {
+type ListSessionsAroundResult = ReturnType<typeof projectSessionAroundRows>;
+export function listSessions(params: ListSessionsParams & { aroundRows: NonNullable<ListSessionsParams['aroundRows']> }): Promise<ListSessionsAroundResult>;
+export function listSessions(params: ListSessionsParams & { view: 'awareness'; aroundRows?: undefined }): Promise<SessionAwarenessListResultV1>;
+export function listSessions(params: ListSessionsParams & { view?: 'summary'; aroundRows?: undefined }): Promise<ListSessionsResult>;
+export function listSessions(params: ListSessionsParams & { aroundRows?: undefined }): Promise<ListSessionsResult | SessionAwarenessListResultV1>;
+export function listSessions(params: ListSessionsParams): Promise<ListSessionsResult | SessionAwarenessListResultV1 | ListSessionsAroundResult>;
+export async function listSessions(params: ListSessionsParams): Promise<ListSessionsResult | SessionAwarenessListResultV1 | ListSessionsAroundResult> {
   const allowedSessionIds = params.allowedSessionIds
     ? new Set(params.allowedSessionIds.map((sessionId) => sessionId.trim()).filter(Boolean))
     : null;
@@ -320,6 +325,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         ? fetchSessionsQueryPage({
             token: params.credentials.token,
             query,
+            ...(params.aroundRows && !params.aroundRows.includeFinished ? { includeUnderSessionRoot: true } : {}),
             ...(params.resolveAuthorizationHeaders
               ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
               : {}),
@@ -420,7 +426,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     const contributionAccountCredentials = params.resolveAuthorizationHeaders
       ? params.contributionAccountCredentials ?? null
       : params.credentials;
-    const readResumeRow = contributionAccountCredentials && (params.view !== 'awareness' || params.resumableOnly)
+    const readResumeRow = contributionAccountCredentials && ((params.view !== 'awareness' && !params.aroundRows) || params.resumableOnly)
       ? createCliSessionResumeRowReader({ credentials: contributionAccountCredentials, ...(params.signal ? { signal: params.signal } : {}) })
       : buildCliSessionRowModel;
     const appendPageRows = async (rawRows: typeof initialPage.sessions) => {
@@ -518,6 +524,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       : presentationRows();
 
     let page = initialPage;
+    let moreAroundStorage = Boolean(params.aroundRows?.includeFinished && query?.storage === 'active' && !allowedSessionIds);
     // Count omitted candidates across consumed pages, not unique missing Sessions.
     // Pagination still follows the Home's cursors, independently of these omissions.
     let metadataUpgradeRequiredCount = initialPage.metadataUpgradeRequiredCount ?? 0;
@@ -532,13 +539,22 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     while (
       (seekingProjectMatch && filteredRows().length === 0)
       || (resultLimit !== null && shouldFillVisibleLimit && filteredRows().length < resultLimit)
-      || params.filterCandidates !== undefined
+      || params.filterCandidates !== undefined || params.aroundRows !== undefined
     ) {
       const attention = readSessionListAttentionContinuation(page);
       const cursor = page.hasNext ? page.nextCursor : null;
       const attentionCursor = !cursor && (seekingProjectMatch || params.filterCandidates) && query && attention?.attentionHasNext
         ? attention.attentionNextCursor : null;
       const continuationCursor = cursor ?? attentionCursor;
+      if (!page.hasNext && !continuationCursor && moreAroundStorage && query) {
+        moreAroundStorage = false;
+        query = { ...query, storage: 'archived' };
+        seenCursors.clear();
+        page = await readInitialPage();
+        metadataUpgradeRequiredCount += page.metadataUpgradeRequiredCount ?? 0;
+        await appendPageRows(page.sessions);
+        continue;
+      }
       if (!continuationCursor) break;
       const seen = cursor ? seenCursors : seenAttentionCursors;
       if (seen.has(continuationCursor)) break;
@@ -607,16 +623,21 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         : null
       : readSessionListAttentionContinuation(page);
     const attentionContinuation = attention && { ...attention, attentionNextCursor: pinCursor(attention.attentionNextCursor) };
-    if (params.view === 'awareness') {
+    if (params.view === 'awareness' || params.aroundRows) {
+      if (params.aroundRows && (hasNext || metadataUpgradeRequiredCount > 0)) {
+        throw new SessionListAdmittedQueryUnsupportedError(['around']);
+      }
       const nowMs = Date.now();
-      const sessions = limitedRows.map((row) => {
+      const awarenessRows = limitedRows.map((row) => {
         const displayed = displayedRowById.get(row.id);
         if (!displayed) throw new Error(`Missing raw session row for ${row.id}`);
-        return projectCliSessionAwarenessFromPresentationV1({
+        return { raw: displayed.rawRow, awareness: projectCliSessionAwarenessFromPresentationV1({
           row: displayed.rawRow,
           nowMs,
-        }, displayed.views.presentation);
+        }, displayed.views.presentation) };
       });
+      if (params.aroundRows) return projectSessionAroundRows(awarenessRows, params.aroundRows.callerSessionId);
+      const sessions = awarenessRows.map(row => row.awareness);
       const pageResult = {
         ...(project ? { project, projectFilterUnavailableCount } : {}),
         sessions,

@@ -175,6 +175,31 @@ describe('session.list Action dependency for a current-Session principal', () =>
     expect(listSessions).not.toHaveBeenCalled();
   });
 
+  it('projects neighbors from the restricted Home page with its existing write decision', async () => {
+    const child = {
+      ...createSessionRecordFixture({ id: 'worker', encryptionMode: 'plain', metadata: '{}' }),
+      manager: { sessionId: 'runner-session' },
+    };
+    fetchSessionRuntimeManagedSubtreeQueryPage.mockResolvedValue({
+      sessions: [child], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const { createRestrictedCurrentSessionListActionDependency } = await import('./sessionListActionDependency');
+    const sessionList = createRestrictedCurrentSessionListActionDependency({
+      credentials, sessionId: 'runner-session', serverId: 'home-a',
+      serverHttpBaseUrl: 'https://home-a.example.test', material: { mode: 'plain' },
+    });
+    const query = { ...allAccessibleQuery, underSessionId: 'runner-session' };
+    const aroundRows = { callerSessionId: 'runner-session' };
+    await expect(sessionList({ context: currentSessionContext, query, aroundRows })).resolves.toMatchObject({
+      aroundRows: [{ awareness: { sessionId: 'worker' }, manager: { sessionId: 'runner-session' }, writable: false }],
+    });
+    await expect(sessionList({ context: currentSessionContext, query: { ...query, underSessionId: 'other' }, aroundRows }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    expect(fetchSessionRuntimeManagedSubtreeQueryPage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query }));
+    expect(fetchSessionById).not.toHaveBeenCalled();
+    expect(fetchSessionsQueryPage).not.toHaveBeenCalled();
+  });
+
   it.each(['summary', 'awareness'] as const)('filters restricted %s results and preserves the Home continuations', async view => {
     const { createRestrictedCurrentSessionListActionDependency } = await import('./sessionListActionDependency');
     const binding = { credentials, sessionId: 'runner-session', serverId: 'home-a',

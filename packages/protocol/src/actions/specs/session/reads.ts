@@ -1,3 +1,4 @@
+import { SessionAroundOptionsV1Schema } from '../../../sessions/awareness/aroundV1.js';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { decodeCurrentProjectSessionListCursorV1 } from '../../../sessions/listing/cursor.js';
@@ -11,7 +12,7 @@ import { actionInputRefinementMessage } from '../../executor/actionInputValidati
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionListCursorV1Schema, SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { QualifiedProjectKeyV1Schema } from '../../../workspaces/workspaceRefV1.js';
-import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionActivityActionResultV1Schema, SessionActivityViewV1Schema, SessionListActionResultV1Schema, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
+import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionActivityActionResultV1Schema, SessionActivityViewV1Schema, SessionListActionOutputV1Schema, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
 import { type ConversationTurnOriginV1 } from '../../../messages/structured/conversationTurnOriginV1.js';
 import { SessionInputResultGetInputV1Schema, SessionInputResultGetResultV1Schema } from '../../../sessions/messages/sessionInputResultV1.js';
 import { SkillCatalogItemV1Schema, SkillCatalogV1Schema } from '../../../runtime/catalog/skills.js';
@@ -172,6 +173,7 @@ export const SessionListActionQueryV1Schema = lazyZodSchema(() => {
 });
 
 export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  around: z.optional(SessionAroundOptionsV1Schema),
   project: z.optional(z.union([QualifiedProjectKeyV1Schema, z.literal('current')])),
   query: z.optional(SessionListActionQueryV1Schema),
   underSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -185,6 +187,9 @@ export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject
   resumableOnly: z.optional(z.boolean()),
   includeRows: z.optional(z.boolean()),
 }).check(z.superRefine((value, ctx) => {
+  if (value.around && Object.keys(value).some(key => key !== 'around')) {
+    ctx.addIssue({ code: 'custom', path: ['around'], message: 'Around cannot be combined with list filters' });
+  }
   if (value.query !== undefined) {
     for (const field of ['underSessionId', 'limit', 'cursor', 'activeOnly', 'archivedOnly', 'resumableOnly'] as const) {
       if (Object.prototype.hasOwnProperty.call(value, field)) {
@@ -504,7 +509,7 @@ function createSessionDiscoveryActionSpecs() {
     id: 'session.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approval: {result: 'required'},
     title: 'List Sessions',
     sideEffectClass: 'read',
-    description: 'List recent sessions the user can target.',
+    description: 'List recent Sessions, or find the lead, peers and helpers around your Session or Run.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
@@ -544,6 +549,7 @@ function createSessionDiscoveryActionSpecs() {
           widget: 'select',
           options: SESSION_VIEW_INPUT_OPTIONS,
         },
+        { path: 'around', title: 'Around your Session or Run', description: 'Optional includeFinished, includeDeeper and includeRuns switches.', widget: 'json' },
         { path: 'underSessionId', title: 'Session led subtree', widget: 'text' },
         { path: 'project', title: 'Project', description: 'Exact Home and accepted Project key.', widget: 'json' },
         { path: 'limit', title: 'Limit', widget: 'text' },
@@ -551,7 +557,7 @@ function createSessionDiscoveryActionSpecs() {
         { path: 'includeLastMessagePreview', title: 'Include last message preview', widget: 'boolean' },
       ],
     },
-    outputSchema: SessionListActionResultV1Schema,
+    outputSchema: SessionListActionOutputV1Schema,
     inputSchema: SessionListActionInputV1Schema,
     cli: SESSION_LIST_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,

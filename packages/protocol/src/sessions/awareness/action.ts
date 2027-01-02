@@ -1,3 +1,4 @@
+import { SessionAroundResultV1Schema } from './aroundV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionRecapActionResultV1Schema, type SessionRecapActionResultV1 } from './recap.js';
 export { resolveSessionRecap, resolveSessionRecapState, SessionRecapSchema, SessionRecapStateSchema,
@@ -167,6 +168,12 @@ const SummarySessionListActionResultSchema = lazyZodSchema(() => z.intersection(
 export const SessionListActionResultV1Schema = lazyZodSchema(() => z.union([
   SessionAwarenessListResultV1Schema,
   SummarySessionListActionResultSchema,
+]));
+
+/** The Action contract also includes the calling agent's explicitly selected Around view. */
+export const SessionListActionOutputV1Schema = lazyZodSchema(() => z.union([
+  SessionListActionResultV1Schema,
+  SessionAroundResultV1Schema,
 ]));
 
 /**

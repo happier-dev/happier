@@ -59,6 +59,46 @@ describe('Session awareness Action acquisition', () => {
       nextCursor: 'next-worker', hasNext: true, view: 'awareness', projectionVersion: 1,
     });
   });
+  it.each([2, 20])('projects an archived lead and %s helper rows through one query and one batch Home read', async count => {
+    const sessions = ['lead', ...Array.from({ length: count }, (_, n) => `helper-${n}`)].map(id => ({
+      ...createSessionNotificationContextFixture(id), encryptionMode: 'plain' as const,
+      metadata: JSON.stringify({ path: '/process/work', machineId: 'machine' }),
+      archivedAt: id === 'lead' ? Date.now() : null,
+      manager: id === 'lead' ? undefined : { sessionId: 'lead' },
+    }));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      }
+      throw new Error(`Unexpected detail or Account read: ${url}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => ({
+      status: 200,
+      data: String(url).endsWith('/v2/sessions/read-batch')
+        ? createSessionReadBatchResponseFixture({ request: body, sessions })
+        : createCompactSessionListQueryResponseFixture({ sessions: sessions.filter(row => row.archivedAt === null),
+          nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }),
+    }));
+    const { sessionList } = createSessionListActionDeps({ credentials: { token: 'token', encryption: null } });
+    const result = await sessionList({
+      context: { surface: 'agent', authority: 'account_automation', defaultSessionId: 'lead' },
+      query: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
+        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, underSessionId: 'lead' },
+      aroundRows: { callerSessionId: 'lead' },
+    });
+    expect(result).toMatchObject({ aroundRows: expect.arrayContaining(sessions.map(({ id, manager }) =>
+      expect.objectContaining({
+        awareness: expect.objectContaining({ sessionId: id, ...(id === 'lead' ? { lifecycle: 'archived' } : {}) }),
+        manager: manager ?? null, writable: true, sameFolder: true,
+      }))) });
+    expect(result).toHaveProperty('aroundRows.length', count + 1);
+    expect(post.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/v2/sessions/query', '/v2/sessions/read-batch',
+    ]);
+    expect(post.mock.calls[1]?.[1]).toMatchObject({ underSessionId: 'lead',
+      sessionIds: expect.arrayContaining(sessions.map(row => row.id)) });
+  });
+
   it('uses the Home subtree query for Under-self even when the credentialed host admits a current-Session corpus', async () => {
     const worker = { ...createSessionNotificationContextFixture('worker'), encryptionMode: 'plain' as const, metadata: '{}' };
     vi.spyOn(axios, 'get').mockImplementation(async url => {

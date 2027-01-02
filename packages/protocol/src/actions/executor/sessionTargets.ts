@@ -81,6 +81,20 @@ async function workers(
   return targets;
 }
 
+export function indexSessionReportsV1(
+  sessions: Iterable<readonly [string, Readonly<{ manager?: Readonly<{ sessionId: string }> | null }>]>,
+): ReadonlyMap<string, readonly string[]> {
+  const reportsByManager = new Map<string, string[]>();
+  for (const [sessionId, row] of sessions) {
+    const manager = readSessionManagerSessionIdV1(row);
+    if (!manager) continue;
+    const reports = reportsByManager.get(manager) ?? [];
+    reports.push(sessionId);
+    reportsByManager.set(manager, reports);
+  }
+  return reportsByManager;
+}
+
 async function readRestrictedRelationshipTargets(
   deps: ActionExecutorDeps,
   root: ActionSessionAddress,
@@ -103,15 +117,8 @@ async function readRestrictedRelationshipTargets(
   }
   if (target.selector === 'manager') return [address(parentId)];
 
-  const workersByManager = new Map<string, string[]>();
-  for (const [sessionId, row] of sessions) {
-    if (!('id' in row)) return unavailable('manager_projection_unavailable');
-    const manager = readSessionManagerSessionIdV1(row);
-    if (!manager) continue;
-    const reports = workersByManager.get(manager) ?? [];
-    reports.push(sessionId);
-    workersByManager.set(manager, reports);
-  }
+  if ([...sessions.values()].some(row => !('id' in row))) return unavailable('manager_projection_unavailable');
+  const workersByManager = indexSessionReportsV1(sessions);
   const targets = new Set(workersByManager.get(parentId));
   if (target.selector === 'workers' && target.recursive === true) {
     for (const sessionId of targets) {

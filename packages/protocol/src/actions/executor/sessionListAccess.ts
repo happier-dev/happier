@@ -124,6 +124,8 @@ export async function resolveOtherPersonSessionScopeFailure(
 ): Promise<ActionExecuteFailure | null> {
   const refusal = readAccountChangeRefusalV1(context);
   if (!refusal) return null;
+  // The trusted Run observer scopes this narrow read to the admitted Run and its requester.
+  if (actionId === 'execution.run.list' && context.sessionAroundRunOptions && context.runtimeRunId) return null;
   const workflow = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller : undefined;
   // The admitted Review corpus is this step's scope and is checked where its Sessions are resolved.
   if (workflow && isWorkflowReviewSessionScopeAction(actionId)) return null;
@@ -217,6 +219,9 @@ export function resolveActionSessionListAccessFailure(
   if (context?.surface === 'mcp' && (context.actionCaller?.kind ?? 'host') === 'host'
     && context.sessionListAccess === undefined) return null;
 
+  if (readRecord(input).around !== undefined && context?.runtimeRunId
+    && context.authority === 'account_automation' && context.sessionListAccess !== 'unavailable'
+    && (context.surface === 'agent' || context.surface === 'plugin')) return null;
   const defaultSessionId = context?.defaultSessionId?.trim() ?? '';
   return context?.sessionListAccess !== 'unavailable'
     && defaultSessionId.length > 0

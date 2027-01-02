@@ -15,6 +15,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BrowserAutomationActionRequestV1Schema, BrowserAutomationSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -97,6 +98,11 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       // catalog. Daemonless hosts retain their own catalog; Voice uses its App route.
       if (!voiceRun && !routingDescriptorRead && !useDaemonDescriptor
         && (actionId === 'action.spec.search' || actionId === 'action.spec.get')) {
+        return await params.base.execute(actionId, input, context);
+      }
+      // Around combines the runner's admitted Home reader with its live Run host.
+      if (!voiceRun && actionId === 'session.list' && 'around' in readRecord(input)
+        && (params.sessionReader || params.hasAccountAuthority)) {
         return await params.base.execute(actionId, input, context);
       }
       // The bound runtime owns reads of its admitted Session corpus.

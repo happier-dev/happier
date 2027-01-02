@@ -1711,9 +1711,18 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
 
 async function readSessionListDocuments(params: Omit<SessionSnapshotBatchParams, 'sessionIds'> & Readonly<{
   rows: readonly RawCompactSessionListRow[];
+  includeUnderSessionRoot?: boolean;
 }>): Promise<RawSessionRecord[]> {
-  const parts = await fetchSessionSnapshotsBatch({ ...params, sessionIds: params.rows.map(row => row.id) });
-  return params.rows.map(row => readSessionDocumentPart(row.id, parts.get(row.id)));
+  const sessionIds = params.rows.map(row => row.id);
+  // Around also needs its lead when the active partition omits the subtree root.
+  const root = params.includeUnderSessionRoot ? params.underSessionId : undefined;
+  const extraRoot = root && !sessionIds.includes(root) ? root : undefined;
+  if (extraRoot) sessionIds.push(extraRoot);
+  const parts = await fetchSessionSnapshotsBatch({ ...params, sessionIds });
+  return sessionIds.flatMap(id => {
+    const part = parts.get(id);
+    return id === extraRoot && part?.detail?.status === 404 ? [] : [readSessionDocumentPart(id, part)];
+  });
 }
 
 function readSessionDocumentPart(sessionId: string, part: SessionReadBatchPart | undefined): RawSessionRecord {
@@ -1837,9 +1846,9 @@ export async function fetchSessionListQueryPage(params: SessionListQueryHttpPara
 export type FullSessionListQueryPageV1 = Omit<SessionListQueryResponseV1, 'sessions'> & Readonly<{ sessions: RawSessionRecord[] }>;
 
 /** Full-document query facade; preserve both independent continuation frontiers. */
-export async function fetchSessionsQueryPage(params: Omit<SessionListQueryHttpParams, 'resolveAuthorizationHeaders'> & Readonly<{
-  resolveAuthorizationHeaders?: SessionListDocumentAuthorization;
-}>): Promise<FullSessionListQueryPageV1> {
+type SessionListDocumentQueryHttpParams = SessionListQueryHttpParams & Readonly<{ includeUnderSessionRoot?: boolean }>;
+
+export async function fetchSessionsQueryPage(params: SessionListDocumentQueryHttpParams): Promise<FullSessionListQueryPageV1> {
   const serverUrl = resolveServerHttpBaseUrl();
   const page = await fetchSessionListQueryPage(params);
   const sessions = await readSessionListDocuments({ ...params, serverUrl, rows: page.sessions, accessProjectionVersion: 1,
@@ -1848,7 +1857,7 @@ export async function fetchSessionsQueryPage(params: Omit<SessionListQueryHttpPa
 }
 
 /** Restricted runtimes cannot substitute their hosting Account's required viewer projection. */
-export async function fetchSessionRuntimeManagedSubtreeQueryPage(params: SessionListQueryHttpParams): Promise<
+export async function fetchSessionRuntimeManagedSubtreeQueryPage(params: SessionListDocumentQueryHttpParams): Promise<
   Omit<SessionRuntimeManagedSubtreeListResponseV1, 'sessions'> & Readonly<{ sessions: RawSessionRecord[] }>
 > {
   const serverUrl = resolveServerHttpBaseUrl();

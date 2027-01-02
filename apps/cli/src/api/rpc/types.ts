@@ -37,7 +37,7 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     'surface' | 'authority' | 'callerPermissionMode' | 'causalPermissionAuthority' | 'workspaceWrites' | 'callerInputConstraints' | 'actionRequestId' | 'actionCaller'
     | 'externalActionExecutionAuthorization' | 'approvalOrigin' | 'approvedActionReplay' | 'presentUserConfirmation' | 'mountedSelectedActionInput'
     | 'presentUserApproval' | 'actionRequestAttributionV1' | 'workStartPreferencesV1' | 'handoffTargetReplacementApproval' | 'continueHandoffRecap'
-    | 'originalActionEnvelope' | 'prepareNestedApprovalKeyEvidence' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'runtimeRunId' | 'serverId'
+    | 'originalActionEnvelope' | 'prepareNestedApprovalKeyEvidence' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'runtimeRunId' | 'serverId' | 'sessionAroundRunOptions'
     | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1' | 'actionAutomationPort'
     | 'authenticatedLocalRootCustody' | 'admittedHostWorkflowRequester' | 'hostReviewedChild' | 'admittedPresetSecretBindingsV1'
     | 'reviewVerification' | 'bypassApprovals' | 'admittedWorkflowStepStart' | 'workflowRoleReferences' | 'executionRunLaunchOrigin' | 'sessionInputSource'

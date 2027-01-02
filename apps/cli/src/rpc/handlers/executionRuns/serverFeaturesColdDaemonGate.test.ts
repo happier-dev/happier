@@ -27,6 +27,7 @@ function unusedBridgeMethod(): never {
 function createUnusedExecutionRunBridge(): ExecutionRunHostBridgeContract {
   return {
     recoverRetainedRuns: async () => {},
+    waitForRetainedRunRecovery: async () => {},
     get: () => null,
     getForRequest: async () => null,
     readAdmittedDetachedTranscript: async () => unusedBridgeMethod(),

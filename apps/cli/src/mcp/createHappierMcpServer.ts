@@ -631,9 +631,15 @@ function createHappierMcpToolRuntime(
     const caller = options?.actionCaller;
     const context = options?.runtimeAccountContext;
     const actionRequestAttributionV1 = context?.actionRequestAttributionV1;
-    const requesterContext = toolSurface === 'agent' && actionRequestAttributionV1?.requester
+    const sessionAroundRunOptions = context?.sessionAroundRunOptions;
+    const requesterContext = toolSurface === 'agent' && (actionRequestAttributionV1?.requester || sessionAroundRunOptions)
       && caller?.kind === 'session' && caller.sessionId === client.sessionId
-      ? { surface: 'agent' as const, actionCaller: caller, actionRequestAttributionV1 }
+      ? { surface: 'agent' as const, actionCaller: caller, actionRequestAttributionV1,
+          ...(sessionAroundRunOptions ? {
+            sessionAroundRunOptions, runtimeRunId: context?.runtimeRunId,
+            requesterWorkAttributionV1: options?.requesterWorkAttributionV1,
+            externalActionExecutionAuthorization: options?.externalActionExecutionAuthorization,
+          } : {}) }
       : undefined;
     return !requesterContext && !options?.signal && !options?.onSnapshot ? undefined : {
       ...(requesterContext ? { localActionContext: requesterContext } : {}),

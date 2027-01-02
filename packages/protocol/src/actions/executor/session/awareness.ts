@@ -1,3 +1,4 @@
+import { executeSessionAround } from './around.js';
 import { SessionUpdatePostOutputV1Schema } from '../../../sessions/relations/workerUpdateV1.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { completeActionResult } from '../resultProjection.js';
@@ -63,9 +64,10 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
         }
 
         if (actionId === 'session.list') {
-          if (!deps.sessionList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           // Core admitted this exact Action schema; recover its erased id/input correlation.
           const listRequest = admittedInput as AdmittedActionInputById['session.list'];
+          if (listRequest.around) return executeSessionAround(deps, ctx, listRequest.around, inv.sameHome);
+          if (!deps.sessionList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const namedProject = listRequest.project === 'current' ? undefined : listRequest.project;
           if (namedProject && ctx.serverId && !inv.sameHome(ctx.serverId, namedProject.serverId)) {
             return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };

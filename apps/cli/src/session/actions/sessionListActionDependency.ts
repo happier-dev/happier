@@ -1,3 +1,4 @@
+import { projectSessionAroundRows } from '@/session/services/projectSessionAroundRows';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { AccountSettings, ActionExecutorDeps } from '@happier-dev/protocol';
@@ -19,6 +20,8 @@ import type { readRequesterAccountActionContext } from '@/daemon/sessionEncrypti
 import type { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveSessionListContributionRegistry } from '@/session/services/sessionListContributionRegistry';
+
+type RestrictedSessionListPage = Awaited<ReturnType<typeof fetchSessionRuntimeManagedSubtreeQueryPage>>;
 
 /** The one typed answer for a query arm an admitted one-Session corpus cannot serve. */
 function unsupportedSessionListQueryArmsResult(arms: readonly string[]) {
@@ -94,11 +97,32 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
 
     const query = input.query;
     const useSubtree = underSelf && !params.sessionDetailProof;
+    const readSubtreePage = (query: NonNullable<typeof input.query>, includeUnderSessionRoot?: boolean): Promise<RestrictedSessionListPage> =>
+      runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionRuntimeManagedSubtreeQueryPage({
+        token: params.credentials.token, query, includeUnderSessionRoot, ...(input.signal ? { signal: input.signal } : {}),
+      }));
     const page = useSubtree && query
-      ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionRuntimeManagedSubtreeQueryPage({
-          token: params.credentials.token, query, ...(input.signal ? { signal: input.signal } : {}),
-        }))
+      ? await readSubtreePage(query, input.aroundRows !== undefined && !input.aroundRows.includeFinished)
       : null;
+    const subtreeRows = page?.sessions.slice() ?? [];
+    if (page && query && input.aroundRows) {
+      // Both partitions use the same Home-proved Under-self scope.
+      const storage = input.aroundRows.includeFinished ? ['active', 'archived'] as const : ['active'] as const;
+      for (const partition of storage) {
+        let current: RestrictedSessionListPage = partition === query.storage ? page : await readSubtreePage({ ...query, storage: partition });
+        if (current !== page) subtreeRows.push(...current.sessions);
+        const seen = new Set<string>();
+        for (;;) {
+          if (current.metadataUpgradeRequiredCount) return unsupportedSessionListQueryArmsResult(['around']);
+          if (!current.hasNext) break;
+          const cursor = current.nextCursor;
+          if (!cursor || seen.has(cursor)) return unsupportedSessionListQueryArmsResult(['around']);
+          seen.add(cursor);
+          current = await readSubtreePage({ ...query, storage: partition, cursor });
+          subtreeRows.push(...current.sessions);
+        }
+      }
+    }
     const detail = page ? null : await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionById({
       reason: 'session-action',
       token: params.credentials.token,
@@ -117,14 +141,14 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
       return unsupportedSessionListQueryArmsResult(admission.arms);
     }
     const queryMatches = admission === null || admission.kind === 'match';
-    const hasRows = page ? page.sessions.length > 0 : detail !== null;
+    const hasRows = page ? subtreeRows.length > 0 : detail !== null;
     const contributionRegistry = queryMatches && hasRows
       ? await resolveSessionListContributionRegistry({ ...input, contributionRegistry: params.contributionRegistry }, null)
       : null;
     const accountEncryptionMode = params.material.mode;
     const botFilter = query?.bot;
     let botFilterUnavailableCount = 0;
-    const entries = (queryMatches ? page?.sessions ?? (detail ? [detail] : []) : []).flatMap(rawSession => {
+    const entries = (queryMatches ? (page ? subtreeRows : detail ? [detail] : []) : []).flatMap(rawSession => {
       // The current Session key is never a worker's key. Encrypted workers stay
       // locked unless their own material is admitted by the existing key owner.
       const isCurrentSession = rawSession.id === params.sessionId;
@@ -166,17 +190,18 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
       ...(botFilterUnavailableCount > 0 ? { botFilterUnavailableCount } : {}),
     };
 
-    if (input.view === 'awareness') {
+    if (input.view === 'awareness' || input.aroundRows) {
       const { projectCliSessionAwarenessFromPresentationV1, projectCliSessionAwarenessUnavailableMaterialV1 } = await import("@/cli/output/session/sessionAwareness");
-      const awarenessPage = {
-        sessions: entries.map(({ rawSession, presentation }) => {
-          const projection = { row: rawSession, nowMs: Date.now() };
-          return presentation
-            ? projectCliSessionAwarenessFromPresentationV1(projection, presentation)
-            : projectCliSessionAwarenessUnavailableMaterialV1(projection);
-        }),
-        ...continuation,
-      };
+      const nowMs = Date.now();
+      const awarenessRows = entries.map(({ rawSession, presentation }) => {
+        const projection = { row: rawSession, nowMs };
+        const awareness = presentation
+          ? projectCliSessionAwarenessFromPresentationV1(projection, presentation)
+          : projectCliSessionAwarenessUnavailableMaterialV1(projection);
+        return { raw: rawSession, awareness };
+      });
+      if (input.aroundRows) return projectSessionAroundRows(awarenessRows, params.sessionId);
+      const awarenessPage = { sessions: awarenessRows.map(row => row.awareness), ...continuation };
       return input.query
         ? buildSessionAwarenessListResultV1({
             ...awarenessPage,
@@ -227,6 +252,7 @@ export function createSessionListActionDeps(params: Readonly<{
     context,
     serverId: requestedServerId,
     query,
+    aroundRows,
     view,
     limit,
     cursor,
@@ -344,6 +370,7 @@ export function createSessionListActionDeps(params: Readonly<{
         ? { accountSettings: externalActionAccountSettings }
         : {}),
       ...(view ? { view } : {}),
+      ...(aroundRows ? { aroundRows } : {}),
       ...(query ? { query } : {}),
       ...(!query
         ? {
@@ -401,7 +428,7 @@ export function createSessionListActionDeps(params: Readonly<{
       }
 
       const unsupportedArms = Object.entries({
-        project: input.project, view: input.view, includeRows: input.includeRows,
+        project: input.project, view: input.view, around: input.aroundRows, includeRows: input.includeRows,
         includeLastMessagePreview: input.includeLastMessagePreview, resumableOnly: input.resumableOnly,
       }).filter(([, value]) => value).map(([name]) => name);
       if (unsupportedArms.length) return unsupportedSessionListQueryArmsResult(unsupportedArms);

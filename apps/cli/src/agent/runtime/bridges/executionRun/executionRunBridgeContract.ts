@@ -90,6 +90,8 @@ export type ExecutionRunPermissionResponseBridgeResult =
 export interface ExecutionRunHostBridgeContract {
   waitForOutput(runId: string, observation: import('@happier-dev/protocol/reviews/reviewNarration').ExecutionRunOutputObservation, signal?: AbortSignal): Promise<void>;
   recoverRetainedRuns(): Promise<void>;
+  /** Waits for the host's current recovery pass without starting a new scan. */
+  waitForRetainedRunRecovery(): Promise<void>;
   get(runId: string): ExecutionRunState | null;
   getForRequest(runId: string, scopeSessionId: string | null, requester: RequesterWorkAttributionV1 | undefined, options: Readonly<{
     refreshRetained?: boolean;
@@ -137,7 +139,8 @@ export interface ExecutionRunHostBridgeContract {
     protectedObservationAccountId: string | null | undefined,
     scopedWorkProof: DetachedWorkProof | null | undefined,
     requesterAccountId?: string,
-  ): ExecutionRunListResponse | null;
+    around?: import('./projectExecutionRunAround').ExecutionRunAroundRequest,
+  ): (ExecutionRunListResponse & { around?: import('@happier-dev/protocol/sessions/awareness/aroundV1').ExecutionRunAroundProjectionV1 }) | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
   readAppliedRunSelection?(sessionId: string, signal?: AbortSignal): ReturnType<

@@ -256,6 +256,8 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.agentStartContext ? { agentStartContext: localActionContext.agentStartContext } : {}),
         ...(localActionContext?.sessionInputSource !== undefined ? { sessionInputSource: localActionContext.sessionInputSource } : {}),
         ...(localActionContext?.runtimeRunId ? { runtimeRunId: localActionContext.runtimeRunId } : {}),
+        ...(localActionContext?.sessionAroundRunOptions && params.actionId === 'execution.run.list'
+            ? { sessionAroundRunOptions: localActionContext.sessionAroundRunOptions } : {}),
         ...(localActionContext?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: localActionContext.executionRunLaunchOrigin } : {}),
         ...(localActionContext?.actionAutomationPort ? { actionAutomationPort: localActionContext.actionAutomationPort } : {}),
         ...(localActionContext?.startedCrewRunRow ? { startedCrewRunRow: localActionContext.startedCrewRunRow,

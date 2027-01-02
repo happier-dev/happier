@@ -102,6 +102,149 @@ describe('session.activity.get Recap projection', () => {
 });
 
 describe('session.list execution', () => {
+  const sessionCaller = (sessionId: string): ActionExecutorContext => ({
+    ...agentContext, surface: 'agent', serverId: 'home', runtimeAccountId: 'owner',
+    defaultSessionId: sessionId, actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+  });
+
+  function nearbyRow(sessionId: string, managerId: string | null, writable = true,
+    lifecycle: SessionAwarenessProjectionV1['lifecycle'] = 'active') {
+    return {
+      awareness: {
+        v: 1, sessionId, title: sessionId, lifecycle, runtime: 'working', freshness: 'live',
+        operational: lifecycle === 'ready' ? { primary: 'ready', reasons: ['ready'] }
+          : { primary: 'working', reasons: ['working'] },
+        encryption: 'plain', availability: 'complete', nowLine: 'Reviewing the changes',
+      } satisfies SessionAwarenessProjectionV1,
+      manager: managerId ? { sessionId: managerId } : null,
+      writable,
+      sameFolder: writable,
+    };
+  }
+
+  it.each([2, 20])('finds %s direct helpers with one lead read, one Session list and one Run read', async count => {
+    const readSessionManager = vi.fn<NonNullable<ActionExecutorDeps['readSessionManager']>>()
+      .mockResolvedValue({ kind: 'manager', address: null });
+    const sessionList = vi.fn<NonNullable<ActionExecutorDeps['sessionList']>>().mockResolvedValue({
+      aroundRows: [nearbyRow('lead', null), ...Array.from({ length: count }, (_, n) => nearbyRow(`helper-${n}`, 'lead')),
+        nearbyRow('deeper', 'helper-0'), nearbyRow('archived', 'lead', false, 'archived'),
+        nearbyRow('completed', 'lead', true, 'ready')],
+    });
+    const executionRunList = vi.fn<NonNullable<ActionExecutorDeps['executionRunList']>>()
+      .mockResolvedValue({ runs: [], around: { working: 3 } });
+    const executor = createExecutor({ readSessionManager, sessionList, executionRunList });
+    const reply = await executor.execute('session.list', { around: {} }, sessionCaller('lead'));
+    expect(reply).toMatchObject({ ok: true, result: { view: 'around', backgroundRuns: { working: 3 } } });
+    if (!reply.ok) throw new Error(reply.error);
+    expect(reply.result).toMatchObject({ sessions: [
+      ...Array.from({ length: count }, (_, n) => ({
+        name: `helper-${n}`, relation: 'helper', state: 'working', currentWork: 'Reviewing the changes',
+        folderHint: 'works in the same folder as you', address: { serverId: 'home', sessionId: `helper-${n}` },
+      })),
+      { name: 'completed', relation: 'helper', state: 'ready', address: { serverId: 'home', sessionId: 'completed' } },
+    ] });
+    expect(getActionSpec('session.list').outputSchema.safeParse(reply.result).success).toBe(true);
+    expect(readSessionManager).toHaveBeenCalledTimes(1);
+    expect(sessionList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: expect.objectContaining({ underSessionId: 'lead' }) }));
+    expect(executionRunList).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['ready', 'archived'] as const)('shows a %s lead and a resting peer to their helper by default', async lifecycle => {
+    const executor = createExecutor({
+      readSessionManager: async () => ({ kind: 'manager', address: { serverId: 'home', sessionId: 'lead' } }),
+      sessionList: async () => ({ aroundRows: [
+        nearbyRow('lead', null, lifecycle === 'ready', lifecycle), nearbyRow('caller', 'lead'),
+        nearbyRow('peer', 'lead', true, 'ready'), nearbyRow('ended-peer', 'lead', false, 'archived'),
+      ] }),
+      executionRunList: async () => ({ runs: [], around: { working: 0 } }),
+    });
+    const leadDestination = lifecycle === 'ready'
+      ? { address: { serverId: 'home', sessionId: 'lead' } }
+      : { unavailable: 'This Session cannot be written to.' };
+    expect(await executor.execute('session.list', { around: {} }, sessionCaller('caller'))).toMatchObject({
+      ok: true, result: { sessions: [
+        { name: 'lead', relation: 'lead', state: lifecycle, ...leadDestination },
+        { name: 'peer', relation: 'peer', state: 'ready', address: { serverId: 'home', sessionId: 'peer' } },
+      ] },
+    });
+  });
+
+  it('gives a helper its lead, peers and requested descendants and finished rows', async () => {
+    const executor = createExecutor({
+      readSessionManager: async () => ({ kind: 'manager', address: { serverId: 'home', sessionId: 'lead' } }),
+      sessionList: async () => ({ aroundRows: [
+        nearbyRow('lead', null), nearbyRow('caller', 'lead'), nearbyRow('peer', 'lead', false),
+        nearbyRow('finished', 'caller', false, 'archived'), nearbyRow('child', 'caller'), nearbyRow('grandchild', 'child'),
+        nearbyRow('peer-child', 'peer'), nearbyRow('completed', 'caller', true, 'ready'),
+      ] }),
+      executionRunList: async () => ({ runs: [], around: { working: 0, entries: [] } }),
+    });
+    expect(await executor.execute('session.list', { around: { includeFinished: true, includeDeeper: true, includeRuns: true } },
+      sessionCaller('caller'))).toMatchObject({ ok: true, result: { sessions: [
+      { name: 'lead', relation: 'lead' }, { name: 'peer', relation: 'peer', unavailable: 'This Session cannot be written to.' },
+      { name: 'finished', relation: 'helper', state: 'archived' }, { name: 'child', relation: 'helper' },
+      { name: 'completed', relation: 'helper', state: 'ready' }, { name: 'grandchild', relation: 'descendant' },
+    ], backgroundRuns: { working: 0, entries: [] } } });
+  });
+
+  it.each([
+    { kind: 'restricted Session', access: 'current_session' as const, code: 'unsupported_action' },
+    { kind: "another person's work", access: undefined, code: 'permission_denied' },
+  ])('keeps the existing narrow corpus and typed refusal for $kind', async ({ access, code }) => {
+    const readSessionManager = vi.fn<NonNullable<ActionExecutorDeps['readSessionManager']>>();
+    const sessionList = vi.fn<NonNullable<ActionExecutorDeps['sessionList']>>().mockResolvedValue({
+      aroundRows: [nearbyRow('caller', 'hidden-lead'), nearbyRow('child', 'caller', false)],
+    });
+    const executor = createExecutor({ readSessionManager, sessionList,
+      executionRunList: async () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'execution_run_not_found' }) });
+    const result = await executor.execute('session.list', { around: {} }, {
+      ...sessionCaller('caller'), sessionListAccess: access,
+      ...(!access ? { actionRequestAttributionV1: {
+        requestRef: 'request', fromAnotherPerson: true as const, requester: { serverId: 'home', accountId: 'guest' },
+        persona: { serverId: 'home', sessionId: 'caller' }, origin: null,
+      } } : {}),
+    });
+    expect(result).toMatchObject({ ok: true, result: { sessions: [{ name: 'child', relation: 'helper' }],
+      refusal: { ok: false, errorCode: code } } });
+    expect(readSessionManager).not.toHaveBeenCalled();
+    expect(sessionList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      query: expect.objectContaining({ underSessionId: 'caller' }),
+    }));
+  });
+
+  it('forwards a refusal before reading Runs', async () => {
+    const refusal = { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false };
+    const executionRunList = vi.fn<NonNullable<ActionExecutorDeps['executionRunList']>>();
+    const executor = createExecutor({ sessionList: async () => refusal, executionRunList });
+    await expect(executor.execute('session.list', { around: {} },
+      { ...sessionCaller('caller'), sessionListAccess: 'current_session' })).resolves.toMatchObject(refusal);
+    expect(executionRunList).not.toHaveBeenCalled();
+  });
+
+  it('lists a Run’s peers and keeps the originating requester', async () => {
+    const sessionList = vi.fn<NonNullable<ActionExecutorDeps['sessionList']>>();
+    const requester = { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installed' };
+    const executionRunList = vi.fn<NonNullable<ActionExecutorDeps['executionRunList']>>().mockResolvedValue({
+      runs: [], around: { working: 0, entries: [
+        { name: 'Peer Run', relation: 'peer', state: 'running', currentWork: null, unavailable: 'Input unavailable' },
+      ] },
+    });
+    const executor = createExecutor({ sessionList, executionRunList });
+    const context: ActionExecutorContext = {
+      ...agentContext, surface: 'agent', serverId: 'home', runtimeRunId: 'caller-run',
+      requesterWorkAttributionV1: requester,
+    };
+    const result = await executor.execute('session.list', { around: {} }, context);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result).toMatchObject({
+      ok: true, result: { sessions: [], backgroundRuns: { working: 0, entries: [{ name: 'Peer Run', relation: 'peer' }] } },
+    });
+    expect(sessionList).not.toHaveBeenCalled();
+    expect(executionRunList).toHaveBeenCalledExactlyOnceWith(null, {}, expect.objectContaining({
+      requesterWorkAttributionV1: requester, runtimeAccountContext: expect.objectContaining({ runtimeRunId: 'caller-run' }),
+    }));
+  });
+
   it('admits Under-self on current-Session credentials while refusing a foreign subtree', async () => {
     const executor = createExecutor({ sessionList: async ({ query }) => markSessionListQueryResultV1({
       sessions: query?.underSessionId === 'coordinator' ? [{ id: 'worker', createdAt: 1, updatedAt: 1,

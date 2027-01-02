@@ -662,6 +662,25 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     });
     const direct = params.machineActionDirectTargetTransport;
     const directBackgroundRun = sessionId === null;
+    const around = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST && opts?.runtimeAccountContext?.sessionAroundRunOptions;
+    if (around && opts?.runtimeAccountContext) {
+      // The Run's own host has the admitted invocation and its requester. Wire requests cannot carry this observation.
+      const caller = opts.runtimeAccountContext;
+      const runId = caller?.runtimeRunId;
+      if (!direct || !directBackgroundRun || !runId || direct.machineId !== caller?.admittedMachineTarget?.machineId
+        && direct.machineId !== opts.targetMachineId) {
+        return failure('execution_run_target_unavailable', 'noRunCreated');
+      }
+      return await direct.invoke(method, request, { signal: opts.signal, localActionContext: {
+        surface: caller.surface, authority: caller.authority, actionCaller: caller.actionCaller,
+        runtimeRunId: runId, actionRequestAttributionV1: caller.actionRequestAttributionV1,
+        requesterWorkAttributionV1: opts.requesterWorkAttributionV1,
+        externalActionExecutionAuthorization: caller.externalActionExecutionAuthorization,
+        executionRunWorkflowRunId: caller.executionRunWorkflowRunId,
+        admittedHostWorkflowRequester: caller.admittedHostWorkflowRequester,
+        sessionAroundRunOptions: around,
+      } });
+    }
     const verifiedAuthorization = directBackgroundRun
       ? readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization
       : undefined;

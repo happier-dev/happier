@@ -271,8 +271,9 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const publication = createHostWorkerUpdatePublication({ getSession: () => session, agentId: 'codex' });
       session.setExecutionRunWorkerUpdateSource(bridge);
       publication.bind(session);
+      const requester = fixture.requesterWorkAttributionV1;
       const started = await fixture.start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable',
-        launchOrigin: { kind: 'session', sessionId: session.sessionId } });
+        launchOrigin: { kind: 'session', sessionId: session.sessionId }, requesterWorkAttributionV1: requester });
       let other: Awaited<ReturnType<AdmittedSessionRunFixture['start']>> | undefined;
       try {
         await vi.waitFor(() => expect(direct.opens, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(1));
@@ -282,9 +283,53 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         const otherRunId = other.runId;
         await vi.waitFor(() => expect(personal.inputs, JSON.stringify(bridge.getPublic(otherRunId))).toHaveLength(1));
         expect(session.readActiveExecutionRunCount()).toBe(1);
+        const { registerExecutionRunActionRpcHandlers } = await import('@/rpc/handlers/executionRuns/actionRpcRegistration');
+        const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+        const rpc = new RpcHandlerManager({ scopePrefix: session.sessionId, encryptionMode: 'plain' });
+        const executor = createExecutionRunRpcActionExecutor({ manager: bridge,
+          context: { sessionId: session.sessionId, cwd: fixture.directory, serverId: requester.serverId,
+            runtimeAccountId: 'installed', guestSessionRequesterAccountId: requester.accountId },
+          isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+            reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+        registerExecutionRunActionRpcHandlers(rpc, { executor, defaultSessionId: session.sessionId, serverId: requester.serverId });
+        const caller = { kind: 'session' as const, sessionId: session.sessionId, starterDepth: 0, turnDepth: 1 };
+        const readAround = (includeRuns?: true) => rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, {
+          localActionContext: { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+            actionRequestAttributionV1: {
+              requestRef: 'turn', fromAnotherPerson: true,
+              requester: { serverId: requester.serverId, accountId: requester.accountId },
+              persona: { serverId: requester.serverId, sessionId: session.sessionId }, origin: null,
+            },
+            requesterWorkAttributionV1: requester, sessionAroundRunOptions: { includeRuns } },
+        });
+        expect(await readAround()).toEqual({ runs: [], around: { working: 1 } });
+        expect(await readAround(true)).toMatchObject({ around: { working: 1, entries: [{
+          relation: 'helper', address: { sessionId: session.sessionId, runId: started.runId },
+        }] } });
         direct.complete();
         await vi.waitFor(() => expect(bridge.getPublic(started.runId)).toMatchObject({ status: 'running', turnInFlight: false }));
         expect(session.readActiveExecutionRunCount()).toBe(0);
+        expect(await readAround(true)).toMatchObject({ around: { working: 0, entries: [{
+          relation: 'helper', state: 'running', address: { sessionId: session.sessionId, runId: started.runId },
+        }] } });
+        const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
+        const backendTarget = { kind: 'builtInAgent' as const, agentId };
+        const finishedAtMs = Date.now();
+        await retainExecutionRunState({
+          runId: 'recoverable-neighbour', callId: 'retained-call', sidechainId: 'retained-sidechain', sessionId: session.sessionId,
+          depth: 0, intent: 'agent', backendTarget, backendId: agentId, instructions: '',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+          status: 'succeeded', startedAtMs: finishedAtMs - 1, finishedAtMs, launch: { cwd: fixture.directory },
+          requesterWorkAttributionV1: requester,
+          resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget),
+            providerSessionId: 'retained-provider-session' },
+        });
+        await bridge.recoverRetainedRuns();
+        expect(await readAround(true)).toMatchObject({ around: { working: 0, entries: [
+          { relation: 'helper', state: 'running', address: { sessionId: session.sessionId, runId: started.runId } },
+          { relation: 'helper', state: 'succeeded', address: { sessionId: session.sessionId, runId: 'recoverable-neighbour' } },
+        ] } });
         expect(await send(fixture, started.runId, 'Now inspect the result.')).toMatchObject({ ok: true });
         await vi.waitFor(() => expect(direct.inputs, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(2));
         expect(session.readActiveExecutionRunCount()).toBe(1);
