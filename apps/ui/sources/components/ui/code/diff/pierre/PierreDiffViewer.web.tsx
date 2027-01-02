@@ -110,7 +110,8 @@ pre, code, [data-diffs-header], [data-diff], [data-file], [data-error-wrapper], 
 const PIERRE_UNIFIED_GUTTER_UNSAFE_CSS = `
 /* The separator band reads in the code face, like the Happier renderer's and the lab's (WT8). */
 [data-separator] { font-family: var(--diffs-font-family, var(--diffs-font-fallback)); }
-[data-separator-content] { display: flex; align-items: center; gap: 1ch; }
+/* Gap only: Pierre lays this out itself and hides the copy beside the right-hand numbers; a display here would bring it back. */
+[data-separator-content] { gap: 1ch; }
 [data-hunk-context] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
 /* Wrapped code fits the pane: a row slotted after a line (a change's Keep/Discard row) must not widen the code column past it. */
 [data-diff][data-overflow=wrap] { --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr); }

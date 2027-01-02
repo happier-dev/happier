@@ -1526,6 +1526,31 @@ describe('PierreDiffViewer (web)', () => {
         expect(numbers.some(number => shows.some(selector => number.matches(selector)))).toBe(drawn);
     });
 
+    it('says "N unchanged lines" once for both sides, never again in the right-hand number column', async () => {
+        fileDiffSpy.mockClear();
+        const unifiedDiff = '--- a/a.ts\n+++ b/a.ts\n@@ -21,1 +21,1 @@ export const row020\n-foo\n+bar\n';
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        await renderScreen(<PierreDiffViewer mode="unified" filePath="a.ts" unifiedDiff={unifiedDiff}
+            presentationStyleOverride="split" wrapLines showLineNumbers showPrefix />);
+        const options = fileDiffSpy.mock.calls.at(-1)?.[0].options;
+
+        const { DiffHunksRenderer, getSingularPatch } = await vi.importActual<typeof import('@pierre/diffs')>('@pierre/diffs');
+        const rows = new DiffHunksRenderer({ ...options, theme: 'pierre-light' });
+        const markup = document.createElement('template');
+        try {
+            markup.innerHTML = rows.renderFullHTML(await rows.asyncRender(getSingularPatch(unifiedDiff)!));
+        } finally {
+            rows.cleanUp();
+        }
+        // Pierre writes the label there too and hides it with its own display rule, which any display of ours would beat.
+        const label = markup.content.querySelector('[data-additions] [data-gutter] [data-separator-content]');
+        expect(label).not.toBeNull();
+        const rules = Array.from(String(options.unsafeCSS).replace(/\/\*[\s\S]*?\*\//g, '')
+            .matchAll(/^\s*([^{}@\n]*\[data-separator-content\])\s*\{([^}]*)\}/gm));
+        expect(rules.length).toBeGreaterThan(0);
+        expect(rules.filter(rule => label!.matches(rule[1]!) && /(^|[;\s])display\s*:/.test(rule[2]!))).toEqual([]);
+    });
+
     it('provides a hover utility when onPressAddComment is enabled', async () => {
         fileDiffSpy.mockClear();
         const onPressAddComment = vi.fn();
