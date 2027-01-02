@@ -95,6 +95,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     accountLifecycleAction?: ActionExecutorDeps['accountLifecycleAction'];
     organizationPolicy?: ActionExecutorDeps['organizationPolicy'];
     machineManagedInstallationRespond?: ActionExecutorDeps['machineManagedInstallationRespond'];
+    readBrowserCredentialTarget?: ActionExecutorDeps['readBrowserCredentialTarget'];
     confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
     confidentialActionInputs?: ActionExecutorDeps['confidentialActionInputs'];
     resolveSessionSecretRequestTarget?: ActionExecutorDeps['resolveSessionSecretRequestTarget'];
@@ -496,6 +497,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         { accountLifecycle: params.accountLifecycleAction !== undefined }),
       ...(params.accountLifecycleAction ? { accountLifecycleAction: params.accountLifecycleAction } : {}),
       ...(params.organizationPolicy ? { organizationPolicy: params.organizationPolicy } : {}),
+      ...(params.readBrowserCredentialTarget ? { readBrowserCredentialTarget: params.readBrowserCredentialTarget } : {}),
       ...(params.confidentialSecretFill ? { confidentialSecretFill: params.confidentialSecretFill } : {}),
       ...(params.confidentialActionInputs ? { confidentialActionInputs: params.confidentialActionInputs } : {}),
       ...(params.resolveSessionSecretRequestTarget ? { resolveSessionSecretRequestTarget: params.resolveSessionSecretRequestTarget } : {}),

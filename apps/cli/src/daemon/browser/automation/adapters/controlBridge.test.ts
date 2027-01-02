@@ -33,7 +33,29 @@ import { dispatchRuntimeAction } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '../../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/creation';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { agentTarget, harness, workspace } from '../../../workflows/builtins.composed.testkit';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '../../../workflows/workflowCoordinator.testkit';
 import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
 import { createConfidentialSecretFillExecutor } from '../../../surfaces/confidentialSecretFill';
@@ -216,7 +238,8 @@ const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
   origin: 'https://example.test', field: { fieldId: '41', focusId: '41', locator: '#password' },
 };
 
-function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') {
+function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown',
+  readBoundView: () => { browserSessionId: string; viewId: string } | undefined = () => view) {
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const state = { generation: 3, loadingState: 'ready' as 'idle' | 'loading' | 'ready' | 'failed', documentId: 'document', origin: 'https://example.test', fieldId: 41,
     focused: true, allowFocus: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
@@ -319,8 +342,11 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     getNavigationState: () => ({ navigationGeneration: state.generation, loadingState: state.loadingState, canGoBack: false, canGoForward: false }) };
   // Malformed source facts are a boundary fixture, not a widening of the production carrier type.
   if (nativeObservation) Object.defineProperty(contextCapture, 'resolveNativeObservation', {
-    value: (requestedView: typeof view) => requestedView?.browserSessionId === view.browserSessionId
-      && requestedView.viewId === view.viewId && state.viewOpen ? nativeObservation : undefined,
+    value: (requestedView: typeof view) => {
+      const boundView = readBoundView();
+      return boundView && requestedView?.browserSessionId === boundView.browserSessionId
+        && requestedView.viewId === boundView.viewId && state.viewOpen ? nativeObservation : undefined;
+    },
     enumerable: true,
   });
   return { state, calls, contextCapture,
@@ -640,6 +666,261 @@ describe('control adapter automation transport bridge', () => {
       expect(result.resultSummary).not.toHaveProperty('focusedCredentialTarget');
       expect(boundary.calls.filter(call => call.method === 'Page.captureScreenshot')).toHaveLength(0);
     } finally { service.dispose(); }
+  });
+
+  it.each(['later answer', 'tool cancellation', 'Session stopped'] as const)('waits in the real Read only Try it Session: %s', async ending => {
+    let boundView: { browserSessionId: string; viewId: string } | undefined;
+    const browser = confidentialBoundary('not_observable', () => boundView);
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'scheduled-review', loadedAtMs: 1, settingsVersion: 1,
+      settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: browser.bridge }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    const coordinator = createBlockingApprovalCoordinator();
+    const stop = new AbortController();
+    const registered = Promise.withResolvers<void>();
+    const joined = Promise.withResolvers<void>();
+    const withdrawn = Promise.withResolvers<void>();
+    const toolLifetime = new AbortController();
+    const reportResult = Promise.withResolvers<ActionExecuteResult>();
+    let waiters = 0;
+    let writes = 0;
+    let transport: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>> | undefined;
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const serverHttpBaseUrl = 'https://scheduled-review.example.test';
+    const admitted = Promise.withResolvers<{
+      target: { browserSessionId: string; viewId: string };
+      request: BrowserAutomationSecretFillRequestV1;
+      tool: Promise<ActionExecuteResult>;
+      repeat: () => Promise<ActionExecuteResult>;
+    }>();
+    const actionId = 'browser.automation.secret.fill';
+    const rows = new Map<string, { header: Record<string, unknown>; body: string; access: 'owner' }>();
+    const readStored = (artifactId: string) => {
+      const row = rows.get(artifactId);
+      return row ? StoredApprovalRequestSchema.parse(JSON.parse(row.body)) : null;
+    };
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
+    const signExternalActionApprovalInput: NonNullable<ActionExecutorContext['signExternalActionApprovalInput']> =
+      args => signExternalActionApprovalInputV1({
+        actionId: args.actionId, input: args.input, target: args.target, authorizationToken: args.authorization.token,
+        requesterConfirmation: args.requesterConfirmation, sessionTargetsV1: args.sessionTargetsV1,
+        privateKey: installation.secretKey,
+      });
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      actionAutomations: createEmptyActionAutomationPortV1('owner'),
+      prepareApprovalExecutionOriginContext: async () => ({ serverIdentityId: 'home' }),
+      readBrowserCredentialTarget: async (target: { browserSessionId: string; viewId: string }, locator: string) =>
+        routes.readCredentialTarget?.(target, locator),
+      approvalsCreate: async ({ request, prepareNewRequest }) => createApprovalRequestArtifact({
+        request, accountId: 'owner', newId: () => 'unused', read: async id => rows.get(id) ?? null,
+        create: async (id, header, body) => { writes++; rows.set(id, { header, body, access: 'owner' }); },
+        ...(prepareNewRequest ? { prepareNewRequest } : {}),
+      }),
+      approvalsGet: async ({ artifactId }) => readStored(artifactId),
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const row = rows.get(artifactId);
+        if (!row) throw new Error('Missing approval');
+        const current = StoredApprovalRequestSchema.parse(JSON.parse(row.body));
+        if (!decideApprovalRequestTransition(current, request, { expectedStatus }).ok) {
+          return { ok: false, errorCode: 'approval_conflict', error: 'approval_conflict' };
+        }
+        rows.set(artifactId, { ...row, header: { ...row.header, ...buildApprovalRequestArtifactHeaderV1(request) },
+          body: JSON.stringify(request) });
+        coordinator.notifyApprovalUpdated({ artifactId, request });
+        if (request.status === 'canceled') withdrawn.resolve();
+        return { ok: true };
+      },
+      approvalsWaitForDecision: args => {
+        const pending = coordinator.waitForDecision({ ...args, readRequest: async () => readStored(args.artifactId) });
+        if (++waiters === 1) registered.resolve();
+        else joined.resolve();
+        return pending.then(result => ({ ...result, request: StoredApprovalRequestSchema.parse(result.request) }));
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      confidentialSecretFill: createConfidentialSecretFillExecutor({ expectedScopeKey: 'scheduled-review', expectedAccountId: 'owner',
+        serverId: 'home', machineId: 'machine', readAccountMode: async () => 'plain',
+        prepareTarget: ({ request, context }) => routes.prepareConfidentialFill(request, context) }),
+    }));
+    const executeOnDaemon = createDaemonSessionAccountActionExecutor({ token, serverHttpBaseUrl, serverId: 'home',
+      machineId: 'machine', createExecutor: () => ({ ...executor,
+        execute: (action, input, context) => executor.execute(action, input, {
+          ...context, serverIdentityId: 'home', signExternalActionApprovalInput,
+        }),
+      }),
+      prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin }) => {
+        const target = { kind: 'machine', machineId: 'machine' } as const;
+        const originalActionEnvelope = {
+          v: 1 as const, requestId: operation.requestId, target, input: StrictJsonValueSchema.parse(operation.input),
+        };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-authority', binding: {
+          accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+          serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+          actionId: operation.actionId, requestId: operation.requestId, target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+          sessionActionOrigin, sessionActionSource: { machineId: 'machine', installationId: 'installation' },
+          accountEncryptionMode: 'plain',
+        } });
+        return { authorization, target, originalActionEnvelope };
+      },
+    });
+    const testerSessionId = 'scheduled-tester-session';
+    const home = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
+      data: { session: createSessionRecordFixture({ id: testerSessionId, share: null }) } });
+    const h = harness({
+      accountId: 'owner',
+      useWorkflowActionIngress: true,
+      freshSessionId: () => testerSessionId,
+      sessionInputEnqueue: async input => {
+        const verification = input.reviewVerification;
+        const assigned = verification?.tryIt;
+        if (!assigned?.viewIds[0] || !assigned.origin) throw new Error('Try it Session step did not admit its Browser view');
+        expect(input.permissionMode).toBe('read-only');
+        expect(input.workflow?.purpose).toBe('invocation');
+        const target = { browserSessionId: assigned.browserSessionId, viewId: assigned.viewIds[0] };
+        expect(target.browserSessionId).toBe(input.sessionId);
+        boundView = target;
+        const request = { ...confidentialRequest, ...target, sessionId: input.sessionId, origin: assigned.origin };
+        const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const,
+          admittedPermissionCeiling: 'read-only' as const, reviewVerification: verification };
+        const callerSession = { sessionId: input.sessionId, serverId: 'home' };
+        const witness = { turnId: 'try-it-turn', inputId: 'tester-input', userMessageSeq: 1, userMessageSeqs: [1],
+          actionRequestAttributionV1: input.actionRequestAttributionV1, signal: stop.signal,
+          callerPermissionMode: 'read-only' as const, causalPermissionAuthority,
+          agentStartCaller: { kind: 'session' as const, sessionId: input.sessionId, starterDepth: 0, turnDepth: 0 } };
+        transport = await createSessionDaemonAuthorityFixture({ sessionId: input.sessionId,
+          execute: (operation, signal) => executeOnDaemon(operation, { sessionId: input.sessionId, signal, isCurrent: async () => true }) });
+        const sessionExecutor = createSessionAccountActionExecutor({
+          base: createCliActionExecutor({ token, sessionId: input.sessionId, mode: 'plain', ctx: null }),
+          client: { sessionId: input.sessionId, getServerBinding: () => ({ serverId: 'home', serverUrl: serverHttpBaseUrl }),
+            rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+            getActiveTurnAdmissionWitness: () => witness },
+        });
+        const ingress = createHappierActionIngressExecutor({ executor: sessionExecutor, callerSession, callerIsSession: true,
+          readPermission: () => ({ mode: input.permissionMode ?? null, witness }) });
+        let calls = 0;
+        const call = (signal?: AbortSignal) =>
+          ingress.execute(actionId, request, { surface: 'mcp', actionRequestId: 'session-tool-' + ++calls, signal });
+        admitted.resolve({ target, request, tool: call(toolLifetime.signal), repeat: () => call() });
+        return { status: 'accepted', localId: 'tester-input' };
+      },
+      readTryItView: async target => ({ actions: service.readReviewActions(target), recordings: [] }),
+      session: async () => {
+        const result = await reportResult.promise;
+        return { reviewOutcome: 'complete', summary: result.ok ? 'Browser answer received' : result.error,
+          findings: [], questions: [], assumptions: [],
+          tryIt: { notCovered: [], scenarios: [{ scenarioId: 'signin', title: 'Sign in', steps: [{
+            stepId: 'fill', title: 'Fill password', targetId: 'desktop',
+            verdict: result.ok ? 'passed' : 'could_not_do', requestIds: ['session-fill'],
+          }] }] } };
+      },
+    });
+    try {
+      const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+      const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+        sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try the sign-in flow',
+        steps: [{ kind: 'try', instructions: 'Fill the protected field', reviewers: [tester],
+          tryIt: { app: { url: confidentialRequest.origin }, targets: [{ targetId: 'desktop', kind: 'browser' }] } }],
+      }), { surface: 'ui', authority: 'present_user', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' }, serverId: 'home' });
+      if (!start.ok) throw new Error(JSON.stringify(start));
+      const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
+      const { reviewId } = ReviewRoundBindingV1Schema.parse(reviewRound);
+      const reviewRun = h.runRetained(run.id);
+      const { request, target, tool, repeat } = await Promise.race([admitted.promise, reviewRun.then((result: unknown) => {
+        throw new Error('Review ended before admitting the Try it Session: ' + JSON.stringify(result));
+      })]);
+      await Promise.race([registered.promise, tool.then((result: ActionExecuteResult) => {
+        throw new Error('Session tool ended before a person could answer: ' + JSON.stringify(result));
+      })]);
+      let toolReturned = false;
+      void tool.then(() => { toolReturned = true; }, () => { toolReturned = true; });
+      const [artifactId] = rows.keys();
+      if (!artifactId) throw new Error('Missing approval artifact');
+      const open = readStored(artifactId);
+      expect(writes).toBe(1);
+      expect(open).toMatchObject({ status: 'open', actionId, approval: { flow: 'deferred' } });
+      if (open?.v !== 2 || !open.executionOriginV1.requestId) throw new Error('Missing stored confidential question');
+      expect(projectApprovalRequestForPublicRead(open)).toMatchObject({ status: 'open', actionId,
+        executionOriginV1: { machineId: 'machine', caller: { kind: 'session', sessionId: target.browserSessionId } } });
+      expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'confidential_choice_required' });
+      expect(toolReturned).toBe(false);
+      expect(browser.state.inserted).toBe(false);
+      const value = 'scheduled-qa-private-fixture';
+      let receivedValue: unknown;
+      browser.state.beforeCommand = (method, params) => { if (method === 'Input.insertText') receivedValue = params?.text; };
+      const answer = { v: 1 as const, artifactId,
+        requestId: open.executionOriginV1.requestId, actionId, request, accountEncryptionMode: 'plain' as const,
+        choice: { kind: 'once' as const, value }, submit: false };
+      const human = { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'owner' } as const;
+      if (ending !== 'later answer') {
+        if (ending === 'Session stopped') stop.abort();
+        else toolLifetime.abort();
+        await withdrawn.promise;
+        expect(await tool).toMatchObject({ ok: false });
+        await expect(executor.continueConfidentialApprovalRequest(answer, human)).resolves.toMatchObject({ ok: false });
+        expect(browser.state.inserted).toBe(false);
+        if (ending === 'tool cancellation') {
+          const retry = await repeat();
+          expect(retry).toMatchObject({ ok: false, errorCode: 'approval_canceled',
+            error: 'The secret was not entered. The request was canceled.' });
+          expect(writes).toBe(1);
+          reportResult.resolve(retry);
+          await expect(reviewRun).resolves.toMatchObject({ state: 'succeeded' });
+          expect(JSON.stringify(await h.readReview(reviewId))).toContain('The secret was not entered.');
+        }
+        return;
+      }
+
+      const repeatedTool = repeat();
+      await Promise.race([joined.promise, repeatedTool.then((result: ActionExecuteResult) => {
+        throw new Error('Repeated call did not join the waiting question: ' + JSON.stringify(result));
+      })]);
+      expect(writes).toBe(1);
+      const reply = await executor.continueConfidentialApprovalRequest(answer, human);
+      const settlement = { ok: true, result: { status: 'filled', code: 'filled' } };
+      expect(reply).toEqual(settlement);
+      const toolResult = await tool;
+      expect(toolResult).toEqual(settlement);
+      expect(await repeatedTool).toEqual(settlement);
+      expect(receivedValue).toBe(value);
+      expect(readStored(artifactId)).toMatchObject({ status: 'executed', execution: settlement });
+      const browserStep = (actionKind: 'click' | 'check', navigationGeneration: number) => routes.dispatch(
+        actionKind === 'click' ? 'browser.automation.click' : 'browser.automation.check',
+        { ...target, v: 1, automationRequestId: actionKind + navigationGeneration, actionKind, navigationGeneration,
+          requestedBy: 'agent', requesterRef: { kind: 'session', id: target.browserSessionId }, timeoutMs: 2000,
+          payload: actionKind === 'click' ? { locator: '#submit' } : { locator: '#welcome', expect: { kind: 'count', value: 1 } } },
+        { authority: 'account_automation' },
+      );
+      const commandsBeforeClick = browser.calls.length;
+      await expect(browserStep('click', 3)).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+      expect(browser.state.submitted).toBe(false);
+      expect(browser.calls.slice(commandsBeforeClick)).not.toContainEqual(expect.objectContaining({ method: 'Input.dispatchMouseEvent' }));
+      await expect(browserStep('check', 3)).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+      browser.state.generation++;
+      browser.state.documentId = 'after-navigation';
+      await expect(browserStep('check', 4)).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+      browser.state.generation++;
+      browser.state.documentId = 'after-reload';
+      await expect(browserStep('check', 5)).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+
+      reportResult.resolve(toolResult);
+      await expect(reviewRun).resolves.toMatchObject({ state: 'succeeded' });
+      const report = await h.readReview(reviewId);
+      expect(report?.rounds[0]?.reviewerOutcomes).toHaveLength(1);
+      const { redactTranscriptSecrets } = await import('@/api/session/client/transport/transcriptSecretRedaction');
+      const transcript = redactTranscriptSecrets({ tool: actionId, input: request, result: toolResult });
+      expect(JSON.stringify({ stored: [...rows.values()], transcript, report })).not.toContain(value);
+    } finally {
+      stop.abort();
+      reportResult.resolve({ ok: false, errorCode: 'fixture_ended', error: 'Fixture ended' });
+      coordinator.dispose();
+      await transport?.close();
+      home.mockRestore();
+      service.dispose();
+      resetActiveAccountSettingsSnapshotForTests();
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('delivers the private answer to an unfocused queried input through public Actions (%s)', async mode => {

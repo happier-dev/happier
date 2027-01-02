@@ -2612,6 +2612,9 @@ export type ActionExecutorDeps = Readonly<{
     onUnavailable(approval: Readonly<{ artifactId: string; request: StoredApprovalRequestV2 }>, notify: () => Promise<void>): Promise<boolean>;
     deliver(input: Readonly<{ variable: string; value: string; signal?: AbortSignal }>): Promise<ActionExecuteResult>;
   }> | null;
+  /** Read the computer's current credential target before storing a Try it question. */
+  readBrowserCredentialTarget?: (view: Readonly<{ machineId: string; browserSessionId: string; viewId: string }>, locator: string) =>
+    Promise<import('../../browser/automation/v1.js').BrowserFocusedCredentialTargetV1 | undefined>;
   /** Private live custody; never dispatched through Action arguments or observers. */
   confidentialSecretFill?: (args: Readonly<{
     actionId: PrivateSecretContinuationV1['actionId'];

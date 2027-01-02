@@ -154,6 +154,24 @@ it('answers the default Browser Ask only for the admitted Try it view and keeps 
   } }))).toBe(true);
 });
 
+it('keeps the confidential fill question outside the ordinary Try it Browser approval shortcut', () => {
+  const actionId = 'browser.automation.secret.fill';
+  const input = { browserSessionId: 'tester', viewId: 'attempt', origin: 'https://ledger.example.test' };
+  const routing = {
+    actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS,
+    context: { surface: 'agent', authority: 'account_automation', causalPermissionAuthority: {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only',
+      reviewVerification: { reviewId: 'review', verify: true,
+        tryIt: { browserSessionId: input.browserSessionId, viewIds: [input.viewId], origin: input.origin } },
+    } },
+  } as const;
+  expect(resolveActionApprovalRouting(routing).required).toBe(true);
+  expect(resolveActionApprovalRouting({
+    ...routing, inputRequired: true, settings: { ...EMPTY_SETTINGS,
+      approvalWaivedSurfaces: { [actionId]: ['agent'] } },
+  })).toMatchObject({ required: true, flow: 'deferred' });
+});
+
 it('runs Task Edit asks and assignments directly and still asks before clearing a hold', () => {
   const actionId = 'tasks.internal.edit';
   const route = (input: unknown) => resolveActionApprovalRouting({

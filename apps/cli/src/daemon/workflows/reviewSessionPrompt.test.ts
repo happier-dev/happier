@@ -22,6 +22,8 @@ it.each([true, false])('tells the tester how to post each feature when the start
     input: { text: 'Start with payments.', values: [handoff.value, { reviewRound: round }] } });
   const example = prompt.match(/then go on with the next: (\{.*\})$/m)?.[1];
   expect(prompt.startsWith('Start with payments.')).toBe(true);
+  expect(prompt).toContain('Do not start a second private fill for the same field.');
+  expect(prompt).toContain('the secret was not entered');
   expect(example === undefined).toBe(!exploreApp);
   if (example) expect(SessionUpdatePostInputV1Schema.safeParse(JSON.parse(example))).toMatchObject({ success: true });
 });

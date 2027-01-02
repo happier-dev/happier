@@ -1,4 +1,6 @@
-import { RunBrowserSecretFillRequestV1Schema } from '../browser/automation/v1.js';
+import { BrowserAutomationSecretFillRequestV1Schema, RunBrowserSecretFillRequestV1Schema } from '../browser/automation/v1.js';
+import { matchesAdmittedReviewVerificationAction } from '../reviews/reviewRoundBindingV1.js';
+import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from './actionApprovalRequestCreatedResultV1.js';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, PROJECT_SERVICE_RESTART_START_ROLE } from '../local/services/actionIdsV1.js';
@@ -761,7 +763,7 @@ import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResult
 import { dispatchRuntimeAction } from './executor/dispatch.js';
 import type { LockedArtifactDocumentV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import type { RuntimeActionExecute } from './executor/types.js';
-import { isBrowserNavigationActionId } from './actionIdsBrowser.js';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, isBrowserNavigationActionId } from './actionIdsBrowser.js';
 import type { SessionConnectedServiceAuthSwitchRpcParams } from '../connect/sessionConnectedServiceAuthSwitch.js';
 
 import type { ActionExecuteResult, AdmittedClientActionContext, ActionExecutorContext, ActionExecutorDeps, ActionSessionAddress, ActionPreparedInvocation, ActionPrepareResult, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './executor/types.js';
@@ -2491,14 +2493,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return withApprovalResultDeliveryV1(forwarded, settled?.delivery);
   }
 
-  async function awaitBlockingApproval(args: Readonly<{
+  type BlockingApprovalArgs = Readonly<{
     artifactId: string; request: ApprovalRequest; actionId: ActionId; ctx: ActionExecutorContext;
+    recordedExecutionOnly?: true;
     retainHostOperationApproval?: boolean;
     retainedInvocation?: boolean;
     hostApprovalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime'];
     retainedPluginPublication?: boolean;
-  }>): Promise<ActionExecuteResult | Readonly<{ kind: 'approved'; request: ApprovalRequest;
-    context: ActionExecutorContext; tokenExecution?: import('./blockingApprovalCoordinator.js').BlockingApprovalTokenExecution }>> {
+  }>;
+  type BlockingApprovalResult = ActionExecuteResult | Readonly<{ kind: 'approved'; request: ApprovalRequest;
+    context: ActionExecutorContext; tokenExecution?: import('./blockingApprovalCoordinator.js').BlockingApprovalTokenExecution }>;
+
+  async function awaitBlockingApproval(args: BlockingApprovalArgs & Readonly<{ recordedExecutionOnly: true }>): Promise<ActionExecuteResult>;
+  async function awaitBlockingApproval(args: BlockingApprovalArgs): Promise<BlockingApprovalResult>;
+  async function awaitBlockingApproval(args: BlockingApprovalArgs): Promise<BlockingApprovalResult> {
     const { artifactId, request, actionId, ctx, retainHostOperationApproval, hostApprovalLifetime, retainedPluginPublication, retainedInvocation } = args;
     if (!deps.approvalsWaitForDecision || !deps.approvalsUpdate) {
       return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable);
@@ -2562,16 +2570,22 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       };
       if (decision.request.status === 'open') {
         const updated = await deps.approvalsUpdate({ artifactId, request: nextRequest, serverId: effectiveServerId,
-          ...(retainedInvocation ? { expectedStatus: 'open' as const } : {}) });
+          ...(retainedInvocation || args.recordedExecutionOnly ? { expectedStatus: 'open' as const } : {}) });
         const updateFailure = readActionFailureEnvelope(updated);
         if (updateFailure) return updateFailure;
       }
       const errorCode = decision.decision === 'reject' ? 'approval_rejected' : 'approval_canceled';
-      return { ok: false, errorCode, error: errorCode };
+      return { ok: false, errorCode, error: args.recordedExecutionOnly
+        ? decision.decision === 'reject' ? 'The secret was not entered. The person declined the request.'
+          : 'The secret was not entered. The request was canceled.'
+        : errorCode };
     }
 
     const recordedExecutionResult = buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
     if (recordedExecutionResult) return recordedExecutionResult;
+    if (args.recordedExecutionOnly) {
+      return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };
+    }
 
     const approvedRequest = decision.request.status === 'approved'
       ? decision.request
@@ -7019,8 +7033,31 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             admittedProjectActionPlacement: { actionId, machineId: target.machineId },
           };
         }
+        const secretFillVerification = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+          ? SessionInputCausalPermissionAuthorityV1Schema.safeParse(ctx.causalPermissionAuthority).data?.reviewVerification
+          : undefined;
+        if (secretFillVerification) {
+          const fill = BrowserAutomationSecretFillRequestV1Schema.parse(admittedInput);
+          if (!matchesAdmittedReviewVerificationAction(secretFillVerification, actionId, fill)) {
+            return { ok: false, errorCode: 'permission_exceeds_ceiling', error: 'permission_exceeds_ceiling' };
+          }
+          if (!deps.approvalsWaitForDecision || !deps.approvalsUpdate) {
+            return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable);
+          }
+          const target = await deps.readBrowserCredentialTarget?.(
+            { machineId: fill.machineId, browserSessionId: fill.browserSessionId, viewId: fill.viewId }, fill.field.locator);
+          if (!target) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+          // Only a proven document and field can name a reusable approval.
+          if (target.origin !== fill.origin || target.tabId !== fill.tabId || target.frameId !== fill.frameId
+            || target.documentId !== fill.documentId || target.navigationGeneration !== fill.navigationGeneration
+            || target.field.fieldId !== fill.field.fieldId || target.field.focusId !== fill.field.focusId) {
+            return { ok: false, errorCode: 'target_changed', error: 'target_changed' };
+          }
+        }
         // The Artifact owner rejoins an earlier Browser Ask before taking another page snapshot.
+        // Confidential custody requires its value-free preview even in the proposed Artifact.
         const prepareBrowserReview = approvalRouting.flow === 'deferred' && !retainHostOperationApproval
+          && actionId !== BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
           && ctx.actionCaller?.kind === 'session' && resolveHostStampedAuthority(ctx) === 'account_automation'
           && !sharedRequesterRequest && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
           && ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId);
@@ -7061,6 +7098,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return created;
         }
         const { request, artifactId } = created;
+        if (secretFillVerification) {
+          // The person applies the private choice. The tester waits for the recorded result.
+          return await awaitBlockingApproval({ artifactId, request, actionId, ctx, recordedExecutionOnly: true });
+        }
         // Retained native reads keep exact-daemon/deferred replay, but their
         // original host still owns its interest until that recorded result.
         // Creation matched the immutable subject before a successor can wait.

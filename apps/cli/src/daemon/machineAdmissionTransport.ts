@@ -26,6 +26,7 @@ type DaemonMachineAdmissionBinding = Readonly<{
     start: Parameters<ReplaceFindingContext>[0];
   }>): Promise<boolean>;
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
+  readBrowserCredentialTarget?: ActionExecutorDeps['readBrowserCredentialTarget'];
   confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
   confidentialActionInputs?: RequesterConfidentialActionInputsExecutor;
   resolveSessionSecretRequestTarget?: ActionExecutorDeps['resolveSessionSecretRequestTarget'];
@@ -65,6 +66,10 @@ export function getDaemonServiceDatabaseFindingReplacement(homeIdentityId: strin
 
 export function getDaemonClientActionExecutor(serverId: string): ActionExecutorDeps['clientActionExecute'] {
   return currentTransport?.serverId === serverId ? currentTransport.clientActionExecute : undefined;
+}
+
+export function getDaemonBrowserCredentialTargetReader(serverId: string): ActionExecutorDeps['readBrowserCredentialTarget'] {
+  return currentTransport?.serverId === serverId ? currentTransport.readBrowserCredentialTarget : undefined;
 }
 
 export function getDaemonConfidentialSecretFillExecutor(serverId: string): ActionExecutorDeps['confidentialSecretFill'] {

@@ -1,3 +1,5 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
+import { matchesAdmittedReviewVerificationAction } from '../reviews/reviewRoundBindingV1.js';
 import type { ParsedApprovalArtifactBodyV1 } from './approvalArtifactHeaderV1.js';
 import { isApprovalResultPublicationStatusV1 } from './approvalRequestStatus.js';
 import { canReplayApprovalResultDeliveryV1 } from './approvalRequestTransition.js';
@@ -14,7 +16,11 @@ export function hasDeferredApprovalSessionResult(request: ApprovalRequest): requ
   return request.v === 2 && request.approval?.flow === 'deferred'
     && (request.executionOriginV1.surface === 'agent' || request.executionOriginV1.surface === 'mcp')
     && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn
-    && !isDiscussionTaskReturnApproval(request);
+    && !isDiscussionTaskReturnApproval(request)
+    // The Try it tool remains on its original call and observes the recorded receipt.
+    && !(request.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+      && matchesAdmittedReviewVerificationAction(request.executionOriginV1.causalPermissionAuthority?.reviewVerification,
+        request.actionId, request.actionArgs));
 }
 
 type ApprovalSessionOrigin = ApprovalExecutionOriginV1 & {

@@ -47,7 +47,7 @@ import { logger } from '@/ui/logger';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
-import { getDaemonMachineAdmissionTransport, getDaemonClientActionExecutor, getDaemonConfidentialSecretFillExecutor, getDaemonConfidentialActionInputsExecutor, getDaemonSessionSecretRequestTargetResolver, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
+import { getDaemonMachineAdmissionTransport, getDaemonClientActionExecutor, getDaemonBrowserCredentialTargetReader, getDaemonConfidentialSecretFillExecutor, getDaemonConfidentialActionInputsExecutor, getDaemonSessionSecretRequestTargetResolver, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
 import {
   normalizeServerHttpBaseUrl,
@@ -1025,6 +1025,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             .retireActiveHomeSignInFor(credentials, approvalServerId, signal) })(args)
           ) satisfies NonNullable<ActionExecutorDeps['accountLifecycleAction']>,
       } : {}),
+      readBrowserCredentialTarget: getDaemonBrowserCredentialTargetReader(approvalServerId),
       confidentialSecretFill: params.confidentialSecretFill ?? getDaemonConfidentialSecretFillExecutor(approvalServerId),
       confidentialActionInputs: params.confidentialActionInputs ?? getDaemonConfidentialActionInputsExecutor(approvalServerId, savedSecretOperationContext),
       resolveSessionSecretRequestTarget: getDaemonSessionSecretRequestTargetResolver(approvalServerId),

@@ -1,5 +1,5 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { BROWSER_VIEW_OPEN_ACTION_ID_V1, REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } from '../actions/actionIdsBrowser.js';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } from '../actions/actionIdsBrowser.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../actions/recordingActionIds.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -103,10 +103,13 @@ export function readAdmittedReviewVerificationActionRefusal(
   input: unknown,
 ): string | null | undefined {
   if (!scope?.tryIt) return matchesAdmittedReviewVerificationSuggestion(scope, actionId, input) ? null : undefined;
-  if (!REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(actionId)) return undefined;
+  // Confidential fill may ask within this attempt. It stays outside the set
+  // used to waive ordinary Browser approvals.
+  const secretFill = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1;
+  if (!secretFill && !REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(actionId)) return undefined;
   const recordingStart = actionId === BROWSER_RECORDING_ACTION_IDS_V1.start;
   const recordingStop = actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop;
-  if (!('reviewId' in scope) && (recordingStart || recordingStop)) return undefined;
+  if (!('reviewId' in scope) && (recordingStart || recordingStop || secretFill)) return undefined;
 
   if (typeof input === 'string') return 'Pass input as valid JSON.';
   const attempt = scope.tryIt;
@@ -129,6 +132,9 @@ export function readAdmittedReviewVerificationActionRefusal(
   if (operand.viewerId !== undefined) corrections.push('Omit viewerId.');
   if (wrongSession || wrongView) return corrections.join(' ');
 
+  if (secretFill && operand.origin !== attempt.origin) {
+    corrections.push(`Pass origin ${JSON.stringify(attempt.origin)}.`);
+  }
   if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
     const target = readRecord(operand.target);
     const profileId = 'reviewId' in scope ? scope.tryIt.profileId

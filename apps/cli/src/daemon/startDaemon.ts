@@ -1173,6 +1173,8 @@ export async function startDaemon(
         } finally { await lease.release(); }
       },
       clientActionExecute: createClientActionReverseDispatcher(() => apiMachineForSessions),
+      readBrowserCredentialTarget: async (view, locator) =>
+        view.machineId === machineId ? await api.readBrowserCredentialTarget(view, locator) : undefined,
       confidentialSecretFill: async (args) => confidentialSecretFill
         ? await confidentialSecretFill(args) : { status: 'refused', code: 'target_unavailable' },
       confidentialActionInputs: async (args, operationContext) => confidentialActionInputs

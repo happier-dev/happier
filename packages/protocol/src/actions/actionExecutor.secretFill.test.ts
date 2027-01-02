@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 import { isRuntimeActionExecutorReal } from './surfaces.js';
-import { createActionExecutor } from './actionExecutor.js';
+import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
+import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { ApprovalRequest, StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { createApprovalRequestArtifact } from '../approvals/creation.js';
@@ -292,6 +293,87 @@ describe('confidential secret-fill approval continuation', () => {
     expect(records.size).toBe(0);
     expect(rawEffects()).toBe(0);
     expect(isRuntimeActionExecutorReal('computer.secret.fill')).toBe(false);
+  });
+
+  it.each(['origin', 'document', 'field'] as const)(
+    'refuses a Try it question from a Session when the Browser reports a different %s', async difference => {
+      const { executor, records } = harness({
+        approvalsWaitForDecision: async () => { throw new Error('An untrusted origin reached the approval wait'); },
+        readBrowserCredentialTarget: async () => ({
+          browserSessionId: request.browserSessionId, viewId: request.viewId, tabId: request.tabId, frameId: request.frameId,
+          documentId: difference === 'document' ? 'other-document' : request.documentId,
+          navigationGeneration: request.navigationGeneration,
+          field: difference === 'field' ? { ...request.field, fieldId: 'different-node' } : request.field,
+          origin: difference === 'origin' ? 'https://other.example.test' : request.origin,
+        }),
+      });
+      const result = await executor.execute('browser.automation.secret.fill', request, {
+        ...context,
+        causalPermissionAuthority: {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only',
+          reviewVerification: { reviewId: 'review', verify: true,
+            tryIt: { browserSessionId: request.browserSessionId, viewIds: [request.viewId], origin: request.origin } },
+        },
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_changed' });
+      expect(records.size).toBe(0);
+    },
+  );
+
+  it.each(['decline', 'stop'] as const)('ends an open Session tester question on %s and rejects a late answer', async ending => {
+    const stop = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const coordinator = createBlockingApprovalCoordinator();
+    const admitted = { ...context, runtimeAccountId: 'owner', signal: stop.signal,
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      sessionInputSource: { sourceSessionId: 'session', sourceTurnId: 'turn', via: 'action' },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only',
+        reviewVerification: { reviewId: 'review', verify: true,
+          tryIt: { browserSessionId: request.browserSessionId, viewIds: [request.viewId], origin: request.origin } } },
+    } satisfies ActionExecutorContext;
+    let fills = 0;
+    const { executor, records } = harness({
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        records.set('approval', prepareNewRequest ? await prepareNewRequest('approval') : request);
+        return { artifactId: 'approval' };
+      },
+      readBrowserCredentialTarget: async () => ({ ...request }),
+      confidentialSecretFill: async () => { fills++; return { status: 'filled', code: 'filled' }; },
+      approvalsWaitForDecision: args => {
+        waiting.resolve();
+        return coordinator.waitForDecision({ ...args, readRequest: async () => records.get(args.artifactId) ?? null })
+          .then(result => ({ ...result, request: result.request as ApprovalRequest }));
+      },
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        if (expectedStatus && records.get(artifactId)?.status !== expectedStatus) {
+          throw new Error('Approval changed before the compare-and-set');
+        }
+        records.set(artifactId, request);
+        coordinator.notifyApprovalUpdated({ artifactId, request });
+        return { ok: true };
+      },
+    });
+    try {
+      const tool = executor.execute('browser.automation.secret.fill', request, admitted);
+      await Promise.race([waiting.promise, tool.then(result => {
+        throw new Error('Tester stopped waiting while the question was open: ' + JSON.stringify(result));
+      })]);
+      expect(records.get('approval')?.status).toBe('open');
+      const human = { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'owner' } as const;
+      if (ending === 'stop') stop.abort();
+      else {
+        const declined = await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'reject' }, human);
+        expect(declined, JSON.stringify(declined)).toMatchObject({ ok: true });
+      }
+      expect(await tool).toMatchObject({ ok: false, errorCode: ending === 'stop' ? 'approval_canceled' : 'approval_rejected',
+        error: expect.stringContaining('The secret was not entered.') });
+      expect(records.get('approval')?.status).toBe(ending === 'stop' ? 'canceled' : 'rejected');
+      expect(await executor.continueConfidentialApprovalRequest(privateInput, human)).toMatchObject({ ok: false });
+      expect(fills).toBe(0);
+    } finally {
+      stop.abort();
+      coordinator.dispose();
+    }
   });
 
   it('creates one portable-Home browser card through the real creation owner and fills once from another profile', async () => {

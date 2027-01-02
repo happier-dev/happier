@@ -9,7 +9,8 @@ import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPl
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
@@ -263,6 +264,16 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       const browserRequest = !toolCallId && ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId)
         ? BrowserAutomationActionRequestV1Schema.safeParse(input)
         : null;
+      const verification = hostWitness.causalPermissionAuthority?.reviewVerification;
+      const reviewId = verification?.tryIt && 'reviewId' in verification ? verification.reviewId : undefined;
+      const privateFill = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 && reviewId
+        ? BrowserAutomationSecretFillRequestV1Schema.safeParse(input).data : undefined;
+      // The existing Artifact owner binds the original operands and rejoins an
+      // identical Ask. A changed purpose or submit choice cannot replace it.
+      const privateFillRequestId = privateFill && createHash('sha256').update(JSON.stringify([
+        actionId, params.client.sessionId, reviewId, privateFill.machineId, privateFill.browserSessionId, privateFill.viewId,
+        privateFill.tabId, privateFill.frameId, privateFill.documentId, privateFill.navigationGeneration, privateFill.field.fieldId,
+      ])).digest('hex');
       // The Agent's Browser request can be repeated across MCP connections and
       // turns. The admitted Session and Run occurrence own that request.
       const requestId = creationKey?.success
@@ -271,7 +282,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           ? createHash('sha256').update(JSON.stringify([actionId, params.client.sessionId,
             executionRun?.runId, executionRun?.occurrenceId, browserRequest.data.automationRequestId,
             computeActionInputApprovalDigestV1(actionId, browserRequest.data)])).digest('hex')
-          : context?.actionRequestId ?? randomUUID();
+          : privateFillRequestId ?? context?.actionRequestId ?? randomUUID();
       if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
         const publication = params.client.readTurnStartPublication?.(hostWitness.turnId);
         if (publication) {

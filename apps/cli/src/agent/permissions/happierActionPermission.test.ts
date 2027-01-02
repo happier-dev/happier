@@ -31,6 +31,31 @@ describe('Try it Action ingress', () => {
     });
   }
 
+  it('lets a Try it Session tester request a confidential fill on its assigned view', async () => {
+    const ingress = ingressFor();
+    expect(await ingress.execute('browser.automation.secret.fill', { ...view, origin: scope.tryIt.origin }))
+      .toEqual(targetResult);
+  });
+
+  it.each(['other view', 'other Browser session', 'other origin', 'repair', 'Plan', 'ordinary Read only'] as const)(
+    'refuses a confidential fill in %s', async (kind) => {
+      const reviewVerification = kind === 'ordinary Read only' ? undefined : kind === 'repair'
+        ? { verify: true as const, tryIt: scope.tryIt } : scope;
+      const ingress = createHappierActionIngressExecutor({
+        executor: { execute: async () => { throw new Error('The denied fill reached the executor'); } },
+        readPermission: () => ({ mode: 'read-only', witness: { causalPermissionAuthority: {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', reviewVerification,
+        } }, ...(kind === 'Plan' ? { sessionModeKind: 'plan' as const } : {}) }),
+        callerSession,
+      });
+      expect(await ingress.execute('browser.automation.secret.fill', { ...view,
+        viewId: kind === 'other view' ? 'other-view' : view.viewId,
+        browserSessionId: kind === 'other Browser session' ? 'other-browser' : view.browserSessionId,
+        origin: kind === 'other origin' ? 'https://other.example.test' : scope.tryIt.origin,
+      })).toMatchObject(refused);
+    },
+  );
+
   it('lets the admitted turn open its view and expires the exception on the next turn', async () => {
     let current: typeof scope | undefined = scope;
     const ingress = ingressFor(() => current);
