@@ -128,6 +128,8 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         const actor = { accountId: request.userId, presentUserIssuer,
             attachedSavedSecretIssuer: presentUserIssuer && !request.authOtherComputer && isVerifiedPresentPersonRequest(request),
             ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
+            ...(request.authTokenKind === 'terminal' && isDirectMachineSignIn(request) && isVerifiedPresentPersonRequest(request)
+                ? { presentTerminalPublisherSignInId: request.authSignInId } : {}),
             ...(request.authAuthority === 'account_automation' && isDirectMachineSignIn(request)
                 ? { agentMachineSignInId: request.authSignInId } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)

@@ -1626,6 +1626,10 @@ export function registerExternalActionRoutes(
                 // Another person's computer never holds this Account's key, and neither does the person's own Restricted one.
                 const withoutAccountKey = principal.accountId !== admission.custodianAccountId || machine?.accessClass === 'restricted';
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
+                const plainTerminalSpawn = personRootStart && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
+                    && requesterMode?.mode === 'plain' && signIn === 'terminal' && requestPrincipal === principal
+                    && isVerifiedPresentPersonRequest(request) && !body.data.startsWithoutSignIn && !body.data.sessionActionSource
+                    && withoutAccountKey && readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true;
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && withoutAccountKey;
                 const scopedDetachedRun = requesterStart?.kind === 'background_run'
@@ -1890,7 +1894,7 @@ export function registerExternalActionRoutes(
                         accessClass: selectedInstallation ? admission.selectedInstallationAccessClass : machine?.accessClass,
                         effectiveAccessClass,
                         admittedSource,
-                        ...(scopedSessionOriginStart && isDirectMachineSignIn(request)
+                        ...((scopedSessionOriginStart || plainTerminalSpawn) && isDirectMachineSignIn(request)
                             ? { restrictedSpawnPublisherSignInId: request.authSignInId } : {}),
                         ...(workflowSessionStart ? { workflowSessionStartAdmission: workflowSessionStart.admission } : {}),
                         ...(fullRequesterStart ? { fullRequesterStart } : {}),

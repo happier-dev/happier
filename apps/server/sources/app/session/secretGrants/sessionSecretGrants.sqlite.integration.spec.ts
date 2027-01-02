@@ -16,6 +16,7 @@ import {
     type SessionSecretGrantMachineBodyV1,
     type SessionSecretGrantRequestV1,
 } from "@happier-dev/protocol/deployments/machineSessionSecretGrantV1";
+import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
 import { AUTH_TOKEN_KIND_AUTHORITIES } from "@happier-dev/protocol/auth/authToken";
 import type { MachineSessionSecretGrantV1 } from "@happier-dev/protocol/deployments/machineSecretGrantV1";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
@@ -699,6 +700,73 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(await f.access(f.signed({ operation: "read", ...target }))).toEqual({ ok: true, grants: [usable] });
         }, { authentication: "real" });
     });
+
+    it.each(["another terminal sign-in", "the original terminal at automation authority"] as const)(
+        "refuses a plain Session grant publication from %s", async publisher => {
+            const f = await fixture(true);
+            await shareMachine(f, "restricted");
+            const { homeId } = await pairInstallation(f);
+            await db.machine.update({
+                where: { id: f.machine.id },
+                data: { active: true, lastActiveAt: new Date(), operationProtocolCapabilities: {
+                    requesterExecutionIsolation: { protocolVersions: [1] },
+                    externalActionExecutionAuthorization: { protocolVersions: [1] },
+                } },
+            });
+            await f.connectAccount("acct-1");
+            const signIn = () => auth.createToken(f.account.id, undefined, {
+                kind: "terminal", authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal, signIn: "new", signInMethod: "key_challenge",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const startToken = await signIn();
+            const anotherTerminal = publisher === "another terminal sign-in";
+            const publisherToken = anotherTerminal ? await signIn() : startToken;
+            await withAuthenticatedTestApp(app => {
+                sessionRoutes(app);
+                registerExternalActionRoutes(app, { dispatch: async () => { throw new Error("The Home carries out no start here"); } });
+            }, async app => {
+                const signed = await app.inject({
+                    method: "POST", url: "/v1/actions/session.spawn_new/execution-authorization",
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${startToken}` },
+                    payload: {
+                        v: 1, machineId: f.machine.id,
+                        envelope: {
+                            v: 1, requestId: "terminal-start", target: { kind: "machine", machineId: f.machine.id },
+                            input: { directory: { kind: "path", path: "/workspace" },
+                                agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } },
+                        },
+                    },
+                });
+                expect(signed.statusCode, signed.body).toBe(200);
+                const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: signed.json().token, binding: signed.json().binding });
+                expect(start.binding).toMatchObject({ accountEncryptionMode: "plain", restrictedTarget: true, custodianAccountId: f.custodian.id });
+                const target = f.target(f.sessionA.id);
+                await db.session.update({
+                    where: { id: target.sessionId },
+                    data: { tag: deriveRestrictedSpawnSessionCreationTagV1(start.binding),
+                        runtimeMachineTarget: { ...target, homeId, accountId: f.account.id } },
+                });
+                const grant = f.connectedGrant(target.sessionId);
+                const publish = (token: string, lowerAuthority = false) => app.inject({
+                    method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                    headers: {
+                        authorization: `Bearer ${token}`,
+                        [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: start.token,
+                        ...(lowerAuthority ? { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" } : {}),
+                    },
+                    payload: { operation: "set", ...target, grants: [grant] },
+                });
+
+                const refused = await publish(publisherToken, !anotherTerminal);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toEqual({ ok: false, error: "machine_unavailable" });
+                expect(await db.machineSecretGrant.count({ where: { sessionId: target.sessionId } })).toBe(0);
+                const accepted = await publish(startToken);
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                expect(accepted.json()).toEqual({ ok: true, grants: [grant] });
+            }, { authentication: "real" });
+        },
+    );
 
     it("tells only the Session's owner which sign-ins their Session has and where to seal them again", async () => {
         const f = await fixture(true);

@@ -152,6 +152,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
      * Machine: it publishes only what its own signed start proves.
      */
     machineSignInId?: string;
+    /** The terminal that signed in for the person's own plain Session start. */
+    presentTerminalPublisherSignInId?: string;
     /** A Machine's own CLI sign-in at Agent authority. Only its Home-admitted spawn can publish. */
     agentMachineSignInId?: string;
     /** The computer enrolled for one Workflow Run, admitted for a step Session of that Run it just started. */
@@ -175,7 +177,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     let issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
         if (!actor.presentUserIssuer && !(actor.restrictedSpawnPublicationProof
-            && (actor.machineSignInId || actor.agentMachineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer))) {
+            && (actor.machineSignInId || actor.presentTerminalPublisherSignInId || actor.agentMachineSignInId
+                || actor.enrolledStepIssuer || actor.apiTokenStartIssuer))) {
             return failure('machine_unavailable');
         }
         await acquireAccountAndSessionFencesInTx(tx, {
@@ -242,11 +245,13 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             && session.runtimeMachineTarget != null) {
             const placement = readStoredSessionMachineBinding(session);
             const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
+            const binding = claims?.binding;
             const publisherSignInId = claims?.restrictedSpawnPublisherSignInId;
-            if (publisherSignInId !== undefined && publisherSignInId !== actor.agentMachineSignInId) {
+            const callerSignInId = binding?.accountEncryptionMode === 'plain'
+                ? actor.presentTerminalPublisherSignInId : actor.agentMachineSignInId;
+            if (publisherSignInId !== undefined && publisherSignInId !== callerSignInId) {
                 return failure('machine_unavailable');
             }
-            const binding = claims?.binding;
             const start = binding && readRestrictedSpawnSessionIdentityV1(binding);
             const moves = binding?.movesSession;
             // The Session stands on this Machine already, or still on the one this start moves it from.
