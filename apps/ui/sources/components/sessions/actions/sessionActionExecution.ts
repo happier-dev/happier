@@ -248,7 +248,7 @@ function publishCoordinatorStopNotice(
     publishPresentationNotice({
         key,
         severity: stopped.status === 'partial' ? 'error' : 'info',
-        message: stopped.roleFailure ? `${message} · ${describeSessionRoleRefusal(stopped.roleFailure).title}` : message,
+        message: stopped.roleFailure ? `${message} · ${t('sessionCoordinator.menu.roleKept')} · ${describeSessionRoleRefusal(stopped.roleFailure).title}` : message,
         code: stopped.roleFailure?.errorCode,
         emphasis: name,
         ...(stopped.undo.removed.length > 0 || stopped.undo.clearedRoleId ? { undo: {

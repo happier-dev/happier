@@ -19617,8 +19617,10 @@ settingsSession: {
           make: '設為負責人…',
           makeAlready: '已經是負責人',
           stop: '不再擔任負責人',
+          stopSubtitle: '移除它的規則和負責人角色。它管理的工作階段會保留，直到你將其分離。',
           stopOnlyManages: '它只管理工作階段；分離它們才能停止',
           stopped: ({ name }: { name: string }) => `${name} 不再是負責人`,
+          roleKept: '它的角色保留不變',
       },
   },
   settingsCoordination: {

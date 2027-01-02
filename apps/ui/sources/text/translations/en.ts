@@ -28293,9 +28293,10 @@ export const en: TranslationStructure = {
             answers: "Answers questions",
             answersSubtitle: "From sessions it manages · approvals stay yours",
             stop: "Stop leading",
-            stopSubtitle: "Removes its rules. Sessions it manages stay until you detach them.",
+            stopSubtitle: "Removes its rules and its Lead role. Sessions it manages stay until you detach them.",
             stopOnlyManages: "It only manages sessions; detach them to stop",
             stopped: ({ name }: { name: string }) => `${name} stopped leading`,
+            roleKept: "Its role stays",
             stopPartial: ({ name }: { name: string }) => `Some of ${name}’s rules couldn’t be removed`,
             stopFailed: "Couldn’t read its rules. Nothing changed.",
             undoStopFailed: "Couldn’t bring its rules back.",
@@ -29431,6 +29432,7 @@ type EnglishNamespaces27 = TranslationOverlay<
         readonly answersSubtitle: string;
         readonly stopOnlyManages: string;
         readonly stopped: (params: { name: string }) => string;
+        readonly roleKept: string;
         readonly stopPartial: (params: { name: string }) => string;
         readonly stopFailed: string;
         readonly undoStopFailed: string;
