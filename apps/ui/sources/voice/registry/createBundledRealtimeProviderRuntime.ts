@@ -7,7 +7,7 @@ import type {
   BundledVoiceProviderMediaPort,
 } from './bundledConversationRuntimeContract';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
-import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, hostedVoiceDeadlineCauseSchema, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, hostedVoiceDeadlineCauseSchema, hostedVoiceReplayQuestionItemId, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { projectVoiceRealtimeToolResultOutput, type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import type {
@@ -942,6 +942,18 @@ export function createBundledRealtimeProviderRuntime(
     },
   });
 
+  const encodeReconnectedReply = (event: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue => {
+    const frame = readRequest(event);
+    if (providerId !== HAPPIER_HOSTED_VOICE_PROVIDER_ID || frame.type !== 'response.create') return event;
+    return {
+      ...frame,
+      response: {
+        ...readRequest(frame.response ?? null),
+        input: [{ type: 'item_reference', id: hostedVoiceReplayQuestionItemId }],
+      },
+    };
+  };
+
   runtime = host.createConversationController({
     adapter: protocol,
     // The host microphone gates both its WebRTC track and its PCM chunks. A provider-managed
@@ -1653,6 +1665,7 @@ export function createBundledRealtimeProviderRuntime(
     },
     onPersonTurnFinished: finishVoiceVisualTurn,
     onInputCommitted: sendSpokenObservation,
+    encodeReconnectedReply,
     onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
       attemptId: number;
@@ -2003,7 +2016,7 @@ export function createBundledRealtimeProviderRuntime(
       runtime!.noteResponseRequested();
       for (const event of response) {
         if (cancelled()) return true;
-        await connection.sendControl(event);
+        await connection.sendControl(reason === 'reconnect' ? encodeReconnectedReply(event) : event);
       }
       return true;
     } finally {

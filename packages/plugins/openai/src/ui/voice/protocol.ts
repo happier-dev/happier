@@ -195,6 +195,12 @@ const OpenAiConversationItemCreateEventSchema = zStrictObject({
   item: zUnion([
     OpenAiFunctionCallOutputItemSchema,
     OpenAiMessageItemSchema,
+    zStrictObject({
+      ...OpenAiUserMessageItemShape,
+      content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
+      status: zLiteral('completed'),
+      id: zOptional(OpenAiIdSchema),
+    }),
   ]),
 });
 const HostedVoiceVisualControlSchema = zUnion([

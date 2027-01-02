@@ -15,6 +15,7 @@ import {
   NORMALIZED_IMAGE_SIZE_V1,
   createOpenAiHostTextPlayback,
   encodeOpenAiRealtimeTextTurn,
+  hostedVoiceReplayQuestionItemId,
   resizeImageMark,
 } from '@happier-dev/plugin-sdk/voice/client';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1, type VoiceAccountOperationService } from '@happier-dev/plugin-sdk/voice';
@@ -436,7 +437,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
             async open(handlers) {
               // The Hosted bridge announces the new session's picture support after the socket opens.
               let settleAnnouncement: ((open: boolean) => void) | undefined;
-              const announcement = admission.kind === 'hosted' && activePreparedAuth.replayEarlierTurns
+              const reconnectingHosted = admission.kind === 'hosted' && activePreparedAuth.replayEarlierTurns;
+              const announcement = reconnectingHosted
                 ? new Promise<boolean>(resolve => { settleAnnouncement = resolve; }) : null;
               const ended = () => settleAnnouncement?.(false);
               if (announcement) handlers.signal.addEventListener('abort', ended, { once: true });
@@ -482,8 +484,27 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 // Each turn keeps its original role. Only text is carried: earlier
                 // Actions, their results and images are not replayed.
                 function* replayEvents() {
-                  for (const turn of earlierTurns()) {
-                    yield encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn));
+                  const turns = earlierTurns();
+                  const reconnectQuestion = reconnectingHosted
+                    ? turns.reduce<(typeof turns)[number] | undefined>(
+                      (latest, turn) => turn.role === 'user' ? turn : latest, undefined,
+                    )
+                    : undefined;
+                  for (const turn of turns) {
+                    if (admission.kind === 'hosted' && turn.role === 'user') {
+                      yield encodeOpenAiRealtimeClientEvent({
+                        type: 'conversation.item.create',
+                        item: {
+                          type: 'message',
+                          role: 'user',
+                          status: 'completed',
+                          ...(turn === reconnectQuestion ? { id: hostedVoiceReplayQuestionItemId } : {}),
+                          content: [{ type: 'input_text', text: turn.text }],
+                        },
+                      });
+                    } else {
+                      yield encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn));
+                    }
                   }
                 }
                 await driver.sendBufferedEvents(replayEvents(), handlers.signal);

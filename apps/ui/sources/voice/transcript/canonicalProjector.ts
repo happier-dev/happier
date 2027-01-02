@@ -539,10 +539,16 @@ export function createCanonicalVoiceTranscriptProjector(deps: CanonicalVoiceTran
         ? null
         : Object.freeze({ epoch, attemptIdentity })
     ),
-    snapshot: (): readonly CanonicalVoiceTranscriptItem[] => Object.freeze(
-      [...items.values()].sort((left, right) => (
+    snapshot: (): readonly CanonicalVoiceTranscriptItem[] => {
+      const visible: CanonicalVoiceTranscriptItem[] = [];
+      for (const item of items.values()) {
+        // Keep wordless finals for revision ordering without publishing a row.
+        if (item.final && item.role === 'user' && !item.text.trim()) continue;
+        visible.push(item);
+      }
+      return Object.freeze(visible.sort((left, right) => (
         left.firstSequence - right.firstSequence || left.itemId.localeCompare(right.itemId)
-      )),
-    ),
+      )));
+    },
   });
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, segmentSentencesForSynthesis, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
-import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { hostedVoiceReplayQuestionItemId, type HostedVoiceConversationStopCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import { VOICE_REALTIME_AWAITING_SESSION_REPLY } from '@happier-dev/protocol/voice/realtime/events';
 import { materializeActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { SESSION_MESSAGE_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/messages';
@@ -167,6 +167,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
   let turnMedia: TurnMedia = new Map();
   let latestPersonQuestion: Message | undefined;
+  let replayedQuestion: Message | undefined;
   const personQuestions = new WeakSet<Message>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond, limits);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond, limits);
@@ -909,7 +910,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               return;
             }
             const continuation = item.happier_continuation === true;
-            const freshQuestion = item.role === 'user' && firstImage !== 0 && !continuation;
+            const replayed = item.status === 'completed' && !hasImage;
+            const freshQuestion = item.role === 'user' && firstImage !== 0 && !continuation && !replayed;
             if (hasImage && (active || [...pendingTools].some(([anchor, group]) =>
               group.results.size !== group.calls.length
               && (!group.ordinarySend || (!freshQuestion && !hasPersonQuestionAfter(history.indexOf(anchor)))),
@@ -933,11 +935,16 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               });
             }
             if (freshQuestion) beginPersonQuestion(message);
+            // Replayed questions still mark whole exchanges for history trimming.
+            else if (replayed && message.role === 'user') personQuestions.add(message);
             // A leading picture for speech needs the question's words before it can earn a response.
             const pendingSpeech = hasImage && !content && !continuation;
             const scope = pendingSpeech ? 'pendingSpeech' : item.role === 'system' && continuation ? 'turn' : undefined;
             if (!queueContextMessage(message, attachedTextBytes, scope)) return;
-            if (message.role === 'user' && !pendingSpeech) responseReady = true;
+            if (message.role === 'user') {
+              if (replayed && item.id === hostedVoiceReplayQuestionItemId) replayedQuestion = message;
+              if (!replayed && !pendingSpeech) responseReady = true;
+            }
             if (hasImage && clientEventId) send('conversation.item.created', { client_event_id: clientEventId });
           } else if (item.type === 'force_message' && providers.tts && !dictation) {
             const text = Array.isArray(item.content) ? item.content.map(part => string(record(part).text)).join('') : '';
@@ -952,7 +959,15 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           releaseTurnMedia();
           break;
         case 'response.create': {
-          textOutputRequested = readTextOutput(record(event.response).output_modalities) ?? sessionTextOutput;
+          const response = record(event.response);
+          const inputReference = Array.isArray(response.input) && response.input.length === 1 ? record(response.input[0]) : {};
+          if (inputReference.type === 'item_reference' && inputReference.id === hostedVoiceReplayQuestionItemId
+            && replayedQuestion && history.includes(replayedQuestion)) {
+            beginPersonQuestion(replayedQuestion, true);
+            replayedQuestion = undefined;
+            responseReady = true;
+          }
+          textOutputRequested = readTextOutput(response.output_modalities) ?? sessionTextOutput;
           if (input?.committed) input.requested = true;
           else void respond(settleEmptyResponse);
           break;

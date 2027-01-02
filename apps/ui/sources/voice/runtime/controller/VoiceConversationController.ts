@@ -129,6 +129,7 @@ export type VoiceConversationControllerDeps = Readonly<{
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
   onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal, reason?: 'reconnect'): Promise<boolean>;
+  encodeReconnectedReply?(event: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue;
   /** Told at once and never waited for: the person's next words must not queue behind it. */
   onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
   onPersonTurnFinished?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
@@ -849,7 +850,7 @@ export function createVoiceConversationController(
             if (!sentObservation) {
               for (const event of replyControls ?? []) {
                 if (!owns(attempt) || !deps.isSelectionCurrent() || unanswered.stopped) break;
-                await nextConnection.sendControl(event);
+                await nextConnection.sendControl(deps.encodeReconnectedReply?.(event) ?? event);
                 attempt.replyAwaited = !unanswered.stopped;
               }
             }

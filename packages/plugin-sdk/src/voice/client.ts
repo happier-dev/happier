@@ -21,7 +21,7 @@ import type {
     VoiceGuidanceAvailability,
 } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 export type { VoiceGuidanceAvailability } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
-export { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+export { hostedVoiceReplayQuestionItemId, isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 export type {
     VoiceConversationCapabilities,
     VoiceConversationProviderRole,

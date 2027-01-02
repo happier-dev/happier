@@ -17,6 +17,8 @@ export const happierVoicePersonaIdSchema = z.custom<HappierVoicePersonaId>(
 export const hostedVoicePurposeSchema = z.enum(["conversation", "dictation"]);
 export type HostedVoicePurpose = z.infer<typeof hostedVoicePurposeSchema>;
 export const defaultHostedVoicePurpose: HostedVoicePurpose = "conversation";
+/** On a replacement socket, the App can explicitly request an owed reply to this replayed item. */
+export const hostedVoiceReplayQuestionItemId = 'happier_replayed_question';
 export const voiceHeartbeatIntervalMs = 15_000;
 /** A Home update keeps the Home silent for 23 to 44 seconds (16 measured, one took 68), and the bridge reports only every 15. */
 export const voiceHeartbeatGraceMs = 5 * voiceHeartbeatIntervalMs;
