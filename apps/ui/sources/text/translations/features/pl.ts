@@ -12099,6 +12099,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Home nie mógł odczytać zapisanych ustawień tego dostawcy.",
         oidcEndpointForbidden: "Ten Home nie zezwala na jeden z adresów logowania dostawcy.",
         oidcIssuerMismatch: "Wystawca wskazany przez dostawcę nie odpowiada zapisanemu adresowi URL wystawcy.",
+        oidcClientAuthenticationFailed: "Dostawca odrzucił identyfikator klienta lub klucz tajny klienta tego połączenia.",
         oidcDiscoveryFailed: "Home nie mógł odczytać konfiguracji OpenID Connect dostawcy.",
     } };
 

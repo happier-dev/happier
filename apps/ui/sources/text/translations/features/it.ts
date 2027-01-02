@@ -12077,6 +12077,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "La Home non ha potuto leggere le impostazioni salvate di questo provider.",
         oidcEndpointForbidden: "Questa Home non consente uno degli indirizzi di accesso del provider.",
         oidcIssuerMismatch: "L’issuer indicato dal provider non corrisponde al relativo URL salvato.",
+        oidcClientAuthenticationFailed: "Il provider ha rifiutato l’ID client o il client secret di questa connessione.",
         oidcDiscoveryFailed: "La Home non ha potuto leggere la configurazione OpenID Connect del provider.",
     } };
 

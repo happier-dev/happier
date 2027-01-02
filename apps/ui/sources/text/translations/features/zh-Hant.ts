@@ -11985,6 +11985,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Home 無法讀取此提供者已儲存的設定。",
         oidcEndpointForbidden: "此 Home 不允許使用該提供者的其中一個登入位址。",
         oidcIssuerMismatch: "提供者回報的簽發者與已儲存的簽發者網址不符。",
+        oidcClientAuthenticationFailed: "提供者未接受此連線的用戶端 ID 或用戶端密鑰。",
         oidcDiscoveryFailed: "Home 無法讀取該提供者的 OpenID Connect 設定。",
     } };
 

@@ -12063,6 +12063,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "O Home não conseguiu ler as configurações salvas deste provedor.",
         oidcEndpointForbidden: "Este Home não permite um dos endereços de login do provedor.",
         oidcIssuerMismatch: "O emissor informado pelo provedor não corresponde à URL de emissor salva.",
+        oidcClientAuthenticationFailed: "O provedor não aceitou o ID ou o segredo do cliente desta conexão.",
         oidcDiscoveryFailed: "O Home não conseguiu ler a configuração de OpenID Connect do provedor.",
     } };
 

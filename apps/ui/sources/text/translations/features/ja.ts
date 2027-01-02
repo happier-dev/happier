@@ -12024,6 +12024,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Home は、このプロバイダーの保存済み設定を読み取れませんでした。",
         oidcEndpointForbidden: "この Home では、プロバイダーのサインイン先アドレスの一つが許可されていません。",
         oidcIssuerMismatch: "プロバイダーが示す発行者が、保存済みの発行者 URL と一致しません。",
+        oidcClientAuthenticationFailed: "プロバイダーがこの接続のクライアントIDまたはクライアントシークレットを受け付けませんでした。",
         oidcDiscoveryFailed: "Home は、プロバイダーの OpenID Connect 設定を読み取れませんでした。",
     } };
 

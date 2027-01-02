@@ -16,10 +16,11 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 const routerReplaceMock = vi.hoisted(() => vi.fn());
+const routerSetParamsMock = vi.hoisted(() => vi.fn());
 const routerPushMock = vi.hoisted(() => vi.fn());
 const announceMock = vi.hoisted(() => vi.fn());
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: routerReplaceMock, push: routerPushMock } }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: routerReplaceMock, push: routerPushMock, setParams: routerSetParamsMock } }).module);
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const ReactModule = await import('react');
     return { ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
@@ -89,7 +90,7 @@ beforeEach(async () => {
     answer('identity.providers.list', { items: [], unreadableCount: 0 });
     answer('teams.externalGroupBindings.list', { items: [], nextCursor: null });
     answer('teams.groups.list', { items: [], nextCursor: null });
-    routerReplaceMock.mockReset(); routerPushMock.mockReset(); announceMock.mockReset();
+    routerReplaceMock.mockReset(); routerPushMock.mockReset(); routerSetParamsMock.mockReset(); announceMock.mockReset();
     openExternalUrlMock.mockReset().mockResolvedValue(true);
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true); vi.mocked(Modal.alertAsync).mockClear();
 });
@@ -364,7 +365,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
 
     it('does not consume or refresh when the callback has no result handle', async () => {
         await renderDetail({ purpose: 'identity_connection_test', resultHandle: null, error: null });
-        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(routerSetParamsMock).toHaveBeenCalledOnce());
         expect(harness.requestsFor(consumePath)).toHaveLength(0);
         expect(harness.requestsFor(listPath)).toHaveLength(1);
     });
@@ -395,10 +396,27 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(harness.requestsFor(listPath).length).toBeGreaterThan(1);
     });
 
+    it('shows the returned provider refusal after clearing the browser or installed App callback', async () => {
+        const refused = { purpose: 'identity_connection_test', resultHandle: null, error: 'oidc_client_authentication_failed' } as const;
+        const message = 'The provider didn’t accept this connection’s client ID or client secret.';
+        const screen = await renderDetail(refused);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(message));
+        expect(routerReplaceMock).not.toHaveBeenCalled();
+        expect(routerSetParamsMock).toHaveBeenCalledWith({
+            flow: undefined, purpose: undefined, resultHandle: undefined, error: undefined,
+        });
+        await screen.update(<IdentityConnectionDetailScreen serverId={serverId} teamId="team-1" connectionId="connection-1" />);
+        expect(screen.getTextContent()).toContain(message);
+        announceMock.mockClear();
+        await screen.update(<IdentityConnectionDetailScreen serverId={serverId} teamId="team-1" connectionId="connection-1" testReturn={refused} />);
+        await waitForHomeGovernance(() => expect(announceMock).toHaveBeenCalledWith(message));
+        expect(harness.requestsFor(consumePath)).toHaveLength(0);
+    });
+
     it('does not publish a refresh when the Home refuses the result', async () => {
         harness.answer(serverId, consumePath, { status: 403, body: { error: 'team_forbidden' } });
         await renderDetail({ purpose: 'identity_connection_test', resultHandle: 'result-1', error: null });
-        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(routerSetParamsMock).toHaveBeenCalledOnce());
         expect(harness.requestsFor(consumePath)).toHaveLength(1);
         expect(harness.requestsFor(listPath)).toHaveLength(1);
     });
@@ -413,7 +431,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(screen.findByTestId('team-identity-test')?.props.disabled).toBe(true);
         expect(screen.findByTestId('team-identity-disable')?.props.disabled).toBe(true);
         await act(async () => held.resolve());
-        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(routerSetParamsMock).toHaveBeenCalledOnce());
     });
 
     it('opens the exact Team test URL after native Ask confirmation through the immediate completion', async () => {

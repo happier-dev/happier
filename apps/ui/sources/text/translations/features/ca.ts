@@ -12069,6 +12069,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "La Home no ha pogut llegir la configuració desada del proveïdor.",
         oidcEndpointForbidden: "Aquesta Home no permet una de les adreces d’inici de sessió del proveïdor.",
         oidcIssuerMismatch: "L’emissor que indica el proveïdor no coincideix amb l’URL desat.",
+        oidcClientAuthenticationFailed: "El proveïdor no ha acceptat l’ID o el secret de client d’aquesta connexió.",
         oidcDiscoveryFailed: "La Home no ha pogut llegir la configuració d’OpenID Connect del proveïdor.",
     } };
 

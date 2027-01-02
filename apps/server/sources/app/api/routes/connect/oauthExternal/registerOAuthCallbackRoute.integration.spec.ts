@@ -1,3 +1,4 @@
+import { Response as NetworkResponse } from "undici/index.js";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -14,7 +15,7 @@ import { createAppCloseTracker } from "../../../testkit/appLifecycle";
 import { startOidcStubServer, type OidcStubServer } from "../../../testkit/oidcStub";
 import { createExternalAuthorizeAttempt, createExternalAuthorizeUrl } from "./createExternalAuthorizeUrl";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
-import { registerTeamIdentityRoutes } from "@/app/teams/identity/registerTeamIdentityRoutes";
+import { registerScopedIdentityRoutes, registerTeamIdentityRoutes } from "@/app/teams/identity/registerTeamIdentityRoutes";
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
 import { connectConnectExternalRoutes } from "../connectRoutes.connectExternal";
 import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
@@ -44,6 +45,20 @@ async function authenticateAs(app: FastifyInstance, accountId: string): Promise<
         request.authTokenEpoch = credential.tokenEpoch;
     });
 }
+
+const issuerOrigin = "https://93.184.215.14";
+const issuerResponse = vi.hoisted(() => vi.fn<(pathname: string) => NetworkResponse>());
+vi.mock("undici/index.js", async (importOriginal) => {
+    const undici = await importOriginal<typeof import("undici")>();
+    return {
+        ...undici,
+        fetch: ((input: Parameters<typeof undici.fetch>[0], options?: Parameters<typeof undici.fetch>[1]) => {
+            const url = new URL(String(input));
+            if (url.origin !== issuerOrigin) return undici.fetch(input, options);
+            return Promise.resolve(issuerResponse(url.pathname));
+        }),
+    };
+});
 
 const workosExchange = vi.hoisted(() => vi.fn());
 // WorkOS is the external SDK boundary; catalog, normalization, OAuth and storage stay real.
@@ -523,6 +538,71 @@ describe("OAuth callback provider security binding", () => {
             expect(await db.teamMembership.count()).toBe(0);
         }
     });
+
+    it.each(["", "?desktopCallbackScheme=happier"])(
+        "returns the bounded OIDC client authentication failure to a saved Home connection (%s)",
+        async (returnScheme) => {
+            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+                HAPPIER_WEBAPP_URL: "https://home.example.test/private" });
+            const owner = await db.account.create({ data: { homeRole: "owner" } });
+            const provider = await db.identityProviderInstance.create({ data: {
+                kind: "oidc", displayName: "Company OpenID", enabled: true, firstEnabledAt: new Date(),
+                config: { v: 1, kind: "oidc", issuer: issuerOrigin, clientId: "fixture-client",
+                    clientAuthenticationMethod: "client_secret_post", scopes: "openid", httpTimeoutSeconds: 30,
+                    claims: { login: "preferred_username", email: "email", groups: "groups" },
+                    allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+                    fetchUserInfo: false, storeRefreshToken: false, ui: { buttonColor: null, iconHint: null } },
+            } });
+            await db.identityProviderInstance.update({ where: { id: provider.id }, data: {
+                encryptedSecrets: encryptString(["storage", "identity_provider_instance", provider.id, "oidc", "secrets", "v1"],
+                    JSON.stringify({ v: 1, kind: "oidc", clientSecret: "fixture-secret" })),
+            } });
+            const connection = await db.teamIdentityConnection.create({ data: {
+                providerInstanceId: provider.id,
+                externalReference: { v: 1, kind: "oidc" },
+                settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+            } });
+            issuerResponse.mockReset().mockImplementation(path => {
+                if (path === "/.well-known/openid-configuration") return NetworkResponse.json({
+                    issuer: issuerOrigin, authorization_endpoint: `${issuerOrigin}/authorize`,
+                    token_endpoint: `${issuerOrigin}/token`, jwks_uri: `${issuerOrigin}/jwks`,
+                    response_types_supported: ["code"], code_challenge_methods_supported: ["S256"],
+                });
+                if (path === "/token") return NetworkResponse.json(
+                    { error: "invalid_client", error_description: "fixture private detail" },
+                    { status: 401 },
+                );
+                throw new Error("Unexpected issuer endpoint");
+            });
+            await withAuthenticatedTestApp(app => {
+                registerScopedIdentityRoutes(app, {}, "home");
+                registerOAuthCallbackRoute(app);
+            }, async app => {
+                const start = await app.inject({
+                    method: "POST", url: `/v1/home/identity/connections/test/start${returnScheme}`,
+                    headers: { "x-test-user-id": owner.id },
+                    payload: { v: 1, connectionId: connection.id, expectedRevision: connection.revision },
+                });
+                expect(start.statusCode, start.body).toBe(200);
+                const authorize = new URL(start.json().authorizeUrl);
+                const query = new URLSearchParams({ state: authorize.searchParams.get("state")!, code: "fixture-code" });
+                const callback = await app.inject({ method: "GET", url: `/v1/oauth/${provider.id}/callback?${query}` });
+                expect(callback.statusCode).toBe(302);
+                expect(issuerResponse).toHaveBeenCalledWith("/token");
+                expect(issuerResponse).not.toHaveBeenCalledWith("/jwks");
+                const destination = new URL(callback.headers.location as string);
+                expect(destination.protocol).toBe(returnScheme ? "happier:" : "https:");
+                expect(destination.pathname).toContain(`/sign-in-providers/connections/${connection.id}`);
+                expect(Object.fromEntries(destination.searchParams)).toMatchObject({
+                    purpose: "identity_connection_test", error: "oidc_client_authentication_failed",
+                });
+                expect(destination.href).not.toContain("fixture");
+                expect(destination.searchParams.has("resultHandle")).toBe(false);
+                expect((await db.teamIdentityConnection.findUniqueOrThrow({ where: { id: connection.id } })).lastSuccessfulTestAt)
+                    .toBeNull();
+            });
+        },
+    );
 
     it("returns an installed Team connection Test and settles it only for the initiating Account", async () => {
         harness.resetEnv({

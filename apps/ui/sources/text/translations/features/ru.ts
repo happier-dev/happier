@@ -12108,6 +12108,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Home не удалось прочитать сохранённые настройки этого провайдера.",
         oidcEndpointForbidden: "В этом Home запрещён один из адресов входа провайдера.",
         oidcIssuerMismatch: "Издатель, указанный провайдером, не совпадает с сохранённым URL издателя.",
+        oidcClientAuthenticationFailed: "Провайдер отклонил ID клиента или секрет клиента этого подключения.",
         oidcDiscoveryFailed: "Home не удалось прочитать конфигурацию OpenID Connect провайдера.",
     } };
 

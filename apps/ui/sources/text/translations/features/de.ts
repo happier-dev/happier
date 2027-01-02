@@ -12078,6 +12078,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Das Home konnte die gespeicherten Einstellungen dieses Anbieters nicht lesen.",
         oidcEndpointForbidden: "Dieses Home erlaubt eine der Anmeldeadressen des Anbieters nicht.",
         oidcIssuerMismatch: "Der vom Anbieter gemeldete Aussteller stimmt nicht mit der gespeicherten Aussteller-URL überein.",
+        oidcClientAuthenticationFailed: "Der Anbieter hat die Client-ID oder das Client-Secret dieser Verbindung abgelehnt.",
         oidcDiscoveryFailed: "Das Home konnte die OpenID-Connect-Konfiguration des Anbieters nicht lesen.",
     } };
 

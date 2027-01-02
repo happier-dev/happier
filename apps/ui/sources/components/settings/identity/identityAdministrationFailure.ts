@@ -328,6 +328,7 @@ export function identityAdministrationFailureMessage(code: string, context?: 'ma
         case 'workos_organization_link_required': return t('identityAdministration.errorWorkosLinkRequired');
         case 'workos_portal_link_lost': return t('identityAdministration.workosPortalLinkLost');
         case 'team_archived': return t('teams.errors.archived');
+        case 'oidc_client_authentication_failed': return t('identityAdministration.oidcClientAuthenticationFailed');
         case 'oidc_discovery_failed': return t('identityAdministration.oidcDiscoveryFailed');
         case 'oidc_endpoint_forbidden': return t('identityAdministration.oidcEndpointForbidden');
         case 'oidc_issuer_mismatch': return t('identityAdministration.oidcIssuerMismatch');

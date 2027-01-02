@@ -11964,6 +11964,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Home 无法读取此提供商已保存的设置。",
         oidcEndpointForbidden: "此 Home 不允许使用该提供商的其中一个登录地址。",
         oidcIssuerMismatch: "提供商报告的签发者与已保存的签发者 URL 不匹配。",
+        oidcClientAuthenticationFailed: "提供商未接受此连接的客户端 ID 或客户端密钥。",
         oidcDiscoveryFailed: "Home 无法读取该提供商的 OpenID Connect 配置。",
     } };
 

@@ -213,6 +213,7 @@ export type OidcEditorWords = Readonly<{
     oidcConfigurationUnreadable: string;
     oidcEndpointForbidden: string;
     oidcIssuerMismatch: string;
+    oidcClientAuthenticationFailed: string;
     oidcDiscoveryFailed: string;
 }>;
 
@@ -449,6 +450,7 @@ export const oidcEditorWordsEnglish: Pick<Readonly<Record<IdentityAdministration
         oidcConfigurationUnreadable: "The Home couldn’t read this provider’s saved settings.",
         oidcEndpointForbidden: "This Home doesn’t allow one of the provider’s sign-in addresses.",
         oidcIssuerMismatch: "The issuer reported by the provider doesn’t match the saved issuer URL.",
+        oidcClientAuthenticationFailed: "The provider didn’t accept this connection’s client ID or client secret.",
         oidcDiscoveryFailed: "The Home couldn’t read the provider’s OpenID Connect configuration.",
     } };
 

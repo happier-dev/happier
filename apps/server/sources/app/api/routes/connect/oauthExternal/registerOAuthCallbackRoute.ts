@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ResponseBodyError } from "openid-client";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 import { brokerDigestSchemaV1 } from "@happier-dev/protocol/broker/brokerEntryV1";
@@ -1100,6 +1101,12 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 pending: pendingKey,
             }));
         } catch (error: unknown) {
+            if (isIdentityConnectionTest && error instanceof ResponseBodyError && error.error === "invalid_client") {
+                return reply.redirect(buildRedirectUrl(webAppUrl, {
+                    ...redirectBaseParams,
+                    error: "oidc_client_authentication_failed",
+                }));
+            }
             const rawCode = error instanceof Error ? error.message : "server_error";
             const code = rawCode === "auth_provider_unavailable" ? "auth_provider_configuration_changed" : rawCode;
             const safe =

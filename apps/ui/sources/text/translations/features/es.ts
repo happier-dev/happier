@@ -11964,6 +11964,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "El Home no ha podido leer la configuración guardada del proveedor.",
         oidcEndpointForbidden: "Este Home no permite una de las direcciones de inicio de sesión del proveedor.",
         oidcIssuerMismatch: "El emisor indicado por el proveedor no coincide con la URL de emisor guardada.",
+        oidcClientAuthenticationFailed: "El proveedor no ha aceptado el ID o el secreto de cliente de esta conexión.",
         oidcDiscoveryFailed: "El Home no ha podido leer la configuración de OpenID Connect del proveedor.",
     } };
 

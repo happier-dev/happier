@@ -12102,6 +12102,7 @@ const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Oidc
         oidcConfigurationUnreadable: "Le Home n’a pas pu lire les paramètres enregistrés de ce fournisseur.",
         oidcEndpointForbidden: "Ce Home n’autorise pas l’une des adresses de connexion du fournisseur.",
         oidcIssuerMismatch: "L’émetteur indiqué par le fournisseur ne correspond pas à l’URL d’émetteur enregistrée.",
+        oidcClientAuthenticationFailed: "Le fournisseur a refusé l’ID client ou le secret client de cette connexion.",
         oidcDiscoveryFailed: "Le Home n’a pas pu lire la configuration OpenID Connect du fournisseur.",
     } };
 

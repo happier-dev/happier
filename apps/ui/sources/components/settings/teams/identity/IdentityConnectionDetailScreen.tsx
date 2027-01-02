@@ -366,7 +366,11 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
 
     React.useEffect(() => {
         const testReturn = props.testReturn;
-        if (!testReturn || !connection || testReturn.purpose !== 'identity_connection_test') return;
+        if (testReturn?.purpose !== 'identity_connection_test') {
+            handledTestReturnRef.current = null;
+            return;
+        }
+        if (!connection) return;
         const key = `${props.teamId}\u0000${props.connectionId}\u0000${testReturn.resultHandle ?? ''}\u0000${testReturn.error ?? ''}`;
         if (handledTestReturnRef.current === key) return;
         handledTestReturnRef.current = key;
@@ -397,10 +401,11 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 reportActionFailure('home_unreachable');
             } finally {
                 setPending(null);
-                router.replace(detailPath());
+                // Keep the result on this screen while removing the one-use return from the route.
+                router.setParams({ flow: undefined, purpose: undefined, resultHandle: undefined, error: undefined });
             }
         })();
-    }, [client, connection, detailPath, props.connectionId, props.scope.serverId, props.teamId, props.testReturn, refresh, reportActionFailure, router]);
+    }, [client, connection, props.connectionId, props.scope.serverId, props.teamId, props.testReturn, refresh, reportActionFailure, router]);
 
     const header = <PageHeader
         testID="identity-connection-header"
