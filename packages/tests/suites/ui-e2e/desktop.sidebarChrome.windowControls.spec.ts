@@ -54,32 +54,16 @@ async function launchDesktopShell(page: Page, params: Readonly<{
   await createAccountWithoutDaemon({ page, uiBaseUrl: params.uiBaseUrl });
 }
 
-async function readUtilityRowTestIds(page: Page): Promise<string[]> {
-  return await page.getByTestId('desktop-sidebar-chrome-utility-row').evaluate((node) => {
-    return Array.from(node.children)
-      .map((child) => child.getAttribute('data-testid'))
-      .filter((testId): testId is string => typeof testId === 'string' && testId.length > 0);
-  });
-}
-
-async function dragFromMainContentTitlebar(page: Page): Promise<void> {
-    const sidebarBox = await page.getByTestId('desktop-sidebar-chrome').boundingBox();
-    if (!sidebarBox) throw new Error('missing desktop sidebar chrome bounds');
-
-    await page.mouse.move(sidebarBox.x + sidebarBox.width + 96, 40);
-    await page.mouse.down();
-    await page.mouse.up();
-}
-
-async function doubleClickMainContentTitlebar(page: Page): Promise<void> {
-    const sidebarBox = await page.getByTestId('desktop-sidebar-chrome').boundingBox();
-    if (!sidebarBox) throw new Error('missing desktop sidebar chrome bounds');
-
-    await page.mouse.dblclick(sidebarBox.x + sidebarBox.width + 96, 40);
+async function titleStripDragPoint(page: Page): Promise<{ x: number; y: number }> {
+  const strip = await page.getByTestId('app-shell-title-strip').boundingBox();
+  if (!strip) throw new Error('missing App title strip bounds');
+  return { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 };
 }
 
 test.describe('ui e2e: desktop sidebar chrome window controls', () => {
   test.describe.configure({ mode: 'serial' });
+  // The fake Windows bridge and the webview must present the same platform.
+  test.use({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' });
 
   const suiteDir = run.testDir('desktop-sidebar-chrome-suite');
 
@@ -124,34 +108,35 @@ test.describe('ui e2e: desktop sidebar chrome window controls', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('renders shell-owned desktop controls and update status in the wide sidebar', async ({ page }) => {
+  test('renders desktop controls in the title strip and update status in navigation', async ({ page }) => {
     test.setTimeout(420_000);
     if (!uiBaseUrl) throw new Error('missing ui base url');
 
     await launchDesktopShell(page, { uiBaseUrl, updateVersion: '9.9.9' });
 
-    await expect(page.getByTestId('desktop-sidebar-chrome')).toHaveCount(1, { timeout: 60_000 });
-    await expect(page.getByTestId('sidebar-view').locator('[data-testid="desktop-sidebar-chrome"]')).toHaveCount(1);
+    const titleStrip = page.getByTestId('app-shell-title-strip');
+    await expect(titleStrip).toBeVisible({ timeout: 60_000 });
+    const trailing = titleStrip.getByTestId('app-shell-title-strip-trailing');
+    await expect(trailing.getByTestId('desktop-window-controls-host')).toHaveCount(1);
     await expect(page.getByTestId('desktop-window-controls-host')).toHaveCount(1);
     await expect(page.getByTestId('desktop-window-controls-minimize')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('desktop-window-controls-toggle-maximize')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('desktop-window-controls-close')).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByTestId('sidebar-shell-app-update-status-tag')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('app-rail-updates')).toBeVisible({ timeout: 60_000 });
 
-    await expect.poll(async () => readUtilityRowTestIds(page), { timeout: 60_000 }).toEqual([
-      'sidebar-back-button',
-      'sidebar-forward-button',
-      'sidebar-inbox-button',
-      'nav-settings',
-      'sidebar-collapse-button',
-    ]);
+    for (const id of ['app-shell-back', 'app-shell-forward', 'app-shell-column-toggle']) {
+      await expect(titleStrip.getByTestId(id)).toBeVisible({ timeout: 60_000 });
+    }
+    await expect(page.getByTestId('app-sidebar-nav:inbox')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible({ timeout: 60_000 });
 
-    await dragFromMainContentTitlebar(page);
+    const point = await titleStripDragPoint(page);
+    await page.mouse.click(point.x, point.y);
     await expect.poll(async () => readFakeTauriDesktopState(page), { timeout: 60_000 }).toMatchObject({
       controls: { dragCount: 1 },
     });
 
-    await doubleClickMainContentTitlebar(page);
+    await page.mouse.dblclick(point.x, point.y);
     await expect.poll(async () => readFakeTauriDesktopState(page), { timeout: 60_000 }).toMatchObject({
       controls: {
         toggleMaximizeCount: 1,
@@ -182,8 +167,9 @@ test.describe('ui e2e: desktop sidebar chrome window controls', () => {
 
     await expect(page.getByTestId('desktop-window-controls-host')).toHaveCount(0);
     await expect(page.getByTestId('desktop-window-controls-minimize')).toHaveCount(0);
-    await expect(page.getByTestId('desktop-sidebar-chrome-controls-row')).toHaveCount(0);
-    await expect(page.getByTestId('desktop-sidebar-chrome-utility-row')).toHaveCount(0);
+    const titleStrip = page.getByTestId('app-shell-title-strip');
+    await expect(titleStrip).toBeVisible();
+    await expect(titleStrip).not.toHaveAttribute('data-desktop-window-drag-region', 'true');
   });
 
   test('admits synthetic pet tray activity through the desktop bridge without global chrome', async ({ page }) => {
