@@ -29,6 +29,7 @@ const { nativeSecureStore, asyncStorage } = vi.hoisted(() => ({
 vi.mock('expo-secure-store', () => ({
     getItemAsync: async (key: string) => nativeSecureStore.get(key) ?? null,
     setItemAsync: async (key: string, value: string) => { nativeSecureStore.set(key, value); },
+    deleteItemAsync: async (key: string) => { nativeSecureStore.delete(key); },
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({
     default: {
@@ -94,10 +95,11 @@ import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/c
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { readDeploymentReceipt } from './deploymentReadService';
 import { claimHostedDeploymentInTx, settleHostedDeploymentInTx } from './deploymentService';
-import { registerTeamCredentialResourceRoutes } from '../teams/credentials/registerTeamCredentialResourceRoutes';
+import { registerTeamRoutes } from '../teams/registerTeamRoutes';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -1490,7 +1492,12 @@ describe('hosted deployment admission', () => {
         });
     });
 
-    it.each(['plain', 'e2ee'] as const)('uses the owner’s broker consent through deployment in a %s Account', async mode => {
+    it.each([
+        ['uses the owner’s broker consent through deployment in a plain Account', 'plain', 'owner'],
+        ['uses the owner’s broker consent through deployment in an e2ee Account', 'e2ee', 'owner'],
+        ['restores a Team member’s deployment Use from a plain Account', 'plain', 'member'],
+        ['restores a later member’s deployment Use from an e2ee Account', 'e2ee', 'later member'],
+    ] as const)('%s', async (_title, mode, scenario) => {
         vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
         const recoverySecret = randomBytes(32);
@@ -1630,7 +1637,7 @@ describe('hosted deployment admission', () => {
                             ) });
                         }
                         const response = await provider(url, { ...init, redirect: 'error' });
-                        if (pathname !== '/v13/deployments' || init?.method !== 'POST') return response;
+                        if (scenario !== 'owner' || pathname !== '/v13/deployments' || init?.method !== 'POST') return response;
                         if (lostCreate) {
                             const body = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
                             lostCreate.operationId = body.meta?.happierDeploymentOperationId;
@@ -1710,14 +1717,27 @@ describe('hosted deployment admission', () => {
                         : sealSavedSecretResourceStoredContentV1({ mode, resourceId: credential.resourceId,
                             content: renamed, resourceDataKey, randomBytes });
                     expect(renamedContent.broker?.entryDigest).toBe(entry.entryDigest);
-                    const renamedReply = await post('/v1/account/saved-secrets/resources/update', {
-                        resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
-                        ...(mode === 'plain' ? { displayName: renamed.name } : {}),
-                        kind, storedContent: renamedContent,
-                    });
-                    expect(renamedReply.statusCode, renamedReply.body).toBe(200);
-                    credential.resourceRevision = renamedReply.json<{ revision: number }>().revision;
-                    expect(credential.resourceRevision).toBe(2);
+                    const renameKey = async () => {
+                        const renamedReply = await post('/v1/account/saved-secrets/resources/update', {
+                            resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+                            ...(mode === 'plain' ? { displayName: renamed.name } : {}),
+                            kind, storedContent: renamedContent,
+                        });
+                        expect(renamedReply.statusCode, renamedReply.body).toBe(200);
+                        credential.resourceRevision = renamedReply.json<{ revision: number }>().revision;
+                        expect(credential.resourceRevision).toBe(2);
+                    };
+                    if (scenario !== 'owner') {
+                        const { runTeamSavedKeyDeploymentJourney } = await import('./teamSavedKeyDeploymentJourney.composed.testkit');
+                        await runTeamSavedKeyDeploymentJourney({
+                            mode, laterMember: scenario === 'later member', homeId: serverId, brokerId, proofLifetimeMs,
+                            wrappingKey: appBroker.pin.wrappingKey, brokerOrigin: origin, provider, home: app,
+                            owner: { accountId: account.id, credentials: authority.credentials }, repository: source.source.repository,
+                            credential, renameKey, pluginId, sha,
+                        });
+                        return;
+                    }
+                    await renameKey();
                     const grantsReply = await post('/v1/account/saved-secrets/resources/grants', {
                         resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
                         accountGrants: [], teamGrants: [], groupGrants: [],
@@ -2778,7 +2798,8 @@ describe('hosted deployment admission', () => {
                 } finally { await broker.close(); }
             } finally { await storage.close(); }
         }, mode, recoverySecret, false, brokerPlatformKey, app => {
-            registerTeamCredentialResourceRoutes(app);
+            registerTeamRoutes(app);
+            projectSourceRoutes(app);
             kvRoutes(app);
             app.addHook('preHandler', (request, reply, done) => {
                 if (request.headers['x-test-variable-disconnect']) {

@@ -226,10 +226,13 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const ownResources = React.useMemo(() => resource ? [resource] : [], [resource]);
     const share = useTeamCredentialShareStates(context.scope, ownResources);
     const shareState = resource ? share.stateFor(resource) : null;
-    const needsShareAgain = shareState?.kind === 'share_again' && shareState.recorded === null;
+    const savedKeyNeedsShareAgain = (showFull || props.section === 'access') && resource?.source?.kind === 'saved_secret'
+        && resource.readiness.kind === 'source_unavailable' && resource.readiness.reason === 'share_again_required';
+    const needsShareAgain = shareState?.kind === 'share_again'
+        && (savedKeyNeedsShareAgain || (showFull && shareState.recorded === null));
     const reloadShare = () => { share.reload(); void view.reload(); };
     const shareAgain = useTeamCredentialShareAgain({
-        context, resource, share: showFull && needsShareAgain ? shareState : null, name: view.displayName,
+        context, resource, share: needsShareAgain ? shareState : null, name: view.displayName,
         onShared: () => { setNotice(null); reloadShare(); },
         onChanged: reloadShare,
     });
@@ -612,7 +615,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                 />
             ) : null}
 
-            {showFull && needsShareAgain ? (
+            {needsShareAgain ? (
                 <ItemGroup description={shareAgain.notice ?? t('teams.credentials.share.againCause')}>
                     <Item
                         testID="team-credential-edit-share-again"
@@ -705,13 +708,23 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         if (!canSave || busy) return;
                         const requestedTargetKey = targetKey;
                         const audienceChanged = resource.capabilities.manageAudience && resourceDraft.hasAudienceChanges();
-                        const brokerShareSource = audienceChanged && sourceCustodian && source?.kind === 'connected_account'
-                            && brokerPlacement === null && deliveryPolicy.preferredAllowedModes.includes('brokered') ? source : null;
-                        const selectedAccountIds = brokerShareSource ? [...audience.members].flatMap(([membershipId, routes]) => {
-                            if (!routes.includes('brokered') || resourceDraft.baseline.audience.members.get(membershipId)?.includes('brokered')) return [];
-                            const accountId = audienceAccountIdOf.current?.(membershipId);
-                            return accountId ? [accountId] : [];
-                        }) : [];
+                        const previousAudience = resourceDraft.baseline.audience;
+                        const addsUseForEveryone = audience.allMembers?.includes('brokered') === true
+                            && previousAudience.allMembers?.includes('brokered') !== true;
+                        const addsGroupUse = [...audience.groups].some(([groupId, routes]) =>
+                            routes.includes('brokered') && previousAudience.groups.get(groupId)?.includes('brokered') !== true);
+                        const addedMemberUse = [...audience.members].filter(([membershipId, routes]) =>
+                            routes.includes('brokered') && previousAudience.members.get(membershipId)?.includes('brokered') !== true);
+                        const preparesSavedKey = source?.kind === 'saved_secret'
+                            && (addsUseForEveryone || addsGroupUse || addedMemberUse.length > 0);
+                        const brokerShareSource = audienceChanged && sourceCustodian && brokerPlacement === null
+                            && deliveryPolicy.preferredAllowedModes.includes('brokered')
+                            && (source?.kind === 'connected_account' || preparesSavedKey) ? source : null;
+                        const selectedAccountIds = brokerShareSource && !(preparesSavedKey && (addsUseForEveryone || addsGroupUse))
+                            ? addedMemberUse.flatMap(([membershipId]) => {
+                                const accountId = audienceAccountIdOf.current?.(membershipId);
+                                return accountId ? [accountId] : [];
+                            }) : [];
                         const finishSave = async ({ revision }: TeamCredentialResourceMutationResultV1) => {
                             const brokerFailure = brokerShareSource ? await submitTeamCredentialBrokerShare({
                                 scope: context.scope, source: brokerShareSource, teamId: context.address.teamId, resourceId,
@@ -721,6 +734,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                             setBasis(revision);
                             resourceDraft.reset(resourceDraft.draft);
                             if (brokerFailure) {
+                                if (preparesSavedKey && brokerFailure.code !== 'share_again_required') reloadShare();
                                 refused(brokerFailure.code, credentialFailureMessage(brokerFailure, brokerPlacement) ?? t('teams.errors.generic'));
                                 return;
                             }
