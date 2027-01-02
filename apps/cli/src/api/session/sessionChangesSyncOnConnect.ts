@@ -400,6 +400,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     reconcilePendingExecutionRunTarget?: ((runId: string) => void) | null;
     refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
     refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[], approvalProfileArtifactIds?: readonly string[]) => Promise<void>;
+    readUnavailableLaunchCatalogs?: () => readonly AccountCatalog[];
     onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
     connectionSupervisor?: ManagedConnectionSupervisor | null;
     onDebug: (message: string, data?: unknown) => void;
@@ -514,6 +515,8 @@ export async function runSessionChangesSyncOnConnect(params: {
             await refreshDemandedAccountCatalogs();
             if (pageFull) publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
             await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
+        } else {
+            await refreshDemandedAccountCatalogs(params.readUnavailableLaunchCatalogs?.() ?? []);
         }
         return;
     }
@@ -547,6 +550,10 @@ export async function runSessionChangesSyncOnConnect(params: {
         ? ACCOUNT_CATALOGS
         : (() => {
             const direct = new Set<AccountCatalog>(readAccountCatalogChangePlan(changes));
+            // An offline launch missed the current rows, even if they have not changed.
+            if (params.reason === 'connect') {
+                for (const catalog of params.readUnavailableLaunchCatalogs?.() ?? []) direct.add(catalog);
+            }
             if (approvalProfileChange) direct.add('approvalProfiles');
             if (highestAccountSettingsVersion !== null) {
                 const legacyCatalogs = ACCOUNT_CATALOGS.filter(

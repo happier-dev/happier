@@ -5600,6 +5600,19 @@ async function runHostedSessionRuntime(
   });
   // Without this the Home would send its general alert beside the first request's own one.
   if (runtimeAuthority.scope === 'account') void prepareOwnRequestExpoPush(readSessionOpenAccountOperation).catch(() => {});
+  const coldSkillReach = runnerSkills?.reach?.rules === null ? runnerSkills.reach : undefined;
+  const readSkillObservation = (context: NonNullable<RunnerSkillsResult['reach']>['context']) => {
+    if (!isSessionOpenAccountCurrent()) return null;
+    const operation = readSessionOpenAccountOperation();
+    const snapshot = operation?.readSnapshot();
+    const catalog = snapshot?.promptLibraryCatalog;
+    if (!snapshot || !catalog) return null;
+    const read = readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules',
+      rawSettings: snapshot.source === 'none' ? undefined : snapshot.rawSettings });
+    if (read.status !== 'ready' || read.record.key !== 'skill-rules') return null;
+    return { operation, snapshot, catalog, rules: { context, rules: read.record.value.rules,
+      catalog: { revision: read.revision, authority: read.authority } } };
+  };
   let reportedWorkerTurnSessionId: string | undefined;
   const runSessionLoopLifecycleFn = deps.runSessionLoopLifecycleFn ?? (await import('./lifecycle')).runSessionLoopLifecycle;
   lifecycleOwnsConstructionResources = true;
@@ -5687,16 +5700,29 @@ async function runHostedSessionRuntime(
         ...(capabilitySelectionInitialOwnerMetadata && readCapabilitySelectionOwnerMetadata && publishOwnerRuntimeFacts
           ? { ownerMetadata: { initial: capabilitySelectionInitialOwnerMetadata, read: readCapabilitySelectionOwnerMetadata,
             publish: publishOwnerRuntimeFacts } } : {}),
-        ...(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId && runnerSkills?.selectedIds
+        ...(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+          && (runnerSkills?.selectedIds || runnerSkills?.unavailable)
           ? { admittedSkillSelection: {
-            initial: runnerSkills.selectedIds,
+            initial: runnerSkills.selectedIds ?? [],
             read: async (signal: AbortSignal, accountChangesCursor?: number) =>
               (await readProtectedSkills('observe', signal, accountChangesCursor)).selectedIds ?? null,
           } } : {}),
         initialSkillRules: runnerSkills?.reach,
-        initialMcpRules: runnerMcpReach,
+        initialMcpRules: typeof runnerMcpReach === 'function' ? 'unavailable' : runnerMcpReach,
+        recoverMcpRules: typeof runnerMcpReach === 'function' ? signal => {
+          if (!isSessionOpenAccountCurrent()) return null;
+          const operation = readSessionOpenAccountOperation();
+          const snapshot = operation?.readSnapshot();
+          const catalog = snapshot?.mcpServerCatalog;
+          if (!snapshot || catalog?.status !== 'ready' || catalog.authority !== 'active') return null;
+          return { catalog, read: async () => {
+            const reach = await runnerMcpReach(snapshot, signal);
+            return !signal.aborted && isSessionOpenAccountCurrent()
+              && operation?.readSnapshot()?.mcpServerCatalog === catalog ? reach : null;
+          } };
+        } : undefined,
         readMcpRules: () => {
-          if (!isSessionOpenAccountCurrent() || !runnerMcpReach) return null;
+          if (!isSessionOpenAccountCurrent() || !runnerMcpReach || typeof runnerMcpReach === 'function') return null;
           const snapshot = readSessionOpenAccountOperation()?.readSnapshot();
           if (snapshot?.mcpServerCatalog?.status !== 'ready' || snapshot.mcpServerCatalog.authority !== 'active') return null;
           const settings = readMcpServersSettingsFromAccountSettings(snapshot);
@@ -5706,15 +5732,24 @@ async function runHostedSessionRuntime(
               rules: settings.bindings.filter(rule => rule.serverId === item.itemId) })) };
         },
         readSkillRules: () => {
-          if (!isSessionOpenAccountCurrent() || !runnerSkills?.reach) return null;
-          const snapshot = readSessionOpenAccountOperation()?.readSnapshot();
-          if (!snapshot?.promptLibraryCatalog) return null;
-          const read = readPromptLibraryCatalogRecordV1({ catalog: snapshot.promptLibraryCatalog, key: 'skill-rules',
-            rawSettings: snapshot.source === 'none' ? undefined : snapshot.rawSettings });
-          return read.status === 'ready' && read.record.key === 'skill-rules'
-            ? { context: runnerSkills.reach.context, rules: read.record.value.rules, featureEnabled: runnerSkills.reach.featureEnabled,
-                catalog: { revision: read.revision, authority: read.authority } } : null;
+          const reach = runnerSkills?.reach;
+          if (!reach?.rules) return null;
+          const observed = readSkillObservation(reach.context);
+          return observed ? { ...observed.rules, featureEnabled: reach.featureEnabled } : null;
         },
+        recoverSkillRules: coldSkillReach ? signal => {
+          const observed = readSkillObservation(coldSkillReach.context);
+          if (!observed?.operation) return null;
+          const { catalog, operation, rules, snapshot } = observed;
+          return { catalog, read: async () => {
+            const { resolveFirstPartySkillFeatures } = await import('@/prompts/skills/runtime/resolveFirstPartySkillFeatures');
+            const featureEnabled = await resolveFirstPartySkillFeatures({
+              serverUrl: operation.serverHttpBaseUrl, settings: snapshot.settings, signal,
+            });
+            return !signal.aborted && isSessionOpenAccountCurrent()
+              && operation.readSnapshot()?.promptLibraryCatalog === catalog ? { ...rules, featureEnabled } : null;
+          } };
+        } : undefined,
         subscribeAccountSettings: listener => {
           if (protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
             return currentLifecycleSession.subscribeProtectedPromptLibraryChange?.(listener) ?? (() => {});

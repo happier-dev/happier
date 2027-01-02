@@ -138,7 +138,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { HAPPIER_ACTION_DISCOVERY_GUIDANCE_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
+import { FIRST_PARTY_SKILLS_V1, HAPPIER_ACTION_DISCOVERY_GUIDANCE_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import type {
   AgentSessionRealtimeConversation,
   AgentSessionRealtimeHandle,
@@ -2973,8 +2973,22 @@ describe('runHostSessionRuntime', () => {
     { overridden: true, miswired: false, duringPreparation: false, mcpRules: true },
     { overridden: false, miswired: true, duringPreparation: false, mcpRules: true },
     { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'runner-first' },
-    { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'daemon-first' }])(
-    'applies a recorded Account invalidation through Session-client hydration with unchanged Session selection %j', async ({ overridden, miswired, duringPreparation, ownMetadataWake, loadingAtAdmission, mcpRules, startOff, operationsOnly, protectedWakeOrder }) => {
+    { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'daemon-first' },
+    { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'runner-first', protectedCold: 'restored' },
+    { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'runner-first', protectedCold: 'withdrawn' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'terminal' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon', offlineCatalog: 'skills' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon', offlineCatalog: 'mcp' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon', offlineCatalog: 'empty' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'terminal', wholeHome: 'refused' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'terminal', wholeHome: 'silent' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, wholeHome: 'service' },
+    { overridden: false, miswired: false, duringPreparation: false, featureChanges: true },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon', serviceRecovery: 'settled' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon', serviceRecovery: 'question' },
+    { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, reconnectEvidence: 'daemon', offlineCatalog: 'skills', serviceRecovery: 'turn-reads-first' }])(
+    'applies a recorded Account invalidation through Session-client hydration with unchanged Session selection %j', async ({ overridden, miswired, duringPreparation, ownMetadataWake, loadingAtAdmission, mcpRules, startOff, operationsOnly, protectedWakeOrder, reconnectEvidence, offlineCatalog, protectedCold, wholeHome, featureChanges, serviceRecovery }) => {
     const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
     const { createAuthenticatedTestApp } = await import('../../../../../../server/sources/app/api/testkit/sqliteFastify');
     const { changesRoutes } = await import('../../../../../../server/sources/app/api/routes/changes/changesRoutes');
@@ -3034,7 +3048,53 @@ describe('runHostSessionRuntime', () => {
     const promptReaders: Array<'writer' | 'requester' | 'unexpected'> = [];
     let writerAuthorization: string | undefined;
     let requesterAuthorization: string | undefined;
-    app.addHook('onRequest', async request => {
+    let catalogOffline = false;
+    let homeOffline = false;
+    const reachedOfflineHome = createDeferred<void>();
+    const returnHome = createDeferred<void>();
+    const birthGate = createDeferred<NonNullable<ApiSessionClientOptions['sessionBirth']>>();
+    const askedToWaitForBirth = createDeferred<void>();
+    const nativeOpened = createDeferred<void>();
+    const workflows = FIRST_PARTY_SKILLS_V1.find(skill => skill.requiresFeature === 'workflows');
+    if (!workflows) throw new Error('Missing first-party Workflows Skill');
+    let workflowsEnabled = !featureChanges;
+    if (wholeHome || serviceRecovery || featureChanges) {
+      app.get('/v1/auth/ping', async () => ({ ok: true }));
+      app.get('/v1/features', async () => {
+        return { features: { workflows: { enabled: workflowsEnabled } },
+          capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_account_rule_fixture' }, session: {} } };
+      });
+    }
+    let sessionSocketUnavailable = false;
+    let rejectedSessionConnections = 0;
+    let catalogReadsAfterReturn = 0;
+    const servedChangesPages: unknown[][] = [];
+    if (serviceRecovery) app.addHook('onSend', async (request, _reply, payload) => {
+      if (request.url.split('?')[0] !== '/v2/changes' || typeof payload !== 'string') return;
+      const response: { changes?: unknown[] } = JSON.parse(payload);
+      if (response.changes) servedChangesPages.push(response.changes);
+    });
+    const rejectedCatalogs = new Set<string>();
+    app.addHook('onRequest', async (request, reply) => {
+      if (homeOffline) {
+        reachedOfflineHome.resolve();
+        if (wholeHome === 'silent') await returnHome.promise;
+        // A held request receives no reply, including when a new connection can reach Home again.
+        request.raw.socket.destroy();
+        return reply;
+      }
+      if (serviceRecovery && !catalogOffline && request.method === 'GET'
+        && request.url.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) catalogReadsAfterReturn += 1;
+      if (catalogOffline && request.method === 'GET') {
+        const failedRoute = (offlineCatalog === 'skills' ? [PROMPT_LIBRARY_ROWS_ROUTE_V1]
+          : offlineCatalog === 'mcp' ? [MCP_SERVER_CATALOG_ROWS_ROUTE_V1]
+          : [MCP_SERVER_CATALOG_ROWS_ROUTE_V1, PROMPT_LIBRARY_ROWS_ROUTE_V1]).find(route => request.url.startsWith(route));
+        if (failedRoute) {
+          rejectedCatalogs.add(failedRoute);
+          await reply.code(500).send({ message: 'Fixture catalog unavailable' });
+          return;
+        }
+      }
       if (protectedWakeOrder && request.method === 'GET' && request.url.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) {
         const authorization = request.headers.authorization;
         promptReaders.push(authorization === undefined ? 'unexpected'
@@ -3056,10 +3116,18 @@ describe('runHostSessionRuntime', () => {
       }
     });
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 1 } });
-    for (const key of PromptLibraryCatalogKeyV1Schema.options) await db.userKVStore.create({ data: {
-      accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 1,
-      value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1(key) })),
-    } });
+    for (const key of PromptLibraryCatalogKeyV1Schema.options) {
+      const record = emptyPromptLibraryRecordV1(key);
+      if (featureChanges && record.key === 'skill-rules') {
+        record.value.rules = applyReachRulesChangeV1([], {
+          kind: 'write', write: { place: { t: 'allMachines' }, state: 'off' },
+        }, { nowMs: Date.now(), newId: () => 'workflow-feature-off' }).map(rule => ({ ...rule, skillId: workflows.skillId }));
+      }
+      await db.userKVStore.create({ data: {
+        accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 1,
+        value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: record })),
+      } });
+    }
     const actionCredentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
     const credentials = protectedWakeOrder
       ? { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null }
@@ -3087,7 +3155,12 @@ describe('runHostSessionRuntime', () => {
       } });
       return stored;
     })() : actionCredentials;
-    const sockets = new Server(app.server, { path: '/v1/updates' });
+    const sockets = new Server(app.server, { path: '/v1/updates',
+      allowRequest: (_request, accept) => {
+        if (sessionSocketUnavailable) rejectedSessionConnections += 1;
+        accept(null, !homeOffline && !sessionSocketUnavailable);
+      },
+    });
     sockets.use((socket, next) => {
       void (async () => {
         const token: unknown = socket.handshake.auth.token;
@@ -3118,7 +3191,10 @@ describe('runHostSessionRuntime', () => {
     await db.session.create({ data: { id: harness.session.sessionId, tag: 'rule-live-apply',
       accountId: account.id, metadata: '{}', encryptionMode: 'plain' } });
     harness.opts.credentials = credentials;
-    harness.opts.startedBy = 'daemon';
+    harness.opts.startedBy = reconnectEvidence === 'terminal' ? 'terminal' : 'daemon';
+    if (reconnectEvidence === 'terminal') {
+      await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, startedBy: 'terminal' }));
+    }
     if (mcpRules) harness.session.getServerIdentityId = () => 'srv_account_rule_fixture';
     // Daemon IPC is outside this host process. Admit its exact typed marker
     // receipt, keeping the host's real lifecycle observation and drain intact.
@@ -3164,7 +3240,7 @@ describe('runHostSessionRuntime', () => {
         const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'rule-mcp', name: 'rule-mcp',
           transport: 'http', remote: { url: 'https://example.com/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1 }],
           bindings: [{ id: 'rule-mcp-machine', serverId: 'rule-mcp', target: { t: 'machine', machineId: 'machine-1' },
-            enabled: !startOff, createdAt: 1, updatedAt: 1 }] });
+            enabled: !startOff && offlineCatalog !== 'empty', createdAt: 1, updatedAt: 1 }] });
         await db.userKVStore.create({ data: { accountId: account.id, key: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, version: 1,
           value: new TextEncoder().encode(JSON.stringify(sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog }))) } });
         delete harness.deps.resolveRunnerMcpServersFn;
@@ -3185,7 +3261,17 @@ describe('runHostSessionRuntime', () => {
       const admitted = getActiveAccountSettingsSnapshot();
       if (!admitted) throw new Error('Missing admitted Account');
       setActiveAccountSettingsSnapshot({ ...admitted, promptLibraryCatalog: undefined });
+      if (serviceRecovery) {
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
+        await persistence.writeAccountChangesCursor(account.id, seq);
+        sessionSocketUnavailable = true;
+      }
       networkClient = new ApiSessionClient(credentials.token, createPlainSessionFixture({ id: harness.session.sessionId }), {
+        ...(serviceRecovery ? { localMachineId: 'machine-1' } : {}),
+        ...(wholeHome ? { localMachineId: 'machine-1', sessionBirth: {
+          ready: birthGate.promise.then(birth => birth.ready),
+          cancel: () => { void birthGate.promise.then(birth => birth.cancel()); },
+        } } : {}),
         ...(protectedWakeOrder ? { readProtectedSessionSettings: async () => null } : {}),
         metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials },
         transport: { serverId: configuration.activeServerId, serverUrl: url,
@@ -3195,11 +3281,17 @@ describe('runHostSessionRuntime', () => {
       });
       // The split test fixture routes the runner's real Account consumer
       // binding to the same Session client's network side.
-      harness.session.bindPromptLibraryAccountOperation = networkClient.bindPromptLibraryAccountOperation.bind(networkClient);
+      const boundOperation = vi.spyOn(networkClient, 'bindPromptLibraryAccountOperation');
+      harness.session.bindPromptLibraryAccountOperation = boundOperation.bind(networkClient);
+      if (serviceRecovery) {
+        Object.defineProperty(harness.session, 'homeReadConnection', { value: networkClient.homeReadConnection });
+      }
       if (protectedWakeOrder) harness.session.subscribeProtectedPromptLibraryChange = networkClient.subscribeProtectedPromptLibraryChange.bind(networkClient);
       // Observe completion of the real socket-invoked owner, without replacing
       // its logic or issuing a test-owned catalog read that could hide mis-wiring.
-      const refreshAccount = vi.spyOn(networkClient as unknown as { refreshDemandedAccountCatalogs(): Promise<void> }, 'refreshDemandedAccountCatalogs');
+      const refreshAccount = vi.spyOn(networkClient as unknown as {
+        refreshDemandedAccountCatalogs(catalogs: readonly import('@/api/client/accountCatalogChangePlan').AccountCatalog[]): Promise<void>;
+      }, 'refreshDemandedAccountCatalogs');
       restoreAccountRefresh = () => { refreshAccount.mockRestore(); };
       if (miswired) {
         // Remove only the production network ingress. The host's captured
@@ -3212,8 +3304,8 @@ describe('runHostSessionRuntime', () => {
         body: { t: 'account-change' as const }, createdAt: 1791960978451 };
       writerAuthorization = `Bearer ${protectedWakeOrder ? actionCredentials.token : credentials.token}`;
       const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: writerAuthorization };
-      const writeRuleFromOtherClient = async (state: 'on' | 'off') => {
-        if (mcpRules) {
+      const writeRuleFromOtherClient = async (state: 'on' | 'off', writeMcpRules = mcpRules, skillId = item.skillId) => {
+        if (writeMcpRules) {
           const row = McpServerCatalogRowReadResponseV1Schema.parse((await axios.get(`${url}${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { headers })).data);
           if (row.status !== 'present') throw new Error('Missing MCP row');
           const opened = openMcpServerCatalogContentV1({ content: row.content, mode: 'plain', material: null });
@@ -3232,11 +3324,11 @@ describe('runHostSessionRuntime', () => {
         if (row.status !== 'present') throw new Error('Missing rules row');
         const opened = openPromptLibraryContentV1({ key: 'skill-rules', content: row.content, mode: 'plain', material: null });
         if (opened.status !== 'opened' || opened.record.key !== 'skill-rules') throw new Error('Unreadable rules row');
-        const rules = [...opened.record.value.rules.filter(rule => rule.skillId !== item.skillId),
-          ...applyReachRulesChangeV1(opened.record.value.rules.filter(rule => rule.skillId === item.skillId),
+        const rules = [...opened.record.value.rules.filter(rule => rule.skillId !== skillId),
+          ...applyReachRulesChangeV1(opened.record.value.rules.filter(rule => rule.skillId === skillId),
             { kind: 'write', write: { place: loadingAtAdmission
               ? { t: 'machine', machineId: 'machine-1' } : { t: 'allMachines' }, state } },
-            { nowMs: Date.now(), newId: () => 'socket-rule' }).map(rule => ({ ...rule, skillId: item.skillId }))];
+            { nowMs: Date.now(), newId: () => `socket-rule-${skillId}` }).map(rule => ({ ...rule, skillId }))];
         const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: row.revision,
           content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: { ...opened.record, value: { ...opened.record.value, rules } }, mode: 'plain', material: null }) });
         expect(PromptLibraryRowMutationResponseV1Schema.parse((await axios.post(`${url}${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`, mutation, { headers })).data))
@@ -3256,7 +3348,8 @@ describe('runHostSessionRuntime', () => {
       if (!fixture.agent.richDefinition || !runtimeRegistryLease) throw new Error('Missing native Agent boundary');
       const definition = { ...fixture.agent.richDefinition.definition, capabilities: { ...fixture.agent.richDefinition.definition.capabilities,
         ...(mcpRules ? { tools: { delivery: 'native_mcp' as const } } : {}),
-        skills: { delivery: 'session_dir' as const, nativeDisable: 'unsupported' as const, liveReload: 'supported' as const } } };
+        skills: { delivery: 'session_dir' as const,
+          nativeDisable: 'unsupported' as const, liveReload: 'supported' as const } } };
       harness.config.policyAgentId = agentId;
       harness.config.pluginRuntimeRegistryLease = { ...runtimeRegistryLease, registry: { ...runtimeRegistryLease.registry,
         contributes: createResolvedContributionRegistry({ agents: [{ ...fixture.agent,
@@ -3286,7 +3379,8 @@ describe('runHostSessionRuntime', () => {
       const startupPrepared = createDeferred<void>();
       setSessionRuntimeFactory(harness.config, async params => {
         root = params.skills?.skillsRoot ?? '';
-        if (mcpRules) expect(Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier')).toEqual(startOff ? [] : ['rule_mcp']);
+        if (mcpRules) expect(Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier'))
+          .toEqual(startOff || (reconnectEvidence && offlineCatalog !== 'skills') ? [] : ['rule_mcp']);
         if (duringPreparation) {
           try {
             if (!params.resolveFreshSessionSystemPrompt) throw new Error('Missing production startup prompt binding');
@@ -3409,6 +3503,8 @@ describe('runHostSessionRuntime', () => {
         harness.opts.directory ??= sqlite.baseDir;
         const directory = harness.opts.directory;
         const contributes = harness.config.pluginRuntimeRegistryLease?.registry.contributes;
+        let allowRequester = true;
+        let lastAdmittedObserve: Promise<unknown> | undefined;
         harness.deps.sessionLoopLifecycleDeps = { ...harness.deps.sessionLoopLifecycleDeps, daemonTurnContributionsBridge: {
           // Cross only the private process boundary. The daemon prepares the
           // result through the real admitted Skill owner and authenticated Home.
@@ -3421,11 +3517,13 @@ describe('runHostSessionRuntime', () => {
               code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Fixture demand is unavailable',
             });
             const { demand } = operation;
-            const facts = await runWithServerHttpBaseUrl(url, () => prepareAdmittedSessionSkills({
+            const admitted = runWithServerHttpBaseUrl(url, () => prepareAdmittedSessionSkills({
               ...demand, sessionId, bootstrap, signal: signal ?? sessionLifetime.signal, machineId: machineAdmission.machineId, agentId,
               directory, contributes, agentHasActionChannel: false,
-              isCurrent: () => bootstrap.isCurrent(signal), skillStore: store,
+              isCurrent: async () => allowRequester && await bootstrap.isCurrent(signal), skillStore: store,
             }));
+            if (demand.lifecycle === 'observe') lastAdmittedObserve = admitted;
+            const facts = await admitted;
             if (!facts) throw new PluginError({
               code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Skill preparation unavailable',
             });
@@ -3442,14 +3540,20 @@ describe('runHostSessionRuntime', () => {
           transformSessionInput: async ({ payload }) => payload,
           transformAgentRequest: async ({ payload }) => payload,
         } };
+        catalogOffline = Boolean(protectedCold);
         run = runWithServerHttpBaseUrl(url, () => runInHostedSessionScope({}, async () => {
           readHostedSessionScope()!.protectedRequesterLaunch = { projection };
           await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
         }));
         void run.catch(() => undefined);
         await vi.waitFor(() => expect(harness.metrics.onAfterStartCalls).toBeGreaterThan(0), { timeout: 15_000 });
-        expect(bootstrap.readLaunchCatalogRevisions?.().skillRules).toBeTypeOf('number');
-        expect(await readFile(join(root, 'rule-sample', 'SKILL.md'), 'utf8')).toContain('Supporting instructions');
+        if (protectedCold) {
+          expect(rejectedCatalogs.has(PROMPT_LIBRARY_ROWS_ROUTE_V1)).toBe(true);
+          expect(root).toBe('');
+        } else {
+          expect(bootstrap.readLaunchCatalogRevisions?.().skillRules).toBeTypeOf('number');
+          expect(await readFile(join(root, 'rule-sample', 'SKILL.md'), 'utf8')).toContain('Supporting instructions');
+        }
         const daemonSocket = [...sockets.sockets.sockets.values()].find(socket => socket.id !== observer.id
           && socket.handshake.auth.token === credentials.token);
         if (!daemonSocket || !observer.id) throw new Error('Both independent Account sockets must be connected');
@@ -3457,12 +3561,33 @@ describe('runHostSessionRuntime', () => {
         if (!runnerSocket) throw new Error('Missing connected runner peer');
         const beforeWake = wakes.length;
         const readsBeforeWake = promptReaders.length;
-        await writeRuleFromOtherClient('off');
+        catalogOffline = false;
+        allowRequester = protectedCold !== 'withdrawn';
+        await writeRuleFromOtherClient(protectedCold ? 'on' : 'off');
         const readRulesWake = () => wakes.slice(beforeWake).map(wake => UpdateSchema.parse(wake)).find(wake =>
           wake.body.t === 'account-change' && wake.body.entityIds?.includes(buildPromptLibraryPhysicalKeyV1('skill-rules')));
         await vi.waitFor(() => expect(readRulesWake()).toBeDefined(), { timeout: 10_000 });
         const wake = readRulesWake();
         if (!wake) throw new Error('Missing Home Skill Rules publication');
+
+        if (protectedCold) {
+          runnerSocket.emit('update', wake);
+          await vi.waitFor(() => expect(lastAdmittedObserve).toBeDefined());
+          if (protectedCold === 'restored') {
+            await vi.waitFor(() => {
+              expect(acknowledged).toHaveLength(1);
+              expect(acknowledged[0]).toContain(item.skillId);
+            }, { timeout: 10_000 });
+            expect(promptReaders.slice(readsBeforeWake)).toContain('requester');
+          } else {
+            await expect(lastAdmittedObserve).resolves.toBeNull();
+            expect(acknowledged).toEqual([]);
+          }
+          expect(promptReaders.slice(readsBeforeWake)).not.toContain('unexpected');
+          expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe(installedScope);
+          expect(restart).not.toHaveBeenCalled();
+          return;
+        }
 
         const observationsBefore = observedSkillSelections.length;
         if (protectedWakeOrder === 'runner-first') {
@@ -3490,11 +3615,280 @@ describe('runHostSessionRuntime', () => {
         expect(harness.session.getMetadataSnapshot()?.[selectionKey]).toEqual(selectionBefore);
         return;
       }
-      run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      if (wholeHome && wholeHome !== 'service') {
+        const { waitOnceForSilentHomes, beginSessionStartHomeWaits } = await import('@/api/client/silentHomeWait');
+        const { writePrivateBearerFile } = await import('@/daemon/privateBearerFile');
+        const endHomeWait = waitOnceForSilentHomes();
+        beginSessionStartHomeWaits();
+        vi.stubEnv('HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', '1000');
+        onTestFinished(() => { endHomeWait(); vi.unstubAllEnvs(); });
+        const admissionFilePath = join(sqlite.baseDir, 'foreground-admission.json');
+        const descriptor = { v: 1, pluginId: 'happier.agent.qwen', pluginVersion: '1.0.0', agentId: 'qwen', backendId: 'qwen',
+          occurrenceId: 'offline-typed-start', sourceCustody: { kind: 'bundled_first_party',
+            packagedRuntime: { kind: 'pinned_runner_snapshot', snapshotId: 'runner-fixture' } } } as const;
+        await writePrivateBearerFile({ path: admissionFilePath, contents: JSON.stringify({ v: 1, capability: 'fixture-capability', descriptor }) });
+        harness.opts.pendingBirthAdmission = { descriptor, attemptId: 'offline-typed-start', admissionFilePath,
+          bootstrapFilePath: join(sqlite.baseDir, 'foreground-bootstrap.json'),
+          authorityFilePath: join(sqlite.baseDir, 'foreground-authority.json'),
+          projectPlacement: { projectKey: null }, codingSources: { profileId: null, accountEntries: [], profileEntries: [] } };
+        const commit = vi.spyOn(daemonControl, 'commitDaemonForegroundBirth').mockImplementation(async request => {
+          expect(request).toMatchObject({ attemptId: 'offline-typed-start', capability: 'fixture-capability' });
+          if (!request.waitForHome) return { kind: 'waiting_for_home' };
+          askedToWaitForBirth.resolve();
+          await returnHome.promise;
+          return { kind: 'committed', sessionCreation: { sessionId: harness.session.sessionId, attachFilePath: join(sqlite.baseDir, 'fixture-attach.json') } };
+        });
+        onTestFinished(() => { commit.mockRestore(); });
+        // A newly typed Session keeps the CLI's direct local workflow while birth is pending.
+        harness.config.localWorkflow = true;
+        harness.opts.startedBy = 'terminal';
+        harness.opts.startingMode = 'terminal';
+        harness.opts.existingSessionId = harness.session.sessionId;
+        harness.opts.sessionAttachSecret = { encryptionMode: 'plain' };
+        harness.deps.initializeBackendRunSessionFn = async (options: InitializeBackendRunSessionOptions) => {
+          const birth = options.sessionClientOptions?.sessionBirth;
+          if (!birth) throw new Error('The Host did not forward its pending birth gate');
+          birthGate.resolve(birth);
+          return await initializeBackendRunSession({ ...options, api: { sessionSyncClient: () => harness.session } }, {
+            reportSessionToDaemonIfRunningFn: async () => undefined,
+            persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+            sendTerminalFallbackMessageIfNeededFn: () => undefined,
+          });
+        };
+        const open = harness.config.createSessionRuntime;
+        setSessionRuntimeFactory(harness.config, async options => {
+          const runtime = await open!(options);
+          nativeOpened.resolve();
+          return runtime;
+        });
+        await harness.session.updateMetadata((metadata: Metadata) => writeSessionCapabilitySelectionToMetadataV1(metadata,
+          { skills: { v: 1, forceIncludeSkillIds: [workflows.skillId], excludeNativeSkillNames: [],
+            forceExcludeSkillIds: [item.skillId, ...FIRST_PARTY_SKILLS_V1.filter(skill => skill !== workflows).map(skill => skill.skillId)] } },
+          { sessionActive: false }));
+      }
+      if (offlineCatalog === 'empty') {
+        await writeRuleFromOtherClient('off', false);
+        await harness.session.updateMetadata((metadata: Metadata) => writeSessionCapabilitySelectionToMetadataV1(metadata,
+          { skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId),
+            excludeNativeSkillNames: [] } }, { sessionActive: false }));
+      }
+      if (reconnectEvidence) restart.mockResolvedValue({ ok: true, status: 'restarted', sessionId: harness.session.sessionId });
+      catalogOffline = Boolean(reconnectEvidence) && !wholeHome;
+      homeOffline = Boolean(wholeHome);
+      if (reconnectEvidence && offlineCatalog !== 'mcp') {
+        // Demand Skills under the same captured Account while the Home's catalog
+        // routes are offline. An earlier Skill creation may have populated the
+        // independent catalog holder, which a settings write does not clear.
+        const offline = await runWithServerHttpBaseUrl(url, () => refreshActivePromptLibraryCatalog({ credentials, maintainSource: false }));
+        expect(offline).toMatchObject({ status: 'unavailable', reason: 'unreachable' });
+      }
+      if (featureChanges) {
+        const { refreshServerFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+        await refreshServerFeaturesSnapshot({ serverUrl: url });
+      }
+      run = featureChanges || wholeHome || serviceRecovery
+        ? runWithServerHttpBaseUrl(url, () => runHostSessionRuntime(harness.opts, harness.config, harness.deps))
+        : runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      void run.catch(() => undefined);
+      if (wholeHome === 'service') {
+        await reachedOfflineHome.promise;
+        await expect(run).rejects.toMatchObject({ code: 'project_requester_home_unavailable' });
+        expect(harness.metrics.onAfterStartCalls).toBe(0);
+        return;
+      }
       if (duringPreparation) await Promise.race([startupPrepared.promise, run.then(() => {
         throw new Error('Runtime exited before startup prompt preparation completed');
       })]);
-      await vi.waitFor(() => expect(harness.metrics.onAfterStartCalls).toBeGreaterThan(0));
+      if (wholeHome) {
+        const closedEarly = run.then(() => { throw new Error('Runtime exited before opening the typed Session'); });
+        await Promise.race([Promise.all([nativeOpened.promise, reachedOfflineHome.promise, askedToWaitForBirth.promise]), closedEarly]);
+      } else {
+        await vi.waitFor(() => expect(harness.metrics.onAfterStartCalls).toBeGreaterThan(0));
+      }
+      if (reconnectEvidence) {
+        const coldSkills = offlineCatalog !== 'mcp';
+        const coldMcp = offlineCatalog !== 'skills';
+        if (!wholeHome) expect(rejectedCatalogs).toEqual(new Set([
+          ...(coldMcp ? [MCP_SERVER_CATALOG_ROWS_ROUTE_V1] : []),
+          ...(coldSkills ? [PROMPT_LIBRARY_ROWS_ROUTE_V1] : []),
+        ]));
+        await vi.waitFor(() => {
+          const notices: NonNullable<ReturnType<typeof readSessionCapabilityNoticeV1>>['items'] =
+            vi.mocked(harness.session.enqueueSessionEventCommitted).mock.calls.flatMap(([event]: [unknown]) =>
+            readSessionCapabilityNoticeV1(event)?.items ?? []);
+          const unavailable = notices.filter(item => item.code === 'mcp_catalog_unavailable' || item.code === 'skills_unavailable');
+          expect(unavailable).toHaveLength(Number(coldSkills) + Number(coldMcp));
+        });
+        if (coldSkills) expect(root).toBe('');
+        if (serviceRecovery) {
+          expect(harness.opts.pendingBirthAdmission).toBeUndefined();
+          await vi.waitFor(() => expect(rejectedSessionConnections).toBeGreaterThan(0));
+          const runTurn = async (label: string) => {
+            const started = createDeferred<void>();
+            const turn = { sessionId: harness.session.sessionId, turnId: label, emittedAtMs: Date.now() };
+            harness.runtime.flushTurn.mockImplementationOnce(async () => {
+              harness.runtime.emitRuntimeMessage(AgentSessionRuntimeEventSchema.parse({ ...turn, kind: 'turn-start', sequence: 1, startedBy: 'host' }));
+              started.resolve();
+              harness.runtime.emitRuntimeMessage(AgentSessionRuntimeEventSchema.parse({ ...turn, kind: 'turn-complete', sequence: 2 }));
+            });
+            harness.queue.push({ text: label, localId: null }, { permissionMode: 'default' });
+            await started.promise;
+          };
+          let answerQuestion: (() => Promise<boolean>) | undefined;
+          type RestartSignal = Parameters<typeof import('@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime').restartSessionRunnerOnCurrentRuntime>[0]['requestRestart'];
+          const signalRestart = vi.fn<RestartSignal>(async ({ canSignal }) => ({ signaled: await canSignal?.() === true }));
+          if (serviceRecovery === 'question') {
+            const { requestSessionInputLiveWork } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+            const { restartSessionRunnerOnCurrentRuntime } = await import('@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime');
+            const { legacyPidSessionTrackingKey } = await import('@/daemon/sessions/sessionTrackingKey');
+            const readLiveWork = () => requestSessionInputLiveWork({ callRpc: async (method, request) => {
+              const handler = harness.handlers.get(method);
+              if (!handler) throw new Error('Missing Session input RPC');
+              return handler(request);
+            } });
+            const { AgentStateRequestStore } = await import('@/agent/permissions/agentStateRequestStore');
+            const requests = new AgentStateRequestStore({ logPrefix: '[Service question]', session: harness.session });
+            await harness.session.updateAgentState(() => ({
+              requests: { question: { tool: 'AskUserQuestion', arguments: { questions: ['Which color?'] }, createdAt: 1, kind: 'user_action' } },
+            }));
+            answerQuestion = () => requests.completeRequest({ requestId: 'question', status: 'approved',
+              structuredAnswersV1: { 'Which color?': ['Blue'] } });
+            expect(await readLiveWork()).toMatchObject({ attention: 'active' });
+            restart.mockImplementation(async request => restartSessionRunnerOnCurrentRuntime({
+              request, requestRestart: signalRestart, readNativeRuntimeActivity: readLiveWork,
+              currentIdentity: { status: 'known', source: 'launch_spec', comparableId: 'version:0.3.0', entrypointVersion: '0.3.0' },
+              tracked: { trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242, startedBy: 'daemon',
+                happySessionId: harness.session.sessionId, vendorResumeId: 'service-thread',
+                processCommand: 'node /fixture/index.mjs claude --happy-starting-mode remote --started-by daemon',
+                processCommandHash: 'service-runner', processStartTimeMs: 1,
+                spawnOptions: { directory: '/tmp/workspace', resume: 'service-thread',
+                  backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } },
+            }));
+          }
+          const turnReadsFirst = serviceRecovery === 'turn-reads-first';
+          const activeTurn = { sessionId: harness.session.sessionId, turnId: 'service-native-turn', emittedAtMs: Date.now() };
+          if (serviceRecovery === 'settled') {
+            harness.runtime.emitRuntimeMessage(AgentSessionRuntimeEventSchema.parse({ ...activeTurn, kind: 'turn-start', sequence: 1, startedBy: 'provider' }));
+          }
+          catalogOffline = false;
+          if (turnReadsFirst) {
+            await runTurn('Prepare a prompt before the socket reconnects');
+            await vi.waitFor(() => expect(settledTurns).toBe(1));
+            expect(catalogReadsAfterReturn).toBeGreaterThan(0);
+            expect(boundOperation.mock.calls.at(-1)?.[0]()?.readSnapshot()?.promptLibraryCatalog?.status).toBe('ready');
+            expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog?.status).not.toBe('ready');
+            expect(refreshAccount).not.toHaveBeenCalled();
+          }
+          sessionSocketUnavailable = false;
+          await vi.waitFor(() => expect(servedChangesPages).toContainEqual([]), { timeout: 15_000 });
+          expect(servedChangesPages.every(page => page.length === 0)).toBe(true);
+          if (!turnReadsFirst) {
+            await vi.waitFor(() => expect(refreshAccount.mock.calls.some(([catalogs]) =>
+              catalogs.includes('mcpServers') && catalogs.includes('promptLibrary'))).toBe(true));
+            await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog?.status).toBe('ready'));
+            if (serviceRecovery === 'settled') {
+              expect(restart).not.toHaveBeenCalled();
+              expect(acknowledged).toEqual([]);
+              harness.runtime.emitRuntimeMessage(AgentSessionRuntimeEventSchema.parse({ ...activeTurn, kind: 'turn-complete', sequence: 2 }));
+              await vi.waitFor(() => expect(settledTurns).toBe(1));
+            } else {
+              await runTurn('Finish an unrelated turn with the question still open');
+              await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+              await expect(restart.mock.results[0]?.value).resolves.toMatchObject({ status: 'busy', reasonCode: 'turn_in_progress' });
+              expect(signalRestart).not.toHaveBeenCalled();
+              expect(await answerQuestion?.()).toBe(true);
+              await runTurn('Continue after answering the question');
+              await vi.waitFor(() => expect(signalRestart).toHaveBeenCalledTimes(1));
+              expect(restart).toHaveBeenCalledTimes(2);
+              await expect(restart.mock.results[1]?.value).resolves.toMatchObject({ status: 'restarted' });
+            }
+          }
+          await vi.waitFor(() => expect(acknowledged).toEqual([expect.arrayContaining([item.skillId])]));
+          expect(acknowledged).toHaveLength(1);
+          if (serviceRecovery === 'settled') await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+          if (turnReadsFirst) {
+            expect(refreshAccount).not.toHaveBeenCalled();
+            expect(restart).not.toHaveBeenCalled();
+          }
+          expect(readPendingCapabilityApplyV1(harness.session.getMetadataSnapshot()).mcp).toBe(!turnReadsFirst);
+          return;
+        }
+        catalogOffline = false;
+        if (wholeHome) {
+          homeOffline = false;
+          returnHome.resolve();
+          await vi.waitFor(() => expect(refreshAccount.mock.calls.some(([catalogs]) =>
+            catalogs.includes('mcpServers') && catalogs.includes('promptLibrary'))).toBe(true), { timeout: 15_000 });
+        } else {
+          await refreshAccount.call(networkClient, ['mcpServers', 'promptLibrary']);
+        }
+        await vi.waitFor(() => {
+          expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toMatchObject({ status: 'ready' });
+          expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toMatchObject({ status: 'ready' });
+        });
+        harness.runtime.flushTurn.mockImplementation(async () => {
+          const turn = { sessionId: harness.session.sessionId, turnId: `recovered-turn-${settledTurns + 1}`, emittedAtMs: Date.now() };
+          harness.runtime.emitRuntimeMessage(AgentSessionRuntimeEventSchema.parse({ ...turn, kind: 'turn-start', sequence: 1, startedBy: 'host' }));
+          harness.runtime.emitRuntimeMessage(AgentSessionRuntimeEventSchema.parse({ ...turn, kind: 'turn-complete', sequence: 2 }));
+        });
+        harness.queue.push({ text: 'Use the recovered catalogs', localId: null }, { permissionMode: 'default' });
+        await vi.waitFor(() => expect(settledTurns).toBe(1));
+        const recoveredSkills = coldSkills && offlineCatalog !== 'empty';
+        const recoveredMcp = coldMcp && offlineCatalog !== 'empty';
+        const pending = () => readPendingCapabilityApplyV1(harness.session.getMetadataSnapshot());
+        if (recoveredSkills) {
+          await vi.waitFor(() => {
+            expect(acknowledged).toHaveLength(1);
+            if (wholeHome) expect(acknowledged[0]).toEqual([workflows.skillId]);
+            else expect(acknowledged[0]).toContain(item.skillId);
+          });
+        } else {
+          expect(acknowledged).toEqual([]);
+        }
+        expect(pending().mcp).toBe(recoveredMcp);
+        if (reconnectEvidence === 'terminal') {
+          await vi.waitFor(() => expect(harness.session.getMetadataSnapshot()?.capabilitySelectionApplyV1?.mcp)
+            .toMatchObject({ reason: 'restart_to_apply', restartBy: 'terminal' }));
+          const metadata = harness.session.getMetadataSnapshot();
+          expect(sessionCapabilityApplyNotice({ pendingApply: pending(), applyTiming: null,
+            change: readSessionCapabilityApplyChange(metadata, () => null), machineOnline: true,
+            machineName: 'QA', turnSettled: true })).toMatchObject({ key: 'restartTerminal', restart: null });
+          expect(restart).not.toHaveBeenCalled();
+        } else if (recoveredMcp) {
+          expect(restart).toHaveBeenCalledExactlyOnceWith({ sessionId: harness.session.sessionId,
+            mode: 'force_current_cli', reason: 'capability_selection_change' }, { signal: expect.any(AbortSignal) });
+        } else {
+          for (let reconnect = 2; reconnect <= 3; reconnect++) {
+            await refreshAccount.call(networkClient, ['mcpServers', 'promptLibrary']);
+            harness.queue.push({ text: 'Use the same applied catalogs', localId: null }, { permissionMode: 'default' });
+            await vi.waitFor(() => expect(settledTurns).toBe(reconnect));
+            expect(acknowledged).toHaveLength(Number(recoveredSkills));
+            expect(pending()).toMatchObject({ mcp: false, skills: false });
+          }
+          expect(restart).not.toHaveBeenCalled();
+        }
+        if (offlineCatalog === 'skills') {
+          await writeRuleFromOtherClient('off', false);
+          await refreshAccount.call(networkClient, ['promptLibrary']);
+          await vi.waitFor(() => {
+            expect(acknowledged).toHaveLength(2);
+            expect(acknowledged[1]).not.toContain(item.skillId);
+          });
+          expect(restart).not.toHaveBeenCalled();
+        }
+        return;
+      }
+      if (featureChanges) {
+        expect(await readFile(join(root, 'rule-sample', 'SKILL.md'), 'utf8')).toContain('Supporting instructions');
+        workflowsEnabled = true;
+        await (await import('@/features/serverFeaturesClient')).refreshServerFeaturesSnapshot({ serverUrl: url });
+        await writeRuleFromOtherClient('off', false);
+        await vi.waitFor(() => expect(acknowledged).toHaveLength(1));
+        expect(acknowledged[0]).not.toContain(workflows.skillId);
+        await writeRuleFromOtherClient('on', false, workflows.skillId);
+        await vi.waitFor(() => expect(acknowledged[1]).toEqual(expect.arrayContaining([workflows.skillId])));
+        return;
+      }
       if (duringPreparation) await vi.waitFor(() => expect(settledTurns).toBe(1));
       if (loadingAtAdmission) {
         releaseAdmissionCatalog.resolve();
@@ -3615,12 +4009,19 @@ describe('runHostSessionRuntime', () => {
       if (!loadingAtAdmission) expect(await readFile(join(root, 'rule-sample', 'SKILL.md'), 'utf8')).toContain('Supporting instructions');
       expect(harness.session.getMetadataSnapshot()?.[selectionKey]).toEqual(selectionBefore);
     } finally {
+      homeOffline = false;
+      returnHome.resolve();
+      birthGate.resolve({ ready: Promise.resolve(false), cancel() {} });
       releaseAdmissionCatalog.resolve();
       await admissionHydration;
       try {
         preparationArtifactId = null; releasePreparation.resolve();
         settleTurn.resolve();
-        if (run) { await harness.metrics.killHandler?.(); harness.queue.close(); await run; }
+        if (run) {
+          await harness.metrics.killHandler?.();
+          harness.queue.close();
+          await run.catch(() => undefined);
+        }
       } finally {
         restoreAccountRefresh(); await networkClient?.close(); readCredentials?.mockRestore(); await disposeRequester();
         ensure.mockRestore(); restart.mockRestore(); producerTap.close(); observer.close(); eventRouter.clearIo(); await new Promise<void>(resolve => sockets.close(() => resolve()));

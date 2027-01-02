@@ -45,6 +45,7 @@ export function createSessionClientRecoveryRuntime(
         reconcilePendingExecutionRunTarget?: (runId: string) => void;
         refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
         refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[], approvalProfileArtifactIds?: readonly string[]) => Promise<void>;
+        readUnavailableLaunchCatalogs?: () => readonly AccountCatalog[];
         onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
     }> & SessionStoredContentCryptoContext,
 ): SessionClientRecoveryRuntime {
@@ -206,6 +207,7 @@ export function createSessionClientRecoveryRuntime(
             reconcilePendingExecutionRunTarget: params.reconcilePendingExecutionRunTarget,
             refreshAccountSettingsForMinimumVersion: params.refreshAccountSettingsForMinimumVersion,
             refreshDemandedAccountCatalogs: params.refreshDemandedAccountCatalogs,
+            readUnavailableLaunchCatalogs: params.readUnavailableLaunchCatalogs,
             onSessionFollowInvalidated: params.onSessionFollowInvalidated,
             connectionSupervisor: params.getSessionConnectionSupervisor(),
             onDebug: (message, data) => logger.debug(message, data),

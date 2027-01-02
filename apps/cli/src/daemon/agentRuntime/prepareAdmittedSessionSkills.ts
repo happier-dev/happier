@@ -113,6 +113,8 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
     ...(input.projectContext ? { projectContext: input.projectContext } : {}),
     isCurrent: async () => await input.isCurrent() && await bootstrap.isCurrent(input.signal),
   }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
+  if (input.runId === undefined && input.lifecycle === 'start' && skills.reach?.rules === null
+    && !isHomeReconnectInterruption(skills)) return null;
   return admitSkillsFacts(skills, input);
 }
 

@@ -137,6 +137,46 @@ describe('restartSessionRunnerOnCurrentRuntime', () => {
     else expect(requestRestart).toHaveBeenCalled();
   });
 
+  it.each(['agents', 'attention', 'nativeRuntimeActivity'] as const)('blocks a capability restart while %s is open, including at signal time', async key => {
+    const request = { sessionId: 'sess-1', mode: 'force_current_cli', reason: 'capability_selection_change' } as const;
+    for (const opensAfterAdmission of [false, true]) {
+      let open = !opensAfterAdmission;
+      const requestRestart: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['requestRestart'] = async ({ canSignal }) => {
+        open = true;
+        return { signaled: await canSignal?.() === true };
+      };
+      const result = await restartSessionRunnerOnCurrentRuntime({ request, tracked: trackedSession(),
+        currentIdentity: currentIdentity('0.2.11'), requestRestart,
+        readNativeRuntimeActivity: async () => ({ session: 'settled', input: 'settled', nativeRuntimeActivity: 'settled',
+          agents: 'settled', attention: 'settled', ...(open ? { [key]: 'active' as const } : {}) }),
+      });
+      expect(result).toMatchObject({ ok: false, status: 'busy', reasonCode: 'turn_in_progress' });
+      open = false;
+      const signalSettledRunner = vi.fn<Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['requestRestart']>(
+        async ({ canSignal }) => ({ signaled: await canSignal?.() === true }));
+      const settled = await restartSessionRunnerOnCurrentRuntime({ request, tracked: trackedSession(),
+        currentIdentity: currentIdentity('0.2.11'), requestRestart: signalSettledRunner,
+        readNativeRuntimeActivity: async () => ({ session: 'settled', input: 'settled',
+          nativeRuntimeActivity: 'settled', agents: 'settled', attention: 'settled' }),
+      });
+      expect(settled).toMatchObject({ ok: true, status: 'restarted' });
+      expect(signalSettledRunner).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('restarts capabilities when a provider report is unknown', async () => {
+    const requestRestart = vi.fn<Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['requestRestart']>(
+      async ({ canSignal }) => ({ signaled: await canSignal?.() === true }));
+    const result = await restartSessionRunnerOnCurrentRuntime({
+      request: { sessionId: 'sess-1', mode: 'force_current_cli', reason: 'capability_selection_change' },
+      tracked: trackedSession(), currentIdentity: currentIdentity('0.2.11'), requestRestart,
+      readNativeRuntimeActivity: async () => ({ session: 'settled', input: 'settled',
+        nativeRuntimeActivity: 'unknown', agents: 'unknown', attention: 'unknown' }),
+    });
+    expect(result).toMatchObject({ ok: true, status: 'restarted' });
+    expect(requestRestart).toHaveBeenCalledOnce();
+  });
+
   it('refuses refresh when native activity cannot be read, without treating an absent report as a failure', async () => {
     const requestRestart = vi.fn(async () => ({ signaled: true }));
     expect(await restartSessionRunnerOnCurrentRuntime({

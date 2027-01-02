@@ -18,7 +18,15 @@ import { applyCapabilitySelectionApply, projectCapabilitySelectionOwnerMetadata,
   type CapabilitySelectionOwnerMetadata } from './capabilitySelectionApply';
 import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from './identity/metadata/ownerRuntimeFacts';
 
-type SkillRuleObservation = NonNullable<RunnerSkillsResult['reach']>;
+type SkillRuleLaunch = NonNullable<RunnerSkillsResult['reach']>;
+type SkillRuleObservation = SkillRuleLaunch & { rules: NonNullable<SkillRuleLaunch['rules']> };
+
+type RecoveryRead<T> = (signal: AbortSignal) =>
+  { catalog: object; read: () => Promise<T | null> } | null;
+
+function hasSkillRules(reach: SkillRuleLaunch | undefined): reach is SkillRuleObservation {
+  return reach?.rules != null;
+}
 
 function describeRuleSelectionChange(applied: string | null, observed: string | null) {
   if (applied === null || observed === null) return { addedIds: null, removedIds: null };
@@ -55,10 +63,12 @@ export type CapabilitySelectionSynchronizerInput = Readonly<{
     initial: readonly string[];
     read: (signal: AbortSignal, accountChangesCursor?: number) => Promise<readonly string[] | null>;
   }>;
-  initialSkillRules?: SkillRuleObservation;
+  initialSkillRules?: SkillRuleLaunch;
   readSkillRules?: () => SkillRuleObservation | null;
-  initialMcpRules?: RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>;
+  recoverSkillRules?: RecoveryRead<SkillRuleObservation>;
+  initialMcpRules?: (RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>) | 'unavailable';
   readMcpRules?: () => RunnerMcpRuleObservation | null;
+  recoverMcpRules?: RecoveryRead<RunnerMcpRuleObservation>;
   /** Bound through the host's incumbent captured Account subscription. */
   subscribeAccountSettings?: (observe: (accountChangesCursor?: number) => void) => () => void;
   requestRestart?: (request: RestartSessionRunnerRequestV1, options: Pick<DaemonControlRequestOptions, 'signal'>) => Promise<RestartSessionRunnerResultV1>;
@@ -106,6 +116,34 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   let lastSettledTurnId: string | undefined;
   const lifetime = new AbortController();
 
+  const recover = <T>(source: RecoveryRead<T> | undefined) => {
+    type CatalogAttempt = { catalog: object; observation: T | null };
+    let current: CatalogAttempt | undefined;
+    return {
+      observation: () => current?.observation != null && source?.(lifetime.signal)?.catalog === current.catalog
+        ? current.observation : null,
+      wake() {
+        const next = source?.(lifetime.signal);
+        if (!next) { current = undefined; return; }
+        if (next.catalog === current?.catalog) return;
+        const attempt: CatalogAttempt = { catalog: next.catalog, observation: null };
+        current = attempt;
+        // The turn loop consumes finished observations only.
+        void next.read().then(observation => {
+          if (current !== attempt || lifetime.signal.aborted) return;
+          if (observation === null) { current = undefined; return; }
+          attempt.observation = observation;
+          syncFromMetadata();
+        }).catch(error => {
+          if (current === attempt) current = undefined;
+          logger.debug('[CapabilitySelection] Recovered catalog selection unavailable', { error: String(error) });
+        });
+      },
+    };
+  };
+  const recoveredSkills = recover(input.recoverSkillRules);
+  const recoveredMcp = recover(input.recoverMcpRules);
+
   const ruleSelection = (observation: SkillRuleObservation, selection: SessionCapabilitySelectionV1) => {
     const ids = new Set([...observation.rules.map(rule => rule.skillId), ...(selection.skills?.forceIncludeSkillIds ?? []),
       ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)]);
@@ -115,7 +153,8 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
       selection, agentAcceptsUserMcp: false });
     return JSON.stringify(resolved.skills.items.filter(item => item.selected).map(item => item.id).sort());
   };
-  const initialRules = input.initialSkillRules ?? input.readSkillRules?.();
+  const launchSkillRules = input.initialSkillRules;
+  const initialRules = hasSkillRules(launchSkillRules) ? launchSkillRules : launchSkillRules ? null : input.readSkillRules?.();
   const serializeSkillIds = (ids: readonly string[]) => JSON.stringify([...ids].sort());
   const initialAdmittedSkills = input.admittedSkillSelection;
   let admittedSkillIds = initialAdmittedSkills ? serializeSkillIds(initialAdmittedSkills.initial) : null;
@@ -150,7 +189,8 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     return { selection: observed, source: 'observed' as const };
   };
   const skillBaseline = appliedRuleBaseline('skills',
-    initialAdmittedSkills ? admittedSkillIds : input.initialSkillRules ? ruleSelection(input.initialSkillRules, applied) : null,
+    initialAdmittedSkills ? admittedSkillIds :
+      hasSkillRules(launchSkillRules) ? ruleSelection(launchSkillRules, applied) : launchSkillRules ? serializeSkillIds([]) : null,
     initialRules ? ruleSelection(initialRules, applied) : null);
   let appliedSkillRules = skillBaseline.selection;
   let desiredSkillRules = initialRules ? ruleSelection(initialRules, desired) : appliedSkillRules;
@@ -165,12 +205,11 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
       skills: null, selection, agentAcceptsUserMcp: true });
     return JSON.stringify(resolved.mcp.items.filter(item => item.selected).map(item => item.id).sort());
   };
-  const initialMcpRules = input.initialMcpRules;
-  // Only the launch resolver establishes the applied server set. In particular,
-  // an unavailable launch or preserved-process refusal is not today's empty set.
-  // A retained pending status cannot invalidate that positive launch evidence.
-  const mcpBaseline = appliedRuleBaseline('mcp', initialMcpRules
-    ? JSON.stringify([...initialMcpRules.selectedServerIds].sort()) : null);
+  const initialMcpRules = input.initialMcpRules === 'unavailable' ? null : input.initialMcpRules;
+  // A cold launch with no managed catalog delivered no managed servers.
+  // A preserved-process attach without launch evidence has an unknown baseline.
+  const mcpBaseline = appliedRuleBaseline('mcp', initialMcpRules ? serializeSkillIds(initialMcpRules.selectedServerIds)
+    : input.initialMcpRules === 'unavailable' ? serializeSkillIds([]) : null);
   const appliedMcpRules = mcpBaseline.selection;
   let desiredMcpRules = initialMcpRules ? mcpRuleSelection(initialMcpRules, desired) : appliedMcpRules;
   let mcpRulesAvailable = initialMcpRules != null;
@@ -179,13 +218,15 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   let observedMcpCatalog = initialMcpRules?.catalog ?? null;
 
   const observe = () => {
+    // A turn can hydrate its captured Prompt Library without an Account update.
+    recoveredSkills.wake();
     const next = readSessionCapabilitySelectionFromMetadataV1(snapshot());
     const nextAgentFacts = readSessionCapabilityAgentFactsV1(snapshot());
     if (JSON.stringify(nextAgentFacts) !== JSON.stringify(observedAgentFacts)) blocked = false;
     observedAgentFacts = nextAgentFacts;
     if (!areSessionCapabilitySelectionsEquivalentV1(desired, next)) blocked = false;
     desired = next;
-    const rules = initialAdmittedSkills ? null : input.readSkillRules?.();
+    const rules = initialAdmittedSkills ? null : input.readSkillRules?.() ?? recoveredSkills.observation();
     if (initialAdmittedSkills && admittedSkillIds !== null) {
       if (admittedSkillIds !== desiredSkillRules) blocked = false;
       desiredSkillRules = admittedSkillIds;
@@ -196,7 +237,7 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
       observedSkillCatalog = rules.catalog ?? null;
     }
     skillRulesAvailable = rules != null || admittedSkillIds !== null;
-    const mcpRules = input.readMcpRules?.();
+    const mcpRules = input.readMcpRules?.() ?? recoveredMcp.observation();
     if (mcpRules) {
       const nextRules = mcpRuleSelection(mcpRules, desired);
       if (nextRules !== desiredMcpRules) blocked = false;
@@ -382,8 +423,11 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   };
   const unsubscribeAccountSettings = input.subscribeAccountSettings?.(accountChangesCursor => {
     readAdmittedSkillSelection(accountChangesCursor);
+    recoveredMcp.wake();
     syncFromMetadata();
   });
+  recoveredSkills.wake();
+  recoveredMcp.wake();
   return {
     syncFromMetadata,
     dispose: async () => { lifetime.abort(new Error('Capability selection synchronizer disposed')); unsubscribeAccountSettings?.(); },

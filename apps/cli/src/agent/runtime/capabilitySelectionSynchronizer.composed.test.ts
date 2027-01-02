@@ -24,7 +24,7 @@ import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionOw
 import { readSessionCapabilityApplyChange, sessionCapabilityApplyNotice } from '../../../../ui/sources/components/sessions/capabilities/sessionCapabilityApplyNotice';
 
 function fixture(results: RestartSessionRunnerResultV1[] = [{ ok: true, status: 'restarted', sessionId: 'session' }],
-  options: Partial<Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'skillsTransports' | 'initialSkillRules' | 'readSkillRules' | 'initialMcpRules' | 'readMcpRules' | 'subscribeAccountSettings'>> = {}, initialMetadata = createTestMetadata()) {
+  options: Partial<Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'skillsTransports' | 'initialSkillRules' | 'readSkillRules' | 'initialMcpRules' | 'readMcpRules' | 'recoverMcpRules' | 'subscribeAccountSettings'>> = {}, initialMetadata = createTestMetadata()) {
   let metadata = initialMetadata;
   let settled = false;
   let refusePublication = false;
@@ -115,6 +115,49 @@ describe('capability selection on a Session-key-only runner', () => {
 });
 
 describe('capability selection settled-turn apply', () => {
+  it('starts a waiting turn while a recovered MCP read is unanswered', async () => {
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<NonNullable<ReturnType<NonNullable<CapabilitySelectionSynchronizerInput['readMcpRules']>>> | null>();
+    const settings = { v: 1 as const, strictMode: false,
+      servers: [{ id: 'one', name: 'one', transport: 'http' as const, remote: { url: 'https://example.com/mcp', headers: {} },
+        env: {}, createdAt: 1, updatedAt: 1 }],
+      bindings: [{ id: 'rule', serverId: 'one', target: { t: 'project' as const, projectKey: 'example' },
+        enabled: true, createdAt: 1, updatedAt: 1 }],
+    };
+    const observation = { settings, mcpPluginItems: [], context: { machineId: 'machine', machinePlatform: 'posix' as const,
+      directory: '/repo', projectKey: 'example', agentId: 'codex' } };
+    let catalog = {};
+    let wake = () => {};
+    const read = vi.fn(() => { started.resolve(); return answer.promise; });
+    const f = fixture(undefined, { initialMcpRules: 'unavailable',
+      recoverMcpRules: () => ({ catalog, read }),
+      subscribeAccountSettings: listener => { wake = listener; return () => {}; },
+    }, createTestMetadata({ startedBy: 'terminal' }));
+    try {
+      await started.promise;
+      let sent = false;
+      const turn = f.sync.flushBeforeTurn().then(() => { f.startTurn(); sent = true; });
+      await vi.waitFor(() => expect(sent).toBe(true));
+      await turn;
+      expect(f.requests).toEqual([]);
+      wake();
+      wake();
+      answer.resolve(observation);
+      await answer.promise;
+      expect(read).toHaveBeenCalledOnce();
+      f.settle();
+      await f.sync.flushAfterSettledTurn('waiting-turn');
+      expect(f.metadata.capabilitySelectionApplyV1?.mcp).toMatchObject({ reason: 'restart_to_apply', restartBy: 'terminal' });
+      expect(f.requests).toEqual([]);
+      wake();
+      expect(read).toHaveBeenCalledOnce();
+      read.mockResolvedValueOnce({ ...observation, settings: { ...settings, bindings: [] } });
+      catalog = {};
+      wake();
+      await vi.waitFor(() => expect(readPendingCapabilityApplyV1(f.metadata).mcp).toBe(false));
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { answer.resolve(null); await f.sync.dispose(); }
+  });
   it('keeps an equivalent skill-rule selection applied across reordered and retimestamped observations', async () => {
     const context = { machineId: 'machine', machinePlatform: 'posix' as const, directory: '/repo', projectKey: null, agentId: 'fixture' };
     const rules: SkillRuleV1[] = ['alpha', 'beta'].map(skillId => ({ id: skillId, skillId,

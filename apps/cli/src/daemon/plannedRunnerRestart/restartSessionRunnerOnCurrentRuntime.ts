@@ -1,3 +1,4 @@
+import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import type { TrackedSession } from '@/daemon/types';
 import { adoptTrackedSessionRunnerIdentity, resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { hashProcessCommand, processIdentityMatches } from '@happier-dev/cli-common/processInstance';
@@ -77,7 +78,7 @@ type RestartSessionRunnerOnCurrentRuntimeInput = Readonly<{
   resolveAgentRuntimeCurrentness?: ResolveAgentRuntimeCurrentness;
   refreshTrackedSessionRuntimeSnapshot?: RefreshTrackedSessionRuntimeSnapshot;
   readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
-  readNativeRuntimeActivity?: (sessionId: string) => Promise<'active' | 'settled' | 'unknown'>;
+  readNativeRuntimeActivity?: (sessionId: string) => Promise<'active' | 'settled' | 'unknown' | SessionInputLiveWork>;
   /** Set only by the explicit confirmed-background restart operation. */
   allowNativeBackgroundInterruption?: true;
 }>;
@@ -443,7 +444,9 @@ async function restartSessionRunnerOnCurrentRuntimeImpl(
     if (input.allowNativeBackgroundInterruption === true || !input.readNativeRuntimeActivity) return true;
     try {
       const state = await input.readNativeRuntimeActivity(sessionId);
-      return state === 'active' ? 'turn_in_progress' : true;
+      if (typeof state === 'string') return state === 'active' ? 'turn_in_progress' : true;
+      const work = [state.agents, state.attention, state.nativeRuntimeActivity];
+      return work.includes('active') ? 'turn_in_progress' : true;
     } catch { return 'activity_observation_unavailable'; }
   };
   const activityRefusal = resolveActivityRefusal(tracked, sessionId, input.resolveActivityDisabledReason);

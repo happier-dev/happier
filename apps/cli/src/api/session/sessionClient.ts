@@ -1850,6 +1850,13 @@ export class ApiSessionClient extends EventEmitter {
             refreshAccountSettingsForMinimumVersion: version => this.refreshAccountSettingsForMinimumVersion(version),
             refreshDemandedAccountCatalogs: (catalogs, approvalProfileArtifactIds) =>
                 this.refreshDemandedAccountCatalogs(catalogs, approvalProfileArtifactIds),
+            readUnavailableLaunchCatalogs: () => {
+                const snapshot = this.readPromptLibraryAccountOperation?.()?.readSnapshot();
+                const catalogs: AccountCatalog[] = [];
+                if (snapshot?.promptLibraryCatalog?.status === 'unavailable') catalogs.push('promptLibrary');
+                if (snapshot?.mcpServerCatalog?.status === 'unavailable') catalogs.push('mcpServers');
+                return catalogs;
+            },
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
                 ? (workflowOriginMayHaveChanged) => options.onSessionFollowInvalidated!(this.sessionId, workflowOriginMayHaveChanged) : undefined,
         });

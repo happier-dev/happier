@@ -64,7 +64,7 @@ export type ResolveRunnerSkillsInput = Readonly<{
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
 }>;
 export type RunnerSkillsResult = Readonly<{
-  reach?: Readonly<{ context: ReachContextV1; rules: readonly StoredSkillRuleV1[];
+  reach?: Readonly<{ context: ReachContextV1; rules: readonly StoredSkillRuleV1[] | null;
     featureEnabled?: Readonly<Partial<Record<FeatureId, boolean>>>;
     catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }>;
     /** The Project this preparation took from the Session; absent when the caller named one. */
@@ -359,6 +359,15 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       ? { serverId: project.workspaceRef.serverId, projectKey: project.projectKey } : undefined;
     if (project.projectKey !== null) snapshot = input.operationContext
       ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
+    const normalizePath = createRealpathNormalizer();
+    const context: ReachContextV1 = input.reachContext ?? {
+      machineId: input.machineId, machinePlatform: process.platform === 'win32' ? 'win32' : 'posix',
+      directory: normalizePath(input.directory), projectKey: project.projectKey, agentId: input.agentId,
+    };
+    const readUnavailable = (reason: RunnerSkillsUnavailableReason, failure?: unknown): RunnerSkillsResult => ({
+      plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: reason, ...homeInterruption(failure),
+      reach: { context, rules: null },
+    });
     // A Session's own Account wakes can start hydration before skills admission.
     // Loading is outstanding demand, not a completed unavailable rules read.
     const capture = input.operationContext?.readLaunchCatalogRevisions;
@@ -371,11 +380,12 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
         ...(input.operationContext ? { operationContext: input.operationContext } : {}) }));
       await current(); snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     }
-    if (!snapshot?.promptLibraryCatalog) return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: 'catalog-unobserved' };
+    if (!snapshot?.promptLibraryCatalog) return readUnavailable('catalog-unobserved');
     const rulesRead = readPromptLibraryCatalogRecordV1({ catalog: snapshot.promptLibraryCatalog, key: 'skill-rules',
       rawSettings: snapshot.source === 'none' ? undefined : snapshot.rawSettings });
-    if (rulesRead.status !== 'ready' || rulesRead.record.key !== 'skill-rules') return { plan: emptyPlan, indexItems: [], unavailable: true,
-      unavailableReason: rulesRead.status === 'unavailable' ? rulesRead.reason : 'invalid-stored-content', ...homeInterruption(rulesRead) };
+    if (rulesRead.status !== 'ready' || rulesRead.record.key !== 'skill-rules') {
+      return readUnavailable(rulesRead.status === 'unavailable' ? rulesRead.reason : 'invalid-stored-content', rulesRead);
+    }
     selectedCatalog = { revision: rulesRead.revision, authority: rulesRead.authority };
     const rules = rulesRead.record.value.rules;
     unavailableReason = 'session_skill_selection_unavailable';
@@ -394,12 +404,6 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       if (migrated.status === 'updated') selection = migrated.selection;
     }
     const artifacts = transports.artifacts ?? createCredentialedAccountArtifactStore(credentials);
-    const normalizePath = createRealpathNormalizer();
-    let context: ReachContextV1 = input.reachContext ?? {
-      machineId: input.machineId, machinePlatform: process.platform === 'win32' ? 'win32' : 'posix',
-      directory: normalizePath(input.directory), projectKey: null, agentId: input.agentId,
-    };
-    if (!input.reachContext) context = { ...context, projectKey: project.projectKey };
     const normalizedRules = realpathReachRules(rules, normalizePath);
     // Reach and Session overrides name every possible delivery candidate.
     // Full Account inventory belongs to library/preview reads, not launch.

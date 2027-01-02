@@ -14187,7 +14187,12 @@ export async function startDaemonSessionControlRuntime(
       resolveAgentRuntimeCurrentness:
         resolveTrackedRunnerRuntimeCurrentness,
       requestRestart,
-      readNativeRuntimeActivity: readSessionRunnerNativeRuntimeActivity,
+      readNativeRuntimeActivity: request.reason === 'capability_selection_change'
+        ? async () => {
+          if (!tracked) throw new Error('Tracked Session unavailable');
+          return await readSessionRunnerLiveWork(tracked, shutdownCancellationDomains.daemonWorkSignal);
+        }
+        : readSessionRunnerNativeRuntimeActivity,
       ...options,
       resolveActivityDisabledReason:
         resolveSessionRunnerActivity,

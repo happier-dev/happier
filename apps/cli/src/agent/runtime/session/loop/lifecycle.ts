@@ -248,7 +248,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   scopedRequester?: boolean;
   runtime: RuntimeTurnOperations;
   hookRuntime: HostSessionRuntimeHookRuntime;
-  capabilitySelection?: Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'admittedSkillSelection' | 'readSkillRules' | 'initialSkillRules' | 'readMcpRules' | 'initialMcpRules' | 'subscribeAccountSettings' | 'ownerMetadata'>;
+  capabilitySelection?: Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'admittedSkillSelection' | 'readSkillRules' | 'recoverSkillRules' | 'initialSkillRules' | 'readMcpRules' | 'recoverMcpRules' | 'initialMcpRules' | 'subscribeAccountSettings' | 'ownerMetadata'>;
   registerProviderAcceptedEffect: RegisterProviderAcceptedEffect;
   readConnectedServiceReplacement?: (signal?: AbortSignal, reason?: SessionRunnerRestartAdmissionRead['reason']) => Promise<boolean>;
   prepareAcceptedTitleInput?: (input: PermissionModeQueuedPrompt) => (() => void) | undefined;

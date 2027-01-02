@@ -315,6 +315,11 @@ export type RunnerMcpRuleObservation = Readonly<{
   catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }>;
 }>;
 
+type ReadRecoveredMcpReach = (
+  snapshot: ActiveAccountSettingsSnapshot,
+  signal: AbortSignal,
+) => Promise<RunnerMcpRuleObservation | null>;
+
 type RunnerMcpServersResult<Bridge extends { stop: () => void | Promise<void> }> = Readonly<{
   happierMcpServer: Bridge;
   /** Host-private current carrier; never persisted or exposed in command arguments. */
@@ -334,7 +339,7 @@ type RunnerMcpServersResult<Bridge extends { stop: () => void | Promise<void> }>
   resolveMcpToolNaming?: AgentSessionMcpService['resolveToolNaming'];
   resolvedServers?: readonly ResolvedSessionMcpServer[];
   /** Captured launch resolution; later Account hydration cannot replace its baseline. */
-  reach?: RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>;
+  reach?: (RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>) | ReadRecoveredMcpReach;
 }>;
 type HappierMcpServerHandle = {
   supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[];
@@ -987,34 +992,32 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   let resolvedSelection: Awaited<ReturnType<typeof resolveSessionCapabilitiesForDirectory>> | null = null;
   const selectedServerFacts = (selection: NonNullable<typeof resolvedSelection>) =>
     Object.values(selection.selectedServersByName).map(({ serverId, name }) => ({ serverId, wireName: name }));
+  const selection = params.capabilitySelection?.mcp
+    ?? readSessionCapabilitySelectionFromMetadataV1(params.sessionMetadata ?? null).mcp;
+  const selectManagedMcp = (credentials: StoredCredentials, settings: McpServersSettingsV1,
+    items: readonly McpPluginItemV1[], nativeNames: readonly string[], signal: AbortSignal | undefined,
+    projectKey?: string | null) => {
+    const selectedProjectKey = projectKey ?? params.projectContext?.projectRef?.projectKey;
+    const { serverId, serverUrl } = params.session.getServerBinding();
+    return runWithServerHttpBaseUrl(serverUrl, () => resolveSessionCapabilitiesForDirectory({
+      settings, machineId: params.machineId, directory: params.directory, selection: selection ? { mcp: selection } : {},
+      agentId: params.agentId, agentAcceptsUserMcp: nativeMcpEligible || selectForSessionTools,
+      ...(selectedProjectKey !== undefined ? { projectKey: selectedProjectKey } : {
+        sessionProject: { credentials, metadata: params.sessionMetadata ?? null, serverId, signal,
+          readPendingBirthProjectPlacement: params.readPendingBirthProjectPlacement,
+          ...(operationContext ? { operationContext } : {}) },
+      }),
+      mcpPluginItems: items, nativeServerNames: nativeNames,
+    }));
+  };
   if (mcpSettings && accountCredentials) {
     const initialSettings = mcpSettings;
-    const selection = params.capabilitySelection?.mcp
-      ?? readSessionCapabilitySelectionFromMetadataV1(params.sessionMetadata ?? null).mcp;
-    const admittedProjectKey = params.projectContext?.projectRef?.projectKey;
-    const serverBinding = params.session.getServerBinding();
-    const projectInput = { credentials: accountCredentials, metadata: params.sessionMetadata ?? null,
-      readPendingBirthProjectPlacement: params.readPendingBirthProjectPlacement,
-      serverId: serverBinding.serverId, signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined,
-      ...(operationContext ? { operationContext } : {}) };
     let selectionNativeNames = nativeServerNames;
     const selectionResult = await resolveManagedMcpSelection({
       initialSnapshot: { settings: initialSettings },
       select: async ({ settings }, projectKey) => {
-        const selectedProjectKey = projectKey ?? admittedProjectKey;
-        const selected = await runWithServerHttpBaseUrl(serverBinding.serverUrl,
-          () => resolveSessionCapabilitiesForDirectory({
-          settings,
-          machineId: params.machineId,
-          directory: params.directory,
-          selection: selection ? { mcp: selection } : {},
-          agentId: params.agentId,
-          agentAcceptsUserMcp: nativeMcpEligible || selectForSessionTools,
-          ...(selectedProjectKey !== undefined ? { projectKey: selectedProjectKey } : {}),
-          ...(selectedProjectKey === undefined ? { sessionProject: projectInput } : {}),
-          mcpPluginItems,
-          nativeServerNames: selectionNativeNames,
-          }));
+        const selected = await selectManagedMcp(accountCredentials, settings, mcpPluginItems, selectionNativeNames,
+          run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined, projectKey);
         // Refuse an unsupported placement before opening any selected secret.
         if (!params.admittedStdio && Object.values(selected.selectedServersByName).some(server => server.enabled)) {
           await admitStdio(run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined);
@@ -1427,11 +1430,25 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
 
   if (!mcpSettings || !resolvedSelection) {
     await disposePluginAttachments();
+    const reach: ReadRecoveredMcpReach | undefined = accountCredentials && !managedMcpExplicitlyEmpty
+      && (nativeMcpEligible || selectForSessionTools) ? async (snapshot, signal) => {
+        const catalog = snapshot.mcpServerCatalog;
+        if (catalog?.status !== 'ready' || catalog.authority !== 'active') return null;
+        const settings = readMcpServersSettingsFromAccountSettings(snapshot);
+        const preparation = await pluginPort?.prepare({ catalog: catalog.catalog, directory: params.directory, signal });
+        try {
+          const items = preparation?.items ?? await pluginRegistry?.projectMcpServerItems?.(catalog.catalog) ?? [];
+          const { context } = await selectManagedMcp(accountCredentials, settings, items, nativeServerNames, signal);
+          return { context, settings, mcpPluginItems: items, catalog: { revision: catalog.revision, authority: catalog.authority } };
+        } finally {
+          await preparation?.dispose().catch(() => logger.debug('[mcp] Could not release catalog observation'));
+        }
+      } : undefined;
     recordStartupPhase('completed');
     return { ...naming, happierMcpServer: ownedBridge,
       get sessionMcpContext() { return builtIn.happierMcpServer.localContext; },
       get agentEnvironment() { return readAgentEnvironment(); }, codeMode,
-      mcpServers: advertisedBuiltInMcpServers };
+      mcpServers: advertisedBuiltInMcpServers, ...(reach ? { reach } : {}) };
   }
 
   const invocationSnapshot = await (async () => {

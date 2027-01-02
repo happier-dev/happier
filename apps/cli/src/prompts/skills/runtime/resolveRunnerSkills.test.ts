@@ -920,13 +920,28 @@ describe('runner skill resolution', () => {
     expect(result.plan.items[0]).toMatchObject({ state: 'unavailable', reason: 'materialize_failed' });
     expect(result.unavailableReason).toBe('materialize_failed');
   });
-  it('retains a failed skill-rules read as the reason even before item resolution', async () => {
+  it('defers Home feature resolution while the Skill rules are unavailable', async () => {
     const { input, artifacts } = await fixture();
-    const result = await resolveRunnerSkills({ ...input, accountSnapshot: { ...input.accountSnapshot!,
-      promptLibraryCatalog: { status: 'unavailable', reason: 'invalid-stored-content' },
-    } }, { artifacts });
-    expect(result).toMatchObject({ unavailable: true, unavailableReason: 'invalid-stored-content' });
-    expect(result.delivery).toBeUndefined();
+    const actualFetch = globalThis.fetch;
+    const readFeatures = vi.fn(async () => Response.json({
+      features: { workflows: { enabled: true } }, capabilities: {},
+    }));
+    const http = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+      const href = String(url instanceof Request ? url.url : url);
+      return new URL(href).pathname === '/v1/features' ? readFeatures() : actualFetch(url, init);
+    });
+    resetServerFeaturesClientForTests();
+    try {
+      const result = await resolveRunnerSkills({ ...input, accountSnapshot: { ...input.accountSnapshot!,
+        promptLibraryCatalog: { status: 'unavailable', reason: 'invalid-stored-content' },
+      } }, { artifacts });
+      expect(result).toMatchObject({ unavailable: true, unavailableReason: 'invalid-stored-content' });
+      expect(result.delivery).toBeUndefined();
+      expect(readFeatures).not.toHaveBeenCalled();
+    } finally {
+      http.mockRestore();
+      resetServerFeaturesClientForTests();
+    }
   });
   it('still delivers readable selected skills at startup when another selected body is unavailable', async () => {
     const { input, artifacts, store } = await fixture();

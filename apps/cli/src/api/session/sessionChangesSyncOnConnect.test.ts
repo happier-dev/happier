@@ -84,6 +84,20 @@ describe('runSessionChangesSyncOnConnect', () => {
     vi.clearAllMocks();
   });
 
+  it('recovers unavailable launch catalogs on the first connection even with no Account changes', async () => {
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, changes: [] } });
+    const refreshDemandedAccountCatalogs = vi.fn<NonNullable<Parameters<typeof runSessionChangesSyncOnConnect>[0]['refreshDemandedAccountCatalogs']>>(async () => {});
+    const launch = { readUnavailableLaunchCatalogs: () => ['mcpServers', 'promptLibrary'] as const };
+    await runSessionChangesSyncOnConnect({
+      ...launch, reason: 'connect', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
+      getAccountId: async () => 'account-1', readChangesCursor: async () => 4, writeChangesCursor: async () => {},
+      catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+      refreshDemandedAccountCatalogs, onDebug: vi.fn(),
+    });
+    expect(refreshDemandedAccountCatalogs).toHaveBeenCalledOnce();
+    expect(refreshDemandedAccountCatalogs.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([...launch.readUnavailableLaunchCatalogs()]));
+  });
+
   it('reads one changes page for concurrent Session clients of one Account wake and applies it to each', async () => {
     fetchChanges.mockResolvedValue({ status: 'ok', response: { nextCursor: 4, changes: [
       { cursor: 4, kind: 'session', entityId: 's2', changedAt: 100, hint: { kind: 'workflow-run-delivery', runId: 'run-1', revision: 2 } },
