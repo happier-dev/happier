@@ -104,6 +104,62 @@ describe('a Machine Pool that keeps computers ready', () => {
         expect(await sweep()).toEqual(ids.filter(id => !stopped.includes(id)));
     });
 
+    it('keeps the same computer ready after a person wakes it and it goes quiet again', async () => {
+        const { poolId, presetId, ids: [managedId, ...others] } = await quietPool();
+        await db.managedMachine.deleteMany({ where: { id: { in: others } } });
+        const { enrolledMachineId } = await db.managedMachine.update({ where: { id: managedId! },
+            data: { bootstrapCredentialRef: { kind: 'shared_resource', resourceId: randomUUID(), resourceRevision: 1 } } });
+        expect(await sweep()).toEqual([managedId]);
+        const stopped = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId! } });
+        expect(stopped.observation).toMatchObject({ power: 'stopped' });
+
+        const changeFloor = async (keepReadyMachines?: number) => {
+            const { body: { pool } } = await post('/v1/machines/pools/get', { poolId });
+            const saved = await post('/v1/machines/pools/update', { poolId, expectedRevision: pool.revision,
+                name: plainPrivateLabel('Builders'), members: [member(presetId, keepReadyMachines)] });
+            expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+        };
+        await changeFloor(1);
+        const action = { action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId, intent: 'start', when: 'now', expectedRevision: stopped.intentRevision } };
+        const press = (requestId = action.requestId) => post('/v1/machines/managed/controller/admit-control', { ...action, requestId });
+        const accepted = await press();
+        expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+        expect(accepted.body).toMatchObject({ replayed: false, machine: { id: managedId, enrolledMachineId, desired: 'start' } });
+
+        const onError = vi.fn();
+        const wakeStoppedMachine = vi.fn(async () => {
+            const replay = await press();
+            expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+            expect(replay.body).toMatchObject({ replayed: true });
+            const pressedAgain = await press(randomUUID());
+            expect(pressedAgain.status, JSON.stringify(pressedAgain.body)).toBe(200);
+            expect(pressedAgain.body).toMatchObject({ replayed: false, machine: { id: managedId, intentRevision: stopped.intentRevision + 2 } });
+        });
+        const worker = startHostedPresetWorker({ redisEnabled: false, onError, wakeStoppedMachine });
+        try { await worker.settled(); } finally { await worker.stop(); }
+        expect(onError.mock.calls).toEqual([]);
+        expect(wakeStoppedMachine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ managedId, enrolledMachineId }));
+        expect(await db.managedMachine.count({ where: { machinePoolId: poolId } })).toBe(1);
+
+        const running = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId! } });
+        expect(running.observation).toMatchObject({ power: 'running' });
+        const wokeAt = (running.observation as { observedAt: number }).observedAt;
+        const now = wokeAt + 2 * QUIET_MS;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            await db.machine.update({ where: { id: enrolledMachineId! }, data: { active: true, lastActiveAt: new Date(now),
+                managedActivityKind: 'idle', managedActivityIdleSince: new Date(wokeAt) } });
+            expect(await sweep()).toEqual([]);
+            expect(await db.managedMachine.findUnique({ where: { id: managedId! }, select: { desired: true } })).toEqual({ desired: 'start' });
+
+            await changeFloor();
+            expect(await sweep()).toEqual([managedId]);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('does not keep a restricted computer ready, which no later work can use', async () => {
         const { ids: [first, second, usable] } = await quietPool(1);
         for (const id of [first!, second!]) {

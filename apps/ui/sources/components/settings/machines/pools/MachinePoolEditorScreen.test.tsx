@@ -810,6 +810,148 @@ describe('MachinePoolEditorScreen', () => {
         ));
     });
 
+    it.each([
+        { reason: 'raising zero to one', before: 0, after: 1, actions: ['start'] },
+        { reason: 'raising one to two', before: 1, after: 2, actions: ['start', 'fill'] },
+        { reason: 'saving the same target', before: 1, after: 1, actions: [] },
+        { reason: 'lowering the target', before: 1, after: 0, actions: [] },
+        { reason: 'a deleting computer', before: 0, after: 1, actions: [] },
+        { reason: 'a rebuilding computer counting toward the target', before: 0, after: 1, actions: [] },
+        { reason: 'a computer with unknown power counting toward the target', before: 0, after: 1, actions: [] },
+        { reason: 'an absent computer with a stale stopped observation', before: 0, after: 1, actions: [] },
+        { reason: 'an archived computer with a stale stopped observation', before: 0, after: 1, actions: [] },
+        { reason: 'a restricted computer', before: 0, after: 1, actions: ['fill'] },
+        { reason: 'enough computers already starting', before: 0, after: 1, actions: [] },
+        { reason: 'a refused Start', before: 0, after: 1, actions: ['start'] },
+    ])('saves Keep ready and uses its own computers for $reason', async ({ reason, before, after, actions }) => {
+        const slug = reason.replaceAll(' ', '-').slice(0, 24);
+        const serverUrl = `https://keep-ready-${slug}.test`;
+        const homeId = `srv_keep_ready_${slug}`;
+        boundaries.serverId = (await upsertAndActivateServer({ serverUrl, name: 'Keep ready' })).id;
+        const profile = await setServerProfileIdentityForUrl(serverUrl, homeId);
+        expect(profile?.serverIdentityId).toBe(homeId);
+        boundaries.serverId = homeId;
+        accountSettingsBoundary = createAccountSettingsHttpBoundary({ serverUrl,
+            initialAccounts: [{ accountId: 'account-a', snapshot: {
+                content: { t: 'plain', v: accountSettings }, version: accountSettingsVersion,
+            } }] });
+        const presetId = 'preset-home';
+        const preset = createPlainManagedMachinePresetFixture({
+            id: presetId, homeId, revision: 1, name: 'Cloud box',
+            owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            hostedProviderSecretRef: { resourceId: 'provider-key', resourceRevision: 1 },
+        });
+        let requestId = 0;
+        boundaries.randomUUID.mockImplementation(() => `00000000-0000-4000-8000-${String(++requestId).padStart(12, '0')}`);
+        const machineId = 'machine-stopped';
+        const starting = reason === 'enough computers already starting';
+        const rebuilding = reason === 'a rebuilding computer counting toward the target';
+        const unknown = reason === 'a computer with unknown power counting toward the target';
+        const otherMember = starting || rebuilding || unknown;
+        const member = { presetId, priorityTier: 0, enabled: true, maximumMachines: otherMember ? 2 : Math.max(1, after),
+            sessionsPerMachine: 1, keepReadyMachines: before || undefined, machines: [{ machineId, state: 'offline' as const },
+                ...(otherMember ? [{ machineId: 'machine-other', state: 'offline' as const }] : [])] };
+        const pool = poolView(1);
+        boundaries.presets = [preset];
+        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [member] } }];
+        if (reason === 'a restricted computer') {
+            boundaries.machines = [createMachineFixture({ id: machineId, accessClass: 'restricted' })];
+        }
+        const stoppedMachine = {
+            id: 'managed-stopped', homeId, custodianAccountId: 'account-a', enrolledMachineId: machineId,
+            allocation: reason === 'an absent computer with a stale stopped observation' ? 'confirmed-absent' : 'bound',
+            creationState: 'active', desired: reason === 'a deleting computer' ? 'delete' : 'stop',
+            desiredWhen: 'now', intentRevision: 7, homePower: true,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+            preset: { id: presetId, revision: 1, contentEncryptionMode: 'plain' },
+            observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+            ...(reason === 'a deleting computer' ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}),
+            ...(reason === 'an archived computer with a stale stopped observation' ? { archivedAt: 2 } : {}),
+        };
+        const receipt = (machine: typeof stoppedMachine) => ManagedMachineReadV1Schema.parse({
+            machine, presetContent: { content: preset.content, recipientEnvelope: null },
+        });
+        const stopped = receipt(stoppedMachine);
+        const other = otherMember ? [receipt({
+            ...stoppedMachine, id: 'managed-other', enrolledMachineId: 'machine-other', desired: starting ? 'start' : 'stop',
+            observation: { ...stoppedMachine.observation, power: starting ? 'stopped' : 'unknown' },
+            ...(starting || rebuilding ? { submittedNativeEffect: { intent: starting ? 'start' : 'rebuild', intentRevision: 7, requestId: 'effect' } } : {}),
+        })] : [];
+        const effects: { action: string; input: unknown }[] = [];
+        const list = createDeferred<void>();
+        const refusal = 'home_compute_policy_excluded';
+        boundaries.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+                await list.promise;
+                return Response.json({ machines: [stopped, ...other] });
+            }
+            if (path === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json(stopped);
+            if (path === '/v1/machines/managed/controller/admit-control') {
+                const { input } = await readInput(init);
+                effects.push({ action: 'start', input });
+                if (reason === 'a refused Start') return Response.json({ code: refusal }, { status: 409 });
+                return Response.json({ machine: { ...stoppedMachine, desired: 'start', intentRevision: 8 },
+                    presetContent: { content: preset.content, recipients: [] }, replayed: false });
+            }
+            if (path === '/v1/machines/managed/controller/admit') {
+                const { input } = await readInput(init);
+                effects.push({ action: 'fill', input });
+                return Response.json({ code: POOL_KEEP_READY_MET }, { status: 409 });
+            }
+            return actionResponse(url, init);
+        });
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+        Reflect.set(sync, 'credentials', credentials);
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
+        await getServerFeaturesSnapshot({ serverId: homeId, force: true });
+        await act(async () => publishBoundaryState());
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        boundaries.update.mockResolvedValue({
+            ...pool, pool: { ...pool.pool, revision: 2, members: [{ ...member, keepReadyMachines: after || undefined }] },
+        });
+
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<ModalProvider><MachinePoolEditorScreen serverId={homeId} poolId={pool.pool.id} /></ModalProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.member.preset-home')).not.toBeNull());
+        await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/machines/presets/list'))).toBe(true));
+        await act(async () => {});
+        await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
+        const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props as unknown as {
+            member: typeof member; onChange: (next: typeof member) => void;
+        };
+        await act(async () => sheet.onChange({ ...sheet.member, keepReadyMachines: after || undefined }));
+        if (before === after) {
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Renamed Pool'));
+        }
+        if (reason !== 'raising zero to one') await act(async () => list.resolve());
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(boundaries.replace).toHaveBeenCalledWith('/settings/machines'));
+        expect(boundaries.update.mock.calls[0]?.[1].members).toEqual([
+            expect.objectContaining({ presetId, maximumMachines: member.maximumMachines, ...(after ? { keepReadyMachines: after } : {}) }),
+        ]);
+        if (after === 0) expect(boundaries.update.mock.calls[0]?.[1].members).toEqual([expect.not.objectContaining({ keepReadyMachines: expect.anything() })]);
+        if (reason === 'raising zero to one') await act(async () => list.resolve());
+        await act(async () => {});
+        await vi.waitFor(() => expect(effects.map(({ action }) => action)).toEqual(actions));
+        if (actions.includes('start')) expect(effects[0]?.input).toEqual({
+            homeId, managedId: 'managed-stopped', expectedRevision: 7, intent: 'start', when: 'now',
+        });
+        if (actions.includes('fill')) expect(effects.at(-1)?.input).toMatchObject({
+            keepReady: true, selection: { poolId: pool.pool.id, id: presetId },
+        });
+        await act(async () => {});
+        if (reason === 'a refused Start') {
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith(
+                t('machinePools.keepReadyStartFailed'), t(`session.startFailure.cause.${refusal}`),
+            ));
+        } else expect(Modal.alert).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it.each(['creation', 'paused', 'hours'] as const)('shows a short Keep ready row with its existing %s reason', async reason => {
         const profile = getServerProfileById(boundaries.serverId);
         const homeId = profile?.serverIdentityId ?? 'srv_pools_editor_keep_ready';

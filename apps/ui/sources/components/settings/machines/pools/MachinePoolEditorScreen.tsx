@@ -68,7 +68,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { describeManagedCreationFailureCode } from '../managed/managedCreationPresentation';
 import { formatCloudComputerHoursReset, readCloudComputerAsleepHours, type CloudComputerFunding } from '../managed/cloudComputerPresentation';
 import { useCloudComputerOffer } from '../managed/useCloudComputerOffer';
-import { useManagedMachineInventory } from '../managed/useManagedMachineInventory';
+import { readManagedMachineInventoryOnce, useManagedMachineInventory } from '../managed/useManagedMachineInventory';
 import { useManagedMachineStartOffer } from '../managed/useManagedMachineStartOffer';
 
 type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number;
@@ -657,7 +657,6 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             return;
         }
         const members = normalizeMachinePoolEditorMembers(draft.members);
-        const starts = missingKeepReadyStarts(members, existing?.pool.members ?? [], presets, machines);
         // Only a limit the person changed is sent; the Home keeps the others.
         const loadLimits: Partial<Record<LoadLimit, number | null>> = {};
         for (const limit of LOAD_LIMITS) {
@@ -670,9 +669,15 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         try {
             if (isNew) await createMachinePool(props.serverId, { name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, ...loadLimits, members }, createOperation.current);
             else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, ...loadLimits, members });
-            if (starts.length > 0 && binding?.isCurrent()) {
-                // The Pool is saved: the page doesn't wait, and only a refused start speaks up. Each computer shows its own progress.
-                void startKeepReadyComputers(props.poolId ?? createOperation.current.poolId, starts, binding).catch(() => 'action_failed').then(code => {
+            if (binding?.isCurrent()) {
+                // The Pool is saved. Join its inventory read so a quick Save can still use the current managed revision.
+                const homeId = getServerProfileById(binding.serverId)?.serverIdentityId;
+                const readManaged = homeId ? () => readManagedMachineInventoryOnce(binding, homeId) : undefined;
+                void missingKeepReadyStarts(members, existing?.pool.members ?? [], presets, machines, readManaged).then(starts => {
+                    return starts.length > 0 && binding.isCurrent()
+                        ? startKeepReadyComputers(props.poolId ?? createOperation.current.poolId, starts, binding)
+                        : null;
+                }).catch(() => 'action_failed').then(code => {
                     if (code) Modal.alert(t('machinePools.keepReadyStartFailed'),
                         describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code }));
                 });
