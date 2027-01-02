@@ -287,7 +287,7 @@ async function readPresetRecipientAudienceCensusInTx(tx: Tx, context: PresetCont
 /** Every content or recipients CAS rechecks the live Team/custodian audience. */
 async function validatePresetRecipientsInTx(tx: Tx, context: PresetContext,
     preset: Pick<ManagedMachinePresetV1, 'homeId' | 'owner' | 'controller' | 'controllerPoolId' | 'content' | 'contentEncryptionMode' | 'recipients'>,
-    authorAccountId: string | null): Promise<Readonly<{ skippedRecipientAccountIds?: string[] }>> {
+    authorAccountId: string | null, allowKeylessCustodian = false): Promise<Readonly<{ skippedRecipientAccountIds?: string[] }>> {
     const mode = await requirePresetContentModeInTx(tx, authorAccountId, preset);
     if (mode === 'plain') return {};
     const envelopes = readPresetRecipientEnvelopeRows(preset.recipients);
@@ -295,7 +295,7 @@ async function validatePresetRecipientsInTx(tx: Tx, context: PresetContext,
     const census = await readPresetRecipientAudienceCensusInTx(tx, context, preset, envelopes);
     const skippedRecipientAccountIds = validatePresetRecipientEnvelopeCensus(census, envelopes, [
         authorAccountId !== null && census.accountsById.has(authorAccountId) ? authorAccountId : null,
-        census.custodianAccountId,
+        allowKeylessCustodian ? null : census.custodianAccountId,
         preset.owner.kind === 'account' ? preset.owner.accountId : null,
     ], census.selfRecipientAccountId);
     return skippedRecipientAccountIds.length ? { skippedRecipientAccountIds } : {};
@@ -1458,8 +1458,15 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         if (validateStructure) await authorizeMachinePresetCreationSaveInTx(tx, params, nextCreation);
         else if (requiresDelegationManager && nextCreation?.controllerPoolId) await authorizeMachinePresetCreationSaveInTx(tx, params, nextCreation);
         else if (delegatedControllerMachineId) await requireManagedLaunchManagerInTx(tx, params, delegatedControllerMachineId);
+        const repairingTeamRecipients = recipientRepairOnly && next.owner.kind === 'team';
         const coverage = await validatePresetRecipientsInTx(tx, params, next,
-            input.patch.content !== undefined || input.patch.contentEncryptionMode !== undefined ? params.accountId : null);
+            input.patch.content !== undefined || input.patch.contentEncryptionMode !== undefined ? params.accountId : null,
+            repairingTeamRecipients);
+        if (repairingTeamRecipients && coverage.skippedRecipientAccountIds) {
+            // Current members without a sealing key retain their existing stored copies.
+            const skipped = new Set(coverage.skippedRecipientAccountIds);
+            next.recipients = [...next.recipients, ...current.recipients.filter(recipient => skipped.has(recipient.accountId))];
+        }
         if (sameManagedInput(next, current)) return { kind: "saved", preset: projectPreset(row), ...coverage } as const;
         const result = await tx.managedMachinePreset.updateMany({ where: { id: row.id, revision: input.expectedRevision }, data: {
             // `name` is a legacy storage key only; private content remains in

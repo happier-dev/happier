@@ -1,6 +1,7 @@
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -18,14 +19,15 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginManifestV2Schema } from "@happier-dev/protocol";
-import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { MACHINE_PRESET_OWED_RECIPIENT_CENSUS_PATH_V1, ManagedMachinePresetOwedRecipientCensusesV1Schema,
+    ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { MachineSetupSourcesApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetResizeOverrideV1, createManagedMachinePresetSetupOverrideV1,
     openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1, rewrapManagedMachinePresetRecipientsV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { AccountStatus } from '@/storage/enums.generated';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -39,6 +41,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { inTx, type Tx } from "@/storage/inTx";
 import { createQualifiedConnectedAccountIdentityDigest } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx, resolveMachinePresetForAcquireInTx } from "./machinePresetService";
+import { readStoredOpaquePresetLaunch } from './managedRows';
 import { authorizeMachinePresetCreationSaveInTx } from './machinePresetSave';
 import { resolveMachineSetup } from './machineSetup';
 import { getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx } from './managedRead';
@@ -649,6 +652,200 @@ describe("Machine preset relational owner", () => {
             }),
             openDataKey: bytes => peerKeys.dataKey(pending, bytes),
         })).resolves.toMatchObject(content);
+    });
+
+    describe('owed Team preset recipient repair', () => {
+        async function createPresetWithOwedMember() {
+            const homeId = await getOrCreateServerIdentityId();
+            const id = randomUUID();
+            const manager = `${id}-manager`;
+            const custodian = `${id}-custodian`;
+            const peer = `${id}-peer`;
+            const newcomer = `${id}-newcomer`;
+            await db.account.createMany({ data: [manager, custodian, peer, newcomer].map(id => ({ id })) });
+            const keys = await enrollPresetAccounts(manager, custodian, peer, newcomer);
+            const { id: teamId } = await db.team.create({ data: { name: 'Owed preset repair' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId, accountId: manager, role: 'owner' },
+                ...[custodian, peer].map(accountId => ({ teamId, accountId, role: 'member' as const })),
+            ] });
+            async function addController(machineId: string) {
+                const installationId = `${machineId}-installation`;
+                const installation = installationKeyPairFixture();
+                await db.machine.create({ data: { id: machineId, accountId: custodian, metadata: '{}', installationId,
+                    installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
+                    installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey) } });
+                await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: manager,
+                    accessLevel: 'admin', createdByAccountId: custodian } });
+                return { machineId, installationId };
+            }
+            const controller = await addController(`${id}-controller`);
+            const target = { homeId, owner: { kind: 'team' as const, teamId }, controller };
+            const content = { v: 1 as const, name: 'Owed preset', launch };
+            async function seal(body: typeof content) {
+                const census = await readReadyPresetRecipientCensus(manager, target);
+                return await sealManagedMachinePresetContentV1({
+                    presetId: id, mode: 'e2ee', homeId, teamId, content: body, recipientCensus: census.recipients,
+                    actor: null, randomBytes: tweetnacl.randomBytes,
+                });
+            }
+            const sealed = await seal(content);
+            const created = await requestPreset(manager, 'create', { ...target, id, contentEncryptionMode: 'e2ee', ...sealed });
+            expect(created.statusCode, created.body).toBe(200);
+            await db.teamMembership.create({ data: { teamId, accountId: newcomer, role: 'member' } });
+
+            async function owedItems() {
+                const app = createAuthenticatedTestApp();
+                machinesRoutes(app);
+                try {
+                    const response = await app.inject({ method: 'GET', url: MACHINE_PRESET_OWED_RECIPIENT_CENSUS_PATH_V1,
+                        headers: { 'x-test-user-id': manager } });
+                    expect(response.statusCode).toBe(200);
+                    return ManagedMachinePresetOwedRecipientCensusesV1Schema.parse(response.json()).items;
+                } finally { await app.close(); }
+            }
+            async function readRepair() {
+                const items = await owedItems();
+                expect(items.map(item => item.id)).toEqual([id]);
+                const item = items[0]!;
+                const recipients = await rewrapManagedMachinePresetRecipientsV1({
+                    presetId: item.id, homeId: item.homeId, content: item.content,
+                    accountId: manager, recipients: item.recipients, recipientCensus: item.census.recipients,
+                    openDataKey: bytes => keys.dataKey(manager, bytes),
+                    readXWingPublicKey: async () => keys.publicKey(manager), randomBytes: tweetnacl.randomBytes,
+                });
+                if (!recipients) throw new Error('Expected the owed census to produce a recipient repair');
+                return { item, recipients };
+            }
+            async function update(item: Awaited<ReturnType<typeof readRepair>>['item'], patch: object) {
+                return await requestPreset(manager, 'update', { homeId: item.homeId, id: item.id,
+                    expectedRevision: item.expectedRevision, patch });
+            }
+            async function readStored() {
+                const row = await db.managedMachinePreset.findUniqueOrThrow({ where: { id } });
+                return { ...readStoredOpaquePresetLaunch(row.launch), revision: row.revision };
+            }
+            return { homeId, id, manager, custodian, peer, newcomer, teamId, controller, keys, content,
+                addController, seal, owedItems, readRepair, update, readStored };
+        }
+
+        // Recreate the persisted recipient readiness of an E2EE Account awaiting enrollment.
+        async function clearRecipientEnrollment(accountId: string) {
+            const dbNull = getActivePrismaRuntime().DbNull;
+            await db.account.update({ where: { id: accountId }, data: {
+                pqSigningPublicKey: null, xWingContentPublicKey: null, pqEnrollmentIncumbentSignature: null,
+                pqEnrollmentPossessionSignature: null, pqEnrollmentPredecessorInstallations: dbNull,
+                pqRecoveryHistoryCapsule: null, pqRecoveryRotationProofV1: dbNull,
+            } });
+        }
+
+        it.each(['custodian without enrollment', 'peer without enrollment', 'custodian turned encryption off'] as const)(
+            'delivers the owed key and keeps stored copies with a %s',
+            async (scenario) => {
+                const fixture = await createPresetWithOwedMember();
+                const { homeId, id, custodian, peer, newcomer, controller, keys, content } = fixture;
+                const withoutKey = scenario === 'peer without enrollment' ? [peer]
+                    : scenario === 'custodian without enrollment' ? [custodian, peer] : [custodian];
+                for (const accountId of withoutKey) {
+                    if (scenario === 'custodian turned encryption off') {
+                        await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'plain' } });
+                    } else {
+                        await clearRecipientEnrollment(accountId);
+                    }
+                }
+                const before = await fixture.readStored();
+                const resolveStart = (revision: number) => requestPreset(custodian, 'resolve-acquire', { homeId, id, revision, controller });
+                expect((await resolveStart(before.revision)).json()).toMatchObject({ kind: 'resolved', controller });
+
+                const repair = await fixture.readRepair();
+                for (const accountId of withoutKey) {
+                    expect(repair.item.census.recipients.find(row => row.account.accountId === accountId)).toMatchObject({
+                        envelopeStatus: 'stale',
+                        readiness: { status: 'unavailable', reason: scenario === 'custodian turned encryption off'
+                            ? 'plain_account' : 'encryption_setup_required' },
+                    });
+                    expect(repair.recipients.some(recipient => recipient.accountId === accountId)).toBe(false);
+                }
+                expect(repair.recipients.some(recipient => recipient.accountId === newcomer)).toBe(true);
+                // Even the original stored bytes may only be retained by Home.
+                const retained = before.recipients.filter(recipient => withoutKey.includes(recipient.accountId));
+                expect(retained.map(recipient => recipient.accountId).sort()).toEqual([...withoutKey].sort());
+                const injected = await fixture.update(repair.item, { recipients: [...repair.recipients, ...retained] });
+                expect(injected.json()).toEqual({ kind: 'refused', code: 'credential_unavailable' });
+                const saved = await fixture.update(repair.item, { recipients: repair.recipients });
+                expect(saved.statusCode, saved.statusCode === 200 ? undefined : saved.body).toBe(200);
+                const after = await fixture.readStored();
+                expect(after.revision).toBe(before.revision + 1);
+                expect(isDeepStrictEqual(after.content, before.content), 'Stored content is unchanged').toBe(true);
+                const storedKeyless = after.recipients.filter(recipient => withoutKey.includes(recipient.accountId));
+                expect(isDeepStrictEqual(storedKeyless, retained), 'Stored envelopes for keyless members are unchanged').toBe(true);
+                const response = saved.json();
+                expect(response.kind).toBe('saved');
+                expect(isDeepStrictEqual(response.preset.recipients, after.recipients), 'Response matches stored recipients').toBe(true);
+                const open = (accountId: string, stored: typeof after, recipientKeys = keys) =>
+                    openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+                        presetId: id, projection: projectManagedMachinePresetForRecipientV1({ ...stored, recipientAccountId: accountId }),
+                        openDataKey: bytes => recipientKeys.dataKey(accountId, bytes),
+                    });
+                await expect(open(newcomer, after)).resolves.toMatchObject(content);
+                for (const accountId of withoutKey) await expect(open(accountId, after)).resolves.toMatchObject(content);
+                expect((await resolveStart(after.revision)).json()).toMatchObject({ kind: 'resolved', controller });
+                expect(await fixture.owedItems()).toEqual([]);
+
+                if (scenario === 'custodian without enrollment') {
+                    const currentKeys = await enrollPresetAccounts(custodian);
+                    const nextRepair = await fixture.readRepair();
+                    expect(nextRepair.item.census.recipients.find(row => row.account.accountId === custodian)).toMatchObject({
+                        readiness: { status: 'available' }, envelopeStatus: 'stale',
+                    });
+                    const delivered = await fixture.update(nextRepair.item, { recipients: nextRepair.recipients });
+                    expect(delivered.statusCode, delivered.statusCode === 200 ? undefined : delivered.body).toBe(200);
+                    const reenrolled = await fixture.readStored();
+                    await expect(open(custodian, reenrolled, currentKeys)).resolves.toMatchObject(content);
+                    expect(isDeepStrictEqual(
+                        reenrolled.recipients.find(recipient => recipient.accountId === peer),
+                        retained.find(recipient => recipient.accountId === peer),
+                    ), 'The still-keyless peer retains its stored envelope').toBe(true);
+                    expect(await fixture.owedItems()).toEqual([]);
+                }
+            },
+        );
+
+        it('removes a departed member from the stored preset during owed repair', async () => {
+            const fixture = await createPresetWithOwedMember();
+            const { teamId, peer, newcomer } = fixture;
+            expect((await fixture.readStored()).recipients.some(recipient => recipient.accountId === peer)).toBe(true);
+            await db.teamMembership.deleteMany({ where: { teamId, accountId: peer } });
+            const { item, recipients } = await fixture.readRepair();
+            const saved = await fixture.update(item, { recipients });
+            expect(saved.statusCode, saved.statusCode === 200 ? undefined : saved.body).toBe(200);
+            const storedIds = (await fixture.readStored()).recipients.map(recipient => recipient.accountId);
+            expect(storedIds).toContain(newcomer);
+            expect(storedIds).not.toContain(peer);
+        });
+
+        it('refuses owed repair that leaves out a current member with a key', async () => {
+            const fixture = await createPresetWithOwedMember();
+            const { item, recipients } = await fixture.readRepair();
+            const before = await fixture.readStored();
+            expect(recipients.some(recipient => recipient.accountId === fixture.peer)).toBe(true);
+            const omitted = await fixture.update(item, { recipients: recipients.filter(recipient => recipient.accountId !== fixture.peer) });
+            expect(omitted.json()).toEqual({ kind: 'refused', code: 'credential_unavailable' });
+            expect(isDeepStrictEqual(await fixture.readStored(), before), 'The refused update preserves the stored preset').toBe(true);
+        });
+
+        it('still requires the custodian envelope with new content or a different controller', async () => {
+            const fixture = await createPresetWithOwedMember();
+            await db.account.update({ where: { id: fixture.custodian }, data: { encryptionMode: 'plain' } });
+            const { item, recipients } = await fixture.readRepair();
+            const before = await fixture.readStored();
+            const replacement = await fixture.seal({ ...fixture.content, name: 'Replacement' });
+            const controller = await fixture.addController(`${fixture.id}-other-controller`);
+            for (const patch of [replacement, { controller, recipients }]) {
+                expect((await fixture.update(item, patch)).json()).toEqual({ kind: 'refused', code: 'credential_unavailable' });
+            }
+            expect(isDeepStrictEqual(await fixture.readStored(), before), 'The refused update preserves the stored preset').toBe(true);
+        });
     });
 
     it('seals a new Team preset revision to current principals after its author leaves', async () => {
