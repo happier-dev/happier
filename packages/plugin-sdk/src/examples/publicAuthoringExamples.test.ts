@@ -2725,8 +2725,9 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             'publishCurrentUiContext',
             'readResource',
             'watchResource',
-            'settleEphemeralInput',
         ]);
+        // A page can't settle a choice, and a picker can't publish the page's context: each asks only for its own.
+        expect(requiredHostMethods('review-repository-picker')).toEqual(['context', 'settleEphemeralInput']);
         expect(requiredHostMethods('review-web')).toEqual([
             'context',
             'executeAction',

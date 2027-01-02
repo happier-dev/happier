@@ -1259,6 +1259,11 @@ viewer bindings use that existing selection, and shared Boards reject pins.
 The declared Resource names its `connectedAccounts` request in `hostAccess` and
 must use `scope: 'surface'`; the manifest is refused with any other scope.
 
+Give a `picker` its own renderer, and list only what it uses in
+`requiredHostMethods`, usually `['context', 'settleEphemeralInput']`. A page can't
+settle a choice and a picker can't publish a page's context, so one renderer that
+requires both opens in neither place. Two renderers may share one `artifact`.
+
 `definePlugin` projects these descriptors. Register executable Resource and
 renderer leaves through their ordinary activation owners; `inputTypes` adds no
 new callback registration right. The host admits the consuming field, grants,

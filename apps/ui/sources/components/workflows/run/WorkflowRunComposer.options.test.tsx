@@ -779,7 +779,7 @@ describe('Workflow inputs through real Action option resolution', () => {
         const { derivePluginReactNativeBundleCacheKey } = await import('@/components/plugins/reactNative/bundleCache');
         const nativeBytes = new TextEncoder().encode('exports.renderSurface = function () { return null; };');
         const nativeEntry = 'react-native/review-picker/entry.cjs.bundle';
-        const nativeIdentity = { pluginId: repositoryInputTypeRef.pluginId, contributionId: 'review-native',
+        const nativeIdentity = { pluginId: repositoryInputTypeRef.pluginId, contributionId: 'review-repository-picker',
             artifactId: 'review-picker', artifactDigest: computePluginUiArtifactFileSetSha256DigestV1([
                 { relativePath: nativeEntry, bytes: nativeBytes },
             ]), platform: 'web' as const };
@@ -792,9 +792,9 @@ describe('Workflow inputs through real Action option resolution', () => {
         const optionsResourceId = repositoryInputTypes.repository.options.resource;
         const optionsResource = repositoryResources[optionsResourceId]!;
         if (optionsResource.source !== 'dynamic') throw new Error('The public repository options Resource must be dynamic');
-        const nativeBundle = { id: `reactNativeBundle:${repositoryInputTypeRef.pluginId}:review-native`,
+        const nativeBundle = { id: `reactNativeBundle:${repositoryInputTypeRef.pluginId}:review-repository-picker`,
             pluginId: repositoryInputTypeRef.pluginId, occurrenceId: 'occurrence-1',
-            contributionKind: 'reactNativeBundle', contributionId: 'review-native', generatedV2: true,
+            contributionKind: 'reactNativeBundle', contributionId: 'review-repository-picker', generatedV2: true,
             artifactSelectionOwner: 'daemonProjection',
             pluginVersion: '1.0.0', artifactGraph: nativeGraph,
             hostApi: { minVersion: '1.0.0', methods: ['context', 'settleEphemeralInput'] },
@@ -817,9 +817,9 @@ describe('Workflow inputs through real Action option resolution', () => {
                     pluginVersion: '1.0.0', occurrenceId: 'occurrence-1', definition: projectedType,
                     pickerSurface: {
                         contribution: repositoryInputTypeRef, occurrenceId: 'occurrence-1', projectionGeneration: 1,
-                        rendererChain: [{ pluginId: repositoryInputTypeRef.pluginId, localId: 'review-native' }],
-                        selectedRenderer: { identity: { pluginId: repositoryInputTypeRef.pluginId, localId: 'review-native' },
-                            renderer: { kind: 'reactNative', contributionId: 'review-native' },
+                        rendererChain: [{ pluginId: repositoryInputTypeRef.pluginId, localId: 'review-repository-picker' }],
+                        selectedRenderer: { identity: { pluginId: repositoryInputTypeRef.pluginId, localId: 'review-repository-picker' },
+                            renderer: { kind: 'reactNative', contributionId: 'review-repository-picker' },
                             artifactProjection: nativeBundle,
                             availability: { state: 'available', reason: 'available', diagnostics: [] } },
                         executionOrigin: { serverIdentityId: 'srv_inputs', materializationRef: {

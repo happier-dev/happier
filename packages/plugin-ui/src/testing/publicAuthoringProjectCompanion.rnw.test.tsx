@@ -184,7 +184,7 @@ describe('public authoring Project Companion activity surface', () => {
     } finally { await fixture.dispose(); }
   });
   it('invokes the declared native picker through the real UI host settlement boundary and cancels without a value', async () => {
-    const renderer = publicAuthoringDefinition.ui?.renderers?.find(renderer => renderer.id === 'review-native');
+    const renderer = publicAuthoringDefinition.ui?.renderers?.find(renderer => renderer.id === 'review-repository-picker');
     if (!renderer) throw new Error('Expected the declared native picker renderer');
     const plugin = definePlugin({ id: repositoryInputTypeRef.pluginId, version: '1.0.0',
       inputTypes: repositoryInputTypes, resources: repositoryResources,
@@ -215,7 +215,7 @@ describe('public authoring Project Companion activity surface', () => {
         return result.ok ? result.result : { errorCode: result.errorCode };
       },
       openPicker: async request => {
-        expect(request.picker).toEqual({ pluginId: repositoryInputTypeRef.pluginId, localId: 'review-native' });
+        expect(request.picker).toEqual({ pluginId: repositoryInputTypeRef.pluginId, localId: 'review-repository-picker' });
         let answer: unknown;
         const fixture = await createPluginUiTestkit({
           identity: { instanceId: 'repository-picker', mountNonce: 'repository-picker-mount' },

@@ -63,7 +63,7 @@ async function mountFields(options: Readonly<{
     const openPicker = vi.fn(async (_request: Parameters<Parameters<typeof createInputTypePickerPort>[0]['openPicker']>[0]) => options.settlement ?? { kind: 'cancelled' });
     const port = createInputTypePickerPort({
         resolveType: () => options.type === undefined ? declared : options.type,
-        canOpenPicker: (picker) => picker.pluginId === repositoryInputTypeRef.pluginId && picker.localId === 'review-native',
+        canOpenPicker: (picker) => picker.pluginId === repositoryInputTypeRef.pluginId && picker.localId === 'review-repository-picker',
         openPicker,
     });
     const fields = (
@@ -93,7 +93,7 @@ describe('Action fields with a declared custom picker', () => {
 
         expect(openPicker).toHaveBeenCalledOnce();
         expect(openPicker.mock.calls[0]?.[0]).toMatchObject({
-            picker: { pluginId: repositoryInputTypeRef.pluginId, localId: 'review-native' },
+            picker: { pluginId: repositoryInputTypeRef.pluginId, localId: 'review-repository-picker' },
             launchInput: { inputType: repositoryInputTypeRef, value: savedValue },
         });
         expect(onPatch).toHaveBeenCalledWith({ repository: { repositoryId: 'example/review-assistant' } });

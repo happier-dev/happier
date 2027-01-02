@@ -657,8 +657,13 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
                     'publishCurrentUiContext',
                     'readResource',
                     'watchResource',
-                    'settleEphemeralInput',
                 ],
+            },
+            {
+                id: 'review-repository-picker',
+                kind: 'reactNative',
+                artifact: 'review-native',
+                requiredHostMethods: ['context', 'settleEphemeralInput'],
             },
             {
                 id: 'review-project-page-native',

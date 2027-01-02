@@ -13,7 +13,7 @@ export const repositoryInputTypes = {
   repository: { title: 'Repository', semantic: 'repository',
     valueSchema: { type: 'object', properties: { repositoryId: { type: 'string', minLength: 1 } },
       required: ['repositoryId'], additionalProperties: false },
-    options: { resource: 'review-repositories' }, picker: 'review-native' },
+    options: { resource: 'review-repositories' }, picker: 'review-repository-picker' },
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;
 export const repositoryResources: Readonly<Record<string, PluginResourceDefinition>> = {
   'review-repositories': { source: 'dynamic', kind: 'config', scope: 'global', contentType: 'application/json',

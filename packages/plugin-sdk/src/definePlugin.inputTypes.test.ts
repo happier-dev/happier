@@ -51,12 +51,12 @@ describe('public author input types', () => {
   it('projects the descriptor and activates only its declared genuine Resource leaf', async () => {
     const plugin = definePlugin({ id: 'examples.public-sdk-review-assistant', version: '1.0.0',
       inputTypes: repositoryInputTypes, resources: repositoryResources,
-      ui: { renderers: [{ id: 'review-native', kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<main>Repository picker</main>') }] },
+      ui: { renderers: [{ id: 'review-repository-picker', kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<main>Repository picker</main>') }] },
     });
     const parsed = parsePluginManifest(plugin.manifest);
     if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
     expect(parsed).toMatchObject({ ok: true, manifest: { contributes: {
-      inputTypes: [{ id: 'repository', semantic: 'repository', options: { resource: 'review-repositories' }, picker: 'review-native' }],
+      inputTypes: [{ id: 'repository', semantic: 'repository', options: { resource: 'review-repositories' }, picker: 'review-repository-picker' }],
     } } });
     const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     try {
