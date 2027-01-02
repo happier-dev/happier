@@ -5678,7 +5678,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.kept'
     | 'plugins.documentPreviews.officePage.leaveIt'
     | 'plugins.documentPreviews.officePage.mayRemain'
+    | 'plugins.documentPreviews.officePage.moreColumn'
+    | 'plugins.documentPreviews.officePage.moreColumns'
     | 'plugins.documentPreviews.officePage.moreRows'
+    | 'plugins.documentPreviews.officePage.moreRowsAndColumn'
+    | 'plugins.documentPreviews.officePage.moreRowsAndColumns'
     | 'plugins.documentPreviews.officePage.newText'
     | 'plugins.documentPreviews.officePage.newWords'
     | 'plugins.documentPreviews.officePage.newerNotShown'
@@ -18701,7 +18705,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.kept",
   "plugins.documentPreviews.officePage.leaveIt",
   "plugins.documentPreviews.officePage.mayRemain",
+  "plugins.documentPreviews.officePage.moreColumn",
+  "plugins.documentPreviews.officePage.moreColumns",
   "plugins.documentPreviews.officePage.moreRows",
+  "plugins.documentPreviews.officePage.moreRowsAndColumn",
+  "plugins.documentPreviews.officePage.moreRowsAndColumns",
   "plugins.documentPreviews.officePage.newText",
   "plugins.documentPreviews.officePage.newWords",
   "plugins.documentPreviews.officePage.newerNotShown",
