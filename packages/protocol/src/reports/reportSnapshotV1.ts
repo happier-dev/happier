@@ -1,3 +1,4 @@
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WidgetInstanceRefV1Schema } from '../widgets/widgetInstanceV1.js';
@@ -31,6 +32,18 @@ export const BoardReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type BoardReportSnapshotV1 = z.infer<typeof BoardReportSnapshotV1Schema>;
+export const BoardReportSnapshotStoredReadV1Schema: typeof BoardReportSnapshotV1Schema = lazyZodSchema(() => {
+  const schema = BoardReportSnapshotV1Schema;
+  const board = schema.shape.board;
+  return createStoredReadSchema(defineStoredReadProjection(schema, () => z.core.clone(schema, {
+    ...schema._zod.def, catchall: undefined,
+    shape: {
+      ...schema.shape,
+      board: z.core.clone(board, { ...board._zod.def, catchall: undefined }),
+    },
+  }), { storedOnly: true }));
+});
+
 export const HostedDataViewReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   asOf: z.iso.datetime(),

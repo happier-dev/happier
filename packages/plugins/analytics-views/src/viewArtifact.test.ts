@@ -1,3 +1,4 @@
+import { replaceAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { describe, expect, it } from 'vitest';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, encodeAnalyticsViewArtifact, openAnalyticsViewArtifact } from './viewArtifact.js';
 
@@ -29,13 +30,42 @@ describe('saved analytics view Artifact', () => {
         });
     });
 
-    it('refuses other document kinds, unexpected authority fields, and source references the parser rejects', () => {
+    it('projects outer additions while retaining the admitted Artifact authority', () => {
+        const artifact = openedArtifact();
+        const body = { ...JSON.parse(artifact.body), caption: 'Orders', ownerAccountId: 'supplied-owner', trustStatus: 'verified' };
+        expect(openAnalyticsViewArtifact({ ...artifact, body: JSON.stringify(body) })).toEqual(openAnalyticsViewArtifact(artifact));
+    });
+
+    it('carries a later field on the same View and clears removed parameters', () => {
+        const previous = encodeAnalyticsViewArtifact({ ...definition, parameters: [{ type: 'text', value: 'paid' }] });
+        const extended = JSON.stringify({ ...JSON.parse(previous.body), caption: 'Orders' });
+        expect(JSON.parse(replaceAnalyticsViewArtifact(extended, definition).body))
+            .toEqual({ ...JSON.parse(openedArtifact().body), caption: 'Orders' });
+        expect(JSON.parse(encodeAnalyticsViewArtifact(definition).body)).not.toHaveProperty('caption');
+    });
+
+    it('keeps an exact analytics filter when projecting a stored View', () => {
+        const artifact = openedArtifact();
+        const filter = { kind: 'service', operator: 'is', value: 'shop' };
+        const content = (filters: unknown[]) => ({ v: 1, caption: 'Visits',
+            source: { kind: 'product-analytics', query: { operation: 'trend', input: {
+                serverId: 'home', environmentId: 'prod', since: 0, until: 7_200_000, bucketMs: 3_600_000, filters,
+            } } }, presentation: { kind: 'chart', measure: 'events' },
+        });
+        expect(openAnalyticsViewArtifact({ ...artifact, body: JSON.stringify(content([filter])) }))
+            .toMatchObject({ source: { query: { input: { filters: [filter] } } } });
+        expect(() => openAnalyticsViewArtifact({ ...artifact, body: JSON.stringify(content([{ ...filter, future: true }])) }))
+            .toThrow(expect.objectContaining({ code: 'analytics_view_invalid' }));
+    });
+
+    it('refuses other document kinds, versions and changes to an exact source reference', () => {
         const artifact = openedArtifact();
         expect(() => openAnalyticsViewArtifact({ ...artifact, header: { ...artifact.header, kind: 'another-document' } }))
             .toThrow(expect.objectContaining({ code: 'analytics_view_not_found' }));
         for (const body of [
-            { ...JSON.parse(artifact.body), ownerAccountId: 'supplied-owner' },
-            { ...JSON.parse(artifact.body), trustStatus: 'verified' },
+            { ...JSON.parse(artifact.body), v: 2 },
+            { ...JSON.parse(artifact.body), source: { ...definition.source,
+                savedQuery: { ...definition.source.savedQuery, extra: true } } },
             { ...JSON.parse(artifact.body), source: 'unrecognized-reference' },
         ]) {
             expect(() => openAnalyticsViewArtifact({ ...artifact, body: JSON.stringify(body) }))

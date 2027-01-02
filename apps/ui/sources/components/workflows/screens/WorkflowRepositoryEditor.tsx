@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1, readStoredWorkflowDocumentYamlV1, replaceStoredWorkflowDocumentYamlV1, serializeWorkflowDocumentYamlV1, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -311,10 +311,12 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
             if (!isCurrent()) return null;
             if (!result) return unchanged;
             // The Machine accepted the write; reuse the document owner to advance the local saved projection.
-            const parsed = authoredDocument === undefined ? await parseWorkflowDocumentYamlIngressV1(value) : undefined;
+            const nextYaml = authoredYaml ?? value;
+            const savedYaml = baseline.digest !== null && baseline.document
+                ? await replaceStoredWorkflowDocumentYamlV1(baseline.yaml, nextYaml) : nextYaml;
+            const parsed = authoredDocument === undefined ? await readStoredWorkflowDocumentYamlV1(savedYaml) : undefined;
             if (!isCurrent()) return null;
             const savedDocument = parsed?.ok ? parsed.document : authoredDocument;
-            const savedYaml = authoredYaml ?? value;
             setBaseline({ ...baseline, ...result, yaml: savedYaml,
                 ...(savedDocument ? { document: savedDocument } : {}) });
             setYaml(savedYaml);
@@ -513,7 +515,8 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
             reopenFileAs('visual');
             return;
         }
-        const parsed = await parseWorkflowDocumentYamlIngressV1(value);
+        const parsed = await parseWorkflowDocumentYamlIngressV1(value, undefined, baseline.digest !== null && baseline.document
+            ? { previousStoredYaml: baseline.yaml } : undefined);
         if (!isCurrent() || saving.current || editor.current?.getValue() !== value) return;
         if (!parsed.ok) {
             setFailure(resolveRepositoryWorkflowProblem(new WorkflowActionError({

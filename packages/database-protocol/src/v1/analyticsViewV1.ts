@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
     HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema,
-    WorkflowMetricPeriodV1ProtocolSchema, type WorkflowReadingBindingV1, type ProtocolComposableSchema, type ProtocolSchemaOutput,
+    replaceStoredObject, WorkflowMetricPeriodV1ProtocolSchema, type WorkflowReadingBindingV1, type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -118,15 +118,19 @@ export const ProductAnalyticsReadingInputV1Schema = defineProtocolObject({
 }, closed);
 export type ProductAnalyticsReadingInputV1 = ProtocolSchemaOutput<typeof ProductAnalyticsReadingInputV1Schema>;
 
-function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
-    return defineProtocolObject({
+function analyticsViewShape<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
+    return {
         ...fields,
         source: DataViewRefV1Schema,
         presentation: defineProtocolUnion([
             DatabaseTablePresentationV1Schema, DatabaseChartPresentationV1Schema, ProductAnalyticsPresentationV1Schema,
         ]),
         parameters: AnalyticsViewParametersV1Schema.optional(),
-    }, closed);
+    };
+}
+
+function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
+    return defineProtocolObject(analyticsViewShape(fields), closed);
 }
 
 export const AnalyticsViewDefinitionInputV1Schema = analyticsViewSchema({ title: AnalyticsViewTitleV1Schema });
@@ -246,12 +250,20 @@ export function resolveHostedProductAnalyticsViewDeliveryProjectionV1(
         ? { measure: view.presentation.measure } : {};
 }
 
-const ViewArtifactBodyV1Schema = analyticsViewSchema({
+const viewArtifactBodyShape = analyticsViewShape({
     v: defineProtocolLiteral(1),
     hostedDataViewId: id.optional(),
 });
+// The SDK's shallow object policy keeps the query (especially its filters) exact.
+const viewArtifactBodyStoredReadSchema = defineProtocolObject(viewArtifactBodyShape, { policy: 'additive-open/drop' });
 
-export function encodeAnalyticsViewArtifact(definition: AnalyticsViewDefinitionInputV1 & Pick<SavedAnalyticsViewV1, 'hostedDataViewId'>) {
+type EncodedAnalyticsViewArtifact = Readonly<{
+    header: { kind: typeof ANALYTICS_VIEW_ARTIFACT_KIND_V1; title: string };
+    body: string;
+}>;
+type AnalyticsViewArtifactInput = AnalyticsViewDefinitionInputV1 & Pick<SavedAnalyticsViewV1, 'hostedDataViewId'>;
+
+export function encodeAnalyticsViewArtifact(definition: AnalyticsViewArtifactInput): EncodedAnalyticsViewArtifact {
     const { title, ...body } = resolveAnalyticsViewDefinitionV1(definition);
     return {
         header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title },
@@ -259,8 +271,15 @@ export function encodeAnalyticsViewArtifact(definition: AnalyticsViewDefinitionI
     };
 }
 
+/** Replace the same revision-pinned Artifact using the checked new definition. */
+export function replaceAnalyticsViewArtifact(previous: string, definition: AnalyticsViewArtifactInput): EncodedAnalyticsViewArtifact {
+    const encoded = encodeAnalyticsViewArtifact(definition);
+    const body = replaceStoredObject(viewArtifactBodyShape, JSON.parse(previous), JSON.parse(encoded.body));
+    return { ...encoded, body: JSON.stringify(body) };
+}
+
 function openAnalyticsViewBody(body: string) {
-    return ViewArtifactBodyV1Schema.parse(JSON.parse(body));
+    return viewArtifactBodyStoredReadSchema.parse(JSON.parse(body));
 }
 
 /** The check offer only needs the opened View body; its authority is admitted on press. */

@@ -177,8 +177,10 @@ export const DesignCoverPictureV1Schema = lazyZodSchema(() => z.strictObject({
 export type DesignCoverAddressV1 = z.infer<typeof DesignCoverAddressV1Schema>;
 export type DesignCoverPictureV1 = z.infer<typeof DesignCoverPictureV1Schema>;
 
+const designCoverStoredReadSchema = createStoredReadSchema(DesignCoverPictureV1Schema);
+
 export function readBoundDesignCoverV1(value: unknown, address: DesignCoverAddressV1): DesignCoverPictureV1 | null {
-  const picture = DesignCoverPictureV1Schema.safeParse(value);
+  const picture = designCoverStoredReadSchema.safeParse(value);
   return picture.success && picture.data.artifactId === address.artifactId && picture.data.bodyVersion === address.bodyVersion
     ? picture.data : null;
 }

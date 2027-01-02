@@ -1,3 +1,4 @@
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageHistoryWitnessV1, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
@@ -56,10 +57,27 @@ export const PackedProviderAccountUsagePageProjectionV1Schema = lazyZodSchema(()
   subscriptions: z.array(SubscriptionMaterialSchema),
   observations: z.array(z.tuple([Index, z.array(Index), z.nullable(Index), z.array(SampleSchema).check(z.minLength(1))])),
 }));
-export const ProviderAccountUsagePageProjectionContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({ t: z.literal('plain'), v: PackedProviderAccountUsagePageProjectionV1Schema }),
-  z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
-]));
+function pageProjectionContentSchema<Packed extends typeof PackedProviderAccountUsagePageProjectionV1Schema>(packed: Packed) {
+  return z.discriminatedUnion('t', [
+    z.strictObject({ t: z.literal('plain'), v: packed }),
+    z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
+  ]);
+}
+export const ProviderAccountUsagePageProjectionContentV1Schema = lazyZodSchema(() =>
+  pageProjectionContentSchema(PackedProviderAccountUsagePageProjectionV1Schema));
+
+export const PackedProviderAccountUsagePageProjectionStoredReadV1Schema: typeof PackedProviderAccountUsagePageProjectionV1Schema =
+  lazyZodSchema(() => {
+    const schema = PackedProviderAccountUsagePageProjectionV1Schema;
+    const meter = MeterDefinitionSchema;
+    return createStoredReadSchema(defineStoredReadProjection(schema, () => z.core.clone(schema, {
+      ...schema._zod.def, catchall: undefined,
+      shape: { ...schema.shape, meterDefinitions: z.array(z.core.clone(meter, { ...meter._zod.def, catchall: undefined })) },
+    }), { storedOnly: true }));
+  });
+export const ProviderAccountUsagePageProjectionContentStoredReadV1Schema: typeof ProviderAccountUsagePageProjectionContentV1Schema =
+  lazyZodSchema(() => pageProjectionContentSchema(PackedProviderAccountUsagePageProjectionStoredReadV1Schema));
+
 export const ProviderAccountUsagePageProjectionDemandV1Schema = lazyZodSchema(() => z.strictObject({
   range: RangeSchema, resolution: z.literal('accepted_observations'),
 }));
@@ -95,12 +113,18 @@ export const StoredProviderAccountUsagePageProjectionV1Schema = lazyZodSchema(()
     context.addIssue({ code: 'custom', path: ['content'], message: 'Projection coverage must identify its protected observations' });
   }
 })));
-export const ProviderAccountUsagePageProjectionMetadataV1Schema = lazyZodSchema(() => z.optional(StoredProviderAccountUsagePageProjectionV1Schema));
+const storedProjectionReadSchema = lazyZodSchema(() => {
+  const schema = StoredProviderAccountUsagePageProjectionV1Schema;
+  return z.core.clone(schema, { ...schema._zod.def,
+    shape: { ...schema.shape, content: ProviderAccountUsagePageProjectionContentStoredReadV1Schema },
+  });
+});
+export const ProviderAccountUsagePageProjectionMetadataV1Schema = lazyZodSchema(() => z.optional(storedProjectionReadSchema));
 export const ProviderAccountUsagePageProjectionWriteV1Schema = lazyZodSchema(() => z.intersection(
   StoredProviderAccountUsagePageProjectionV1Schema, z.object({ encoding: z.literal(PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING) }),
 ));
 export const ProviderAccountUsagePageProjectionReadV1Schema = lazyZodSchema(() => z.strictObject({
-  projection: z.nullable(StoredProviderAccountUsagePageProjectionV1Schema),
+  projection: z.nullable(storedProjectionReadSchema),
   complete: z.boolean(),
 }));
 

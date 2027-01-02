@@ -1,5 +1,5 @@
 import {
-    bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewAlertSeriesV1, resolveAnalyticsViewHostedSourceV1,
+    replaceAnalyticsViewArtifact, bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewAlertSeriesV1, resolveAnalyticsViewHostedSourceV1,
     resolveHostedDatabaseViewDeliveryProjectionV1,
     resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type DatabaseConnectionSavedSecretReadResultV1Schema,
@@ -16,7 +16,6 @@ import {
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
-    encodeAnalyticsViewArtifact,
     openAnalyticsViewArtifact,
 } from './viewArtifact.js';
 import {
@@ -34,7 +33,8 @@ type ViewStorageContext = Readonly<{
 }>;
 
 type AnalyticsViewRead = ReturnType<typeof openAnalyticsViewArtifact>;
-const inFlightAnalyticsViewReads = new Map<string, Readonly<{ signal: AbortSignal; pending: Promise<AnalyticsViewRead> }>>();
+type AnalyticsViewRecord = Readonly<{ view: AnalyticsViewRead; body: string }>;
+const inFlightAnalyticsViewReads = new Map<string, Readonly<{ signal: AbortSignal; pending: Promise<AnalyticsViewRecord> }>>();
 
 function analyticsViewReadScopeKey(context: ViewStorageContext, artifactId: string): string | null {
     const accountId = context.requesterAccount?.accountId
@@ -54,15 +54,22 @@ export function listAnalyticsViews(context: ViewStorageContext, selection: Reado
 export async function readPinnedAnalyticsView(
     context: ViewStorageContext, viewRef: { artifactId: string; revision: AnalyticsViewRead['revision'] },
 ) {
-    const view = await readAnalyticsView(context, viewRef.artifactId);
-    if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) throw new PluginError({ code: 'version_mismatch' });
-    return view;
+    return (await readPinnedAnalyticsViewRecord(context, viewRef)).view;
 }
 
-export async function readAnalyticsView(
-    context: ViewStorageContext,
-    artifactId: string,
-): Promise<AnalyticsViewRead> {
+async function readPinnedAnalyticsViewRecord(
+    context: ViewStorageContext, viewRef: { artifactId: string; revision: AnalyticsViewRead['revision'] },
+): Promise<AnalyticsViewRecord> {
+    const record = await readAnalyticsViewRecord(context, viewRef.artifactId);
+    if (!pluginJsonValuesEqual(record.view.revision, viewRef.revision)) throw new PluginError({ code: 'version_mismatch' });
+    return record;
+}
+
+export async function readAnalyticsView(context: ViewStorageContext, artifactId: string): Promise<AnalyticsViewRead> {
+    return (await readAnalyticsViewRecord(context, artifactId)).view;
+}
+
+async function readAnalyticsViewRecord(context: ViewStorageContext, artifactId: string): Promise<AnalyticsViewRecord> {
     const scopeKey = analyticsViewReadScopeKey(context, artifactId);
     const existing = scopeKey ? inFlightAnalyticsViewReads.get(scopeKey) : undefined;
     if (existing && !existing.signal.aborted) {
@@ -70,7 +77,7 @@ export async function readAnalyticsView(
             return await existing.pending;
         } catch (error) {
             // The surface that asked first closed; this one still wants the View.
-            if (existing.signal.aborted && !context.signal.aborted) return readAnalyticsView(context, artifactId);
+            if (existing.signal.aborted && !context.signal.aborted) return readAnalyticsViewRecord(context, artifactId);
             throw error;
         }
     }
@@ -79,7 +86,10 @@ export async function readAnalyticsView(
         if (isPluginActionApprovalRequestCreated(result)) {
             throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: result });
         }
-        return openAnalyticsViewArtifact(result.artifact);
+        const view = openAnalyticsViewArtifact(result.artifact);
+        const body = result.artifact?.body;
+        if (typeof body !== 'string') throw new PluginError({ code: 'analytics_view_invalid' });
+        return { view, body };
     })();
     if (!scopeKey) return pending;
     inFlightAnalyticsViewReads.set(scopeKey, { signal: context.signal, pending });
@@ -96,10 +106,11 @@ async function writeAnalyticsView(
     context: ViewStorageContext,
     artifactId: string,
     expectedRevision: ArtifactRevisionV1,
-    definition: Parameters<typeof encodeAnalyticsViewArtifact>[0],
+    previous: string,
+    definition: Parameters<typeof replaceAnalyticsViewArtifact>[1],
 ) {
     const updated = await context.services.actions.execute('artifact.update', {
-        artifactId, expectedRevision, ...encodeAnalyticsViewArtifact(definition),
+        artifactId, expectedRevision, ...replaceAnalyticsViewArtifact(previous, definition),
     }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(updated)) {
         throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: updated });
@@ -141,7 +152,7 @@ export async function updateAnalyticsView(
     queryReadAction: PluginContributionRef,
 ): Promise<AnalyticsViewUpdateResultV1> {
     const { artifactId, expectedRevision, ...definition } = input;
-    const current = await readPinnedAnalyticsView(context, { artifactId, revision: expectedRevision });
+    const { view: current, body } = await readPinnedAnalyticsViewRecord(context, { artifactId, revision: expectedRevision });
     const sourceChanged = !pluginJsonValuesEqual(current.source, definition.source);
     let parameters = definition.parameters;
     if (parameters === undefined && current.source.kind === 'database-query' && definition.source.kind === 'database-query') {
@@ -153,7 +164,7 @@ export async function updateAnalyticsView(
         !pluginJsonValuesEqual(current.parameters ?? [], parameters ?? []);
     const { hostedDataViewId } = current;
     // The Artifact owner invalidates the hosted row in the same transaction as the body write.
-    const updated = await writeAnalyticsView(context, artifactId, expectedRevision, { ...definition, parameters, hostedDataViewId });
+    const updated = await writeAnalyticsView(context, artifactId, expectedRevision, body, { ...definition, parameters, hostedDataViewId });
     return { ...updated, executableChanged };
 }
 
@@ -168,7 +179,7 @@ export async function consentToHostedAnalyticsView(
     if (!consent.cloudMayReadSource) {
         throw new PluginError({ code: 'data_view_consent_required' });
     }
-    const current = await readAnalyticsView(context, artifactId);
+    const { view: current, body } = await readAnalyticsViewRecord(context, artifactId);
     if (current.access !== 'owner') {
         throw new PluginError({ code: 'data_view_access_denied' });
     }
@@ -202,7 +213,7 @@ export async function consentToHostedAnalyticsView(
     const isBoundPublication = (deliveryIntent === undefined) === (consent.deliveryBinding === undefined);
     // Keep the publication identity stable if Home accepts the View and its response is lost.
     const viewRef = current.hostedDataViewId === undefined && isBoundPublication
-        ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
+        ? await writeAnalyticsView(context, artifactId, revision, body, { ...current, hostedDataViewId })
         : input.viewRef;
     return { publication: {
         id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: viewRef.revision.bodyVersion,

@@ -33,6 +33,13 @@ export async function serializeWorkflowYaml(value: unknown): Promise<string> {
   return stringify(value, { aliasDuplicateObjects: false });
 }
 
+export async function appendWorkflowYamlFields(yaml: string, fields: Readonly<Record<string, unknown>>): Promise<string> {
+  const { parseDocument } = await loadYaml();
+  const document = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false });
+  for (const [key, value] of Object.entries(fields)) document.set(key, value);
+  return document.toString();
+}
+
 /** Splice parsed value ranges so the writer can keep the author's surrounding bytes. */
 export async function editWorkflowYamlLocatorsV1(yaml: string, current: WorkflowDefinitionV1,
   updated: WorkflowDefinitionV1, leafIds: readonly string[]): Promise<string | null> {

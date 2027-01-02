@@ -72,6 +72,34 @@ afterEach(async () => {
 describe('repository Workflow save', () => {
   const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 
+  it('reads and approves an extended Workflow by its raw digest and refuses an unknown block kind', async () => {
+    const { open, rootPath } = await fixture();
+    const yaml = initial.replace('definition:', 'caption: Review\ndefinition:');
+    await writeFile(join(rootPath, path), yaml);
+    const repository = open('author', person);
+    const opened = await repository.get(workflow);
+    expect(opened).toMatchObject({ digest: digest(yaml), yaml, document: { kind: 'happier.workflow', version: 1 } });
+    expect(opened).not.toMatchObject({ document: { caption: 'Review' } });
+    await expect(repository.update({ workflow, expectedHash: opened.digest, yaml }))
+      .resolves.toMatchObject({ digest: opened.digest, consent: 'trusted' });
+    await expect(repository.update({ workflow, expectedHash: opened.digest, yaml: yaml.replace('caption: Review', 'caption: New') }))
+      .rejects.toMatchObject({ code: 'invalid_input' });
+    await writeFile(join(rootPath, path), yaml.replace('kind: wait', 'kind: future'));
+    await expect(repository.get(workflow)).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('keeps later fields on a same-file save and leaves removed authored details out', async () => {
+    const { open, rootPath } = await fixture();
+    const yaml = initial.replace('definition:', 'caption: Review\ntitle: Previous\ndefinition:');
+    await writeFile(join(rootPath, path), yaml);
+    const repository = open('author', person);
+    const saved = await repository.update({ workflow, expectedHash: digest(yaml), yaml: changed });
+    const retained = await readFile(join(rootPath, path), 'utf8');
+    expect(retained).toContain('caption: Review');
+    expect(retained).not.toContain('title:');
+    expect(saved).toMatchObject({ digest: digest(retained), consent: 'trusted' });
+  });
+
   it('lists authored titles and purposes alongside untitled and invalid Workflows', async () => {
     const { action, rootPath } = await fixture();
     await Promise.all(['test', 'suite'].map(purpose => writeFile(join(rootPath, `.happier/workflows/${purpose}.yaml`),
@@ -201,7 +229,7 @@ describe('repository Workflow save', () => {
       .toMatchObject({ document: { definition: { savedFrom: origin } } });
   });
 
-  it.each(['replace', 'remove'] as const)('stores raw YAML that can %s a Review origin without a preparatory file read', async edit => {
+  it.each(['replace', 'remove'] as const)('stores the exact authored YAML when the author can %s a Review origin', async edit => {
     const { open, rootPath, executeFilesystem } = await fixture();
     const withOrigin = (yaml: string, reviewId: string) => yaml.replace('  blocks:',
       `  purpose: test\n  savedFrom: { reviewId: ${reviewId}, expectationId: '${savedFrom.expectationId}' }\n  blocks:`);
@@ -213,7 +241,7 @@ describe('repository Workflow save', () => {
     await expect(repository.update({ workflow, expectedHash: digest(original), yaml }))
       .resolves.toMatchObject({ digest: digest(yaml), consent: 'trusted' });
     expect(await readFile(join(rootPath, path), 'utf8')).toBe(yaml);
-    expect(executeFilesystem.mock.calls.map(([request]) => request.actionId)).toEqual(['daemon.filesystem.writeFile']);
+    expect(executeFilesystem.mock.calls.map(([request]) => request.actionId)).toEqual(['daemon.filesystem.readFile', 'daemon.filesystem.writeFile']);
     const [row] = (await repository.list()).entries;
     if (edit === 'replace') expect(row).toMatchObject({ savedFrom: { ...savedFrom, reviewId: 'other-review' } });
     else expect(row).not.toHaveProperty('savedFrom');

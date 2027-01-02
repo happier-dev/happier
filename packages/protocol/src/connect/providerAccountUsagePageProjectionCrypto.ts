@@ -2,7 +2,8 @@ import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js
 import type { z } from '../zodRuntimePolicy.js';
 import { isAccountScopedBlobCiphertextForKind, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import {
-  PackedProviderAccountUsagePageProjectionV1Schema, ProviderAccountUsagePageProjectionContentV1Schema,
+  PackedProviderAccountUsagePageProjectionStoredReadV1Schema, ProviderAccountUsagePageProjectionContentStoredReadV1Schema,
+  type ProviderAccountUsagePageProjectionContentV1Schema,
   ProviderAccountUsagePageProjectionReadV1Schema,
   packProviderAccountUsagePageProjectionV1, unpackAdmittedProjection,
   type ProviderAccountUsagePageProjectionV1,
@@ -22,7 +23,7 @@ export function sealProviderAccountUsagePageProjectionV1(input: Readonly<{ proje
 
 export function openProviderAccountUsagePageProjectionV1(input: Readonly<{ recordId: string; accountMode: 'plain' | 'e2ee';
   material?: AccountScopedContentCryptoMaterial; predecessorHistory?: RecoverySelectedResealHistory | null; content: z.infer<typeof ProviderAccountUsagePageProjectionContentV1Schema> }>): ProviderAccountUsagePageProjectionV1 {
-  const content = ProviderAccountUsagePageProjectionContentV1Schema.parse(input.content);
+  const content = ProviderAccountUsagePageProjectionContentStoredReadV1Schema.parse(input.content);
   return openAdmittedProjectionContent({ ...input, content });
 }
 
@@ -46,7 +47,7 @@ function openAdmittedProjectionContent(input: Readonly<{ recordId: string; accou
       content.t === 'encrypted' && isAccountScopedBlobCiphertextForKind({ kind: 'provider_account_usage_page_projection', ciphertext: content.c }));
   // The plain envelope already admitted its packed body. An authenticated
   // encrypted payload still needs that same admission before reconstruction.
-  const packed = content.t === 'plain' ? content.v : PackedProviderAccountUsagePageProjectionV1Schema.parse(value);
+  const packed = content.t === 'plain' ? content.v : PackedProviderAccountUsagePageProjectionStoredReadV1Schema.parse(value);
   const projection = unpackAdmittedProjection(packed);
   if (projection.recordId !== input.recordId) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   return projection;

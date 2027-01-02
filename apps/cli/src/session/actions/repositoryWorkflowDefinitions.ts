@@ -12,6 +12,7 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
   WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { editWorkflowYamlLocatorsV1, parseWorkflowDocumentIngressV1, parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1,
+  readStoredWorkflowDocumentYamlV1, replaceStoredWorkflowDocumentYamlV1,
   serializeWorkflowDocumentYamlV1, type WorkflowDocumentParseResultV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { retainWorkflowSavedFromV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -122,7 +123,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       const failure: Extract<WorkflowDocumentParseResultV1, { ok: false }> = { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };
       return { ...identity, digest, failure };
     }
-    const parsed = await parseWorkflowDocumentYamlIngressV1(yaml, params.ingress);
+    const parsed = await readStoredWorkflowDocumentYamlV1(yaml, params.ingress);
     return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, yaml, failure: parsed };
   };
   const get = async (workflow: string, commit?: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
@@ -210,7 +211,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     async update(input: WorkflowRepositoryDefinitionUpdateRequestV1) {
       const identity = repositoryIdentity(input.workflow);
       const locatorEdits = 'definition' in input ? input.locatorEdits : undefined;
-      const current = input.expectedHash !== null && 'definition' in input
+      const current = input.expectedHash !== null
         ? await read(input.workflow).catch((error: unknown) => {
           if (readActionErrorCodeV1(error) === 'ENOENT') {
             return refuse('currentness_conflict', { errorCode: 'expected_file_missing' });
@@ -218,14 +219,17 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           throw error;
         }) : undefined;
       const currentDetails = current === undefined ? undefined : 'document' in current ? current.document : current.failure;
-      const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress, { forAuthoring: true })
+      const previousStoredYaml = current && 'document' in current && current.digest === input.expectedHash ? current.yaml : undefined;
+      const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress, {
+        forAuthoring: true, ...(previousStoredYaml === undefined ? {} : { previousStoredYaml }),
+      })
         : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1,
           ...readWorkflowDocumentAuthoredDetailsV1({ ...readWorkflowDocumentAuthoredDetailsV1(currentDetails),
             ...readWorkflowDocumentAuthoredDetailsV1(input) }), definition: input.definition }, params.ingress, { forAuthoring: true });
       if (!parsed.ok) return refuse('invalid_input', workflowDocumentRefusalDetails(parsed));
       const previousDefinition = current === undefined ? undefined
         : 'document' in current ? current.document.definition : current.failure.normalizedDefinition;
-      const authored = current === undefined ? parsed.document.definition
+      const authored = current === undefined || 'yaml' in input ? parsed.document.definition
         : retainWorkflowSavedFromV1(previousDefinition?.savedFrom, parsed.document.definition);
       const { definition, editability } = prepareEditableWorkflowDefinitionV1(authored);
       if (editability) return refuse('invalid_input', { issues: [editability.issue] });
@@ -235,7 +239,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
         if (!('document' in current)) return refuse('invalid_input', workflowDocumentRefusalDetails(current.failure));
         const edited = await editWorkflowYamlLocatorsV1(current.yaml, current.document.definition, definition, locatorEdits);
         if (edited === null) return refuse('invalid_input');
-        const reopened = await parseWorkflowDocumentYamlIngressV1(edited, params.ingress);
+        const reopened = await readStoredWorkflowDocumentYamlV1(edited, params.ingress);
         if (!reopened.ok || !sameStrictJsonValue(readWorkflowDocumentAuthoredDetailsV1(reopened.document),
           readWorkflowDocumentAuthoredDetailsV1(parsed.document))
           || !sameStrictJsonValue(prepareEditableWorkflowDefinitionV1(reopened.document.definition).definition, definition)) {
@@ -243,7 +247,9 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
         }
         yaml = edited;
       } else {
-        yaml = 'yaml' in input ? input.yaml : await serializeWorkflowDocumentYamlV1({ ...parsed.document, definition });
+        const authoredYaml = 'yaml' in input ? input.yaml : await serializeWorkflowDocumentYamlV1({ ...parsed.document, definition });
+        yaml = previousStoredYaml === undefined ? authoredYaml
+          : await replaceStoredWorkflowDocumentYamlV1(previousStoredYaml, authoredYaml);
       }
       const bytes = Buffer.from(yaml, 'utf8');
       // Grant refresh belongs to the present user's Workflow authoring Action.

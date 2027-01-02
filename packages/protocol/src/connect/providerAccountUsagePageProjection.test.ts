@@ -290,11 +290,15 @@ describe('B page projection', () => {
     expect(() => open({ ...value, projection: { ...stored, content: { ...content, unexpected: true } } })).toThrow();
     const packed = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
     if (packed.t !== 'plain') throw new Error('Expected plain test data');
-    for (const malformed of [{ ...packed.v, unexpected: true }, { ...packed.v, observations: [[0, [999], null, [['id', 1, 0, null]]]] }]) {
-      const content = accountMode === 'plain' ? { t: 'plain', v: malformed } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection', material,
-          randomBytes: length => new Uint8Array(length).fill(9), payload: malformed }) };
-      expect(() => open({ ...value, projection: { ...stored, content } })).toThrow();
+    const later = { ...packed.v, annotation: 'History', meterDefinitions: packed.v.meterDefinitions.map(meter => ({
+      ...meter, annotation: 'Meter',
+    })) };
+    const encode = (payload: unknown) => accountMode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted',
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind: 'provider_account_usage_page_projection', material, randomBytes: length => new Uint8Array(length).fill(9), payload }) };
+    expect(open({ ...value, projection: { ...stored, content: encode(later) } }).opened).toEqual(projection);
+    for (const malformed of [{ ...later, encoding: 'future' }, { ...later, observations: [[0, [999], null, [['id', 1, 0, null]]]] }]) {
+      expect(() => open({ ...value, projection: { ...stored, content: encode(malformed) } })).toThrow();
     }
     expect(() => openProviderAccountUsagePageProjectionReadV1({ value, recordId: projection.recordId,
       accountMode: accountMode === 'plain' ? 'e2ee' : 'plain', material })).toThrow();
@@ -334,10 +338,7 @@ describe('B page projection', () => {
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
     const packed = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
     if (packed.t !== 'plain') throw new Error('Expected plain fixture');
-    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection',
-      material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...packed.v, unexpected: true } }) };
-    expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: unknownBodyField }))
-      .toThrowError(expect.objectContaining({ name: '$ZodError' }));
+
   });
   it('losslessly opens changing meter readings and irregular poll runs in a 45k document without repeated material validation', async () => {
     const start = 1_792_000_000_000;

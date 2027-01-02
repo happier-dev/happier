@@ -1,3 +1,5 @@
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -8,7 +10,7 @@ import type {
   WorkflowValidationIssue,
 } from './workflowV1.js';
 import { validateWorkflowDefinition, type ValidateWorkflowDefinitionOptions } from './workflowValidationV1.js';
-import { readYamlDocument, serializeWorkflowYaml } from './workflowDocumentYaml.js';
+import { appendWorkflowYamlFields, readYamlDocument, serializeWorkflowYaml } from './workflowDocumentYaml.js';
 export { editWorkflowYamlLocatorsV1 } from './workflowDocumentYaml.js';
 
 import { readWorkflowDocumentAuthoredDetailsV1, WorkflowDocumentAuthoredDetailsV1Schema, type WorkflowDocumentV1, type WorkflowDocumentYamlLocationV1 } from './workflowDocumentSchemasV1.js';
@@ -56,6 +58,8 @@ const WorkflowDocumentIngressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   definition: z.unknown(),
 }));
 
+const workflowDocumentStoredReadSchema = createStoredReadSchema(WorkflowDocumentIngressEnvelopeV1Schema);
+
 /**
  * Canonical ingress-aware document owner. It classifies the wrapper, delegates
  * definition normalization to the one workflow validator, and never exposes a
@@ -66,7 +70,12 @@ export function parseWorkflowDocumentIngressV1(
   context?: WorkflowIngressContextV1,
   options?: Pick<ValidateWorkflowDefinitionOptions, 'forAuthoring'>,
 ): WorkflowDocumentParseResultV1 {
-  const envelope = WorkflowDocumentIngressEnvelopeV1Schema.safeParse(value);
+  return parseWorkflowDocumentEnvelope(value, WorkflowDocumentIngressEnvelopeV1Schema, context, options);
+}
+
+function parseWorkflowDocumentEnvelope(value: unknown, schema: typeof WorkflowDocumentIngressEnvelopeV1Schema,
+  context?: WorkflowIngressContextV1, options?: Pick<ValidateWorkflowDefinitionOptions, 'forAuthoring'>): WorkflowDocumentParseResultV1 {
+  const envelope = schema.safeParse(value);
   if (!envelope.success) {
     if (
       isRecord(value)
@@ -134,11 +143,38 @@ export async function readWorkflowDocumentSourceV1(source: string): Promise<Read
 export async function parseWorkflowDocumentYamlIngressV1(
   yaml: string,
   context?: WorkflowIngressContextV1,
-  options?: Pick<ValidateWorkflowDefinitionOptions, 'forAuthoring'>,
+  options?: Pick<ValidateWorkflowDefinitionOptions, 'forAuthoring'> & Readonly<{ previousStoredYaml?: string }>,
 ): Promise<WorkflowDocumentParseResultV1> {
   const parsed = await readYamlDocument(yaml);
-  if (parsed.ok) return parseWorkflowDocumentIngressV1(parsed.value, context, options);
+  if (!parsed.ok) return { ...parsed, code: 'workflow_document_invalid_yaml', issues: [] };
+  const exact = parseWorkflowDocumentIngressV1(parsed.value, context, options);
+  if (exact.ok || options?.previousStoredYaml === undefined) return exact;
+  const previous = await readYamlDocument(options.previousStoredYaml);
+  const fields = WorkflowDocumentIngressEnvelopeV1Schema.shape;
+  if (!previous.ok || !sameStrictJsonValue(replaceStoredObject(fields, previous.value, null),
+    replaceStoredObject(fields, parsed.value, null))) return exact;
+  return parseWorkflowDocumentEnvelope(parsed.value, workflowDocumentStoredReadSchema, context, options);
+}
+
+/** Read a retained repository file while keeping the executable definition exact. */
+export async function readStoredWorkflowDocumentYamlV1(
+  yaml: string, context?: WorkflowIngressContextV1,
+): Promise<WorkflowDocumentParseResultV1> {
+  const parsed = await readYamlDocument(yaml);
+  if (parsed.ok) return parseWorkflowDocumentEnvelope(parsed.value, workflowDocumentStoredReadSchema, context);
   return { ...parsed, code: 'workflow_document_invalid_yaml', issues: [] };
+}
+
+/** Keep retained wrapper fields when saving over this same file. */
+export async function replaceStoredWorkflowDocumentYamlV1(previous: string, next: string): Promise<string> {
+  const retained = await readYamlDocument(previous);
+  if (!retained.ok) return next;
+  const shape = WorkflowDocumentIngressEnvelopeV1Schema.shape;
+  const extra = replaceStoredObject(shape, retained.value, null);
+  if (!extra || previous === next) return next;
+  const authored = await readYamlDocument(next);
+  return authored.ok && sameStrictJsonValue(extra, replaceStoredObject(shape, authored.value, null))
+    ? next : appendWorkflowYamlFields(next, extra);
 }
 
 function throwWorkflowDocumentParseFailure(
