@@ -56,6 +56,18 @@ test('tests workflow keeps slow CI jobs above the observed timeout floor', async
   );
 });
 
+test('a stalled Stack integration shard reaches its step deadline before the job deadline', async () => {
+  const raw = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
+  const job = extractJobBlock(raw, 'stack');
+  const jobLimit = Number(/^    timeout-minutes:\s*(\d+)\s*$/m.exec(job)?.[1]);
+  const step = /(?:^|\n)      - name: Run integration tests\n([\s\S]*?)(?=\n      - name:|$)/.exec(job)?.[1];
+  assert.ok(step);
+  assert.match(step, /pnpm --dir apps\/stack run test:integration --shard=/);
+  const stepLimit = Number(/^        timeout-minutes:\s*(\d+)\s*$/m.exec(step)?.[1]);
+  // The longest completed integration shard took 49 minutes on a hosted runner.
+  assert.ok(stepLimit > 49 && stepLimit < jobLimit, 'Stack integration should have its own deadline above the observed shard time');
+});
+
 test('UI unit and integration suites run independently before the stable aggregate check', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
   const uiUnitJob = extractJobBlock(raw, 'ui-unit');

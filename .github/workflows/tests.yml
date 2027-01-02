@@ -2996,6 +2996,7 @@ jobs:
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
+        timeout-minutes: 90
         run: |
           source scripts/ci/watch-runner-memory.sh
           pnpm --dir apps/stack run test:integration --shard=${{ matrix.part }}/4
