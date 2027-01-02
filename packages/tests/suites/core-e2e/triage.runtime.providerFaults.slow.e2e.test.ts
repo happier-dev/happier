@@ -187,7 +187,8 @@ describe.each(['sentry', 'posthog'] as const)('%s registered Account provider HT
     for (const [reply, failureClass] of [
       [{ status: 401 }, 'authentication'], [{ status: 403 }, 'permission'], [{ status: 429 }, 'rateLimit'],
       [{ status: 503 }, 'transient'], [{ body: { invalid: true } }, 'unsupportedContract'],
-      [{ status: 418 }, 'unknown'], [{ disconnect: true }, 'transient'], [{ status: 404 }, 'unknown'],
+      [{ status: 418 }, 'unknown'], [{ disconnect: true }, 'transient'],
+      [{ status: 404 }, provider === 'sentry' ? 'permission' : 'unknown'],
     ] as const) {
       h.replyToGet(reply);
       expect(TriageGetResultV1Schema.parse(await h.get()), JSON.stringify(reply)).toMatchObject({ kind: 'unresolved', localRef: h.localRef, failure: { class: failureClass } });
