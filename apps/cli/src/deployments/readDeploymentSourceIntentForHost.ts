@@ -30,6 +30,7 @@ import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourc
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
 import { isScmRequesterAccountWithheld, readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, runWithPublicScmRepositoryRead, selectActionRequesterCustody } from '@/scm/accountScope';
+import { readPublicScmRepositoryBranchHead } from '@/scm/repositoryTransport';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
@@ -390,12 +391,35 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         });
         if (!workspace) return refuseMissingCheckout();
     }
+    // A signed deploy reads a public repository without a requester sign-in. So does another person
+    // without a hosting account they can use here.
+    const readsRepositoryWithoutAccount = (repository: ProjectSourceRepositorySelectorV1, code: unknown) =>
+        repository.provider.kind === 'github' && repository.protocol === 'https'
+        && (code === 'scm_ref_credential_unavailable' || withRepositoryCredentials !== undefined
+            && (code === 'plugin_connected_account_native_unavailable'
+                || isScmRequesterAccountWithheld(readRequesterAccountActionContext(authorization) ?? null)));
     if (!intent) {
         if (definition.kind === 'stored') intent = structuredClone(definition);
         else if (definition.kind === 'repository') {
             if (sourceRevision === undefined) return refuse('deployment_source_unavailable');
             if (!sha && sourceRepository && host.resolveRepositoryRef) {
-                sha = await host.resolveRepositoryRef(sourceRepository, definition.ref, request.context);
+                const repository = sourceRepository;
+                sha = await host.resolveRepositoryRef(repository, definition.ref, request.context).catch(async error => {
+                    const { cloneUrl } = repository.repository;
+                    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+                    if (!cloneUrl || !readsRepositoryWithoutAccount(repository, code)) throw error;
+                    signal?.throwIfAborted();
+                    // The platform has this repository; only the branch's commit is read here.
+                    if (ScmCommitOidSchema.safeParse(definition.ref).success) return definition.ref;
+                    const branch = definition.ref.startsWith('refs/') ? definition.ref : `refs/heads/${definition.ref}`;
+                    return await runWithAdmittedDaemonScmRunner(signal, () => readPublicScmRepositoryBranchHead({ cloneUrl, branch, signal }))
+                        .catch(failure => {
+                            // A private repository needs the account the first refusal names. An encrypted person's account can't be read here.
+                            if (code !== 'requester_account_material_unavailable' && failure instanceof Error && 'code' in failure
+                                && failure.code === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) throw error;
+                            return rethrowDeploymentSourceAcquisitionFailure(failure);
+                        });
+                });
             }
             if (!sha) return refuse('deployment_source_unavailable');
             intent = { kind: 'repository', projectSourceId: sourceId, sourceRevision,
@@ -420,13 +444,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             .catch(async error => {
                 const code = error instanceof Error && 'code' in error ? error.code : undefined;
                 if (code === 'github_not_found') return refuse('deployment_source_unpushed');
-                // A signed deploy can prove publication over the existing public-only Git transport without a requester sign-in.
-                // Another person without a hosting account they can use here reads a public repository the same way.
-                const noAccount = code === 'scm_ref_credential_unavailable' || withRepositoryCredentials !== undefined
-                    && (code === 'plugin_connected_account_native_unavailable'
-                        || isScmRequesterAccountWithheld(readRequesterAccountActionContext(authorization) ?? null));
-                const anonymous = noAccount
-                    && repository.provider.kind === 'github' && repository.protocol === 'https';
+                const anonymous = readsRepositoryWithoutAccount(repository, code);
                 if (!cloneUrl || (!anonymous && (code !== 'plugin_connected_account_native_unavailable' || withRepositoryCredentials))) throw error;
                 const runGit = anonymous ? runWithPublicScmRepositoryRead : runRepositoryGit;
                 const sha = await runWithAdmittedDaemonScmRunner(signal, () => runGit(() =>

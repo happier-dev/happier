@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "請開啟執行目標選擇器，使用「完成關聯」連接現有的供應商專案。",
   deployment_access_denied: "你沒有權限變更此環境。請向所有者申請部署權限。",
   deployment_version_origin_unverified: "此網址尚未檢查。只有所有人都能透過 https 開啟的網址才能檢查。請在此環境的「網域」中新增它，並在那裡檢查。",
-  resource_forbidden: "此部署所需的團隊資源存取權限已被移除或拒絕。請確認存取權限，或讓有權限的人重新執行部署。",
+  resource_forbidden: "此應用程式使用的連線，你的團隊沒有借給你，或已不再借給你。請分享該連線的人重新與團隊分享。",
   machine_unavailable: "所需的機器無法使用。請重新連接，或為此環境選擇其他機器。",
   home_sign_in_refused: "你的 Home 未接受發起此操作時使用的登入。請重試。如果再次被拒絕，請在發起操作的地方（App 或那台電腦）重新登入 Happier。",
   preparation_connection_lost: "Happier 在此步驟中與電腦中斷了連線。你可以重新部署。",

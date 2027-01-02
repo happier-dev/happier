@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentDeployInputV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -13,18 +13,28 @@ import { createCredentialedAccountArtifactStore, type AccountArtifactStore } fro
 import { createEnrolledArtifactReader, createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
 import { editItemShares } from '@/api/client/readShareRecord';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
-import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveScmHostingRefForHost } from '@/scm/hostingProviders/resolveRefForHost';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
+import { GITHUB_PLUGIN } from '../../../../packages/plugins/scm-github/src/manifest';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { createEnvironmentDeployerArtifactStore } from './openEnvironmentArtifactForHost';
 import { validatePendingDeploymentInputForHost } from './pendingDeploy';
+import { readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
 
 const homeId = 'srv_environment_deployers';
 const environmentId = 'environment-1';
 const owner = { kind: 'account' as const, accountId: 'owner' };
 const people = { owner: 41, carol: 91, dave: 92 };
+/** The fixture Git host answers over the real network. */
+const networkFetch = globalThis.fetch;
 type Person = keyof typeof people;
 type Deployer = Exclude<Person, 'owner'>;
 
@@ -134,6 +144,69 @@ describe('a deployment that somebody else starts on the owner\u2019s computer', 
             expect(await f.device(id).read(receipt, { includeSharedAudience: false }), id).toMatchObject({ body: '{"step":2}', header: { environmentId, targetLinkArtifactId: 'link-1' } });
         }
         await expect(f.readFor('dave', receipt)).rejects.toMatchObject(locked);
+    });
+
+    it.each(['public', 'private'] as const)('reads the branch of a %s repository without anything of the encrypted member\u2019s own', async visibility => {
+        const f = await fixture();
+        const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.scm.backend.git', GITHUB_PLUGIN.manifest.id] } });
+        onTestFinished(() => runtime.dispose());
+        const forge = await startGitSmartHttpFixture({ ...(visibility === 'private' ? { authorization: 'Basic private-fixture' } : {}) });
+        onTestFinished(() => forge.close());
+        const cloneUrl = 'https://github.com/example/app.git';
+        const homeFetch = globalThis.fetch;
+        vi.stubGlobal('fetch', vi.fn(async (resource: string | URL | Request, init?: RequestInit) => {
+            const url = String(resource instanceof Request ? resource.url : resource);
+            return url.startsWith(`${cloneUrl}/`) ? await networkFetch(`${forge.url}${url.slice(cloneUrl.length)}`, init) : await homeFetch(resource, init);
+        }));
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.content.definition = { kind: 'repository', ref: forge.branch };
+        vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: false, canManageOwner: false, canManageSessionDefaults: false,
+            source: { id: environment.environment.projectSourceId, revision: 1, name: 'App', owner, audience: [], createdByAccountId: 'owner', createdAt: 1, attachments: [],
+                repository: { protocol: 'https', provider: { id: `${GITHUB_PLUGIN.manifest.id}/github`, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                    repository: { nameWithOwner: 'example/app', cloneUrl } } } } });
+        // Carol's device and the owner's computer both belong to encrypted Accounts: her sign-in arrives, her keys and Settings don't.
+        const credentials: StoredCredentials = { token: f.readers.carol.credentials.token, encryption: null };
+        const isCurrent = async () => true;
+        const root = f.admitted('carol').externalActionExecutionAuthorization!;
+        const projected = await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId: homeId, accountMaterialWithheld: true,
+            bootstrap: { credentials, serverHttpBaseUrl, isCurrent,
+                attribution: { serverId: homeId, accountId: 'carol', machineId: 'machine', installationId: 'installation' } } });
+        if (!projected) throw new Error('Expected the custody of the encrypted member');
+        const authorization = rebindRequesterAccountActionContext(projected, projected, {
+            authorization: projected, credentials, serverHttpBaseUrl, isCurrent, accountSettingsContext: null,
+            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, settingsWithheld: true,
+                accountMaterialWithheld: true, machineAdmission: { actorAccountId: 'carol', custodianAccountId: 'owner', role: 'use' }, serverHttpBaseUrl, isCurrent }),
+            accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }),
+            resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+            subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+        });
+        const refusals: string[] = [];
+        const source = readDeploymentSourceIntentForHost({ request: { environment, requireWorkspace: false, context: { externalActionExecutionAuthorization: authorization } },
+            host: { credentials, serverId: homeId, serverHttpBaseUrl, machineId: 'machine', async assertAuthority() {},
+                async resolveRequesterIdentity() { throw new Error('The platform builds the branch itself'); },
+                resolveRepositoryRef: (repository, ref, context) => resolveScmHostingRefForHost({ repository, ref, context,
+                    acquireRuntimeRegistryLease: () => runtime.controller.acquireRuntimeRegistry(),
+                    // The GitHub Action first looks up which hosting account this person chose in their own Settings.
+                    async executeSourceReadAction(_action, _input, current) {
+                        try {
+                            readRequesterAccountActionContext(current.externalActionExecutionAuthorization)!.savedSecretOperationContext.readSnapshot();
+                        } catch (error) {
+                            const refusal = parseActionExecuteFailure(error);
+                            if (!refusal) throw error;
+                            refusals.push(refusal.errorCode);
+                            return refusal;
+                        }
+                        throw new Error('The Settings of an encrypted member must stay on their own devices');
+                    } }) } });
+        if (visibility === 'public') {
+            await expect(source).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha: expect.stringMatching(/^[0-9a-f]{40}$/u) } });
+            // The same member then keeps the record of this deployment on the owner's computer.
+            await expect(f.writeReceipt('carol', '{"step":1}')).resolves.toEqual(expect.any(String));
+        } else await expect(source).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+        expect(refusals).toEqual(['requester_account_material_unavailable']);
+        expect(forge.requests.length).toBeGreaterThan(0);
+        expect(forge.requests.every(request => !request.hadAuthorizationHeader)).toBe(true);
     });
 
     it('opens the member’s first saved receipt for the Environment owner after the choice is withdrawn', async () => {

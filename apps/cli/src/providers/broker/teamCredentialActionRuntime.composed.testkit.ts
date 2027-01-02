@@ -92,7 +92,11 @@ const vercelProvider = vi.hoisted(() => ({
     vercelProvider.requests.push({ method: init?.method ?? 'GET', path,
       authorization: new Headers(init?.headers).get('authorization') });
     if (path === '/v11/projects' && init?.method === 'POST') {
-      return Response.json({ id: 'prj_orders', accountId: 'team_orders', name: 'orders' });
+      // Vercel answers with the Git link it made for a project created from a repository.
+      const body = typeof init.body === 'string' ? init.body
+        : init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '{}';
+      return Response.json({ id: 'prj_orders', accountId: 'team_orders', name: 'orders', ...(JSON.parse(body).gitRepository
+        ? { link: { type: 'github', org: 'team', repo: 'orders', repoId: '123', productionBranch: 'main' } } : {}) });
     }
     if (path === '/v10/projects') return Response.json({ projects: [{ id: 'prj_orders', accountId: 'team_orders', name: 'orders' }], pagination: { next: null } });
     if (path === '/v9/projects/prj_orders/custom-environments') return Response.json({ environments: [] });
@@ -631,6 +635,33 @@ api.actions.register('options', async (input, context) => {
   };
   const setEnvironmentDeployerMode = (environmentId: string, deployerMode: 'members' | 'managers') =>
     db.deploymentEnvironment.update({ where: { id: environmentId }, data: { deployerMode } });
+  // The share sheet's Remove, and its next share of the same connection under the same id.
+  const removeVercelConnection = async () => {
+    const { deleteTeamCredentialResourceInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceDelete') =
+      await import(server + 'app/teams/credentials/resourceDelete');
+    expect(await inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+      actorAccountId: shared.custodian.id, authentication: shared.input.authentication, resourceId, expectedRevision: audienceRevision,
+    }))).toEqual({ ok: true });
+    expect(await db.teamCredentialResource.findUnique({ where: { id: resourceId } })).toBeNull();
+  };
+  const lendVercelConnectionAgain = async () => {
+    if (!vercelTeam || !shared.broker) throw new Error('Missing Vercel broker fixture');
+    const { createTeamCredentialResourceInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceCreate') =
+      await import(server + 'app/teams/credentials/resourceCreate');
+    const actor = { actorAccountId: shared.custodian.id, authentication: shared.input.authentication };
+    const placement = { kind: 'machine' as const, machineId: shared.broker.id };
+    const lent = await inTx(tx => createTeamCredentialResourceInTx(tx, {
+      ...actor, resourceId, teamId: shared.team.id,
+      displayName: { content: { t: 'plain', v: 'Shared cloud' }, recipients: [] },
+      source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: shared.sourceAccount },
+        credentialIncarnation: shared.primary.incarnation },
+      deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+      brokerPlacement: placement, sessionUsePolicy: 'personal_allowed', requestPolicy: null,
+      allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [], usageLimits: [],
+    }));
+    expect(lent).toMatchObject({ ok: true, resourceId });
+    if (lent.ok) audienceRevision = lent.revision;
+  };
   const receivedActionIds: string[] = [];
   const operationRuntimes = new Map<string, HostActionOperationRuntime>();
   const registerRequester = async ({ socket, machineId, installationIdentity, keys, credentials, accountId, encryption, runtime, executeBrokered }: Readonly<{
@@ -809,7 +840,7 @@ api.actions.register('options', async (input, context) => {
     return environment;
   };
   return { app, serverUrl, homeId, shared, recipientCredentials, installationId, keys, manifest, recipient, custodian,
-    custodianCredentials, createSavedEnvironment, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, receivedActionIds,
+    custodianCredentials, createSavedEnvironment, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, removeVercelConnection, lendVercelConnectionAgain, receivedActionIds,
     revokeAudience: () => setAudience(null), lendAudience: () => setAudience(['brokered']),
     setWorkspaceAvailable(available: boolean) { railwayProvider.workspaceAvailable = available; },
     waitForOperation(accountId: string, machineId: string, operationId: string, signal: AbortSignal) {

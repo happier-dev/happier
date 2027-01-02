@@ -490,6 +490,39 @@ describe("Team credential resource lifecycle", () => {
         await expect(db.teamCredentialResource.count({ where: { id: resourceId } })).resolves.toBe(0);
     });
 
+    it("lends the same connection again under its id only for the person who lent it", async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        const colleague = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        const team = await db.team.create({ data: { name: "Lending Team" } });
+        const otherTeam = await db.team.create({ data: { name: "Other Team" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: custodian.id, role: "owner" }, { teamId: team.id, accountId: colleague.id, role: "admin" },
+            { teamId: otherTeam.id, accountId: custodian.id, role: "owner" },
+        ] });
+        const resourceId = crypto.randomUUID();
+        const create = (actorAccountId: string, teamId: string) => inTx(tx => createTeamCredentialResourceInTx(tx, {
+            ...EMPTY_CREATE_CONFIGURATION, actorAccountId, authentication: TEST_AUTHENTICATION, teamId, resourceId,
+            displayName: plainPrivateLabel("Lent connection"), deliveryPolicy: { preferredAllowedModes: ["brokered"] },
+            source: TeamCredentialSourceBindingV1Schema.parse({
+                v: 1, kind: "provider_connection", connectionId: "lent-again-source",
+                connectionSecurityFingerprint: "connection-security:v1:lent-again", credentialSlotId: "apiKey",
+            }),
+        }));
+        const remove = () => inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+            actorAccountId: custodian.id, resourceId, expectedRevision: 0, authentication: TEST_AUTHENTICATION,
+        }));
+        await expect(create(custodian.id, team.id)).resolves.toEqual({ ok: true, resourceId, revision: 0 });
+        await expect(remove()).resolves.toEqual({ ok: true });
+
+        // Apps that name this share must never start to use somebody else's connection.
+        await expect(create(colleague.id, team.id)).resolves.toEqual({ ok: false, error: "not_found_or_not_visible" });
+        await expect(create(custodian.id, otherTeam.id)).resolves.toEqual({ ok: false, error: "not_found_or_not_visible" });
+        for (let round = 0; round < 2; round++) {
+            await expect(create(custodian.id, team.id)).resolves.toEqual({ ok: true, resourceId, revision: 0 });
+            await expect(remove()).resolves.toEqual({ ok: true });
+        }
+    });
+
     it("creates the complete usable draft atomically and leaves no rows when audience validation fails", async () => {
         const actor = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const team = await db.team.create({ data: { name: "Atomic resource team" } });

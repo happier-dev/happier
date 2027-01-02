@@ -704,7 +704,11 @@ it('explains Team resource access removal for resource_forbidden instead of fall
     const recovery = readDeploymentRefusalRecoveryV1('resource_forbidden', projected);
     expect(projected.remedy).not.toBe(generic.remedy);
     expect(recovery).toMatchObject({
-        remedy: expect.stringMatching(/access.*removed|denied/i),
+        remedy: expect.stringMatching(/no longer.*person who shared it/i),
         nextAction: { kind: 'navigate', destination: 'permissions', label: 'View permissions' },
     });
+    // Receipts saved with the earlier wording read the same.
+    expect(readDeploymentRefusalRecoveryV1('resource_forbidden', { ...projected, remedy:
+        'Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.',
+    })?.remedy).toBe(projected.remedy);
 });

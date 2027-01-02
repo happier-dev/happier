@@ -53,6 +53,7 @@ import { deleteTeamCredentialResource, getTeamCredentialPreparation, getTeamCred
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { teamCredentialShareId } from './teamCredentialShareId';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import type {
     ShareGrantRowModel,
@@ -455,6 +456,8 @@ export function useCredentialTeamShareController(input: Readonly<{
             if (address) setPhase(key, sharedPhase(address.teamId, summary, offer));
         };
         const refused = (code: string | null, message: string | null) => {
+            // This id belongs to someone else or to an older Home's history: Retry shares under a new one.
+            if (code === 'not_found_or_not_visible' && address) update(key, (current) => ({ ...current, attempt: { resourceId: randomUUID() } }));
             if (code === 'share_again_required' && address) {
                 setPhase(key, heldRefusal(address.teamId, { resourceId: row.attempt.resourceId }, {
                     code, message: t('teams.credentials.share.againCause') }));
@@ -500,7 +503,7 @@ export function useCredentialTeamShareController(input: Readonly<{
             }
             refused(null, null);
         }
-    }, [addressFor, heldRefusal, requestApproval, scope, setPhase, sharedPhase]);
+    }, [addressFor, heldRefusal, requestApproval, scope, setPhase, sharedPhase, update]);
 
     const resolve = React.useCallback((key: string, resolution: Resolution) => {
         const row = rowsRef.current.get(key);
@@ -520,13 +523,17 @@ export function useCredentialTeamShareController(input: Readonly<{
             setPhase(key, { kind: 'refused', reason: directRefusal(offer) });
             return;
         }
+        const attempt = ref.kind === 'team' ? { resourceId: teamCredentialShareId({
+            teamId: ref.teamId, accountId: scope.accountId, source: offer.candidate.candidate.source,
+        }) } : row.attempt;
+        update(key, (current) => ({ ...current, attempt }));
         if (ref.kind === 'account' || ownLoginOnly || offer.managesAudience) {
             setPhase(key, { kind: 'level', offer });
             setOpenRowRequest({ key: row.principal.key });
             return;
         }
-        void create(row, offer, offer.candidate.candidate.secretLocation === 'broker' ? null : onlyTeamCredentialBrokerPlacement(offer.brokerPresentation));
-    }, [create, heldRefusal, ownLoginOnly, setPhase, sharedPhase]);
+        void create({ ...row, attempt }, offer, offer.candidate.candidate.secretLocation === 'broker' ? null : onlyTeamCredentialBrokerPlacement(offer.brokerPresentation));
+    }, [create, heldRefusal, ownLoginOnly, scope.accountId, setPhase, sharedPhase, update]);
 
     const chooseMember = React.useCallback((key: string, member: SelectedMember) => {
         const row = rowsRef.current.get(key);

@@ -145,10 +145,13 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
             : { ok: false, error: "resource_changed" };
     }
     // Coverage reads retained activity and usage by resource ID after deletion.
-    if (await tx.teamCredentialActivityEvent.findFirst({
-        where: { subjectKind: 'team_credential', resourceId: body.resourceId },
-        select: { id: true },
-    }) || await tx.usageEvent.findFirst({ where: { teamCredentialResourceId: body.resourceId }, select: { id: true } })) {
+    // Apps keep naming the share, so its ID returns to the person who lent it in this Team, and to nobody else.
+    const history = { subjectKind: 'team_credential', resourceId: body.resourceId };
+    const lentBefore = body.teamId !== null && await tx.teamCredentialActivityEvent.findFirst({
+        where: { ...history, teamId: body.teamId, kind: 'resource_created', actorAccountId: input.actorAccountId }, select: { id: true },
+    }) !== null;
+    if (!lentBefore && (await tx.teamCredentialActivityEvent.findFirst({ where: history, select: { id: true } })
+        || await tx.usageEvent.findFirst({ where: { teamCredentialResourceId: body.resourceId }, select: { id: true } }))) {
         return { ok: false, error: "not_found_or_not_visible" };
     }
     const source = await resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId: input.actorAccountId, source: body.source });

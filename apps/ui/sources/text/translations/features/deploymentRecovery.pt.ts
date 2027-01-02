@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "Abra a escolha do destino de execução e use «Concluir ligação» para ligar o projeto existente do fornecedor.",
   deployment_access_denied: "Não tem permissão para alterar este ambiente. Peça acesso de implantação ao proprietário.",
   deployment_version_origin_unverified: "Este endereço ainda não foi verificado. Só é possível verificar um endereço que toda a gente consiga abrir por https. Adicione-o em «Domínios» deste ambiente e verifique-o aí.",
-  resource_forbidden: "O acesso a um recurso de equipa necessário foi removido ou recusado para esta implantação. Confirme o acesso ou peça a alguém com acesso que a execute novamente.",
+  resource_forbidden: "Esta app usa uma ligação que a sua equipa não lhe empresta, ou já não empresta. Peça à pessoa que a partilhou que volte a partilhá-la com a equipa.",
   machine_unavailable: "Uma máquina necessária não está disponível. Volte a ligá-la ou escolha outra para este ambiente.",
   home_sign_in_refused: "O seu Home não aceitou a sessão com que isto foi iniciado. Tente outra vez. Se voltar a ser recusada, inicie sessão novamente no Happier onde o iniciou, na App ou nesse computador.",
   preparation_connection_lost: "O Happier perdeu a ligação ao computador durante este passo. Pode voltar a fazer a implantação.",

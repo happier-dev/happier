@@ -163,7 +163,7 @@ const recoveries = {
     deployment_link_incomplete: recovery('Open the runtime target chooser and use Finish linking to connect the existing provider project.', 'settings', 'Open Environment settings'),
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
     deployment_version_origin_unverified: recovery("This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.", 'domains', 'Open Domains'),
-    resource_forbidden: recovery('Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.', 'permissions', 'View permissions'),
+    resource_forbidden: recovery('This app uses a connection your Team doesn’t lend you, or no longer does. Ask the person who shared it to share it with your Team again.', 'permissions', 'View permissions'),
     machine_unavailable: recovery('A required machine is unavailable. Reconnect it or choose another machine for this Environment.', 'machines', 'Check machines'),
     source_machine_access_missing: recovery("This machine is not shared with this project's owner or Team. Share the machine with the Team or choose a machine shared with them.", 'machines', 'Check machines'),
     outside_window: recovery('This machine is outside its configured maintenance window. Wait for the next maintenance window or run the deployment interactively.', 'machines', 'Check machines'),
@@ -372,6 +372,7 @@ const supersededRemedies: ReadonlySet<string> = new Set([legacyGenericRemedy,
     'A service keeps data on its server, so this Environment cannot run on several servers. Keep one server, or ask an agent to move the data service into a separate Environment and connect this app to it before adding servers.',
     'A machine operation failed. Open the deployment logs to find the failed step before trying again.',
     fallback.remedy,
+    'Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.',
     'Open Source details and set the Repository address and default branch or revision. Then open or accept its checkout on the selected Machine. Choose a revision containing your Compose file, then review the deployment again.',
     // Daemons before DEPLOY-REACCEPT-1113 D7 authored this beside activeDomainMembers; its one remedy is now Deploy.
     'Deploy the app so it is running on this Machine, then add the domain']);

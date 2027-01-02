@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "Obre el selector de destinació d’execució i fes servir «Acaba de vincular» per connectar el projecte existent del proveïdor.",
   deployment_access_denied: "No tens permís per canviar aquest entorn. Demana accés de desplegament al propietari.",
   deployment_version_origin_unverified: "Aquesta adreça encara no està comprovada. Només es pot comprovar una adreça que tothom pugui obrir per https. Afegeix-la a «Dominis» d’aquest entorn i comprova-la allà.",
-  resource_forbidden: "S’ha retirat o denegat l’accés a un recurs d’equip necessari per a aquest desplegament. Confirma l’accés o demana a algú que en tingui que el torni a executar.",
+  resource_forbidden: "Aquesta aplicació fa servir una connexió que el teu equip no et deixa o ja no et deixa. Demana a la persona que la va compartir que la torni a compartir amb l’equip.",
   machine_unavailable: "Una màquina necessària no està disponible. Torna-la a connectar o tria’n una altra per a aquest entorn.",
   home_sign_in_refused: "El teu Home no ha acceptat la sessió amb què s’ha iniciat això. Torna-ho a provar. Si es torna a rebutjar, torna a iniciar sessió a Happier allà on ho has iniciat, a l’App o en aquell ordinador.",
   preparation_connection_lost: "Happier ha perdut la connexió amb l’ordinador durant aquest pas. Pots tornar a desplegar.",

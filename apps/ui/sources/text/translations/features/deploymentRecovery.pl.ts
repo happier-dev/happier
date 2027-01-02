@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "Otwórz wybór celu uruchomienia i użyj „Dokończ łączenie”, aby połączyć istniejący projekt dostawcy.",
   deployment_access_denied: "Nie masz uprawnień do zmiany tego środowiska. Poproś właściciela o dostęp do wdrożeń.",
   deployment_version_origin_unverified: "Ten adres nie jest jeszcze sprawdzony. Można sprawdzić tylko adres, który każdy może otworzyć przez https. Dodaj go w „Domenach” tego środowiska i tam go sprawdź.",
-  resource_forbidden: "Dostęp do wymaganego zasobu zespołu został cofnięty lub odmówiony dla tego wdrożenia. Potwierdź dostęp albo poproś osobę z dostępem o ponowne uruchomienie.",
+  resource_forbidden: "Ta aplikacja używa połączenia, którego zespół Ci nie udostępnia lub już nie udostępnia. Poproś osobę, która je udostępniła, aby ponownie udostępniła je zespołowi.",
   machine_unavailable: "Wymagana maszyna jest niedostępna. Połącz ją ponownie albo wybierz inną dla tego środowiska.",
   home_sign_in_refused: "Twój Home nie przyjął logowania, z którego to uruchomiono. Spróbuj ponownie. Jeśli znów zostanie odrzucone, zaloguj się ponownie do Happier tam, gdzie to uruchomiono, w aplikacji lub na tym komputerze.",
   preparation_connection_lost: "W trakcie tego kroku Happier utracił połączenie z komputerem. Możesz wdrożyć ponownie.",

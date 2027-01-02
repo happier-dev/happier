@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "Öffne die Auswahl des Laufzeitziels und verbinde das vorhandene Anbieterprojekt mit „Verknüpfung abschließen“.",
   deployment_access_denied: "Du darfst diese Umgebung nicht ändern. Bitte ihren Eigentümer um Deployment-Zugriff.",
   deployment_version_origin_unverified: "Diese Adresse ist noch nicht geprüft. Nur eine Adresse, die alle über https öffnen können, lässt sich prüfen. Füge sie unter „Domains“ dieser Umgebung hinzu und prüfe sie dort.",
-  resource_forbidden: "Der Zugriff auf eine nötige Team-Ressource wurde für dieses Deployment entzogen oder verweigert. Kläre den Zugriff, oder lass jemanden mit Zugriff das Deployment erneut ausführen.",
+  resource_forbidden: "Diese App nutzt eine Verbindung, die dein Team dir nicht oder nicht mehr leiht. Bitte die Person, die sie geteilt hat, sie wieder mit deinem Team zu teilen.",
   machine_unavailable: "Ein nötiger Rechner ist nicht verfügbar. Verbinde ihn neu oder wähle einen anderen Rechner für diese Umgebung.",
   home_sign_in_refused: "Dein Home hat die Anmeldung, mit der das gestartet wurde, nicht akzeptiert. Versuche es noch einmal. Wird sie wieder abgelehnt, melde dich dort, wo du es gestartet hast, erneut bei Happier an, in der App oder auf dem Computer.",
   preparation_connection_lost: "Happier hat in diesem Schritt die Verbindung zum Computer verloren. Du kannst erneut bereitstellen.",

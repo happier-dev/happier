@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "実行先の選択を開き、「リンクを完了」で既存のプロバイダープロジェクトを接続してください。",
   deployment_access_denied: "この環境を変更する権限がありません。所有者にデプロイのアクセスを依頼してください。",
   deployment_version_origin_unverified: "このアドレスはまだ確認されていません。確認できるのは、だれでも https で開けるアドレスだけです。この環境の「ドメイン」に追加して、そこで確認してください。",
-  resource_forbidden: "このデプロイに必要なチームのリソースへのアクセスが取り消されたか、拒否されました。アクセスを確認するか、アクセスのある人にもう一度デプロイしてもらってください。",
+  resource_forbidden: "このアプリが使う接続は、チームからあなたに貸し出されていないか、貸し出しが終わっています。共有した人に、もう一度チームと共有するよう頼んでください。",
   machine_unavailable: "必要なマシンを利用できません。接続し直すか、この環境に別のマシンを選んでください。",
   home_sign_in_refused: "この操作の開始に使われたサインインが Home に受け付けられませんでした。もう一度お試しください。再び拒否された場合は、操作を開始した場所（App またはそのコンピューター）で Happier にサインインし直してください。",
   preparation_connection_lost: "このステップ中に Happier とコンピューターの接続が切れました。もう一度デプロイできます。",

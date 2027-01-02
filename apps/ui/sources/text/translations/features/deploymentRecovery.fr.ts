@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "Ouvre le choix de la cible d’exécution et utilise « Terminer l’association » pour relier le projet existant du fournisseur.",
   deployment_access_denied: "Tu n’as pas l’autorisation de modifier cet environnement. Demande un accès au déploiement à son propriétaire.",
   deployment_version_origin_unverified: "Cette adresse n’est pas encore vérifiée. Seule une adresse que tout le monde peut ouvrir en https peut être vérifiée. Ajoute-la dans « Domaines » de cet environnement et vérifie-la là.",
-  resource_forbidden: "L’accès à une ressource d’équipe requise a été retiré ou refusé pour ce déploiement. Confirme l’accès, ou demande à quelqu’un qui l’a de relancer le déploiement.",
+  resource_forbidden: "Cette app utilise une connexion que ton équipe ne te prête pas, ou ne te prête plus. Demande à la personne qui l’a partagée de la partager à nouveau avec ton équipe.",
   machine_unavailable: "Une machine requise est indisponible. Reconnecte-la ou choisis-en une autre pour cet environnement.",
   home_sign_in_refused: "Ton Home n’a pas accepté la connexion utilisée pour lancer cette opération. Réessaie. Si elle est de nouveau refusée, reconnecte-toi à Happier là où tu as lancé l’opération, dans l’App ou sur cet ordinateur.",
   preparation_connection_lost: "Happier a perdu la connexion à l’ordinateur pendant cette étape. Vous pouvez relancer le déploiement.",

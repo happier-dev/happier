@@ -229,11 +229,11 @@ it.each(['published', 'older published commit', 'published commit beside unpushe
     });
 });
 
-it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', 'unrelated remote', 'private'] as const)('checks publication for a CI GitHub deploy with a %s source', async source => {
+it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', 'unrelated remote', 'private', 'public without a checkout', 'private without a checkout'] as const)('checks publication for a CI GitHub deploy with a %s source', async source => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git', GITHUB_PLUGIN.manifest.id] } });
     onTestFinished(() => runtime.dispose());
-    const forge = await startGitSmartHttpFixture({ ...(source === 'private' ? { authorization: 'Basic private-fixture' } : {}) });
+    const forge = await startGitSmartHttpFixture({ ...(source.startsWith('private') ? { authorization: 'Basic private-fixture' } : {}) });
     onTestFinished(() => forge.close());
     const realFetch = globalThis.fetch;
     const cloneUrl = 'https://github.com/example/app.git';
@@ -286,9 +286,10 @@ it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', '
     const gitRunner = createHostScmCommandRunner({ isCurrent: () => true });
     const runGit: ScmCommandRunner = command => gitRunner({ ...command, env: { ...command.env, GIT_CONFIG_GLOBAL: devNull,
         GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'http:file' } });
-    const read = (selection: { sha: string } | { sourceIntent: DeploymentSourceIntentV1 }) =>
+    const withoutCheckout = source.endsWith('without a checkout');
+    const read = (selection: { sha?: string } | { sourceIntent: DeploymentSourceIntentV1 }) =>
         runWithRequesterScmCommandRunner(runGit, () => readDeploymentSourceIntentForHost({ request: { environment, ...selection,
-        context: { externalActionExecutionAuthorization: authorization }, ...(native ? {} : { publishedGitProviders: ['github'] }) },
+        context: { externalActionExecutionAuthorization: authorization }, ...(withoutCheckout ? { requireWorkspace: false } : native ? {} : { publishedGitProviders: ['github'] }) },
         host: { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
             machineId: 'controller', async assertAuthority() {}, async resolveRepositoryRef(_repository, ref, context) {
                 const result = await executeScmSourceReadForRequester(undefined, { pluginId: GITHUB_PLUGIN.manifest.id, localId: 'resolve-ref' }, { ref }, context);
@@ -298,7 +299,14 @@ it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', '
                 return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
                     machineId: 'controller', installationId: 'installation' } };
             } } }));
-    if (source === 'private') {
+    if (withoutCheckout) {
+        // The platform builds the branch itself, so nobody needs this repository on their computer or an account for a public one.
+        const head = git(['--git-dir', forge.bareRepositoryPath, 'rev-parse', forge.branch]);
+        if (source.startsWith('public')) await expect(read({})).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha: head } });
+        else await expect(read({})).rejects.toMatchObject({ code: 'scm_ref_credential_unavailable' });
+        expect(forge.requests.length).toBeGreaterThan(0);
+        expect(forge.requests.every(request => !request.hadAuthorizationHeader)).toBe(true);
+    } else if (source === 'private') {
         await expect(read({ sha })).rejects.toMatchObject({ code: 'scm_ref_credential_unavailable' });
         expect(forge.requests).toHaveLength(0);
     } else if (source === 'unpushed' || source === 'unrelated remote') {

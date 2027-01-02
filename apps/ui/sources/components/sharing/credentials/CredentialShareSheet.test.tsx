@@ -1100,6 +1100,38 @@ describe('Credential Share sheet', () => {
         expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('/team-1/credentials/resource-existing'));
     });
 
+    it('lends a removed connection again under the id its apps already name', async () => {
+        const serverId = await addHome();
+        answerTeam(serverId, { viewer: { offerOwnCredential: true, manageCredentials: false } });
+        harness.answer(serverId, DELETE_PATH, { body: { resourceId: 'resource-created', revision: 2 } });
+        const { row, sheet, addTeam } = await openSheet(serverId);
+        for (const lent of [1, 2]) {
+            await addTeam();
+            await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(lent));
+            await vi.waitFor(() => expect(row()?.removal.kind).toBe('allowed'));
+            if (lent === 2) break;
+            await act(async () => sheet().actions.requestRemove(TEAM));
+            await act(async () => sheet().actions.confirmRemove(TEAM));
+            await vi.waitFor(() => expect(row()).toBeUndefined());
+        }
+        const [first, again] = harness.requestsFor(CREATE_PATH).map(({ input }) => TeamCredentialResourceCreateInputV1Schema.parse(input));
+        expect(again!.resourceId).toBe(first!.resourceId);
+    });
+
+    it('gives Retry a new id when the Home keeps the earlier one', async () => {
+        const serverId = await addHome();
+        answerTeam(serverId, { viewer: { offerOwnCredential: true, manageCredentials: false } });
+        harness.answer(serverId, CREATE_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
+        const { row, sheet, addTeam } = await openSheet(serverId);
+        await addTeam();
+        await vi.waitFor(() => expect(row()?.operation.kind).toBe('error'));
+        harness.answer(serverId, CREATE_PATH, { select: input => createdCredential(input, 'resource-created') });
+        await act(async () => sheet().actions.retryMutation(TEAM));
+        await vi.waitFor(() => expect(row()?.removal.kind).toBe('allowed'));
+        const [first, again] = harness.requestsFor(CREATE_PATH).map(({ input }) => TeamCredentialResourceCreateInputV1Schema.parse(input));
+        expect(again!.resourceId).not.toBe(first!.resourceId);
+    });
+
     it('withdraws a written offer only after the person confirms', async () => {
         const serverId = await addHome();
         answerTeam(serverId, { viewer: { offerOwnCredential: true, manageCredentials: false } });

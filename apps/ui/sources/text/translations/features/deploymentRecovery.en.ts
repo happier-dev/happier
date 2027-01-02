@@ -72,7 +72,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_link_incomplete: "Open the runtime target chooser and use Finish linking to connect the existing provider project.",
   deployment_access_denied: "You do not have permission to change this Environment. Ask its owner for deployment access.",
   deployment_version_origin_unverified: "This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.",
-  resource_forbidden: "Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.",
+  resource_forbidden: "This app uses a connection your Team doesn’t lend you, or no longer does. Ask the person who shared it to share it with your Team again.",
   machine_unavailable: "A required machine is unavailable. Reconnect it or choose another machine for this Environment.",
   home_sign_in_refused: "Your Home didn’t accept the sign-in this was started with. Try again. If it’s refused again, sign in to Happier again where you started it, in the App or on that computer.",
   preparation_connection_lost: "Happier lost its connection to the computer during this step. You can deploy again.",

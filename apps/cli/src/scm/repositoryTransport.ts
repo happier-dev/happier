@@ -1,8 +1,9 @@
+import { tmpdir } from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { runWithScmRequesterRepositoryRelay } from './accountScope';
+import { runWithPublicScmRepositoryRead, runWithScmRequesterRepositoryRelay } from './accountScope';
 import { runScmCommand, type ScmCommandInput, type ScmCommandRunner, type ScmExecResult } from './runtime';
 
 class TransportReader {
@@ -84,6 +85,21 @@ export async function runAuthenticatedScmRepositoryCommand(input: RepositoryTran
     const relay = await openAuthenticatedScmRepositoryRelay({ repositories: input.repositories,
         cwd: input.command.cwd, ...(input.command.signal ? { signal: input.command.signal } : {}) });
     try { return await relay.run(input.command, runCommand); } finally { await relay.close(); }
+}
+
+/** Where a branch of a public repository stands, read without a checkout and without anybody's sign-in. */
+export async function readPublicScmRepositoryBranchHead(input: Readonly<{
+    cloneUrl: string; branch: string; signal?: AbortSignal;
+}>): Promise<string> {
+    const { cloneUrl, branch, signal } = input;
+    const listed = await runWithPublicScmRepositoryRead(() => runAuthenticatedScmRepositoryCommand({ repositories: [{ url: cloneUrl }],
+        command: { bin: 'git', cwd: tmpdir(), args: ['ls-remote', '--', cloneUrl, branch], signal } }));
+    signal?.throwIfAborted();
+    if (!listed.success) throw Object.assign(new Error('The public repository could not be read'), {
+        code: listed.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED });
+    const head = listed.stdout.split(/\r?\n/u).map(line => line.split('\t')).find(([, ref]) => ref === branch)?.[0];
+    if (!head) throw Object.assign(new Error('The branch does not exist'), { code: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND });
+    return head;
 }
 
 /** The relay lives until `close` or until the operation's signal aborts. The helper serialises exchanges. */
