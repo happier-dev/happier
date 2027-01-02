@@ -50,7 +50,10 @@ export function refuseSpawnLaunchProfile(
   errorMessage: string;
   errorDetail: SessionSpawnLaunchErrorV1;
 } {
-  logger.infoFile('[DAEMON RUN] Profile launch refused', { ...profileRefusal, message });
+  logger.infoFile('[DAEMON RUN] Profile launch refused', {
+    reason: profileRefusal.reason,
+    ...(profileRefusal.catalogStatus ? { catalogStatus: profileRefusal.catalogStatus } : {}),
+  });
   return {
     type: 'error',
     errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,

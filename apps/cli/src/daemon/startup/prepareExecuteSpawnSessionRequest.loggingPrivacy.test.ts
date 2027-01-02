@@ -192,7 +192,7 @@ describe('prepareExecuteSpawnSessionRequest logging privacy', () => {
         expectNoPrivateSpawnFacts(serializedLoggerCalls());
     });
 
-    it('propagates an unexpected private profile transport failure without persisting its details', async () => {
+    it('returns a typed Profile catalog refusal without persisting private transport details', async () => {
         const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
             controller: pluginReloadController,
             plugins: [{
@@ -224,7 +224,7 @@ describe('prepareExecuteSpawnSessionRequest logging privacy', () => {
             scopeKey: resolveAccountSettingsScopeKey(credentials),
         });
         // Profile rows are an external HTTP boundary. Keep the real catalog
-        // reader and unexpected-failure propagation beneath that boundary.
+        // reader and launch refusal beneath that boundary.
         const profileFailure = vi.fn(async () => { throw privateError; });
         vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             if (new URL(url).pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -259,7 +259,21 @@ describe('prepareExecuteSpawnSessionRequest logging privacy', () => {
             processEnv: {},
         } as never);
 
-        await expect(attempted).rejects.toBe(privateError);
+        await expect(attempted).resolves.toEqual({
+            type: 'error',
+            errorCode: 'INVALID_REQUEST',
+            errorMessage: 'Account Profile catalog is unavailable',
+            errorDetail: {
+                kind: 'launch_error',
+                code: 'profile_launch_unavailable',
+                message: 'Account Profile catalog is unavailable',
+                profileRefusal: {
+                    profileId: PRIVATE_PROFILE_ID,
+                    catalogStatus: 'unavailable',
+                    reason: 'profile_catalog_unavailable',
+                },
+            },
+        });
         expect(profileFailure).toHaveBeenCalled();
         expectNoPrivateSpawnFacts(serializedLoggerCalls());
     });

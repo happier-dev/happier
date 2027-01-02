@@ -461,7 +461,7 @@ describe('fresh daemon spawn Account purpose defaults', () => {
     }
   });
 
-  it('retains and logs the selected Profile when catalog admission refuses the real daemon spawn', async () => {
+  it('returns the selected Profile to the requester and logs the refusal status', async () => {
     installHome('empty');
     const profileId = 'foreign-default-profile';
     const info = vi.spyOn(logger, 'infoFile');
@@ -476,8 +476,8 @@ describe('fresh daemon spawn Account purpose defaults', () => {
         profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
       } },
     });
-    expect(info).toHaveBeenCalledWith('[DAEMON RUN] Profile launch refused', expect.objectContaining({
-      profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
-    }));
+    expect(info).toHaveBeenCalledWith('[DAEMON RUN] Profile launch refused', {
+      reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
+    });
   });
 });
