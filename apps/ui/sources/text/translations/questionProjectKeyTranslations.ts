@@ -3,6 +3,7 @@ import type { SupportedLanguage } from '../_all';
 export type QuestionProjectKeyCopy = Readonly<{
     placeholder: string;
     keep: string;
+    useSaved: string;
     use: (params: { project: string }) => string;
     replaces: (params: { project: string; name: string }) => string;
     undeclared: (params: { project: string; name: string }) => string;
@@ -18,6 +19,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     en: {
         placeholder: 'Paste it here',
         keep: 'Keep it',
+        useSaved: 'Use a saved one',
         use: ({ project }) => `Agents can use it. It never goes into the chat. Only sessions in ${project} started after this get it.`,
         replaces: ({ project, name }) => `${project} already has a key for ${name}. This one takes its place for sessions started after this; the old one stays in Saved Secrets.`,
         undeclared: ({ project, name }) => `${project} doesn’t ask for ${name} yet. The key is kept, but works only once it does.`,
@@ -30,6 +32,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     de: {
         placeholder: 'Hier einfügen',
         keep: 'Behalten',
+        useSaved: 'Einen gespeicherten nehmen',
         use: ({ project }) => `Agenten können ihn benutzen. In den Chat kommt er nie. Nur danach gestartete Sitzungen in ${project} bekommen ihn.`,
         replaces: ({ project, name }) => `${project} hat schon einen Schlüssel für ${name}. Dieser ersetzt ihn für danach gestartete Sitzungen; der alte bleibt bei den gespeicherten Secrets.`,
         undeclared: ({ project, name }) => `${project} fragt noch nicht nach ${name}. Der Schlüssel wird behalten, wirkt aber erst dann.`,
@@ -42,6 +45,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     fr: {
         placeholder: 'Collez-la ici',
         keep: 'La garder',
+        useSaved: 'Utiliser une clé enregistrée',
         use: ({ project }) => `Les agents peuvent l’utiliser. Elle n’apparaît jamais dans le chat. Seules les sessions de ${project} lancées ensuite la reçoivent.`,
         replaces: ({ project, name }) => `${project} a déjà une clé pour ${name}. Celle-ci la remplace pour les sessions lancées ensuite ; l’ancienne reste dans les secrets enregistrés.`,
         undeclared: ({ project, name }) => `${project} ne demande pas encore ${name}. La clé est gardée, mais ne servira qu’à partir de là.`,
@@ -54,6 +58,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     es: {
         placeholder: 'Pégala aquí',
         keep: 'Guardarla',
+        useSaved: 'Usar una guardada',
         use: ({ project }) => `Los agentes pueden usarla. Nunca aparece en el chat. Solo la reciben las sesiones de ${project} que empiecen después.`,
         replaces: ({ project, name }) => `${project} ya tiene una clave para ${name}. Esta ocupa su lugar en las sesiones que empiecen después; la anterior sigue en los secretos guardados.`,
         undeclared: ({ project, name }) => `${project} aún no pide ${name}. La clave se guarda, pero solo funcionará cuando la pida.`,
@@ -66,6 +71,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     it: {
         placeholder: 'Incollala qui',
         keep: 'Conservala',
+        useSaved: 'Usane una salvata',
         use: ({ project }) => `Gli agenti possono usarla. Non finisce mai nella chat. La ricevono solo le sessioni di ${project} avviate dopo.`,
         replaces: ({ project, name }) => `${project} ha già una chiave per ${name}. Questa prende il suo posto nelle sessioni avviate dopo; quella vecchia resta nei segreti salvati.`,
         undeclared: ({ project, name }) => `${project} non chiede ancora ${name}. La chiave viene conservata, ma funzionerà solo da quel momento.`,
@@ -78,6 +84,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     pt: {
         placeholder: 'Cole aqui',
         keep: 'Guardar',
+        useSaved: 'Usar uma guardada',
         use: ({ project }) => `Os agentes podem usá-la. Nunca aparece no chat. Só as sessões de ${project} iniciadas depois disto a recebem.`,
         replaces: ({ project, name }) => `${project} já tem uma chave para ${name}. Esta toma o lugar dela nas sessões iniciadas depois disto; a antiga continua nos segredos guardados.`,
         undeclared: ({ project, name }) => `${project} ainda não pede ${name}. A chave fica guardada, mas só funciona quando pedir.`,
@@ -90,6 +97,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     ca: {
         placeholder: 'Enganxa-la aquí',
         keep: 'Desa-la',
+        useSaved: 'Utilitza’n una de desada',
         use: ({ project }) => `Els agents la poden fer servir. No apareix mai al xat. Només la reben les sessions de ${project} que comencin després.`,
         replaces: ({ project, name }) => `${project} ja té una clau per a ${name}. Aquesta n’ocupa el lloc a les sessions que comencin després; l’antiga es queda als secrets desats.`,
         undeclared: ({ project, name }) => `${project} encara no demana ${name}. La clau es desa, però només funcionarà quan la demani.`,
@@ -102,6 +110,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     pl: {
         placeholder: 'Wklej tutaj',
         keep: 'Zachowaj',
+        useSaved: 'Użyj zapisanego',
         use: ({ project }) => `Agenci mogą go używać. Nigdy nie trafia do czatu. Dostaną go tylko sesje w ${project} rozpoczęte później.`,
         replaces: ({ project, name }) => `${project} ma już klucz dla ${name}. Ten zajmie jego miejsce w sesjach rozpoczętych później; stary zostanie w zapisanych sekretach.`,
         undeclared: ({ project, name }) => `${project} jeszcze nie prosi o ${name}. Klucz zostanie zachowany, ale zadziała dopiero wtedy.`,
@@ -114,6 +123,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     ru: {
         placeholder: 'Вставьте сюда',
         keep: 'Сохранить',
+        useSaved: 'Взять сохранённый',
         use: ({ project }) => `Агенты могут его использовать. В чат он никогда не попадает. Его получат только сессии в ${project}, начатые после этого.`,
         replaces: ({ project, name }) => `У ${project} уже есть ключ для ${name}. Этот заменит его в сессиях, начатых после этого; старый останется в сохранённых секретах.`,
         undeclared: ({ project, name }) => `${project} пока не запрашивает ${name}. Ключ сохранится, но заработает только после этого.`,
@@ -126,6 +136,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     'zh-Hans': {
         placeholder: '粘贴到这里',
         keep: '保存',
+        useSaved: '使用已保存的密钥',
         use: ({ project }) => `智能体可以使用它。它绝不会出现在聊天中。只有此后在 ${project} 中启动的会话才能获得它。`,
         replaces: ({ project, name }) => `${project} 已有用于 ${name} 的密钥。此后启动的会话将改用这一个；旧密钥仍保留在已保存的密钥中。`,
         undeclared: ({ project, name }) => `${project} 尚未要求 ${name}。密钥会保存，但要等它要求后才生效。`,
@@ -138,6 +149,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     'zh-Hant': {
         placeholder: '貼到這裡',
         keep: '保存',
+        useSaved: '使用已儲存的金鑰',
         use: ({ project }) => `代理可以使用它。它絕不會出現在聊天中。只有此後在 ${project} 中啟動的工作階段才能取得它。`,
         replaces: ({ project, name }) => `${project} 已有用於 ${name} 的金鑰。此後啟動的工作階段將改用這一個；舊金鑰仍保留在已儲存的密鑰中。`,
         undeclared: ({ project, name }) => `${project} 尚未要求 ${name}。金鑰會保存，但要等它要求後才生效。`,
@@ -150,6 +162,7 @@ export const questionProjectKeyTranslations: Record<SupportedLanguage, QuestionP
     ja: {
         placeholder: 'ここに貼り付け',
         keep: '保管する',
+        useSaved: '保存済みのキーを使う',
         use: ({ project }) => `エージェントはこれを使えます。チャットに表示されることはありません。この後に ${project} で開始したセッションだけが受け取ります。`,
         replaces: ({ project, name }) => `${project} にはすでに ${name} のキーがあります。この後に開始したセッションではこのキーに置き換わり、古いキーは保存済みシークレットに残ります。`,
         undeclared: ({ project, name }) => `${project} はまだ ${name} を求めていません。キーは保管されますが、求めるようになってから有効になります。`,

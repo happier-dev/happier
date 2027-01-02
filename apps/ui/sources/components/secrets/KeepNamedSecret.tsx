@@ -58,12 +58,18 @@ export function useKeepNamedSecret({ scope, serverId, scopeKey, name, canInterac
         });
 
     const ready = canInteract && !busy && (savedReference !== null || value.trim() !== '');
-    const keep = async (onSaved: (reference: SavedSecretReferenceV1, signal: AbortSignal) => Promise<string | null>) => {
-        if (!signal || signal.aborted || !scope || !ready) return;
+    type Deliver = (reference: SavedSecretReferenceV1, signal: AbortSignal) => Promise<string | null>;
+    /** `chosen` is a secret the person already has; without it the typed value is kept first. */
+    const deliver = async (onSaved: Deliver, chosen?: SavedSecretReferenceV1) => {
+        if (!signal || signal.aborted || !scope || !canInteract || busy || (!chosen && !ready)) return;
         setBusy(true);
         setFailure(null);
         try {
-            let reference = savedReference;
+            let reference = chosen ?? savedReference;
+            if (chosen) {
+                setValue('');
+                setSavedReference(chosen);
+            }
             if (!reference) {
                 const saved = await save(scope, signal);
                 if (signal.aborted) return;
@@ -88,7 +94,9 @@ export function useKeepNamedSecret({ scope, serverId, scopeKey, name, canInterac
         <ActionApprovalPendingNotice testID={`${testIDPrefix}.approval`} presentation="line" message={t('approvals.waitingForYou')}
             summary={approval.approvalSummary} onOpenApproval={approval.openApproval} />
     ) : null;
-    return { signal, requestApproval, keep, waiting, failure, controls: {
+    const keep = (onSaved: Deliver) => deliver(onSaved);
+    const use = (chosen: SavedSecretReferenceV1, onSaved: Deliver) => deliver(onSaved, chosen);
+    return { signal, requestApproval, keep, use, waiting, failure, controls: {
         testIDPrefix, value, onChangeText: setValue, again: savedReference !== null,
         busy: busy && !approvalPending, editable: canInteract && !busy, ready,
     } };
@@ -105,6 +113,8 @@ export function KeepNamedSecretControls(props: Readonly<{
     editable: boolean;
     ready: boolean;
     onKeep(): void;
+    /** Opens the secrets the person already has; the button stands only where the caller can take one. */
+    onUseSaved?(): void;
 }>) {
     const phone = useDeviceType() === 'phone';
     return <>
@@ -120,6 +130,10 @@ export function KeepNamedSecretControls(props: Readonly<{
         <RoundButton testID={`${props.testIDPrefix}.keep`} size="normal" display="secondary"
             title={t(props.again ? 'common.retry' : 'tools.askUserQuestion.projectKey.keep')}
             loading={props.busy} disabled={!props.ready} onPress={props.onKeep} />
+        {props.onUseSaved && !props.again ? (
+            <RoundButton testID={`${props.testIDPrefix}.use-saved`} size="normal" display="secondary"
+                title={t('tools.askUserQuestion.projectKey.useSaved')} disabled={!props.editable} onPress={props.onUseSaved} />
+        ) : null}
     </>;
 }
 

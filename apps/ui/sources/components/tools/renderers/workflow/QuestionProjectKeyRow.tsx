@@ -12,6 +12,7 @@ import { useProjectEnvironmentBindings } from '@/components/projects/projectSetu
 import { useSessionProjectCheckout } from '@/components/sessions/panes/scripts/SessionRightPanelScriptsView';
 import { readMissingSentenceEnd } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { KeepNamedSecretControls, useKeepNamedSecret } from '@/components/secrets/KeepNamedSecret';
+import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -95,6 +96,13 @@ function ProjectKeyField(props: KeyRowProps & Readonly<{
         return await props.onKept() ? null : t('tools.askUserQuestion.projectKey.notAnswered');
     });
     const canKeep = Boolean(project) && (given || available);
+    const useSaved = useEventCallback(async () => {
+        if (!canKeep || !binding || !signal) return;
+        const selection = await presentSavedSecretReferencePicker({
+            accountLifetime: binding, signal, isCurrent: binding.isCurrent, title: name,
+        });
+        if (selection) await secret.use({ ref: selection.ref, revision: selection.resourceRevision }, giveAndAnswer);
+    });
     if (!project) return <QuestionProjectKeyChoice {...props} note={status === 'loading' ? undefined : t('tools.askUserQuestion.projectKey.noProject')} />;
     const requirements = read && 'value' in read ? readProjectManifestInEffect(read.value)?.environmentVariables ?? [] : null;
     const unasked = requirements
@@ -108,7 +116,8 @@ function ProjectKeyField(props: KeyRowProps & Readonly<{
         <QuestionProjectKeyChoice {...props} note={t('tools.askUserQuestion.projectKey.use', { project })} caution={caution}
             waiting={secret.waiting} failure={secret.failure}>
             <KeepNamedSecretControls {...secret.controls} label={props.choice.label} ready={canKeep && secret.controls.ready}
-                onKeep={() => { if (canKeep) void secret.keep(giveAndAnswer); }} />
+                onKeep={() => { if (canKeep) void secret.keep(giveAndAnswer); }}
+                onUseSaved={canKeep ? () => { void useSaved(); } : undefined} />
         </QuestionProjectKeyChoice>
     );
 }

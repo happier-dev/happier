@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SavedSecretCatalogEntryV1Schema, SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID, ProjectDefinitionInspectInputSchema, ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
@@ -105,6 +107,18 @@ const questionInput = toStructuredQuestionPermissionInput({
     task: raised.task, projectSecret: raised.projectSecret,
 });
 
+const OLDER_KEY = 'sk-kept-last-year';
+const olderKey = SavedSecretCatalogEntryV1Schema.parse({
+    ref: 'happier:shared-secret:v1:older-key', source: 'shared_resource', relationship: 'owner', name: 'Shop key from last year', kind: 'apiKey',
+    encryptionMode: 'plain', ownerAccountId: 'owner', revision: 3, materialStatus: 'ready', audience: { accounts: [], teams: [], groups: [] },
+    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+});
+const olderKeyMaterial = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+    resourceId: 'older-key', encryptionMode: 'plain', recipientEnvelope: null, entry: olderKey,
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'older-key', mode: 'plain',
+        content: { v: 1, name: 'Shop key from last year', kind: 'apiKey', value: OLDER_KEY } }),
+}] });
+
 /** One Home with two Projects; the asking Session works in the first. */
 async function arrange(home: Readonly<{ name: string; asksFor?: readonly string[]; privateNames?: readonly string[]; path?: string; access?: 'owner' | 'edit' }>) {
     const serverIdentityId = `srv_question_key_${home.name}`;
@@ -164,6 +178,8 @@ async function arrange(home: Readonly<{ name: string; asksFor?: readonly string[
             await saving.hold;
             return Response.json({ resourceId: secret.resourceId, revision: 7 });
         }
+        if (url.pathname === '/v1/account/saved-secrets/resources') return Response.json({ resources: [olderKey] });
+        if (url.pathname === '/v1/account/saved-secrets/resources/materials') return Response.json(olderKeyMaterial);
         if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (url.pathname === '/v1/machines') return Response.json([inspection.machine]);
         if (url.pathname === '/v1/machines/read-batch') {
@@ -249,6 +265,28 @@ describe('a question whose choice gives the asking Session’s Project a key', (
         expect(home.answerUserAction.mock.calls[0]?.[0]).toMatchObject({ id: 'ask', answers: { key: ['give'] } });
         expect(JSON.stringify(home.answerUserAction.mock.calls)).not.toContain(SECRET);
         expect(screen.getTextContent()).not.toContain(SECRET);
+    });
+
+    it('gives the Project a key the person already has, keeps no new one, and goes on after a first refusal', async () => {
+        const home = await arrange({ name: 'saved' });
+        home.state.refuseBinding = true;
+        const screen = await home.open();
+        await settled(() => expect(screen.findByTestId(`${key}.use-saved`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${key}.use-saved`);
+        const row = `saved-secret-picker:saved:${olderKey.ref}`;
+        await settled(() => expect(screen.findAllByTestId(row).length).toBeGreaterThan(0));
+        await screen.pressByTestIdAsync(row);
+        await settled(() => expect(text(screen, `${key}.failure`)).toContain('tax-shop'));
+        expect(home.answerUserAction).not.toHaveBeenCalled();
+        expect(screen.findByTestId(`${key}.use-saved`)).toBeNull();
+
+        home.state.refuseBinding = false;
+        await pressKeep(screen);
+        await settled(() => expect(home.answerUserAction).toHaveBeenCalledOnce());
+        expect(home.organization()?.value.environmentBindings?.bindings).toEqual({ SHOP_KEY: { ref: olderKey.ref, revision: 3 } });
+        expect(home.secrets).toHaveLength(0);
+        expect(home.answerUserAction.mock.calls[0]?.[0]).toMatchObject({ id: 'ask', answers: { key: ['give'] } });
+        expect(JSON.stringify(home.answerUserAction.mock.calls)).not.toContain(OLDER_KEY);
     });
 
     it('keeps the question open when the Project didn’t get it, and the next press gives it the key that is saved', async () => {
