@@ -505,6 +505,12 @@ export type DeploymentsActionInputById = {
         environmentId: string;
         expectedRevision: number;
         hostedEvents?: boolean | undefined;
+        posthogProject?: null | undefined | {
+            origin: string;
+            projectId: string;
+            name: string;
+            account: ActionDtoShape_8d1c121da3206070;
+        };
         collector?: null | undefined | {
             machineId: string;
         };
