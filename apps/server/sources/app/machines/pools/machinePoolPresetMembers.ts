@@ -8,12 +8,13 @@ import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machi
 import { isManagedMachineObservedAsleep, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
-import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
+import { getMachinePresetInTx, readMachinePresetPlacementSourcesInTx } from '@/app/machines/managed/machinePresetService';
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { isComputePolicyRefusal, planHomeComputerStartInTx, type HomeCompute } from '@/app/sandboxes/homeComputeProviders';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { AdmittedWorkflowPoolFunding } from '@/app/automations/automationRunPresetPlacement';
 import type { MachinePoolActor } from './machinePoolAccess';
 
@@ -66,7 +67,7 @@ export async function validateMachinePoolPresetMembersInTx(tx: Tx, params: Machi
     return refused;
 }
 
-function keptPoolMachines(poolId: string, presetId: string) {
+function keptPoolMachines(poolId: string, presetId: string | { in: string[] }) {
     return { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' as const } };
 }
 
@@ -102,42 +103,57 @@ export async function readMachinePoolSpareComputers(poolId: string, presetId: st
 }
 
 /** The setup when a new computer can start from it now, else the refusal of the owner that decided against it: the Pool's own maximum or the setup's. */
-export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePoolActor, member: Readonly<{
-    poolId: string; presetId: string; maximumMachines: number; fundingCheck?: AdmittedWorkflowPoolFunding; homeCompute?: Readonly<{ home: HomeCompute; env: NodeJS.ProcessEnv }>;
-}>): Promise<ManagedMachinePresetV1 | ManagedMachineError['code'] | 'maximum_reached'> {
-    const preset = await readMachinePoolPresetInTx(tx, actor, member.presetId);
-    if (!preset) return 'preset_not_found';
-    if (await countMachinePoolPresetMachinesInTx(tx, member.poolId, preset.id) >= member.maximumMachines) return 'maximum_reached';
-    try {
-        const controllers = preset.controllerPoolId
-            ? (await readManagedPresetPoolCandidatesInTx(tx, actor, preset)).candidates.map(({ controller }) => controller)
-            : preset.controller ? [preset.controller] : [];
-        const boundController = (await withManagedWakeAvailabilityInTx(tx, controllers.map(controller => ({ controller, managedResource: {
-            id: preset.id, homeId: preset.homeId, controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
-        } })))).find(({ managedWakeAvailability }) => managedWakeAvailability.kind === 'available')?.controller;
-        if (controllers.length > 0 && !boundController) return 'controller_unavailable';
-        const start = await resolveMachinePresetForAcquireInTx(tx, { accountId: actor.accountId, authentication: actor.authentication,
-            homeId: preset.homeId, id: preset.id, boundController });
-        if (start.kind === 'ready') {
-            if (member.homeCompute && isHomeManagedPreset(start.preset)) {
-                const content = ManagedMachinePresetStoredContentV1Schema.safeParse(start.presetContent.content).data;
-                const funding = member.fundingCheck ? member.fundingCheck.presets.find(entry => entry.presetId === preset.id)?.funding
-                    : content?.t === 'plain' && content.v.funding?.kind === 'home' ? content.v.funding : undefined;
-                if (funding) {
-                    const { home, env } = member.homeCompute;
-                    const plan = await planHomeComputerStartInTx(tx, home, { ...funding, accountId: actor.accountId, env,
-                        now: new Date(), mode: 'placement' });
-                    if (plan.kind === 'count_reached' || (plan.kind === 'refused'
-                        && (member.fundingCheck || isComputePolicyRefusal(plan.error.code)))) return plan.error.code;
-                }
-            }
-            return start.preset;
+export async function readMachinePoolPresetStartsInTx(tx: Tx, actor: MachinePoolActor, selection: Readonly<{
+    poolId: string; presetIds: readonly string[];
+    fundingCheck?: AdmittedWorkflowPoolFunding; homeCompute?: Readonly<{ home: HomeCompute; env: NodeJS.ProcessEnv }>;
+}>) {
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    const readSource = homeId ? await readMachinePresetPlacementSourcesInTx(tx, { ...actor, homeId, presetIds: selection.presetIds }) : undefined;
+    const counts = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: readSource ? selection.presetIds : [], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.managedMachine.groupBy({
+            by: ['presetId'], where: keptPoolMachines(selection.poolId, { in: [...ids] }), _count: { _all: true },
+        });
+        for (const row of rows) {
+            if (row.presetId !== null) counts.set(row.presetId, row._count._all);
         }
-        return start.kind === 'refused' ? start.code : 'request_conflict';
-    } catch (error) {
-        if (error instanceof ManagedMachineError) return error.code;
-        throw error;
     }
+
+    return async (presetId: string, maximumMachines: number): Promise<ManagedMachinePresetV1 | ManagedMachineError['code'] | 'maximum_reached'> => {
+        const source = readSource?.(presetId);
+        if (!source) return 'preset_not_found';
+        if ((counts.get(presetId) ?? 0) >= maximumMachines) return 'maximum_reached';
+        const { preset } = source;
+        try {
+            const controllers = preset.controllerPoolId
+                ? (await readManagedPresetPoolCandidatesInTx(tx, actor, preset)).candidates.map(({ controller }) => controller)
+                : preset.controller ? [preset.controller] : [];
+            const boundController = (await withManagedWakeAvailabilityInTx(tx, controllers.map(controller => ({ controller, managedResource: {
+                id: preset.id, homeId: preset.homeId, controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            } })))).find(({ managedWakeAvailability }) => managedWakeAvailability.kind === 'available')?.controller;
+            if (controllers.length > 0 && !boundController) return 'controller_unavailable';
+            const start = await source.resolveStart(boundController);
+            if (start.kind === 'ready') {
+                if (selection.homeCompute && isHomeManagedPreset(start.preset)) {
+                    const content = ManagedMachinePresetStoredContentV1Schema.safeParse(start.presetContent.content).data;
+                    const funding = selection.fundingCheck ? selection.fundingCheck.presets.find(entry => entry.presetId === preset.id)?.funding
+                        : content?.t === 'plain' && content.v.funding?.kind === 'home' ? content.v.funding : undefined;
+                    if (funding) {
+                        const { home, env } = selection.homeCompute;
+                        const plan = await planHomeComputerStartInTx(tx, home, { ...funding, accountId: actor.accountId, env,
+                            now: new Date(), mode: 'placement' });
+                        if (plan.kind === 'count_reached' || (plan.kind === 'refused'
+                            && (selection.fundingCheck || isComputePolicyRefusal(plan.error.code)))) return plan.error.code;
+                    }
+                }
+                return start.preset;
+            }
+            return start.kind === 'refused' ? start.code : 'request_conflict';
+        } catch (error) {
+            if (error instanceof ManagedMachineError) return error.code;
+            throw error;
+        }
+    };
 }
 
 /**

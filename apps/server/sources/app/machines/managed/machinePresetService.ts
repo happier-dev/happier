@@ -1192,6 +1192,34 @@ async function readPresetLastUsedTimesInTx(tx: Tx, homeId: string, presetIds: re
 export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetContext & Readonly<{
     homeId: string; presetIds: readonly string[];
 }>) {
+    const authorized = await readAuthorizedMachinePresetRowsInTx(tx, params);
+    return (id: string): Pick<ManagedMachinePresetV1, 'revision' | 'archivedAt' | 'contentEncryptionMode' | 'setupRevision' | 'content' | 'recipients'> | undefined => {
+        const row = authorized.get(id);
+        if (!row) return undefined;
+        const { revision, archivedAt, contentEncryptionMode, setupRevision, content, recipients } = projectPreset(row);
+        return { revision, archivedAt, contentEncryptionMode, setupRevision, content, recipients };
+    };
+}
+
+/** A read-snapshot lookup for Pool placement. Acquisition still authorizes its own write. */
+export async function readMachinePresetPlacementSourcesInTx(tx: Tx, params: PresetContext & Readonly<{
+    homeId: string; presetIds: readonly string[];
+}>) {
+    const authorized = await readAuthorizedMachinePresetRowsInTx(tx, params);
+    return (id: string) => {
+        const row = authorized.get(id);
+        if (!row || row.archivedAt !== null) return undefined;
+        return {
+            preset: projectPreset(row),
+            resolveStart: (boundController: ManagedControllerV1 | undefined) =>
+                resolveAuthorizedMachinePresetForAcquireInTx(tx, { ...params, homeId: row.homeId, id, boundController }, row),
+        };
+    };
+}
+
+async function readAuthorizedMachinePresetRowsInTx(tx: Tx, params: PresetContext & Readonly<{
+    homeId: string; presetIds: readonly string[];
+}>) {
     const rows: StoredPreset[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(params.presetIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.managedMachinePreset.findMany({ where: { homeId: params.homeId, id: { in: [...ids] } } }));
@@ -1211,12 +1239,7 @@ export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetCo
             authorized.set(row.id, inheritPresetOwnerArchive(row, contexts.get(owner.teamId)?.team.archivedAt));
         }
     }
-    return (id: string): Pick<ManagedMachinePresetV1, 'revision' | 'archivedAt' | 'contentEncryptionMode' | 'setupRevision' | 'content' | 'recipients'> | undefined => {
-        const row = authorized.get(id);
-        if (!row) return undefined;
-        const { revision, archivedAt, contentEncryptionMode, setupRevision, content, recipients } = projectPreset(row);
-        return { revision, archivedAt, contentEncryptionMode, setupRevision, content, recipients };
-    };
+    return authorized;
 }
 
 export async function getMachinePresetInTx(tx: Tx, params: MachinePresetGetParams): Promise<ManagedMachinePresetGetResultV1> {
@@ -1576,8 +1599,7 @@ export async function requirePlainHostedPresetTermsInTx(tx: Tx, input: Readonly<
     await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId, context: 'cloud_machine', env: input.env });
 }
 
-/** C50 calls this inside its admission transaction, before inserting the resource row. */
-export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetContext & Readonly<{
+type MachinePresetAcquireParams = PresetContext & Readonly<{
     homeId: string; id: string; revision?: number;
     /** A Home controller has no recipient for an Account's private preset content. */
     hosted?: true;
@@ -1588,11 +1610,16 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
     boundController?: ManagedControllerV1;
     poolSelection?: Readonly<{ requestKey: string; presence: MachineDaemonPresenceInventory;
         repositoryPresentMachineIds?: ReadonlySet<string> }>;
-}>): Promise<Readonly<{ kind: "ready"; preset: ManagedMachinePresetV1; custodianAccountId: string; delegated: boolean;
+}>;
+
+type MachinePresetAcquireResult = Readonly<{ kind: "ready"; preset: ManagedMachinePresetV1; custodianAccountId: string; delegated: boolean;
     presetContent: Pick<ManagedMachinePresetV1, 'content' | 'recipients'>;
     controllerAccess?: ManagedControllerAccessV1; poolPriorityTier?: number }>
     /** `accessError`: a current Team member may read the preset again after this step. */
-    | (PresetRefusal & Readonly<{ accessError?: TeamPresetAuthenticationRefusal }>) | Extract<PresetMutationResultV1, { kind: "conflict" }>> {
+    | (PresetRefusal & Readonly<{ accessError?: TeamPresetAuthenticationRefusal }>) | Extract<PresetMutationResultV1, { kind: "conflict" }>;
+
+/** Acquisition calls this in its admission transaction before inserting the resource row. */
+export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: MachinePresetAcquireParams): Promise<MachinePresetAcquireResult> {
     await requireHomeInTx(tx, params.homeId);
     const stored = await tx.managedMachinePreset.findFirst({ where: {
         id: params.id, homeId: params.homeId,
@@ -1603,7 +1630,12 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
     if (teamAccess?.error) return { kind: 'refused', code: 'preset_not_found', accessError: teamAccess.error };
     const access = owner?.kind === 'account' ? await resolvePresetAccessInTx(tx, params, owner, 'read') : teamAccess;
     if (!stored || !access) return { kind: "refused", code: "preset_not_found" };
-    const row = inheritPresetOwnerArchive(stored, access.teamArchivedAt);
+    return resolveAuthorizedMachinePresetForAcquireInTx(tx, params, inheritPresetOwnerArchive(stored, access.teamArchivedAt));
+}
+
+async function resolveAuthorizedMachinePresetForAcquireInTx(
+    tx: Tx, params: MachinePresetAcquireParams, row: StoredPreset,
+): Promise<MachinePresetAcquireResult> {
     if (params.revision !== undefined && row.revision !== params.revision) return { kind: "conflict", currentRevision: row.revision };
     if (row.archivedAt) return { kind: "refused", code: "preset_archived" };
     const preset = projectPreset(row);

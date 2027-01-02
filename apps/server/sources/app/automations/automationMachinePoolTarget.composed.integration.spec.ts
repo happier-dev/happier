@@ -310,6 +310,28 @@ describe('a schedule that runs on a Machine Pool', () => {
         expect(run).toMatchObject({ state: 'queued', assignments: [{ machineId: full }], admittedPresetPlacement: { kind: 'none' } });
     });
 
+    it('reads the setups and occupancy once for a batch of due Schedules on a full Pool', async () => {
+        const presetIds = [];
+        for (let index = 0; index < 5; index++) presetIds.push(await savePreset());
+        const poolId = await savePool(presetIds.map(id => presetMember(id)));
+        for (const id of presetIds) await poolComputer(poolId, id, 'restricted');
+        const requests = [];
+        for (let index = 0; index < 5; index++) {
+            const automationId = await schedule(poolId);
+            requests.push({ automationId, requestKey: automationId });
+        }
+        const reads = { setups: 0, counts: 0 };
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === 'ManagedMachinePreset' && (action === 'findMany' || action === 'findFirst')) reads.setups++;
+            if (model === 'ManagedMachine' && (action === 'groupBy' || action === 'aggregate')) reads.counts++;
+        } });
+        const choices = await resolveAutomationPresetPoolSelections({ accountId: owner, scheduled: true, io, requests }).finally(stop);
+        expect([...choices.values()]).toEqual(requests.map(() => ({
+            kind: 'pool_unavailable', homeId, poolId, code: 'maximum_reached',
+        })));
+        expect(reads).toEqual({ setups: 1, counts: 1 });
+    });
+
     it('asks for one new computer for the Pool, and a retry finds the same one also when the Pool is full', async () => {
         const presetId = await savePreset();
         const poolId = await savePool([presetMember(presetId)]);
@@ -320,10 +342,12 @@ describe('a schedule that runs on a Machine Pool', () => {
         const [first, second] = [await schedule(poolId), await schedule(poolId)];
         // Both scheduled requests use the same Workflow and can independently
         // ask the Pool for a start_preset. Neither uses the direct-target read.
-        let presetReads = 0;
+        const presetReads = { selection: 0, controller: 0 };
         const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
-            if (model === 'ManagedMachinePreset' && action === 'findFirst'
-                && args && typeof args === 'object' && Reflect.get(args, 'where')?.id === presetId) presetReads++;
+            if (model !== 'ManagedMachinePreset' || !args || typeof args !== 'object') return;
+            const where = Reflect.get(args, 'where');
+            if (action === 'findMany' && where?.id?.in?.includes(presetId)) presetReads.selection++;
+            if (action === 'findFirst' && where?.id === presetId) presetReads.controller++;
         } });
         const choices = await resolveAutomationPresetPoolSelections({ accountId: owner, io, scheduled: true,
             requests: [first, second].map(automationId => ({ automationId, requestKey: automationId })),
@@ -332,8 +356,8 @@ describe('a schedule that runs on a Machine Pool', () => {
             { kind: 'pool_start', homeId, poolId, presetId },
             { kind: 'pool_start', homeId, poolId, presetId },
         ]);
-        // Each choice makes two Pool eligibility reads and one Preset placement read.
-        expect(presetReads).toBe(6);
+        // The Pool reads eligibility together. Each Run still chooses its Preset's controller.
+        expect(presetReads).toEqual({ selection: 1, controller: 2 });
 
         const { nextRunAt } = await db.automationTrigger.findFirstOrThrow({ where: { automationId: first } });
         await db.automationTrigger.updateMany({ where: { automationId: second }, data: { nextRunAt } });

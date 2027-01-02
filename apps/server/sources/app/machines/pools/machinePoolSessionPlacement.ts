@@ -11,7 +11,7 @@ import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedW
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
 import type { MachinePoolActor } from './machinePoolAccess';
-import { resolveMachinePoolPresetStartInTx } from './machinePoolPresetMembers';
+import { readMachinePoolPresetStartsInTx } from './machinePoolPresetMembers';
 
 type PoolPreset = Readonly<{ presetId: string; priorityTier: number; sessionsPerMachine: number; maximumMachines: number }>;
 
@@ -63,7 +63,7 @@ type SessionPoolPlacement = MachinePoolActor & Readonly<{
     workflowWakeable?: (machineIds: readonly string[]) => Promise<ReadonlySet<string>>;
     fundingCheck?: AdmittedWorkflowPoolFunding;
     capacityRefusal?: ManagedMachineError['code'];
-    homeCompute?: Parameters<typeof resolveMachinePoolPresetStartInTx>[2]['homeCompute'];
+    homeCompute?: Parameters<typeof readMachinePoolPresetStartsInTx>[2]['homeCompute'];
     repositoryPresentMachineIds?: ReadonlySet<string>;
     startOrigin?: MachinePoolStartOriginV1;
     pressureLimits?: Omit<MachinePoolPressureWatchV1, 'poolId' | 'reportRoom'>;
@@ -114,6 +114,7 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
         .map(member => member.machineId);
     const tiers = [...new Set(machinePoolMembersByTier([...computers, ...presets.map(preset => ({ ...preset, machineId: '', enabled: true }))])
         .map(([first]) => first!.priorityTier))];
+    let resolvePresetStart: Awaited<ReturnType<typeof readMachinePoolPresetStartsInTx>> | undefined;
     let wakeable: ReadonlySet<string> | undefined;
     const selectExisting = async (requestKey: string, tier: number, avoid?: ReadonlySet<string>, admittedMachineId?: string) => {
         const eligible = (member: MachinePoolSelectableMemberV1) => member.priorityTier === tier && hasRoom(member)
@@ -172,8 +173,11 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
             if (params.existingOnly) continue;
             for (const { presetId, maximumMachines } of presets.filter(preset => preset.priorityTier === priorityTier)) {
                 if (params.fundedPresetIds && !params.fundedPresetIds.has(presetId)) continue;
-                const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines, homeCompute: params.homeCompute,
-                    fundingCheck: params.fundingCheck });
+                resolvePresetStart ??= await readMachinePoolPresetStartsInTx(tx, params, {
+                    poolId, homeCompute: params.homeCompute, fundingCheck: params.fundingCheck,
+                    presetIds: presets.filter(preset => !params.fundedPresetIds || params.fundedPresetIds.has(preset.presetId)).map(preset => preset.presetId),
+                });
+                const start = await resolvePresetStart(presetId, maximumMachines);
                 if (start === 'maximum_reached') maximumReached = true;
                 else if (typeof start === 'string') {
                     refusal ??= start;
