@@ -139,6 +139,14 @@ test.describe('ui e2e: connected-services auth chip state', () => {
     });
     await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 180_000 });
 
+    // Runs through defaults to In +. Choose Shown to exercise its chip state.
+    await page.getByTestId('agent-input-action-menu-button').filter({ visible: true }).click();
+    await page.getByTestId('agent-input-action-menu-customize').click();
+    const customizer = page.getByTestId('composer-placement-customizer');
+    await customizer.getByTestId('composer-placement-customizer.placement:connectedServices:pinned').click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(customizer).toBeHidden();
+
     const authChip = page.getByTestId('new-session-connected-services-auth-chip');
     await expect(authChip).toHaveCount(1, { timeout: 120_000 });
     await expect(authChip).toHaveAttribute('data-auth-source', 'native', { timeout: 10_000 });
