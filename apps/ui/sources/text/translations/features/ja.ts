@@ -17469,6 +17469,7 @@ const ja: ReviewWalkthroughTranslations = {
         qualityShowLess: '表示を減らす',
         glanceWaitingForRequired: '必須レビュアーの回答待ちです',
         glanceAllDecided: 'すべての指摘が判断済みです',
+        glanceStillOpen: '未解決の指摘があります',
         glanceBlockersFound: ({ count }) => `ブロッカー${count}件`,
         doubleCheckVerified: ({ verified, total }) => `再確認で${total}件中${verified}件を確認`,
         reviewerVerified: ({ verified, total }) => verified === total ? `${verified}件を確認` : `${total}件中${verified}件を確認`,

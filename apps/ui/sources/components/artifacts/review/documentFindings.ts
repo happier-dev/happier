@@ -53,14 +53,21 @@ export function projectDocumentReviewFindings(comments: readonly ReviewCommentV1
         && candidate.subject?.bodyVersion === subject.bodyVersion).map(candidate => candidate.ordinal));
     const { roots } = projectReviewFindingRoots(reviewId, comments, round.ordinal);
     const reported = new Set<string>();
-    const open: ReviewCommentV1[] = [];
+    const stillOpen: ReviewCommentV1[] = [];
+    /** Those the round itself still reports. */
+    let openHere = 0;
     for (const comment of roots) {
         if (comment.tombstone || comment.flags.redacted || !comment.finding) continue;
-        if (comment.appearances?.some(appearance => ordinals.has(appearance.roundOrdinal))
-            || documentFindingVersion(comment, subject.artifactId, rounds) === subject.bodyVersion) reported.add(comment.id);
-        if (isOpenReviewFinding(readReviewFindingStanding(comment, context, rounds, pending[comment.id]))) open.push(comment);
+        const ofThisVersion = comment.appearances?.some(appearance => ordinals.has(appearance.roundOrdinal))
+            || documentFindingVersion(comment, subject.artifactId, rounds) === subject.bodyVersion;
+        if (ofThisVersion) reported.add(comment.id);
+        const standing = readReviewFindingStanding(comment, context, rounds, pending[comment.id]);
+        const open = isOpenReviewFinding(standing);
+        if (open) openHere += 1;
+        // The same words can't have put it right: a later reading that doesn't repeat a finding leaves it open.
+        if (open || (ofThisVersion && isOpenReviewFinding({ ...standing, appearance: null }))) stillOpen.push(comment);
     }
-    return { reported, open };
+    return { reported, openHere, stillOpen };
 }
 
 export function placeDocumentFindings(input: Readonly<{

@@ -27,6 +27,8 @@ export type ReviewedEdition = Readonly<{
     findings: number | null;
     /** What of it the person hasn't left as it is. */
     open: number | null;
+    /** Something said about these same words is still open, also where this reading didn't say it. */
+    stillOpen?: boolean;
 }>;
 
 export type ReviewedEditionAction = Readonly<{ label: string; testID: string; onPress: () => void; busy?: boolean; disabled?: boolean; quiet?: boolean }>;
@@ -51,7 +53,7 @@ export function reviewedEditionWords(edition: ReviewedEdition | null, shownVersi
     if (!edition && unsure) return { title: t('documentReview.freshReader'), detail: null };
     if (!edition) return { title: t('documentReview.nobodyYet'), detail: t('documentReview.freshReader') };
     const name = readersOf(edition);
-    const { state, version, findings, open } = edition;
+    const { state, version, findings, open, stillOpen } = edition;
     if (state === 'running') return {
         title: t('documentReview.reading', { name, version, count: Math.max(1, edition.readers.length) }), detail: t('documentReview.readingHint') };
     if (state === 'failed' || state === 'cancelled') return { title: t('documentReview.readOf', { name, version }), detail: reviewStateLabel(state) };
@@ -60,7 +62,8 @@ export function reviewedEditionWords(edition: ReviewedEdition | null, shownVersi
     return {
         title: findings === null ? t('documentReview.checked', { name, version })
             : open ? t('documentReview.found', { name, count: open })
-                : findings === 0 ? t('documentReview.nothingToAdd', { name }) : t('documentReview.nothingElse'),
+                : stillOpen ? t('reviewWalkthrough.detail.glanceStillOpen')
+                    : findings === 0 ? t('documentReview.nothingToAdd', { name }) : t('documentReview.nothingElse'),
         detail: state === 'partial' ? `${when} · ${reviewStateLabel(state)}` : when,
     };
 }

@@ -17409,6 +17409,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         qualityShowLess: '收起',
         glanceWaitingForRequired: '正在等待必需的审查者',
         glanceAllDecided: '所有发现均已决定',
+        glanceStillOpen: '仍有未解决的发现',
         glanceBlockersFound: ({ count }) => `发现 ${count} 个阻断问题`,
         doubleCheckVerified: ({ verified, total }) => `复核确认 ${verified}/${total} 项`,
         reviewerVerified: ({ verified, total }) => verified === total ? `已确认 ${verified} 项` : `已确认 ${verified}/${total} 项`,

@@ -17516,6 +17516,7 @@ const ca: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Mostra’n menys',
         glanceWaitingForRequired: 'S’espera una persona revisora obligatòria',
         glanceAllDecided: 'Totes les troballes estan decidides',
+        glanceStillOpen: 'Encara hi ha troballes obertes',
         glanceBlockersFound: ({ count }) => count === 1 ? '1 bloquejant trobat' : `${count} bloquejants trobats`,
         doubleCheckVerified: ({ verified, total }) => `${verified} de ${total} verificades a la segona revisió`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Verificades ${verified}` : `Verificades ${verified} de ${total}`,

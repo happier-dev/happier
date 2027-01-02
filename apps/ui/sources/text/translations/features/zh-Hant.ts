@@ -17430,6 +17430,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         qualityShowLess: '收合',
         glanceWaitingForRequired: '正在等待必要的審查者',
         glanceAllDecided: '所有發現皆已決定',
+        glanceStillOpen: '仍有未解決的發現',
         glanceBlockersFound: ({ count }) => `發現 ${count} 個阻斷問題`,
         doubleCheckVerified: ({ verified, total }) => `複查確認 ${verified}/${total} 項`,
         reviewerVerified: ({ verified, total }) => verified === total ? `已確認 ${verified} 項` : `已確認 ${verified}/${total} 項`,

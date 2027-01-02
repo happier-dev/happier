@@ -17517,6 +17517,7 @@ const de: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Weniger anzeigen',
         glanceWaitingForRequired: 'Wartet auf eine erforderliche Überprüfung',
         glanceAllDecided: 'Alle Befunde sind entschieden',
+        glanceStillOpen: 'Noch offene Befunde',
         glanceBlockersFound: ({ count }) => count === 1 ? '1 Blocker gefunden' : `${count} Blocker gefunden`,
         doubleCheckVerified: ({ verified, total }) => `${verified} von ${total} in der Gegenprüfung bestätigt`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Bestätigt ${verified}` : `Bestätigt ${verified} von ${total}`,

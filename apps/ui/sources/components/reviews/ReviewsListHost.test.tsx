@@ -132,7 +132,8 @@ describe('reviewRowFact', () => {
         expect.soft(fact(false, false, 'partial')).toBe(t('reviewWalkthrough.detail.glancePartialNoFindings'));
         expect.soft(fact(true, false)).toBe(t('reviewWalkthrough.detail.glanceAllDecided'));
         expect.soft(fact(undefined, false)).toBe(reviewStateLabel('completed'));
-        expect.soft(fact(true, true)).toBe(reviewStateLabel('completed'));
+        expect.soft(fact(true, true)).toBe(t('reviewWalkthrough.detail.glanceStillOpen'));
+        expect.soft(fact(undefined, true)).toBe(t('reviewWalkthrough.detail.glanceStillOpen'));
         expect.soft(fact(true, null)).toBe(reviewStateLabel('completed'));
     });
     it('marks a failed Review as failed, with its state word and the semantic failure glyph (DESIGN-REVIEWS-OPUS-1128 D)', async () => {

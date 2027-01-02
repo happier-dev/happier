@@ -462,6 +462,15 @@ it('links a carried finding to its own edition after a newer edition also gets r
     } finally { await screen.unmount(); }
 });
 
+it('keeps an undecided finding open when a later reading of the same words does not repeat it', async () => {
+    const screen = await openLetter({ name: 'letter-same-words', newest: 2, rounds: [letterRound(1, 2, 'Claude', 1), letterRound(2, 2, 'Claude', 5)] });
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceStillOpen')), { timeout: 10_000 });
+        expect(screen.getTextContent()).not.toContain(t('documentReview.nothingElse'));
+        expect(screen.getTextContent()).toContain(t('documentReview.fix', { count: 3 }));
+    } finally { await screen.unmount(); }
+});
+
 it('lets the reader leave a finding reported again in a newer edition', async () => {
     const rounds = [2, 3].map(version => ({ ordinal: version - 1, state: 'completed', startedAt: version, finishedAt: version + 1,
         reviewerIds: ['reviewer-1'], runs: [], reviewerDisplayNames: { 'reviewer-1': 'Claude' },

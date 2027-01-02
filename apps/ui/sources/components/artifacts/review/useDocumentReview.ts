@@ -175,14 +175,16 @@ export function useDocumentReview(input: Readonly<{
     const projected = React.useMemo(() => reading && projectDocumentReviewFindings(comments.comments, reading, pending),
         [comments.comments, pending, reading]);
     // What can be put right, in reading order. Findings about the whole Document come last.
-    const open = React.useMemo(() => projected ? projected.open.slice().sort((left, right) =>
+    const open = React.useMemo(() => projected ? projected.stillOpen.slice().sort((left, right) =>
         (left.anchor.kind === 'doc_passage' ? left.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)
             - (right.anchor.kind === 'doc_passage' ? right.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)) : NOTHING, [projected]);
     const found = projected?.reported.size ?? 0;
+    const openHere = projected?.openHere ?? 0;
     const edition = React.useMemo((): ReviewedEdition | null => reading === null ? null : {
         version: reading.round.subject!.bodyVersion, state: reading.round.state, at: reading.round.finishedAt ?? reading.round.startedAt,
         readers: reading.round.reviewerIds.map(id => readBy(reading.round, id)),
-        findings: loaded ? found : null, open: loaded ? open.length : null }, [found, loaded, open.length, readBy, reading]);
+        findings: loaded ? found : null, open: loaded ? openHere : null, stillOpen: loaded && open.length > 0 },
+    [found, loaded, open.length, openHere, readBy, reading]);
 
     const { lifetime } = detail;
     const findings = React.useMemo((): DocumentReviewFindings | null => {

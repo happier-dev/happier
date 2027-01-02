@@ -413,6 +413,7 @@ export type ReviewWalkthroughTranslations = {
         qualityShowLess: string;
         glanceWaitingForRequired: string;
         glanceAllDecided: string;
+        glanceStillOpen: string;
         glanceBlockersFound: (params: Count) => string;
         doubleCheckVerified: (params: Readonly<{ verified: number; total: number }>) => string;
         /** What one checker found true of the findings it answered. */
@@ -1021,6 +1022,7 @@ export const en: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Show less',
         glanceWaitingForRequired: 'Waiting for a required reviewer',
         glanceAllDecided: 'Every finding is decided',
+        glanceStillOpen: 'Findings still open',
         glanceBlockersFound: ({ count }) => count === 1 ? '1 blocker found' : `${count} blockers found`,
         doubleCheckVerified: ({ verified, total }) => `Verified ${verified} of ${total} by the double-check`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Verified ${verified}` : `Verified ${verified} of ${total}`,

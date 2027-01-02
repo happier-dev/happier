@@ -43,6 +43,7 @@ export function reviewRowFact(item: ReviewRow, waits = false, round?: AddressedR
     // An earlier round can say how it came out once its obligations are settled and its finding presence is known.
     if (round && round.facts.roundOrdinal !== item.currentRoundOrdinal) {
         const { hasFinding, hasOpenFinding, requiredRepliesSettled } = round.facts;
+        if (hasOpenFinding) return { label: t('reviewWalkthrough.detail.glanceStillOpen'), tone: 'secondary' };
         const settled = hasOpenFinding === false && requiredRepliesSettled;
         const sentence = settled && hasFinding !== undefined ? projectHappierReviewGlance(undefined,
             { state: round.state, counts: { total: hasFinding ? 1 : 0, needsDecision: 0 } }, reviewGlanceWords())?.sentence : undefined;

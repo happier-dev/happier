@@ -17552,6 +17552,7 @@ const fr: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Afficher moins',
         glanceWaitingForRequired: 'En attente d’une revue obligatoire',
         glanceAllDecided: 'Tous les constats sont tranchés',
+        glanceStillOpen: 'Des constats encore ouverts',
         glanceBlockersFound: ({ count }) => count === 1 ? '1 constat bloquant' : `${count} constats bloquants`,
         doubleCheckVerified: ({ verified, total }) => `${verified} sur ${total} confirmés par la contre-vérification`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Confirmés ${verified}` : `Confirmés ${verified} sur ${total}`,

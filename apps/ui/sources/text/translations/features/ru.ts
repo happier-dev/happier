@@ -17559,6 +17559,7 @@ const ru: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Свернуть',
         glanceWaitingForRequired: 'Ожидается обязательный обзор',
         glanceAllDecided: 'По всем замечаниям есть решение',
+        glanceStillOpen: 'Есть открытые замечания',
         glanceBlockersFound: ({ count }) => count === 1 ? '1 блокер' : `Блокеров: ${count}`,
         doubleCheckVerified: ({ verified, total }) => `Подтверждено повторной проверкой: ${verified} из ${total}`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Подтверждено: ${verified}` : `Подтверждено: ${verified} из ${total}`,
