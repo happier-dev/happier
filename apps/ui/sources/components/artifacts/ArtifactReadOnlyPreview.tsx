@@ -6,6 +6,8 @@ import { WorkflowDefinitionArtifactBodyV1ReadSchema } from '@happier-dev/protoco
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
+import { WorkflowStepDetailsPage } from '@/components/workflows/preview/WorkflowStepDetailsPage';
+import { projectWorkflowPreview } from '@/components/workflows/preview/workflowStepDetails';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -39,7 +41,7 @@ export function ArtifactReadOnlyPreview({ artifact, binaryBytes, textStyle, chil
     if (!header) return children;
     const viewer = resolveArtifactReadOnlyViewer(header.kind);
     if (viewer === 'workflow') {
-        return <NativeWorkflowReadOnlyPreview body={artifact.body}>{children}</NativeWorkflowReadOnlyPreview>;
+        return <NativeWorkflowReadOnlyPreview title={artifact.title} body={artifact.body}>{children}</NativeWorkflowReadOnlyPreview>;
     }
     if (viewer === 'design-system') {
         return (
@@ -66,11 +68,14 @@ export function ArtifactReadOnlyPreview({ artifact, binaryBytes, textStyle, chil
 }
 
 function NativeWorkflowReadOnlyPreview({
+    title,
     body,
     children,
-}: React.PropsWithChildren<Readonly<{ body: ArtifactReadOnlyPreviewSource['body'] }>>) {
+}: React.PropsWithChildren<Pick<ArtifactReadOnlyPreviewSource, 'title' | 'body'>>) {
     const isPhone = useDeviceType() === 'phone';
-    const projection = React.useMemo(() => {
+    const [openStep, setOpenStep] = React.useState<string | null>(null);
+    const closeStep = React.useCallback(() => setOpenStep(null), []);
+    const workflow = React.useMemo(() => {
         if (typeof body !== 'string') return null;
         let parsedJson: unknown;
         try {
@@ -80,11 +85,32 @@ function NativeWorkflowReadOnlyPreview({
         }
         const parsed = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(parsedJson);
         if (!parsed.success) return null;
-        return projectWorkflowFlow(parsed.data.definition);
+        const { definition } = parsed.data;
+        return { map: projectWorkflowFlow(definition), ...projectWorkflowPreview(definition) };
     }, [body]);
 
-    if (!projection) return children;
-    return <WorkflowFlowView projection={projection} selectedNodeId={null} preview previewLayout={isPhone ? 'list' : undefined} />;
+    if (!workflow) return children;
+    const { map, steps, details } = workflow;
+    const open = openStep === null ? undefined : details.get(openStep);
+    const index = open === undefined ? -1 : steps.indexOf(open.blockId);
+    const readBlockId = (node: (typeof map.nodes)[number]) => node.editTarget?.blockId ?? node.blockId;
+    // A tablet's pane leaves the map in view, so the open step is marked there.
+    const marked = open === undefined || isPhone ? undefined : map.nodes.find(node => readBlockId(node) === open.blockId);
+    return <>
+        <WorkflowFlowView projection={map} selectedNodeId={marked?.nodeId ?? null} preview previewLayout={isPhone ? 'list' : undefined}
+            onSelectNode={nodeId => {
+                const node = map.nodes.find(candidate => candidate.nodeId === nodeId);
+                if (node) setOpenStep(readBlockId(node));
+            }} />
+        {open === undefined ? null : <WorkflowStepDetailsPage
+            details={open}
+            workflowName={title || t('workflows.page.untitled')}
+            compact={isPhone}
+            onClose={closeStep}
+            {...(index > 0 ? { onPrevious: () => setOpenStep(steps[index - 1]!) } : {})}
+            {...(index < steps.length - 1 ? { onNext: () => setOpenStep(steps[index + 1]!) } : {})}
+        />}
+    </>;
 }
 
 /** A Design System is its written guidance first; the full studio page needs a browser. */

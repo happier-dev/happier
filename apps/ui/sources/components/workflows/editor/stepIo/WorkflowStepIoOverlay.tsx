@@ -742,7 +742,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   kindLine?: string;
   inputPane: React.ReactNode | ((compactNoticeShown: boolean) => React.ReactNode);
   /** A pane with a foot of its own scrolls itself, on the ref it is given. */
-  outputPane: React.ReactNode | ((scrollRef: React.Ref<ScrollView>) => React.ReactNode);
+  outputPane?: React.ReactNode | ((scrollRef: React.Ref<ScrollView>) => React.ReactNode);
   onSelectOutputResult?: () => void;
   renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
   settings: WorkflowStepIoSettings;
@@ -806,7 +806,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   });
   const tabs = presentation === 'tabs';
   const hasInput = props.inputPane != null;
-  const compactTab = (selectedTab === 'step' && !hasStepTab) || (selectedTab === 'input' && !hasInput)
+  const hasOutput = outputPane != null;
+  const compactTab = (selectedTab === 'step' && !hasStepTab) || (selectedTab === 'input' && !hasInput) || (selectedTab === 'output' && !hasOutput)
     ? 'settings' : selectedTab;
   const showCompactNotice = tabs && compactTab !== 'output' && props.compactNonOutputNotice != null;
   const inputPane = typeof props.inputPane === 'function' ? props.inputPane(showCompactNotice) : props.inputPane;
@@ -943,7 +944,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   // Keep the active editor mounted as the frame crosses the column breakpoint.
   const body = (
     <View style={tabs ? [styles.fill, chromeClearance > 0 && props.footer == null ? { paddingBottom: chromeClearance } : null] : styles.columns}>
-      {tabs ? (
+      {tabs && (hasInput || hasStepTab || hasOutput) ? (
         <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
           <SegmentedTabBar<WorkflowStepIoTab>
             tabs={[
@@ -952,7 +953,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
                 ? [{ id: 'step' as const, label: t('workflows.run.stepIo.step') }]
                 : []),
               { id: 'settings', label: t('workflows.run.stepIo.settings') },
-              { id: 'output', label: t('workflows.run.stepIo.output') },
+              ...(hasOutput ? [{ id: 'output' as const, label: t('workflows.run.stepIo.output') }] : []),
             ]}
             activeTabId={compactTab}
             onSelectTab={setSelectedTab}
@@ -970,7 +971,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
         maxWidthPx={
           overlayWidth === null
             ? fitted.input
-            : maxWorkflowStepIoSideWidth(overlayWidth, fitted.output)
+            : maxWorkflowStepIoSideWidth(overlayWidth, hasOutput ? fitted.output : 0)
         }
         onCommitWidthPx={(width) =>
           rememberWorkflowStepIoPaneWidths({ input: width, output: fitted.output })
@@ -987,7 +988,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
       </ResizableDockedPane> : null}
       {showsCentre ? (
         <View style={tabs ? styles.fill : styles.centre} testID={tabs ? undefined : `${id}-centre`}>
-          {tabs ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} {...(props.settingsNote ? { note: props.settingsNote } : {})}
+          {tabs || (!hasInput && !hasOutput) ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} {...(props.settingsNote ? { note: props.settingsNote } : {})}
             {...(props.settingsKind ? { action: <InlineCode>{props.settingsKind}</InlineCode> } : {})} />}
           {tabs ? null : centreTabs}
           <View style={styles.fill}>{centre}</View>
@@ -995,7 +996,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
       ) : compactTab === 'input' ? (
         <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">{inputPane}</ScrollView>
       ) : <View style={styles.fill}>{output}</View>}
-      {!tabs ? (
+      {!tabs && hasOutput ? (
         <ResizableDockedPane
           widthPx={fitted.output}
           minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
