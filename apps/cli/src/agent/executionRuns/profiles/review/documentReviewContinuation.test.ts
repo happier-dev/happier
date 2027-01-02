@@ -208,9 +208,9 @@ it.each(['plain', 'e2ee'] as const)('reopens the same roots against the next sav
 
   // Assert both projections before checking how the reviewer received the earlier IDs.
   const document = projectDocumentReviewFindings(items, { reviewId, round, rounds }, {});
-  expect({ documentOpen: document.open.length, counted: countOpenReviewFindings(rows.map(({ comment }) => readReviewFindingStanding(comment, context, rounds))).open,
+  expect({ reportedOpen: document.openHere, documentOpen: document.stillOpen.length, counted: countOpenReviewFindings(rows.map(({ comment }) => readReviewFindingStanding(comment, context, rounds))).open,
     exactInMargin: placed.filter(item => item.passage?.quote === exactQuote).map(item => item.comment.id) })
-    .toEqual({ documentOpen: 4, counted: 4, exactInMargin: [exactId] });
+    .toEqual({ reportedOpen: 4, documentOpen: 4, counted: 4, exactInMargin: [exactId] });
   expect(continued.commentIds.slice(0, 4)).toEqual([exactId, explicitId, toolId, wholeId]);
   expect(continued.commentIds[4]).not.toBe(other.commentIds[0]);
   expect(rows).toHaveLength(6);
