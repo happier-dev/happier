@@ -842,6 +842,75 @@ describe('every rule redacts its secret in every context a transcript produces',
   });
 });
 
+describe('a label that the value before it runs into', () => {
+  const inJson = (text: string, depth: number): string => (depth === 0 ? text : inJson(JSON.stringify(text).slice(1, -1), depth - 1));
+  const everyDepth = (texts: readonly string[]) => [0, 1, 2].flatMap((depth) => texts.map((text) => [text, depth] as const));
+
+  it.each(everyDepth([
+    'password=abc123,token: qed789',
+    'password=abc123;token = qed789',
+    'password: abc123,DB_PASSWORD: qed789',
+    'DB_PASSWORD=abc123|my-token: "qed789"',
+    'token="abc123",secret: qed789',
+    '{password:abc123,token: qed789}',
+    'password=abc123,user=me,token: qed789',
+    'password=abc123,token: zug456,secret: qed789',
+    'password:\n  token: qed789',
+    'password=\nDB_PASSWORD: qed789',
+  ]))('hides the secret after it: %j, escaped %i times', (text, depth) => {
+    const redacted = redactBugReportSensitiveText(inJson(`$ x ${text} end`, depth));
+    expect(redacted).not.toMatch(/abc123|qed789|zug456/u);
+    expect(redacted).toMatch(/^\$ x .* end$/su);
+    expect(redactBugReportSensitiveText(redacted)).toBe(redacted);
+  });
+
+  // A header's value runs to the end of the line, so no word stands behind it here.
+  it.each(everyDepth(['secret: abc123,x-api-key: qed789']))('hides the header after it: %j, escaped %i times', (text, depth) => {
+    expect(redactBugReportSensitiveText(inJson(`$ x ${text}`, depth))).toBe('$ x secret: [REDACTED] [REDACTED]');
+  });
+
+  // The value after the taken label leads to one more secret, which its own rule finds today.
+  it.each(everyDepth([
+    'password=abc123,secret: ,--password zug456',
+    'password=abc123,secret: a/--password zug456',
+    "password=abc123|id_token='a b'|--password zug456",
+    'password=abc123;api_key= my-token: zug456',
+    'password=abc123,secret: a/Bearer zug456',
+    'DB_PASS=abc123;my-token: zug456"},zug456',
+  ]))('keeps the next secret hidden: %j, escaped %i times', (text, depth) => {
+    expect(redactBugReportSensitiveText(inJson(`$ x ${text} end`, depth))).not.toMatch(/abc123|zug456/u);
+  });
+
+  it.each(everyDepth([
+    'name=a,path: b',
+    'level=info,tokenCount: 5',
+    'mode: a,secretary: b;user: c',
+    'path=a,_auth: none',
+  ]))('keeps ordinary text: %j, escaped %i times', (text, depth) => {
+    expect(redactBugReportSensitiveText(inJson(text, depth))).toBe(inJson(text, depth));
+  });
+
+  it('keeps the JSON around the hidden secret', () => {
+    const redacted = redactBugReportSensitiveText(JSON.stringify({ output: 'password=abc123,token: qed789', code: 2 }));
+    expect(JSON.parse(redacted)).toEqual({ output: 'password: [REDACTED] [REDACTED]', code: 2 });
+  });
+
+  // Quadratic work on the long word takes far longer than a test may run.
+  it.each([
+    ['data=', (word: string) => `data=${word},token: [REDACTED]`],
+    ['password=', () => 'password: [REDACTED] [REDACTED]'],
+  ] as const)('reads a very long word before the label, after %s', (key, redacted) => {
+    const word = 'a'.repeat(100_000);
+    expect(redactBugReportSensitiveText(`${key}${word},token: x`) === redacted(word)).toBe(true);
+  });
+
+  it('reads a very long value', () => {
+    const redacted = redactBugReportSensitiveText(`password=abc123,token: ${'a'.repeat(10_000_000)} end`);
+    // Only the start, so that a failure doesn't print the whole text.
+    expect(redacted.slice(0, 100)).toBe('password: [REDACTED] [REDACTED] end');
+  });
+});
+
 describe('passwords in commands that a message quotes', () => {
   const surroundings: readonly (readonly [string, (command: string) => string])[] = [
     ['alone', (command) => command],

@@ -101,7 +101,10 @@ function startsSecretLine(text: string, at: number, isStop: (character: string) 
   while (text[separator] === ' ' || text[separator] === '\t') separator += 1;
   if (end === at || (text[separator] !== ':' && text[separator] !== '=')) return false;
   if (!isStop(readQuote(text, separator + 1)?.quote ?? text.charAt(separator + 1))) return false;
-  const key = text.slice(at, end);
+  return isSecretLabel(text.slice(at, end));
+}
+
+function isSecretLabel(key: string): boolean {
   return key.length <= LONGEST_KEY_LENGTH && (isBaseCredentialDiagnosticKey(key) || LABELLED_SECRET_KEY.test(key));
 }
 
@@ -633,11 +636,42 @@ function redactSecretOptions(input: string): string {
   return `${output}${input.slice(copyFrom)}`;
 }
 
+const PLAIN_CHARACTER = String.raw`[\w.~+/@!#$%^*?-]`;
+const WORD_AFTER_TAKEN_KEY = new RegExp([
+  // A key with a space behind its separator, and the text from an earlier key whose value can reach it.
+  String.raw`(?<![\w-])([\w-]+)(?=\s*[:=]\s)(?<=([\w-]+\s*[:=]\s*[^\s&]*))(\s*[:=]\s+)`,
+  // One word in quotes, or without; `X"},rest` is no end of a JSON string but one value.
+  String.raw`(?:(\\*["'])(?=${PLAIN_CHARACTER}+\4)|(?!${PLAIN_CHARACTER}+\\*["'][\]},]+\w))`,
+  // The word is no key itself.
+  String.raw`(?!-)(${PLAIN_CHARACTER}+)(?!${PLAIN_CHARACTER}|(?:\\*["'])?[ \t]*[:=])`,
+].join(''), 'g');
+// Without the guard at the start it would begin again at every character of a long word.
+const KEY_BEFORE_SEPARATOR = /(?<![\w-])[\w-]+(?=\s*[:=])/g;
+// Such a word leads to a secret of its own behind it, which its own rule finds.
+const LEADS_TO_VALUE = /--|(?:bearer|basic)$/i;
+
+/**
+ * In `password=a,token: X` the first value runs to the space and takes the label
+ * of X along, which leaves X readable; an empty `password:` does the same to the
+ * line below it. So X goes before any rule reads a value. Its label stays: every
+ * other value begins and ends where it did.
+ */
+function redactWordsAfterTakenLabels(input: string): string {
+  const namesSecret = (key: string): boolean => isSecretLabel(key) || isSecretLabel(key.slice(key.lastIndexOf('-') + 1));
+  // The values of environment names are read last and take no label along.
+  const takesLabel = (key: string): boolean => namesSecret(key) && !isPasswordEnvironmentName(key);
+  return input.replace(WORD_AFTER_TAKEN_KEY, (match: string, key: string, before: string, separator: string, quote: string | undefined, word: string) => (
+    !LEADS_TO_VALUE.test(word) && namesSecret(key) && before.match(KEY_BEFORE_SEPARATOR)?.some(takesLabel)
+      ? `${key}${separator}${quote ?? ''}[REDACTED]`
+      : match
+  ));
+}
+
 function redactKnownSensitiveText(input: string): string {
   let text = redactSensitiveDiagnosticUrls(input);
   text = redactLineValues(text, AUTHORIZATION_BEARER_KEY, isLineBreak, () => 'authorization: bearer [REDACTED]');
   text = redactLineValues(text, AUTHORIZATION_BASIC_KEY, isLineBreak, () => 'authorization: basic [REDACTED]');
-  text = redactAssignments(text, isSureCredentialKey)
+  text = redactAssignments(redactWordsAfterTakenLabels(text), isSureCredentialKey)
     // A provider may quote the credential; a transcript escapes that quote.
     .replace(secretTextPattern(String.raw`bearer\s+(\\*["'])?[A-Za-z0-9._~+/=-]+`, 'gi'), 'Bearer $1[REDACTED]');
   text = redactLineValues(text, COOKIE_KEY, isLineBreak, (match) => `${(match[1] ?? '').toLowerCase()}: [REDACTED]`);
