@@ -273,6 +273,8 @@
   "plugins.database.savedQuery.previewView": "Previsualitza",
   "plugins.database.savedQuery.toDate": "(fins ara)",
   "plugins.database.savedQuery.moreRows": "La font conté més resultats.",
+  "plugins.database.savedQuery.cut": "Només es mostra una part dels resultats.",
+  "plugins.database.savedQuery.cutNarrowQuery": "Només es mostra una part dels resultats. Acota la consulta per veure’n la resta.",
   "plugins.database.savedQuery.saveView": "Desa la vista de dades",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "Tria una columna de mesura numèrica.",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "La columna del període ha de contenir una sola data d’inici per hora, dia o setmana, segons la granularitat seleccionada.",

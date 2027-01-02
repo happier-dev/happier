@@ -2541,6 +2541,55 @@ describe('saved queries in the Console', () => {
       expect.objectContaining({ view: ANALYTICS_VIEW_DETAIL_SURFACE_V1, input: { artifactId: 'data-view' }, subPath: 'data-view' })]));
   });
 
+  it.each([
+    ['cut, for the query’s owner', 'owner', 'response_envelope', 'Only part of the results is shown. Narrow the query to see the rest.'],
+    ['cut, for a reader of the query', 'view', 'response_envelope', 'Only part of the results is shown.'],
+    ['continued on further pages', 'owner', 'page', 'More results are available from the source.'],
+  ] as const)('says under the chart preview that its result was %s', async (_case, access, reason, sentence) => {
+    const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
+    cleanups.push(() => kit.dispose());
+    const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+    // The database behind the View is the boundary: it answers two days and says why there are no more.
+    const execute = async () => ({ ok: true, operation: 'statement.run', results: [{
+      columns: [{ name: 'day', nativeType: 'DATE', semanticType: 'temporal' }, { name: 'orders', nativeType: 'INTEGER', semanticType: 'integer' }],
+      rows: [['2026-12-09', '4'], ['2026-12-10', '2']].map(([day, orders]) => ({ cells: [
+        { type: 'temporal', nativeType: 'DATE', value: day }, { type: 'integer', value: orders },
+      ] })),
+      completeness: { complete: false, reason },
+    }] });
+    const { page, instance, targetKey } = await mountConsole({ sql: '', invokeAnalyticsView: (localId, input) =>
+      kit.invokeAction(localId, input ?? null, { ...ownerCall, surface: 'ui', services: { actions: {
+        execute: execute as ActionsService['execute'], observe: unavailable,
+        executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+        executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+      } satisfies ActionsService } }).then(projectNativeJsonValueForTransport) });
+    await act(async () => { await instance.console(targetKey).openSaved({
+      ownerAccountId: access === 'owner' ? owner : 'someone-else', rowId: 'q:1', revision: 1, queryId: 'q', label: 'Daily orders', connectionRef,
+      parameters: [], visibility: 'shared', access, status: 'verified', sql: 'SELECT 1', contentDigest: 'a'.repeat(64),
+    }); });
+    await settle();
+    const press = async (name: string, role: 'button' | 'menuitemradio' = 'button') => {
+      await page.press(await page.getByRole(role, { name }));
+      await settle();
+    };
+    await press('More');
+    await press('Create Data View');
+    await press('Presentation: Table');
+    await press('Chart', 'menuitemradio');
+    await press('Read columns');
+    await press('Period column');
+    await press('day', 'menuitemradio');
+    await press('Measure column');
+    await press('orders', 'menuitemradio');
+    await press('Preview');
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="workbench-saved-query-view-preview"]')).not.toBeNull());
+    const sentences = ['Only part of the results is shown. Narrow the query to see the rest.', 'Only part of the results is shown.',
+      'More results are available from the source.'];
+    const shown = [];
+    for (const text of sentences) if (await page.queryByText(text)) shown.push(text);
+    expect(shown).toEqual([sentence]);
+  });
+
   it('keeps a chart through a wide/phone/wide layout change, then saves, reopens and edits the View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });

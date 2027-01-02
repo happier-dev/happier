@@ -273,6 +273,8 @@
   "plugins.database.savedQuery.previewView": "预览",
   "plugins.database.savedQuery.toDate": "（截至目前）",
   "plugins.database.savedQuery.moreRows": "数据源中还有更多结果。",
+  "plugins.database.savedQuery.cut": "仅显示部分结果。",
+  "plugins.database.savedQuery.cutNarrowQuery": "仅显示部分结果。请缩小查询范围以查看其余结果。",
   "plugins.database.savedQuery.saveView": "保存数据视图",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "请选择数值型度量列。",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "周期列必须按所选粒度，为每小时、每天或每周提供一个开始时间。",

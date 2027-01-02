@@ -40,6 +40,8 @@
   "plugins.analyticsViews.page.loadMore": "Загрузить ещё",
   "plugins.analyticsViews.page.loadMoreFailed": "Не удалось загрузить следующие результаты.",
   "plugins.analyticsViews.page.incomplete": "Некоторые результаты недоступны.",
+  "plugins.analyticsViews.page.cut": "Показана только часть результатов.",
+  "plugins.analyticsViews.page.cutNarrowQuery": "Показана только часть результатов. Сузьте запрос, чтобы увидеть остальные.",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector находится на другом компьютере.",
   "plugins.analyticsViews.page.choose": "Выберите представление данных на доске",
   "plugins.analyticsViews.page.opening": "Открываем представление данных",

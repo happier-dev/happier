@@ -273,6 +273,8 @@
   "plugins.database.savedQuery.previewView": "Предпросмотр",
   "plugins.database.savedQuery.toDate": "(на текущий момент)",
   "plugins.database.savedQuery.moreRows": "В источнике есть дополнительные результаты.",
+  "plugins.database.savedQuery.cut": "Показана только часть результатов.",
+  "plugins.database.savedQuery.cutNarrowQuery": "Показана только часть результатов. Сузьте запрос, чтобы увидеть остальные.",
   "plugins.database.savedQuery.saveView": "Сохранить представление данных",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "Выберите числовой столбец показателя.",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "Столбец периода должен содержать одно время начала для каждого часа, дня или недели в зависимости от выбранной детализации.",

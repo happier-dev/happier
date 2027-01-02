@@ -64,7 +64,7 @@ export function useAnalyticsViewDetail(input: ReturnType<typeof AnalyticsViewWid
         code: 'unavailable', message: 'Resource execution is unavailable', ...(cause === undefined ? {} : { readinessCause: cause }),
     } : undefined, [pending, ready, cause]);
     const readPage = useCallback(async (pageInput: JsonValue, signal: AbortSignal) =>
-        detailProjection.decode(await host.readResource(detailResource, { input: pageInput, signal, fresh: true })).page.children, [host]);
+        detailProjection.decode(await host.readResource(detailResource, { input: pageInput, signal, fresh: true })).page, [host]);
     return {
         readPage: enabled ? readPage : undefined,
         value: unavailable ? undefined : snapshot.value,

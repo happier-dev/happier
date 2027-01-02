@@ -40,6 +40,8 @@
   "plugins.analyticsViews.page.loadMore": "Carrega’n més",
   "plugins.analyticsViews.page.loadMoreFailed": "No s’han pogut carregar més resultats.",
   "plugins.analyticsViews.page.incomplete": "Alguns resultats no estan disponibles.",
+  "plugins.analyticsViews.page.cut": "Només es mostra una part dels resultats.",
+  "plugins.analyticsViews.page.cutNarrowQuery": "Només es mostra una part dels resultats. Acota la consulta per veure’n la resta.",
   "plugins.analyticsViews.page.collectorElsewhere": "El Collector és en un altre ordinador.",
   "plugins.analyticsViews.page.choose": "Tria una vista de dades en un tauler",
   "plugins.analyticsViews.page.opening": "S’està obrint la vista de dades",

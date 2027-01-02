@@ -441,7 +441,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                         }),
                     }))));
                     expect(cut.root.children).toEqual(expect.arrayContaining([
-                        expect.objectContaining({ kind: 'text', text: 'Some results are unavailable.' }),
+                        expect.objectContaining({ kind: 'text', text: expect.objectContaining({ fallback: 'Only part of the results is shown.' }) }),
                     ]));
                 } finally {
                     sourceCut = false;

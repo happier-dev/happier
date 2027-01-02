@@ -40,6 +40,8 @@
   "plugins.analyticsViews.page.loadMore": "加载更多",
   "plugins.analyticsViews.page.loadMoreFailed": "无法加载更多结果。",
   "plugins.analyticsViews.page.incomplete": "部分结果不可用。",
+  "plugins.analyticsViews.page.cut": "仅显示部分结果。",
+  "plugins.analyticsViews.page.cutNarrowQuery": "仅显示部分结果。请缩小查询范围以查看其余结果。",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台电脑上。",
   "plugins.analyticsViews.page.choose": "从看板中选择数据视图",
   "plugins.analyticsViews.page.opening": "正在打开数据视图",

@@ -40,6 +40,8 @@
   "plugins.analyticsViews.page.loadMore": "Load more",
   "plugins.analyticsViews.page.loadMoreFailed": "Couldn’t load more results.",
   "plugins.analyticsViews.page.incomplete": "Some results are unavailable.",
+  "plugins.analyticsViews.page.cut": "Only part of the results is shown.",
+  "plugins.analyticsViews.page.cutNarrowQuery": "Only part of the results is shown. Narrow the query to see the rest.",
   "plugins.analyticsViews.page.collectorElsewhere": "The Collector is on another Machine.",
   "plugins.analyticsViews.page.choose": "Choose a Data View from a Board",
   "plugins.analyticsViews.page.opening": "Opening Data View",

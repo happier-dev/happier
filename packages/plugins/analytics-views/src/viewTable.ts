@@ -54,7 +54,17 @@ export function databaseViewAbout(trustStatus?: string): PluginUiDeclarativeNode
     return about;
 }
 
-export const unavailableViewTableRows = { kind: 'text', text: 'Some results are unavailable.' } as const;
+const unavailableViewRows = { kind: 'text', text: 'Some results are unavailable.' } as const;
+/** The answer was too large, so the source left rows out. Whether the reader may change the query isn't known here. */
+const cutViewRows = { kind: 'text', text: { key: 'plugins.analyticsViews.page.cut', fallback: 'Only part of the results is shown.' } } as const;
+
+export function isCutAnswer(completeness: Completeness | undefined): boolean {
+    return completeness?.complete === false && completeness.reason === 'response_envelope';
+}
+
+export function incompleteViewRows(cut: boolean) {
+    return cut ? cutViewRows : unavailableViewRows;
+}
 
 export function viewTableStatement(results: readonly DatabaseStatementResultV1[]) {
     const statement = results.length === 1 ? results[0] : undefined;
@@ -88,8 +98,9 @@ export function viewTableDemand(input: Readonly<{
     // Draft has the longest trust node (it includes a tone). The source owns the definitive status.
     const about = databaseViewAbout('draft');
     addSourceObservation(about, observedAtMs, detailPage ? sourceRevision : undefined);
+    // The longer of the two sentences a table can need.
     const framing = measureDatabaseStatementTableJson(widgetDocument([
-        { kind: 'text', text: title }, unavailableViewTableRows, ...about, ...openViewNodes(binding, detailPage),
+        { kind: 'text', text: title }, cutViewRows, ...about, ...openViewNodes(binding, detailPage),
     ]));
     const continuation = measureDatabaseStatementTableJson({ next: viewTablePageInput(binding, revision, null) });
     // One comma inserts the table. The other adjustment inserts next into that table and leaves cursor sizing to the source.

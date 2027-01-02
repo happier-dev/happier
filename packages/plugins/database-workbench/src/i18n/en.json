@@ -274,6 +274,8 @@
   "plugins.database.savedQuery.previewView": "Preview",
   "plugins.database.savedQuery.toDate": "(to date)",
   "plugins.database.savedQuery.moreRows": "More results are available from the source.",
+  "plugins.database.savedQuery.cut": "Only part of the results is shown.",
+  "plugins.database.savedQuery.cutNarrowQuery": "Only part of the results is shown. Narrow the query to see the rest.",
   "plugins.database.savedQuery.saveView": "Save Data View",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "Choose a numeric Measure column.",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "The Period column must contain one start time per selected hour, day, or week.",

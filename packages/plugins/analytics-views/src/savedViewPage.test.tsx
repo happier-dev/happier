@@ -240,6 +240,48 @@ describe('the page of a saved Data View', () => {
         await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, view));
         expect(cells()).toEqual(['Dec 28', '7', 'Dec 27', '12', 'Dec 26', '9']);
         expect(chart()).toBeNull();
+        expect(document.body.textContent?.split('Only part of the results is shown.'), 'said once').toHaveLength(2);
+        expect(document.body.textContent).not.toContain('Some results are unavailable.');
+    });
+
+    it.each([
+        ['was cut, to who can edit the chart', true, { complete: false, reason: 'response_envelope' }, 'Only part of the results is shown. Narrow the query to see the rest.'],
+        ['was cut, to a viewer', false, { complete: false, reason: 'response_envelope' }, 'Only part of the results is shown.'],
+        ['has further pages', true, { complete: false, reason: 'page' }, 'More results are available from the source.'],
+        ['could not be read whole', true, { complete: false, reason: 'transport_unproven' }, 'Some results are unavailable.'],
+    ])('says what is missing from a chart whose result %s', async (_case, canEditChart, completeness, sentence) => {
+        const { title, trustStatus } = threeDays;
+        const view = { title, trustStatus, observedAtMs, ...(canEditChart ? { canEditChart } : {}), sourceRevision: 3, statementCompleteness: completeness,
+            chartSeries: { periodColumn: 'order_day', measureColumn: 'orders', granularity: 'day' },
+            chart: { style: 'line', rows: [{ key: '2026-12-27T00:00:00.000Z', value: 12, partial: false }], hasMore: true } };
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, view));
+        expect(chart()).not.toBeNull();
+        expect(Boolean(await page.queryByRole('button', { name: 'Edit chart' }))).toBe(canEditChart);
+        expect(await page.queryByText(sentence)).toBeTruthy();
+        const others = ['Only part of the results is shown.', 'More results are available from the source.', 'Some results are unavailable.']
+            .filter(text => !sentence.startsWith(text));
+        for (const text of others) expect(document.body.textContent).not.toContain(text);
+        // A Board doesn't know who reads it, so it gives no advice.
+        const board = await readFromComputer(ANALYTICS_VIEW_DOCUMENT_ID, view);
+        expect(board).toContain(sentence.replace(' Narrow the query to see the rest.', ''));
+        expect(board).not.toContain('Narrow the query');
+    });
+
+    it('says that rows are missing when the last page loaded into a table was cut', async () => {
+        const first = ordersPerDay([[date('2026-01-02'), number('7')]]);
+        Object.assign(first.result.results[0]!.completeness, { complete: false, reason: 'page',
+            continuation: { kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } } } });
+        const rest = ordersPerDay([[date('2026-01-01'), number('12')]]);
+        Object.assign(rest.result.results[0]!.completeness, { complete: false, reason: 'response_envelope' });
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, first), {
+            readNext: input => readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, rest, input),
+        });
+        expect(document.body.textContent).not.toContain('Only part of the results is shown.');
+        await page.press(await page.getByRole('button', { name: 'Load more' }));
+        await vi.waitFor(() => expect(cells()).toHaveLength(4));
+        expect(cells().slice(2)).toEqual(['Jan 1, 2026', '12']);
+        expect(document.body.textContent?.split('Only part of the results is shown.'), 'said once').toHaveLength(2);
+        expect(document.body.textContent).not.toContain('Some results are unavailable.');
     });
 
     it('has no line for a table that is read page by page, and names the year on every page', async () => {
@@ -252,6 +294,7 @@ describe('the page of a saved Data View', () => {
         });
         expect(chart()).toBeNull();
         expect(cells()).toEqual(['Jan 2, 2026', '7', 'Jan 1, 2026', '12']);
+        expect(document.body.textContent).not.toContain('Only part of the results is shown.');
         expect(document.body.textContent).not.toContain('Some results are unavailable.');
         await page.press(await page.getByRole('button', { name: 'Load more' }));
         await vi.waitFor(() => expect(cells()).toHaveLength(8));

@@ -273,6 +273,8 @@
   "plugins.database.savedQuery.previewView": "預覽",
   "plugins.database.savedQuery.toDate": "（截至目前）",
   "plugins.database.savedQuery.moreRows": "資料來源中還有更多結果。",
+  "plugins.database.savedQuery.cut": "僅顯示部分結果。",
+  "plugins.database.savedQuery.cutNarrowQuery": "僅顯示部分結果。請縮小查詢範圍以查看其餘結果。",
   "plugins.database.savedQuery.saveView": "儲存資料檢視",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "請選擇數值型度量欄。",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "週期欄必須按所選粒度，為每小時、每天或每週提供一個開始時間。",

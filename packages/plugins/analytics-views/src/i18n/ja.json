@@ -40,6 +40,8 @@
   "plugins.analyticsViews.page.loadMore": "さらに読み込む",
   "plugins.analyticsViews.page.loadMoreFailed": "続きの結果を読み込めませんでした。",
   "plugins.analyticsViews.page.incomplete": "一部の結果を利用できません。",
+  "plugins.analyticsViews.page.cut": "結果の一部のみを表示しています。",
+  "plugins.analyticsViews.page.cutNarrowQuery": "結果の一部のみを表示しています。残りを表示するには、クエリの条件を絞り込んでください。",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector は別のコンピューターにあります。",
   "plugins.analyticsViews.page.choose": "ボードからデータビューを選んでください",
   "plugins.analyticsViews.page.opening": "データビューを開いています",

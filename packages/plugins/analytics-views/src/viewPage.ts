@@ -2,7 +2,7 @@ import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
 import { readAlignedTimestamp } from './viewSeries.js';
 
 /** Why the page shows less than the whole View; its words belong to the App that draws the page. */
-export type AnalyticsViewPageNotice = 'moreAtSource' | 'incomplete' | 'unavailable' | 'collectorElsewhere';
+export type AnalyticsViewPageNotice = 'moreAtSource' | 'cut' | 'incomplete' | 'unavailable' | 'collectorElsewhere';
 
 /**
  * What the View's own page draws around the data, beside the document an older App renders whole.
@@ -15,7 +15,7 @@ export type AnalyticsViewPage = Readonly<{
     notice?: AnalyticsViewPageNotice;
 }>;
 
-const notices: ReadonlySet<unknown> = new Set<AnalyticsViewPageNotice>(['moreAtSource', 'incomplete', 'unavailable', 'collectorElsewhere']);
+const notices: ReadonlySet<unknown> = new Set<AnalyticsViewPageNotice>(['moreAtSource', 'cut', 'incomplete', 'unavailable', 'collectorElsewhere']);
 
 const record = (value: unknown): Readonly<Record<string, unknown>> | null =>
     typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
@@ -42,6 +42,14 @@ export function readAnalyticsViewPage(page: unknown, root: unknown): Readonly<{
     const first = record(nodes[0]);
     return first?.kind === 'text' && typeof first.text === 'string'
         ? { title: first.text, described: false, children: nodes.slice(1) } : { described: false, children: nodes };
+}
+
+/** A table without a next page says itself that it is incomplete, so the page doesn't say it a second time. */
+export function hasIncompleteTable(children: readonly unknown[]): boolean {
+    return children.some(child => {
+        const node = record(child);
+        return node?.kind === 'table' && node.incomplete === true && node.next === undefined;
+    });
 }
 
 const day = /^\d{4}-\d{2}-\d{2}(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]00(?::?00)?)?)?$/u;

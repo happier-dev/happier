@@ -273,6 +273,8 @@
   "plugins.database.savedQuery.previewView": "プレビュー",
   "plugins.database.savedQuery.toDate": "（現時点まで）",
   "plugins.database.savedQuery.moreRows": "データソースにはさらに結果があります。",
+  "plugins.database.savedQuery.cut": "結果の一部のみを表示しています。",
+  "plugins.database.savedQuery.cutNarrowQuery": "結果の一部のみを表示しています。残りを表示するには、クエリの条件を絞り込んでください。",
   "plugins.database.savedQuery.saveView": "データビューを保存",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "数値の測定値列を選択してください。",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "期間の列には、選択した単位（時間、日、週）ごとに開始日時が1つ必要です。",

@@ -273,6 +273,8 @@
   "plugins.database.savedQuery.previewView": "Aperçu",
   "plugins.database.savedQuery.toDate": "(à ce jour)",
   "plugins.database.savedQuery.moreRows": "La source contient d’autres résultats.",
+  "plugins.database.savedQuery.cut": "Seule une partie des résultats est affichée.",
+  "plugins.database.savedQuery.cutNarrowQuery": "Seule une partie des résultats est affichée. Affinez la requête pour voir le reste.",
   "plugins.database.savedQuery.saveView": "Enregistrer la vue de données",
   "plugins.database.savedQuery.viewMeasureNotNumeric": "Choisissez une colonne de mesure numérique.",
   "plugins.database.savedQuery.viewPeriodStartUnaligned": "La colonne de période doit contenir une seule date de début par heure, jour ou semaine selon la granularité choisie.",

@@ -40,6 +40,8 @@
   "plugins.analyticsViews.page.loadMore": "Cargar más",
   "plugins.analyticsViews.page.loadMoreFailed": "No se pudieron cargar más resultados.",
   "plugins.analyticsViews.page.incomplete": "Algunos resultados no están disponibles.",
+  "plugins.analyticsViews.page.cut": "Solo se muestra una parte de los resultados.",
+  "plugins.analyticsViews.page.cutNarrowQuery": "Solo se muestra una parte de los resultados. Acota la consulta para ver el resto.",
   "plugins.analyticsViews.page.collectorElsewhere": "El Collector está en otro equipo.",
   "plugins.analyticsViews.page.choose": "Elige una vista de datos en un tablero",
   "plugins.analyticsViews.page.opening": "Abriendo la vista de datos",

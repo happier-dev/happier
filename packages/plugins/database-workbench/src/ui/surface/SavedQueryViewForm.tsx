@@ -14,7 +14,7 @@ import {
   type AnalyticsViewUpdateInputV1,
 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseOperationResultV1Schema, type DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseCompletenessV1Schema, DatabaseOperationResultV1Schema, type DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/plugin-sdk/resources';
@@ -30,7 +30,7 @@ import {
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
 import { parameterInput, readConsoleParameter, type ConsoleParameterInputs } from '../consoleParameters.js';
-import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
+import { isOwnSavedQuery, savedQueryRef, type SavedQuery } from '../savedQueries.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 
 const viewRead = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
@@ -39,6 +39,15 @@ const viewUpdate = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIE
 const blankParameter = { type: 'text', text: '' } as const;
 const granularities: readonly AnalyticsViewSeriesMappingV1['granularity'][] = ['hour', 'day', 'week'];
 type ViewRead = 'chart' | 'columns';
+
+/** The answer was too large, so the source left rows out; a result that goes on page by page is not cut. */
+function isCutChart(output: object): boolean {
+  const [result, statement] = ['completeness', 'statementCompleteness'].map(field => {
+    const read = DatabaseCompletenessV1Schema.safeParse(Reflect.get(output, field));
+    return read.success && !read.data.complete ? read.data : undefined;
+  });
+  return (result ?? statement)?.reason === 'response_envelope';
+}
 
 function describeChartRefusal(reason: unknown, t: ReturnType<typeof usePluginTranslation>): string | undefined {
   switch (reason) {
@@ -192,7 +201,7 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
   const [mapping, setMapping] = useState<AnalyticsViewSeriesMappingV1>(() => edit?.presentation.series ?? {
     periodColumn: '', measureColumn: '', granularity: 'day',
   });
-  const [chart, setChart] = useState<AnalyticsViewChartPreviewV1>();
+  const [chart, setChart] = useState<AnalyticsViewChartPreviewV1 & { cut: boolean }>();
   const [execution, setExecution] = useState<PluginActionExecution>({ status: 'idle' });
   const [pendingRead, setPendingRead] = useState<ViewRead | null>(null);
   const reading = pendingRead !== null;
@@ -256,7 +265,7 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
         return;
       }
       if (presentation === 'chart' && output && typeof output === 'object' && 'chart' in output) {
-        setChart(AnalyticsViewChartPreviewV1Schema.parse(output.chart));
+        setChart({ ...AnalyticsViewChartPreviewV1Schema.parse(output.chart), cut: isCutChart(output) });
         return;
       }
       const result = DatabaseOperationResultV1Schema.parse(
@@ -377,7 +386,10 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
               <Chart testID="workbench-saved-query-view-preview" label={mapping.measureColumn}
                 style={chart.style} period points={chart.rows.map(row => ({ x: row.key, y: row.value, partial: row.partial }))}
                 partialLabel={t('plugins.database.savedQuery.toDate', '(to date)')} />
-              {chart.hasMore ? <Text tone="secondary" value={t('plugins.database.savedQuery.moreRows', 'More results are available from the source.')} /> : null}
+              {chart.cut ? <Text tone="secondary" value={isOwnSavedQuery(query)
+                ? t('plugins.database.savedQuery.cutNarrowQuery', 'Only part of the results is shown. Narrow the query to see the rest.')
+                : t('plugins.database.savedQuery.cut', 'Only part of the results is shown.')} />
+                : chart.hasMore ? <Text tone="secondary" value={t('plugins.database.savedQuery.moreRows', 'More results are available from the source.')} /> : null}
             </Stack>
           ) : null}
         </Stack>

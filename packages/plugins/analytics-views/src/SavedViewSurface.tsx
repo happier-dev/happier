@@ -12,13 +12,17 @@ import { projectPluginActionRejectionV1, type PluginActionExecution, type Plugin
 import { activateAnalyticsViewDetail, analyticsViewContext, databaseViewQueryFailure } from './viewDetail.js';
 import { useAnalyticsViewDetail } from './viewDetailRead.js';
 import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
-import { localizeAnalyticsViewData, type AnalyticsViewPageNotice } from './viewPage.js';
+import { hasIncompleteTable, localizeAnalyticsViewData, type AnalyticsViewPageNotice } from './viewPage.js';
 
 export const activate = activateAnalyticsViewDetail;
 
-function noticeText(notice: AnalyticsViewPageNotice, t: PluginTranslate): string {
+function noticeText(notice: AnalyticsViewPageNotice, canEditChart: boolean, t: PluginTranslate): string {
     switch (notice) {
         case 'moreAtSource': return t('plugins.analyticsViews.page.moreAtSource', 'More results are available from the source.');
+        // Edit chart can narrow what the View asks for.
+        case 'cut': return canEditChart
+            ? t('plugins.analyticsViews.page.cutNarrowQuery', 'Only part of the results is shown. Narrow the query to see the rest.')
+            : t('plugins.analyticsViews.page.cut', 'Only part of the results is shown.');
         case 'collectorElsewhere': return t('plugins.analyticsViews.page.collectorElsewhere', 'The Collector is on another Machine.');
         case 'incomplete':
         case 'unavailable': return t('plugins.analyticsViews.page.incomplete', 'Some results are unavailable.');
@@ -73,11 +77,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const nodes = result?.page.children;
     // One value per answer: the rows a person already loaded belong to it, and stay until the next answer.
     const content = useMemo(() => nodes && stackOf(localizeAnalyticsViewData(nodes, locale, t)), [nodes, locale, t]);
-    const readRows = useMemo(() => readPage && (async (next: JsonValue, signal: AbortSignal) =>
-        stackOf(localizeAnalyticsViewData(await readPage(next, signal), locale, t, true))), [readPage, locale, t]);
+    // The answer whose last loaded page was cut. The next answer starts without it.
+    const [cutWhileLoading, setCutWhileLoading] = useState<typeof nodes>();
+    const readRows = useMemo(() => readPage && (async (next: JsonValue, signal: AbortSignal) => {
+        const loaded = await readPage(next, signal);
+        if (loaded.notice === 'cut' && !signal.aborted) setCutWhileLoading(nodes);
+        return stackOf(localizeAnalyticsViewData(loaded.children, locale, t, true));
+    }), [readPage, nodes, locale, t]);
+    const canEditChart = result?.canEditChart === true && result.detail.sourceKind === 'database-query' && result.detail.chartSelection !== undefined;
+    const cut = result?.page.notice === 'cut' || (nodes !== undefined && cutWhileLoading === nodes);
     const labels = {
         success: t('plugins.analyticsViews.page.success', 'Success'), warning: t('plugins.analyticsViews.page.warning', 'Warning'),
-        error: t('plugins.analyticsViews.page.error', 'Error'), incomplete: t('plugins.analyticsViews.page.incomplete', 'Some results are unavailable.'),
+        error: t('plugins.analyticsViews.page.error', 'Error'), incomplete: noticeText(cut ? 'cut' : 'incomplete', canEditChart, t),
     };
 
     if (!input) return <ErrorState title={t('plugins.analyticsViews.page.choose', 'Choose a Data View from a Board')} />;
@@ -93,7 +104,6 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         description={resourceFailure} resourceError={error} onRetry={refresh} />;
     if (!result) return <LoadingState title={t('plugins.analyticsViews.page.opening', 'Opening Data View')} />;
     const { page, detail } = result;
-    const canEditChart = result.canEditChart && detail.sourceKind === 'database-query' && detail.chartSelection !== undefined;
     const openChartEditor = async () => {
         setChartOpenFailure({ status: 'idle' });
         try {
@@ -156,7 +166,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             reason={resourceFailure ?? 'Plugin content may be out of date'}
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
         {queryFailure ?? <>
-            {page.notice ? <ContentInset><Text tone="secondary" value={noticeText(page.notice, t)} /></ContentInset> : null}
+            {page.notice && !(page.notice === 'cut' && hasIncompleteTable(page.children)) ? <ContentInset><Text tone="secondary" value={noticeText(page.notice, canEditChart, t)} /></ContentInset> : null}
             {page.children.length === 0 ? null : <ContentInset>{renderDeclarativeView(content, theme, labels, !error && readRows ? {
                 read: readRows,
                 more: t('plugins.analyticsViews.page.moreAtSource', 'More results are available from the source.'),
