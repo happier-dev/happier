@@ -80,6 +80,7 @@ function resolveTrackedMarkerOwnership(tracked: TrackedSession): Readonly<{
 }
 
 function isTrackedSessionAlive(tracked: TrackedSession): boolean {
+  if (tracked.hostedSession?.hasReportedCommandEnd()) return false;
   if (isPidPresent(tracked.pid)) return true;
   const runnerPid = tracked.sessionRunnerPid;
   return typeof runnerPid === 'number' && runnerPid !== tracked.pid && isPidPresent(runnerPid);
@@ -87,14 +88,13 @@ function isTrackedSessionAlive(tracked: TrackedSession): boolean {
 
 function findLiveReplacementForSameSession(
   trackedSessionsByKey: TrackedSessionMap,
-  pid: number,
   tracked: TrackedSession,
 ): TrackedSession | null {
   const sessionId = normalizeSessionId(tracked.happySessionId);
   if (!sessionId) return null;
 
   for (const candidate of trackedSessionsByKey.values()) {
-    if (candidate.pid === pid) continue;
+    if (candidate === tracked) continue;
     if (normalizeSessionId(candidate.happySessionId) !== sessionId) continue;
     if (isTrackedSessionAlive(candidate)) return candidate;
   }
@@ -365,8 +365,10 @@ export function createOnChildExited(params: Readonly<{
           sessionId: tracked.happySessionId, pid, elapsedMs: Date.now() - resourceCleanupStartedAtMs,
         });
       }
-      const liveReplacement = findLiveReplacementForSameSession(trackedSessionsByKey, pid, tracked);
+      const liveReplacement = findLiveReplacementForSameSession(trackedSessionsByKey, tracked);
       const shouldReportSessionEnd = liveReplacement === null;
+      const canReportSessionEnd = () => shouldReportSessionEnd && isCurrentPidOwner()
+        && findLiveReplacementForSameSession(trackedSessionsByKey, tracked) === null;
       if (tracked.settleDaemonSessionStarting) {
         if (liveReplacement) {
           liveReplacement.settleDaemonSessionStarting ??= tracked.settleDaemonSessionStarting;
@@ -398,7 +400,7 @@ export function createOnChildExited(params: Readonly<{
         : typeof tracked.stopRequestedAtMs !== 'number' && (isUnexpectedBase || runResultWaits));
 
       if (liveReplacement) {
-        logger.debug('[DAEMON RUN] Skipping session-end for exited PID because another live PID owns the same session', {
+        logger.debug('[DAEMON RUN] Skipping session-end because another tracked runner owns the Session', {
           sessionId: tracked.happySessionId,
           exitedPid: pid,
           livePid: liveReplacement.pid,
@@ -516,7 +518,7 @@ export function createOnChildExited(params: Readonly<{
         }
       }
       if (
-        shouldReportSessionEnd
+        canReportSessionEnd()
         && !isUnexpected
         && finalSessionId
         && isServerBackedSessionId(finalSessionId)
@@ -538,7 +540,9 @@ export function createOnChildExited(params: Readonly<{
         const publisherSettlement = apiMachineForSessions ? await settleFinalExitPublisher({
           apiMachine: apiMachineForSessions,
           sessionId: finalSessionId,
+          canReportSessionEnd,
         }) : 'pending';
+        if (!isCurrentPidOwner()) return;
         finalPublisherUnavailable = publisherSettlement === 'unavailable';
         // Permanent Home refusal ends its publication obligation; independent
         // physical terminal-host evidence still keeps its original custody.
@@ -548,7 +552,7 @@ export function createOnChildExited(params: Readonly<{
         if (!finalPublisherUnavailable && !personRequestedKill && typeof tracked.stopRequestedAtMs === 'number'
           && params.admissionDrain?.readDaemonWorkAdmission(true) === 'daemon_shutting_down'
           && tracked.startedBy === 'daemon' && trackedExitSettlementEvidence.activeTurnId
-          && sessionUsesCloudRuntime(tracked.happySessionMetadataFromLocalWebhook)) {
+          && sessionUsesCloudRuntime(tracked.happySessionMetadataFromLocalWebhook) && canReportSessionEnd()) {
           // Startup can only take up the exact turn from the runner that actually ended.
           const marker = await readObservedRunnerExitMarker(tracked, hostedCommandEnded);
           if (marker && marker.activeTurnId === trackedExitSettlementEvidence.activeTurnId) {
@@ -556,7 +560,7 @@ export function createOnChildExited(params: Readonly<{
             if (retainedCloudTurn) shouldPreserveMarker = true;
           }
         }
-        if (publisherSettlement === 'pending' && !retainedCloudTurn && !retainedUnpublishedExit) {
+        if (publisherSettlement === 'pending' && !retainedCloudTurn && !retainedUnpublishedExit && canReportSessionEnd()) {
           if (!await readRetainedPlainRunnerExitMarker(tracked, hostedCommandEnded)) return;
           shouldPreserveMarker = true;
         }
@@ -623,10 +627,10 @@ export function createOnChildExited(params: Readonly<{
       }
 
       if (
-        shouldReportSessionEnd
-        && hasServerBackedSession
+        hasServerBackedSession
         && exit.reason !== 'startup-cancelled-before-ack'
         && onFinalTrackedSessionExitStaged
+        && canReportSessionEnd()
       ) {
         const recoveryStartedAtMs = Date.now();
         try {

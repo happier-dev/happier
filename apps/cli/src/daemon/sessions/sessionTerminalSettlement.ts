@@ -12,13 +12,18 @@ export function isSessionTerminalPermanentlyUnavailable(
 export async function settleFinalExitPublisher(params: Readonly<{
   apiMachine: Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
   sessionId: string;
+  canReportSessionEnd: () => boolean;
 }>): Promise<'settled' | 'unavailable' | 'pending'> {
+  if (!params.canReportSessionEnd()) return 'settled';
   try {
     const captureStartedAtMs = Date.now();
     const captured = await params.apiMachine.captureMachineSessionTerminal(params.sessionId);
     logger.infoFile('[DAEMON STOP] Final-exit terminal capture completed', {
       sessionId: params.sessionId, status: captured.status, elapsedMs: Date.now() - captureStartedAtMs,
     });
+    // Home captures its current publisher. A new command can claim it while
+    // this request is in flight, even when both commands share the same PID.
+    if (!params.canReportSessionEnd()) return 'settled';
     if (captured.status === 'rejected') {
       if (isSessionTerminalPermanentlyUnavailable(captured.reason)) {
         logger.infoFile('[DAEMON RUN] Final-exit Session terminal authority permanently unavailable; completing local cleanup', {

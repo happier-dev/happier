@@ -8,7 +8,8 @@ import { retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/sessionRunnerRespawn';
 import type { TrackedSession } from '@/daemon/types';
 import { createOnChildExited } from './onChildExited';
-import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { hostedSessionFixture } from '../testkit/hostedSession.testkit';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 async function drainAsyncWork(cycles = 3): Promise<void> {
   for (let index = 0; index < cycles; index += 1) {
@@ -316,6 +317,61 @@ describe('createOnChildExited', () => {
     expect(replacementSpawnCleanup).not.toHaveBeenCalled();
     expect(replacementAttachCleanup).not.toHaveBeenCalled();
   });
+
+  it.each(['before exit', 'during capture', 'during refused capture'] as const)(
+    'preserves a replacement command in the same host when the old command ends (%s)',
+    async (reopen) => {
+      const pid = process.pid;
+      const sessionId = 'session-reopened';
+      const stopped: TrackedSession = {
+        trackingKey: mintSessionTrackingKey(), pid, startedBy: 'daemon', happySessionId: sessionId,
+        hostedSession: hostedSessionFixture({ hasReportedCommandEnd: () => true }),
+      };
+      const earlier: TrackedSession = { ...stopped, trackingKey: mintSessionTrackingKey() };
+      const replacement: TrackedSession = {
+        ...stopped, trackingKey: mintSessionTrackingKey(), hostedSession: hostedSessionFixture(),
+      };
+      const sibling: TrackedSession = {
+        ...replacement, trackingKey: mintSessionTrackingKey(), happySessionId: 'session-sibling',
+      };
+      const trackedSessionsByKey = new Map([
+        [stopped.trackingKey, stopped], [earlier.trackingKey, earlier], [sibling.trackingKey, sibling],
+      ]);
+      if (reopen === 'before exit') trackedSessionsByKey.set(replacement.trackingKey, replacement);
+      const captureMachineSessionTerminal = vi.fn(async () => {
+        trackedSessionsByKey.set(replacement.trackingKey, replacement);
+        return reopen === 'during refused capture'
+          ? { v: 1, status: 'rejected', sessionId, reason: 'internal_error' } as const
+          : { v: 1, status: 'captured', sessionId, authority: { kind: 'generation', publisherGeneration: '2' } } as const;
+      });
+      const finalizeMachineSessionTerminal = vi.fn(async () => ({ v: 1, status: 'closed', sessionId }) as const);
+      const onFinalTrackedSessionExitStaged = vi.fn(async () => undefined);
+      const removeSessionMarkerFn = vi.fn(async () => undefined);
+      const onChildExited = createOnChildExited({
+        trackedSessionsByKey,
+        spawnResourceCleanupByKey: new Map(),
+        sessionAttachCleanupByKey: new Map(),
+        getApiMachineForSessions: () => ({
+          enqueueDaemonTerminalExactTurnEnd: async () => undefined,
+          captureMachineSessionTerminal,
+          finalizeMachineSessionTerminal,
+        }),
+        onFinalTrackedSessionExitStaged,
+        removeSessionMarkerFn,
+      });
+
+      await onChildExited(pid, { trackingKey: stopped.trackingKey, reason: 'process-exited', code: 0, signal: null });
+
+      expect(captureMachineSessionTerminal).toHaveBeenCalledTimes(reopen === 'before exit' ? 0 : 1);
+      expect(finalizeMachineSessionTerminal).not.toHaveBeenCalled();
+      expect(onFinalTrackedSessionExitStaged).not.toHaveBeenCalled();
+      expect(trackedSessionsByKey.has(stopped.trackingKey)).toBe(false);
+      expect(removeSessionMarkerFn.mock.calls).toEqual([[stopped.trackingKey]]);
+      expect(trackedSessionsByKey.get(earlier.trackingKey)).toBe(earlier);
+      expect(trackedSessionsByKey.get(replacement.trackingKey)).toBe(replacement);
+      expect(trackedSessionsByKey.get(sibling.trackingKey)).toBe(sibling);
+    },
+  );
 
   it('fences and finalizes a no-turn final exit before releasing its marker custody', async () => {
     const pid = 124;
