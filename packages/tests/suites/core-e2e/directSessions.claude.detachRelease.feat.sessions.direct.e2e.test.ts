@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { resolveBundledAgentRoutingIdForContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -152,9 +153,12 @@ describe('core e2e: direct Claude session detach watcher release', () => {
     const externalSession = isRecord(metadataAfterDetach.externalSessionV1) ? metadataAfterDetach.externalSessionV1 : null;
     expect(externalSession).toEqual(expect.objectContaining({
       v: 1,
-      providerId: 'claude',
       remoteSessionId: 'sess-direct-detach',
     }));
+    const qualifiedIdentity = externalSession?.qualifiedIdentity;
+    expect(resolveBundledAgentRoutingIdForContributionIdentityV1(
+      isRecord(qualifiedIdentity) ? qualifiedIdentity.agent : undefined,
+    )).toBe('claude');
     expect(externalSession).not.toHaveProperty('lastKnownActivityAtMs');
     expect(metadataAfterDetach).not.toHaveProperty('externalSessionAttentionV1');
   }, 240_000);
