@@ -819,10 +819,14 @@ describe("W73-SERVER-P12 Single-Query inReadSnapshot, N+1 Batching, Bind-Ceiling
                 headers: { "x-test-user-id": owner.id },
             });
             expect(res.statusCode).toBe(200);
+            const { publicShare } = res.json();
+            expect(publicShare.addressRevision).toEqual(expect.any(String));
+            expect(publicShare.token).toBeNull();
+            expect(publicShare).not.toHaveProperty("tokenHash");
         });
         const shareSelectSql = observedStatements.find((s) => s.includes("SELECT") && s.includes("PublicSessionShare"));
         expect(shareSelectSql).toBeDefined();
-        expect(shareSelectSql).not.toContain("tokenHash");
+        expect(shareSelectSql).toContain("tokenHash");
         expect(shareSelectSql).not.toContain("encryptedDataKey");
         expect(shareSelectSql).not.toContain("sealedDiscussionKey");
 
