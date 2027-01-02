@@ -4571,9 +4571,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async publishWorkerUpdate(input: RetainedExecutionRunWorkerUpdate, wakeSession = false): Promise<void> {
     const originalStarterId = input.parentRunId;
     if (originalStarterId) {
-      // Only the owning Session can admit a new input for a Run.
+      // Only the owning Session can admit a new input for a Run. The Run's requester, not metadata access, decides who gets it.
       const session = this.sessionInteractionHost?.session;
-      if (session?.sessionId !== input.sessionId || session.hasOwnerMetadataAuthority?.() === false) return;
+      if (session?.sessionId !== input.sessionId) return;
       const isTerminal = input.update.ownerState !== 'running';
       const originalStarter = { kind: 'execution_run', sessionId: input.sessionId, runId: originalStarterId } as const;
       try {

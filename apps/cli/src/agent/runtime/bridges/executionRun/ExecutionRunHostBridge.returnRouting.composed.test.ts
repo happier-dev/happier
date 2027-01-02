@@ -428,6 +428,113 @@ it.each(['surviving', 'other requester', 'stopped'] as const)('settles a grandch
   });
 }, 60_000);
 
+const borrowedReturnCases = [
+  ...(['plain', 'e2ee'] as const).flatMap(encryption => (['while the host runs', 'after the daemon restarted', 'after the host restarted'] as const)
+    .map(delivery => ({ encryption, delivery, ending: 'answer' as const }))),
+  { encryption: 'plain', delivery: 'while the host runs', ending: 'failure' },
+  { encryption: 'e2ee', delivery: 'after the host restarted', ending: 'failure' },
+] as const;
+
+it.each(borrowedReturnCases)("returns a helper's $ending to the $encryption lead of a guest on a lent computer $delivery", async ({ encryption, delivery, ending }) => {
+  const restarts = delivery === 'after the host restarted';
+  // Home can't take the return before the host stops, so only the kept report can bring it back.
+  let homeTakesReturns = !restarts;
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true, borrowedSessionSignIn: encryption,
+    agentNativeHome: true, computerOwnerAccountId: 'computer-owner', admitRunInput: () => homeTakesReturns,
+    run: async fixture => {
+      const lead = createNativeSessionBoundary(() => 'lead');
+      const helper = createNativeSessionBoundary(() => 'helper');
+      fixture.nativeOpen.mockImplementationOnce(lead.open).mockImplementationOnce(helper.open).mockImplementation(lead.open);
+      const { session } = fixture;
+      session['executionRunPendingTargetListeners'].clear();
+      if (!fixture.bridge) throw new Error('Fixture Run host is missing');
+      let bridge = fixture.bridge;
+      // A started Session takes up what its last host left.
+      const openSession = () => { bridge.setWorkerUpdatePublisher(session.sessionId, async () => {}); };
+      const requester = requesterFor(fixture);
+      const starter = await fixture.start({ ...requester, launchOrigin: { kind: 'session', sessionId: session.sessionId },
+        retentionPolicy: 'resumable' });
+      await vi.waitFor(() => expect(lead.inputs).toHaveLength(1), { timeout: 10_000 });
+      const child = await fixture.start({ ...requester, workerUpdateParentRunId: starter.runId });
+      await vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 10_000 });
+      lead.complete(JSON.stringify({ summary: 'Waiting for the helper.', deliverables: [] }));
+      await bridge.waitForTerminal(starter.runId);
+      await lead.whenDisposed();
+      if (delivery === 'after the daemon restarted') await fixture.restartDaemon();
+
+      if (ending === 'answer') helper.complete(JSON.stringify({ summary: 'The helper finished its work.', deliverables: [] }));
+      else helper.fail({ code: 'execution_run_failed', severity: 'error' });
+      await bridge.waitForTerminal(child.runId);
+      expect(bridge.getPublic(child.runId)?.status).toBe(ending === 'answer' ? 'succeeded' : 'failed');
+      if (restarts) {
+        bridge = await fixture.restartRunHost(async () => { homeTakesReturns = true; });
+        openSession();
+      }
+      const wakeLead = async () => {
+        session['notifyExecutionRunPendingTarget'](starter.runId);
+        await bridge.reconcilePendingExecutionRunTarget(starter.runId);
+      };
+      await vi.waitFor(async () => {
+        await wakeLead();
+        expect(lead.inputs).toHaveLength(2);
+      }, { timeout: 15_000 });
+      const returned = lead.inputs[1]?.input.text ?? '';
+      expect(returned).toContain(child.runId);
+      if (ending === 'answer') expect(returned).toContain('The helper finished its work.');
+      else expect(returned).toMatch(/failed/iu);
+      lead.complete(JSON.stringify({ summary: 'Read the helper answer.', deliverables: [] }));
+      await bridge.waitForTerminal(starter.runId);
+
+      // A later start finds nothing left to return.
+      bridge = await fixture.restartRunHost();
+      openSession();
+      await bridge.recoverRetainedRuns();
+      await wakeLead();
+      expect(lead.inputs).toHaveLength(2);
+      expect((await readPendingExecutionRunWorkerUpdates()).filter(item => item.update.workerId === child.runId)).toEqual([]);
+    },
+  });
+}, 60_000);
+
+it.each(['plain', 'e2ee'] as const)("keeps a guest's %s helper answer from a third person's Run on a lent computer", async encryption => {
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true, borrowedSessionSignIn: encryption,
+    agentNativeHome: true, computerOwnerAccountId: 'computer-owner',
+    run: async fixture => {
+      const lead = createNativeSessionBoundary(() => 'lead');
+      const helper = createNativeSessionBoundary(() => 'helper');
+      fixture.nativeOpen.mockImplementationOnce(lead.open).mockImplementationOnce(helper.open).mockImplementation(lead.open);
+      const { session } = fixture;
+      session['executionRunPendingTargetListeners'].clear();
+      if (!fixture.bridge) throw new Error('Fixture Run host is missing');
+      const requester = requesterFor(fixture);
+      const starter = await fixture.start({ ...requester, launchOrigin: { kind: 'session', sessionId: session.sessionId },
+        retentionPolicy: 'resumable' });
+      await vi.waitFor(() => expect(lead.inputs).toHaveLength(1), { timeout: 10_000 });
+      lead.complete();
+      await fixture.bridge.waitForTerminal(starter.runId);
+      await lead.whenDisposed();
+      const bridge = await fixture.restartRunHost();
+      const kept = await readRetainedExecutionRunRecord(starter.runId);
+      if (!kept) throw new Error('Missing retained starter');
+      await retainExecutionRunState({ ...kept.state, admittedAccountId: 'third-person' });
+      const child = await fixture.start({ ...requester, workerUpdateParentRunId: starter.runId });
+      await vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 10_000 });
+      helper.complete(JSON.stringify({ summary: 'Only for the guest.', deliverables: [] }));
+      await bridge.waitForTerminal(child.runId);
+
+      const signal = AbortSignal.timeout(10_000);
+      const reports: NonNullable<Awaited<ReturnType<typeof bridge.takeWorkerUpdate>>>[] = [];
+      for (let item = await bridge.takeWorkerUpdate(session.sessionId, signal); item; item = await bridge.takeWorkerUpdate(session.sessionId, signal)) reports.push(item);
+      const report = reports.find(item => item.update.workerId === child.runId);
+      expect(report?.update).toMatchObject({ workerId: child.runId, meantFor: { kind: 'execution_run', runId: starter.runId } });
+      expect(report?.actionRequestAttributionV1?.requester?.accountId).toBe(fixture.requesterWorkAttributionV1.accountId);
+      await bridge.reconcilePendingExecutionRunTarget(starter.runId);
+      expect(await session.listExecutionRunPendingDeliveryStatuses(starter.runId)).toEqual([]);
+      expect(lead.inputs).toHaveLength(1);
+    },
+  });
+}, 60_000);
+
 const owner = { person: 'the owner', accountId: undefined, permissionMode: 'yolo', kept: 'yolo', helperFor: undefined, writtenBy: undefined } as const;
 const guest = { person: 'a guest', accountId: 'guest', permissionMode: 'workspace_write', kept: 'safe-yolo', helperFor: undefined, writtenBy: undefined } as const;
 it.each([

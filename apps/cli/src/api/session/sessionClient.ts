@@ -2150,11 +2150,14 @@ export class ApiSessionClient extends EventEmitter {
                 };
                 const startsRunInSession = startsExecutionRun === true && recipient?.kind === 'execution_run';
                 const protectedAdmission = inputAdmission ?? buildTrustedHostSessionInputAdmissionV1('ui');
-                const hostSessionAction = !recipient && protectedAdmission.request.v === 1
+                const hostAuthored = protectedAdmission.request.v === 1
                     && protectedAdmission.request.producer === 'sessionAction'
                     && protectedAdmission.request.caller?.kind === 'host';
+                const hostSessionAction = !recipient && hostAuthored;
+                // A helper's return belongs to the Session's person, also on a computer they borrowed.
+                const forSessionRun = startsRunInSession || recipient?.kind === 'execution_run' && hostAuthored;
                 const scopedHostWake = hostSessionAction && this.runtimePrincipalCredentials !== undefined;
-                const credentials = startsRunInSession || hostSessionAction
+                const credentials = forSessionRun || hostSessionAction
                     ? await this.readSessionPersonCredentials()
                     : await this.readCurrentOwnerCredentials();
                 if (!credentials) {
@@ -2187,7 +2190,7 @@ export class ApiSessionClient extends EventEmitter {
                         })
                     : undefined;
                 const protectedHostRun = recipient?.kind === 'execution_run'
-                    && (protectedLaunch?.sessionId === this.sessionId || startsRunInSession && this.runtimePrincipalCredentials);
+                    && (protectedLaunch?.sessionId === this.sessionId || forSessionRun && this.runtimePrincipalCredentials);
                 const sourceEvidence = this.captureSessionFollowRuleEvidence({ kind: 'person_wrote' });
                 const sourceMeta = prepareSessionFollowHumanInputMetadata({ meta, admission: protectedAdmission,
                     evidence: sourceEvidence });

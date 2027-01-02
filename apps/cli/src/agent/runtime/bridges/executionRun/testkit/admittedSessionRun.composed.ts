@@ -1,5 +1,7 @@
 import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema, SessionFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import type { Session } from '@/api/types';
+import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -169,6 +171,8 @@ type AdmittedSessionRunOptions = Readonly<{
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
   installedAccountId?: string;
+  /** The requester's own Session on somebody else's computer, with the sign-in they lend it. Only the Session's key opens its content. */
+  borrowedSessionSignIn?: 'plain' | 'e2ee';
   mcpCatalog?: (authorization: string | undefined) =>
     import('@happier-dev/protocol/mcp/servers/serverRowsV1').McpServerCatalogV1 | undefined;
   machineRunOwner?: boolean;
@@ -1408,12 +1412,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const parentTurn = options?.busyParentTurn ? {
     latestTurnId: options.busyParentTurn.id, latestTurnStatus: 'in_progress' as const, latestTurnStatusObservedAt: Date.now(),
   } : {};
-  const initialParentSession = { ...createPlainSessionFixture({ id: 'admitted-session',
+  const borrowedSessionKey = options?.borrowedSessionSignIn === 'e2ee' ? new Uint8Array(32).fill(7) : null;
+  const plainParentSession = { ...createPlainSessionFixture({ id: 'admitted-session',
     ...(options?.parentAgentState ? { agentState: options.parentAgentState } : {}),
     metadata: options?.parentCapabilitySelection
       ? writeSessionCapabilitySelectionToMetadataV1(parentMetadata, options.parentCapabilitySelection, { sessionActive: false })
       : parentMetadata,
   }), ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn };
+  const initialParentSession: Session = borrowedSessionKey
+    ? { ...plainParentSession, encryptionMode: 'e2ee', encryptionKey: borrowedSessionKey, encryptionVariant: 'dataKey' } : plainParentSession;
   const parentTuple = options?.parentRuntime || options?.replayTranscript || options?.directOwner && options.parentActive ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
     accountEncryptionMode: 'plain', metadata: initialParentSession.metadata,
     agentState: initialParentSession.agentState, storedContentMode: 'plain' }) : null;
@@ -1423,6 +1430,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
     encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}),
+    ...(borrowedSessionKey ? { encryptionMode: 'e2ee' as const, agentState: null, metadata: encryptSessionPayload({
+      ctx: { encryptionKey: borrowedSessionKey, encryptionVariant: 'dataKey' }, payload: initialParentSession.metadata }) } : {}),
     ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn });
   const acceptedWorkflowReturns = new Map<string, import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').SessionInputWorkflowRunReturnV1>();
   // Model delivery from the Machine transport into the target Home queue.
@@ -1467,7 +1476,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     machineAdmissionTransport,
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
       sessionId: initialSession.id, agentRuntimeApplicability: 'not_applicable' })],
-    metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials } });
+    ...(options?.borrowedSessionSignIn ? { metadataAuthority: { kind: 'shared_editor' as const },
+      runtimePrincipalAccountId: accountId, runtimePrincipalCredentials: credentials,
+    } : { metadataAuthority: { kind: 'owner' as const, credentials, readCurrentCredentials: async () => credentials } }) });
   let session = createParentSessionClient();
   let parentPermissionHandler: import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionHandler | undefined;
   let sessionOpenAccountOperation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;

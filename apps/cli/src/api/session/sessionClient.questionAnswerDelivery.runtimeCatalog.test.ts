@@ -5,7 +5,7 @@ import axios from 'axios';
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { FeaturesResponseSchema, PendingLocalIdSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, SessionStoredMessageContentSchema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
+import { buildTrustedHostSessionInputAdmissionV1, FeaturesResponseSchema, PendingLocalIdSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, SessionStoredMessageContentSchema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -658,6 +658,30 @@ describe('Session-owned question answer return', () => {
             expect(guest.sent[0]).toMatchObject({ sessionId, targetMachineId: computerId,
                 recipient: { kind: 'execution_run', runId: 'guest-kept-run' }, content: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
             expect(guest.open(guest.sent[0]!.content)).toMatchObject({ content: { text: 'Start on the guest’s provider' } });
+            expect(guest.reads.every(({ authorization }) => authorization === `Bearer ${guestSignIn}`)).toBe(true);
+        });
+
+        it.each([
+            { mode: 'e2ee', signIn: true }, { mode: 'plain', signIn: true }, { mode: 'e2ee', signIn: false },
+        ] as const)("admits a helper's return to the guest's Run with their own sign-in ($mode, $signIn)", async ({ mode, signIn }) => {
+            const guest = openGuestHome(mode);
+            const { client } = await guest.startRunner({ signIn });
+            const admission = buildTrustedHostSessionInputAdmissionV1(null);
+            const startedWork = { kind: 'execution_run' as const, sessionId, runId: 'guest-helper-run', localId: 'helper-return' };
+            const submitted = client.enqueueSessionUserMessageWithDisposition({
+                localId: 'helper-return', text: 'The helper finished.',
+                recipient: { kind: 'execution_run', runId: 'guest-lead-run' }, requestedAction: { v: 1, kind: 'enqueue' },
+                inputAdmission: { ...admission, request: { ...admission.request, returnedAnswer: { startedWork, outcome: 'answer', delivery: 'wake' } } },
+            });
+            if (!signIn) {
+                await expect(submitted).rejects.toThrow();
+                expect(guest.sent).toEqual([]);
+                return;
+            }
+            await expect(submitted).resolves.toMatchObject({ status: 'accepted', localId: 'helper-return' });
+            expect(guest.sent).toEqual([expect.objectContaining({ v: 2, sessionId, targetMachineId: computerId, startedWorkReturn: startedWork,
+                recipient: { kind: 'execution_run', runId: 'guest-lead-run' }, content: expect.objectContaining({ t: mode === 'plain' ? 'plain' : 'encrypted' }) })]);
+            expect(guest.open(guest.sent[0]!.content)).toMatchObject({ content: { text: 'The helper finished.' } });
             expect(guest.reads.every(({ authorization }) => authorization === `Bearer ${guestSignIn}`)).toBe(true);
         });
 
