@@ -25,7 +25,6 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { listExecutionRunEntries, listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
-import { isPidPresent } from '@happier-dev/cli-common/process';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { createProcessCpuSampler } from '@/processes/census/processCpu';
 import { MACHINE_VITALS_LIVE_INTERVAL_MS } from '@/daemon/vitals/createMachineVitalsSampler';
@@ -1269,7 +1268,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
             }
           : null,
         listMarkers: listExecutionRunMarkersForRehydration,
-        isPidAlive: isPidPresent,
         resolveLiveAuthority: async (input) => {
           if (input.sessionId === null) {
             return detachedExecutionRunManager?.resolveLiveBrokerAuthority({

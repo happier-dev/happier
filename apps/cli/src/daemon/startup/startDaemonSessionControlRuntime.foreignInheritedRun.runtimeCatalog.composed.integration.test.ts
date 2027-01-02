@@ -227,7 +227,7 @@ it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied T
       serverIdentityId: homeIdentityId, requestingAccountId: 'requester', workerMachineId: 'machine',
       executionRunId: request.consumer.executionRunId, expectedOccurrenceId: null }, {
       currentIdentity: { serverIdentityId: homeIdentityId, machineId: 'machine' },
-      listMarkers: listExecutionRunMarkers, isPidAlive: pid => pid === process.pid,
+      listMarkers: listExecutionRunMarkers,
       resolveLiveAuthority: async request => request.sessionId === null
         ? { status: 'not_current', reason: 'detached' }
         : await daemon.resolveExecutionRunLiveBrokerAuthority({ ...request, sessionId: request.sessionId }),
@@ -637,4 +637,13 @@ it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied T
   expect(runAuthority).toHaveLength(4);
   expect(opens).toHaveLength(4);
   expect((await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(4);
+  // The Session's process is gone while the daemon still lists the Session.
+  await retireLocalRunner();
+  const askForRun = () => resolveDaemonExecutionRunBrokerAuthority({ v: 1, requestNonce: '22222222-2222-4222-8222-222222222222',
+    serverIdentityId: homeIdentityId, requestingAccountId: 'requester', workerMachineId: 'machine',
+    executionRunId: run.runId, expectedOccurrenceId: null }, {
+    currentIdentity: { serverIdentityId: homeIdentityId, machineId: 'machine' }, listMarkers: listExecutionRunMarkers,
+    resolveLiveAuthority: async request => await daemon.resolveExecutionRunLiveBrokerAuthority({ ...request, sessionId }),
+  });
+  await expect(askForRun()).resolves.toMatchObject({ status: 'not_current', reason: 'runtime_unavailable' });
 }, 180_000);

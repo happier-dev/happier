@@ -10,7 +10,6 @@ type AuthorityMarker = Readonly<{
   happySessionId: string | null;
   intent: ExecutionRunIntent;
   status: string;
-  pid: number;
   executionRunBrokerAuthorityV1?: Readonly<{
     occurrenceId: string;
     turnState: 'active_turn' | 'idle';
@@ -22,7 +21,6 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
   deps: Readonly<{
     currentIdentity: Readonly<{ serverIdentityId: string; machineId: string }> | null;
     listMarkers: () => Promise<readonly AuthorityMarker[]>;
-    isPidAlive: (pid: number) => boolean | Promise<boolean>;
     resolveLiveAuthority: (input: Readonly<{
       sessionId: string | null;
       requestingAccountId: string;
@@ -45,10 +43,8 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
   }
   const marker = (await deps.listMarkers()).find(candidate => candidate.runId === request.executionRunId);
   if (!marker) return deny('not_found');
-  // Markers route to the owner; the live owner checks requester scope and occurrence.
-  // A resume provisions credentials before publishing its updated marker.
-  // This daemon itself owns a detached Run, so its marker may still name the process from before a restart.
-  if (marker.happySessionId !== null && !await deps.isPidAlive(marker.pid)) return deny('runtime_unavailable');
+  // Markers route to the owner; the live owner checks requester scope, occurrence and its own process.
+  // A resume provisions credentials before publishing its updated marker, which may still name an ended process.
 
   let live: SessionExecutionRunBrokerAuthorityResponseV1;
   try {

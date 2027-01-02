@@ -107,7 +107,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
-import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, releaseRetainedExecutionRunHost, retainExecutionRunStartedSession, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, releaseRetainedExecutionRunHost, retainExecutionRunStartedSession, writeExecutionRunMarker, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
 import { restartSessionRunnerOnCurrentRuntime } from '@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
@@ -3583,7 +3583,6 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         }, {
           currentIdentity: { serverIdentityId: 'review-home', machineId: 'machine-1' },
           listMarkers: async () => markers,
-          isPidAlive: pid => pid === process.pid,
           resolveLiveAuthority: async input => brokerManager!.resolveLiveBrokerAuthority({ v: 1,
             executionRunId: input.executionRunId,
             ...(input.expectedIntent !== undefined ? { expectedIntent: input.expectedIntent } : {}),
@@ -3753,6 +3752,10 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           ownerPid: null, state: { status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } } },
         });
         expect(disposedThreads).toHaveLength(1);
+        // Both runners share this test process. On disk the marker names the runner that ended.
+        const left = (await listExecutionRunMarkersForRehydration()).find(marker => marker.runId === started.runId);
+        if (!left) throw new Error('Missing marker of the ended runner');
+        await writeExecutionRunMarker({ ...left, pid: tracked.pid });
       } finally {
         vi.useRealTimers();
         releasePublication();

@@ -29,10 +29,9 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running',
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
       }],
-      isPidAlive: async pid => pid === 41,
       resolveLiveAuthority: liveCurrent,
     })).resolves.toEqual({
       status: 'current',
@@ -57,9 +56,8 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(detachedRequest, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: null, intent: 'agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: null, intent: 'agent', status: 'running',
       }],
-      isPidAlive: async pid => pid === 41,
       resolveLiveAuthority: async ({ sessionId }) => ({
         status: 'current',
         executionRunId: 'run-one',
@@ -90,8 +88,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
   it('routes a foreign recipient attached Run to its exact Session authority without using custodian identity as recipient identity', async () => {
     const result = await resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
-      listMarkers: async () => [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41 }],
-      isPidAlive: async () => true,
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running' }],
       resolveLiveAuthority: async input => {
         expect(input).toMatchObject({ sessionId: 'session-one', requestingAccountId: 'account-one' });
         return liveCurrent();
@@ -103,8 +100,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
   it('attests a Workflow reviewer under its admitted guest Account', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
-      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running', pid: 41 }],
-      isPidAlive: async () => true,
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running' }],
       resolveLiveAuthority: async ({ requestingAccountId }) => {
         expect(requestingAccountId).toBe(request.requestingAccountId);
         return { ...await liveCurrent(), parentSessionId: null, workflowRunId: 'review-workflow' };
@@ -118,8 +114,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
   it('preserves the detached Run owner’s refusal of a foreign requester', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
-      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running', pid: 41 }],
-      isPidAlive: async () => true,
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running' }],
       resolveLiveAuthority: async ({ requestingAccountId }) => {
         expect(requestingAccountId).toBe(request.requestingAccountId);
         return { status: 'not_current', reason: 'identity_mismatch' };
@@ -135,10 +130,9 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(candidate, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running',
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'idle' },
       }],
-      isPidAlive: async () => true,
       resolveLiveAuthority: liveCurrent,
     })).resolves.toEqual({ status: 'not_current', requestNonce: candidate.requestNonce, reason });
   });
@@ -147,10 +141,9 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'agent', status: 'running',
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
       }],
-      isPidAlive: async () => true,
       resolveLiveAuthority: async () => ({ status: 'not_current', reason: 'identity_mismatch' }),
     })).resolves.toEqual({
       status: 'not_current',
@@ -161,13 +154,12 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it.each([
     ['missing', [], 'not_found'],
-    ['terminal', [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'succeeded', pid: 41 }], 'terminal'],
-    ['unwitnessed', [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41 }], null],
+    ['terminal', [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'succeeded' }], 'terminal'],
+    ['unwitnessed', [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running' }], null],
   ] as const)('handles a %s Run through marker routing plus live authority', async (_label, markers, reason) => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => markers,
-      isPidAlive: async () => true,
       resolveLiveAuthority: reason === null
         ? liveCurrent
         : async () => ({ status: 'not_current' as const, reason }),
@@ -176,40 +168,25 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
       : { status: 'not_current', requestNonce: request.requestNonce, reason });
   });
 
-  it('fails closed when the owning runtime process is gone', async () => {
+  it.each([
+    ['Session', 'is no longer held', 'session-one', async () => ({ status: 'not_current' as const, reason: 'runtime_unavailable' as const })],
+    ['Session', 'cannot be reached', 'session-one', async () => { throw new Error('connect ECONNREFUSED'); }],
+    ['detached', 'is no longer held', null, async () => ({ status: 'not_current' as const, reason: 'runtime_unavailable' as const })],
+  ] as const)('refuses a %s Run whose process %s by its live owner', async (_owner, _state, happySessionId, resolveLiveAuthority) => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
-      listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
-        executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'idle' },
-      }],
-      isPidAlive: async () => false,
-      resolveLiveAuthority: liveCurrent,
+      listMarkers: async () => [{ runId: 'run-one', happySessionId, intent: 'voice_agent', status: 'running' }],
+      resolveLiveAuthority,
     })).resolves.toEqual({ status: 'not_current', requestNonce: request.requestNonce, reason: 'runtime_unavailable' });
   });
 
-  it.each([
-    ['answers', { status: 'current' }],
-    ['does not hold it', { status: 'not_current', reason: 'runtime_unavailable' }],
-  ] as const)('asks the live owner of a detached Run reopened after a restart, whose marker still names the process before it (the owner %s)', async (owner, expected) => {
-    await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
-      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running', pid: 41 }],
-      isPidAlive: async () => false,
-      resolveLiveAuthority: async () => owner === 'answers'
-        ? { ...await liveCurrent(), parentSessionId: null }
-        : { status: 'not_current', reason: 'runtime_unavailable' },
-    })).resolves.toMatchObject(expected);
-  });
-
-  it('denies stale active marker authority after the live owner settled while its PID remains alive', async () => {
+  it('denies stale active marker authority after the live owner settled', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running',
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
       }],
-      isPidAlive: async () => true,
       resolveLiveAuthority: async () => ({ status: 'not_current', reason: 'terminal' }),
     })).resolves.toEqual({ status: 'not_current', requestNonce: request.requestNonce, reason: 'terminal' });
   });
@@ -219,10 +196,9 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(reviewRequest, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'review', status: 'succeeded', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'review', status: 'succeeded',
         executionRunBrokerAuthorityV1: { occurrenceId: 'finished-occurrence', turnState: 'idle' },
       }],
-      isPidAlive: async () => true,
       // Session RPC boundary: provisioning already published this admitted resume;
       // the activity marker is written after the credential-backed provision.
       resolveLiveAuthority: async () => ({
@@ -235,10 +211,9 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running',
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
       }],
-      isPidAlive: async () => true,
       resolveLiveAuthority: async () => ({ status: 'not_current', reason: 'occurrence_mismatch' }),
     })).resolves.toEqual({ status: 'not_current', requestNonce: request.requestNonce, reason: 'occurrence_mismatch' });
   });
@@ -247,9 +222,8 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
-        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
+        runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running',
       }],
-      isPidAlive: async () => true,
       resolveLiveAuthority: async () => { throw new Error('socket unavailable'); },
     })).resolves.toEqual({ status: 'not_current', requestNonce: request.requestNonce, reason: 'runtime_unavailable' });
   });
