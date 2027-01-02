@@ -1,4 +1,5 @@
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
+import { MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 /**
  * Stable V1 identity of the one target-owned Triage sources point.
@@ -75,7 +76,6 @@ export const MAX_TRIAGE_LIST_SOURCE_BATCH_V1 = 32;
  * projection growth must never narrow this persisted shape (QA82, 2026-10-31).
  */
 export { MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 };
-import { MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 /**
  * Provider/source identifier boundary — a declared kind id, provider entry id,
