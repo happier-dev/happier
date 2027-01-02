@@ -12816,6 +12816,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.text.readTheSavedViews'
     | 'plugins.triage.text.readTheSourcesYouConfigured'
     | 'plugins.triage.text.resolveAGithubIssueOrOtherResource'
+    | 'plugins.triage.text.resource'
     | 'plugins.triage.text.revealSelectedOccurrenceUserDetails'
     | 'plugins.triage.text.runAConfiguredEntryAction'
     | 'plugins.triage.text.saveTheseTaskChangesQuestion'
@@ -25843,6 +25844,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.text.readTheSavedViews",
   "plugins.triage.text.readTheSourcesYouConfigured",
   "plugins.triage.text.resolveAGithubIssueOrOtherResource",
+  "plugins.triage.text.resource",
   "plugins.triage.text.revealSelectedOccurrenceUserDetails",
   "plugins.triage.text.runAConfiguredEntryAction",
   "plugins.triage.text.saveTheseTaskChangesQuestion",
