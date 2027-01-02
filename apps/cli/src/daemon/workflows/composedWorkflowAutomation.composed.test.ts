@@ -284,7 +284,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
   });
 
   it.skipIf(process.platform === 'win32').each(['local copy', 'remote copy', 'prepared remote copy', 'manual prepared remote copy',
-    'admitted remote copy', 'prepared remote source offline', 'no folder', 'inherited no folder', 'inherited copy without source',
+    'admitted remote copy', 'person starts Pool copy', 'person stops Pool copy', 'prepared remote source offline', 'no folder', 'inherited no folder', 'inherited copy without source',
     'encrypted inherited no folder', 'encrypted inherited copy without source', 'inherited copy with stale checkout',
     'older Restricted prepared guest', 'older Pool receiver with a No folder preset', 'older encrypted prepared guest',
     'older encrypted guest with an empty folder', 'nothing chosen', 'inherited clone without a repository'] as const)(
@@ -292,6 +292,11 @@ describe('composed Automation workflow claim and optional receipt', () => {
     async kind => {
       const restricted = kind === 'older Restricted prepared guest';
       const pool = kind === 'older Pool receiver with a No folder preset';
+      const stopping = kind === 'person stops Pool copy';
+      const ownerManual = kind === 'person starts Pool copy' || stopping;
+      const stop = new AbortController();
+      const stopped = new Error('Stopped by the person');
+      const transfersFiles = kind === 'admitted remote copy' || ownerManual;
       const emptyLegacyGuest = kind === 'older encrypted guest with an empty folder';
       const opaquePreset = restricted || kind === 'older encrypted prepared guest' || emptyLegacyGuest;
       const mode = kind.startsWith('encrypted') || opaquePreset ? 'e2ee' : 'plain';
@@ -322,22 +327,28 @@ describe('composed Automation workflow claim and optional receipt', () => {
       }
       // A prepared-looking guest folder is not proof of receipt from the remote source.
       if (!preparedGuest && !emptyLegacyGuest) await writeFile(join(projectDirectoryOnPreset, 'unrelated.txt'), 'belongs to the guest');
-      const copyScheduledProjectFiles = vi.fn(async (claim: { runId: string }) => {
-        if (kind !== 'admitted remote copy') return { ok: false as const, code: 'project_files_copy_source_offline' as const };
+      const copyScheduledProjectFiles = vi.fn(async (claim: { runId: string }, workspace: { signal?: AbortSignal }) => {
+        if (stopping) {
+          stop.abort(stopped);
+          workspace.signal?.throwIfAborted();
+          throw new Error('Copy did not receive the stop signal');
+        }
+        if (!transfersFiles) return { ok: false as const, code: 'project_files_copy_source_offline' as const };
         const directory = claim.runId === runId ? transferredDirectory : recurringDirectory;
         await writeFile(join(directory, 'selected-file.txt'), claim.runId);
         return { ok: true as const, directory };
       });
       // Keep the accepted guest Run at its Wait while inspecting the later Agent steps.
       const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
-        defaults: restricted ? { agentTarget, settings: { coordinationHelperQuietReport: { afterMinutes: 14 } } } : {},
+        defaults: restricted ? { agentTarget, settings: { coordinationHelperQuietReport: { afterMinutes: 14 } } } : stopping ? { agentTarget } : {},
         blocks: restricted ? [
           { kind: 'wait', id: 'review', execution: {}, document: { text: 'Review the prepared checkout', references: [], attachments: [] } },
           step('inherit-quiet-report'),
           step('disable-quiet-report', { execution: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } } }),
         ] : [
           { kind: 'action', id: 'command', actionId: 'machines.command.run',
-            input: { command: { kind: 'literal', value: kind === 'admitted remote copy' ? 'pwd && cat selected-file.txt' : 'pwd' } } },
+            input: { command: { kind: 'literal', value: transfersFiles ? 'pwd && cat selected-file.txt' : 'pwd' } } },
+          ...(stopping ? [step('starts-session')] : []),
           ...(checksGit ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
         ] };
       let stored: AutomationDefinitionDetail | undefined;
@@ -364,9 +375,10 @@ describe('composed Automation workflow claim and optional receipt', () => {
         resolveSession: unexpected, resolveWorkflow: unexpected, randomBytes, newId: () => randomUUID(),
       });
       const added = await triggers.add({ target: { kind: 'inline', definition },
-        project: pool ? {
+        project: pool || ownerManual ? {
           directory: '~',
           sessionPlacement: { kind: 'pool', homeId: 'server-1', poolId: '64c30260-70d7-4144-9065-e6adead71f0f',
+            ...(ownerManual ? { projectFiles: { kind: 'copy_once' } } : {}),
             projectFilesSource: { target: { serverId: 'server-1', machineId: sourceMachineId }, directory: sourceDirectory },
           },
         } : {
@@ -384,7 +396,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       }, { surface: 'ui', authority: 'present_user' });
       if (!added.triggerId || stored?.executionRecipe?.v !== 2) throw new Error('missing_trigger_recipe');
       const recipe = stored.executionRecipe;
-      const cause = AutomationRunCauseSchema.parse(kind === 'manual prepared remote copy' ? { kind: 'manual', invokedAt: 60_001 }
+      const cause = AutomationRunCauseSchema.parse(kind === 'manual prepared remote copy' || ownerManual ? { kind: 'manual', invokedAt: 60_001 }
         : { kind: 'trigger', triggerKind: 'schedule',
           triggerId: added.triggerId, triggerRevision: 0, occurredAt: 60_001, evidence: { scheduledFor: 60_001 },
         occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: added.triggerId,
@@ -469,7 +481,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
         const coordinate = (executionCredentials: StoredCredentials) => workflowDaemonProcess({
           storage: kit, directory: defaultFolder, credentials: executionCredentials, encryption: account.encryption,
           prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
-          ...(kind === 'admitted remote copy' || kind === 'prepared remote source offline' || opaquePreset || pool
+          ...(transfersFiles || kind === 'prepared remote source offline' || opaquePreset || pool
             ? { copyScheduledProjectFiles } : {}),
           resolveRequesterFolder: async () => requesterFolder,
           action: {
@@ -487,7 +499,14 @@ describe('composed Automation workflow claim and optional receipt', () => {
           },
         });
         const claim = { runId: claimedRunId, automationId, attempt: 1, expectedRevision: 0,
-          accountCurrentness: account.encryption.witness, automationCause, causeWorkDepth: 0, definitionEnvelope };
+          accountCurrentness: account.encryption.witness, automationCause, causeWorkDepth: 0, definitionEnvelope,
+          ...(ownerManual ? { invokedByOwner: true as const } : {}),
+          ...(stopping ? { signal: stop.signal } : {}) };
+        if (stopping) {
+          await expect(coordinate(credentials)(claim)).rejects.toBe(stopped);
+          expect(kit.rows()).toEqual([]);
+          return { kit, outcome: undefined };
+        }
         const outcome = restricted ? await (async () => {
           const holder = { homeId: account.homeId, accountId, automationId, triggerId: added.triggerId!, machineId, installationId };
           const installationSeed = randomBytes(32);
@@ -510,6 +529,11 @@ describe('composed Automation workflow claim and optional receipt', () => {
         return { kit, outcome };
       };
       const { kit, outcome } = await claimOnPreset(runId, cause);
+      if (stopping) {
+        expect(copyScheduledProjectFiles).toHaveBeenCalledOnce();
+        expect(freshSessionRecords.size).toBe(0);
+        return;
+      }
       if (kind === 'remote copy' || emptyLegacyGuest || kind === 'prepared remote copy'
         || kind === 'manual prepared remote copy' || kind === 'inherited copy with stale checkout') {
         expect(outcome).toMatchObject({ state: 'failed', admission: 'refused', reason: 'project_files_copy_unavailable' });
@@ -552,7 +576,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       expect(outcome, JSON.stringify({ outcome, reasons })).toMatchObject({ state: 'succeeded' });
       expect(openRowProgress(kit, rowFor(kit, 'command', runCrypto)!, runCrypto).result).toMatchObject({
         exitCode: 0,
-        stdout: kind === 'admitted remote copy' ? `${transferredDirectory}\n${runId}`
+        stdout: transfersFiles ? `${transferredDirectory}\n${runId}`
           : `${checksGit ? sourceDirectory : requesterFolder}\n`,
       });
       if (checksGit) expect(openRowProgress(kit, rowFor(kit, 'git-status', runCrypto)!, runCrypto).result).toMatchObject({
@@ -566,10 +590,11 @@ describe('composed Automation workflow claim and optional receipt', () => {
         binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
         envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()),
       })).toMatchObject({ kind: 'available', content: { workspaceTarget: { projectFiles: { kind: 'none' } } } });
-      if (kind === 'admitted remote copy') {
+      if (transfersFiles) {
         const scheduledFor = 120_001;
         const nextRunId = randomUUID();
-        const recurring = await claimOnPreset(nextRunId, AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule',
+        const recurring = await claimOnPreset(nextRunId, AutomationRunCauseSchema.parse(ownerManual
+          ? { kind: 'manual', invokedAt: scheduledFor } : { kind: 'trigger', triggerKind: 'schedule',
           triggerId: added.triggerId, triggerRevision: 0, occurredAt: scheduledFor, evidence: { scheduledFor },
           occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: added.triggerId,
             evidence: { v: 1, kind: 'schedule', scheduledFor } }) }));

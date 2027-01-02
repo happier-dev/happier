@@ -42,9 +42,10 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture({ foreignReceiver = false, encryptionMode = 'plain', restricted = false, presetDefault, poolWithOmittedChoice = false }: Readonly<{
+    async function fixture({ foreignReceiver = false, encryptionMode = 'plain', restricted = false, presetDefault, poolWithOmittedChoice = false, manual }: Readonly<{
         foreignReceiver?: boolean; encryptionMode?: 'plain' | 'e2ee'; restricted?: boolean;
         presetDefault?: 'copy_once' | 'none'; poolWithOmittedChoice?: boolean;
+        manual?: 'person' | 'unattributed' | 'child';
     }> = {}) {
         const owner = await db.account.create({ data: { encryptionMode } });
         const receiverOwner = foreignReceiver ? await db.account.create({ data: { encryptionMode } }) : owner;
@@ -61,14 +62,15 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
         const sourceTarget = { serverId: homeId, machineId: source.id };
         const target = { serverId: homeId, machineId: receiver.id };
         const presetId = presetDefault === undefined ? undefined : randomUUID();
-        const poolId = poolWithOmittedChoice
+        const poolId = poolWithOmittedChoice || manual
             ? (await db.machinePool.create({ data: { id: randomUUID(), accountId: owner.id, name: 'Copy schedule pool' } })).id
             : null;
         const contentRoot = randomBytes(32);
         const recipe = (directory: string) => {
             const definition = {
                 executionTarget: { kind: 'session' }, workspace: { directory: '~', sessionPlacement: {
-                    ...(poolId ? { kind: 'pool', homeId, poolId }
+                    ...(poolId ? { kind: 'pool', homeId, poolId,
+                        ...(manual ? { projectFiles: { kind: 'copy_once' } } : {}) }
                         : presetId === undefined ? { kind: 'machine', target, projectFiles: { kind: 'copy_once' } }
                         : { kind: 'preset', homeId, presetId }),
                     projectFilesSource: { target: sourceTarget, directory },
@@ -91,7 +93,7 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
         } });
         const triggerId = AutomationTriggerIdSchema.parse('schedule');
         const evidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: now.getTime() };
-        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+        const cause = AutomationRunCauseSchema.parse(manual ? { kind: 'manual', invokedAt: now.getTime() } : { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: now.getTime(),
             evidence: { scheduledFor: evidence.scheduledFor } });
         const frozen = freezeAutomationRunInput({ definition: { ...automation, templateCiphertext: admitted.serialized }, cause,
@@ -129,8 +131,11 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
         const run = await db.automationRun.create({ data: {
             id: runId, managedCreationId: managed?.id,
             accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, state: 'claimed', ...encodeAutomationRunCause(cause),
+            ...(manual ? { workflowCustodyState: 'pending', causeInvokedByOwner: manual === 'person' ? true : null } : {}),
+            ...(manual === 'child' ? { originKind: 'direct', automationId: null, causeKind: null,
+                causeOccurredAt: null, workflowAcceptedSnapshotEnvelope: '{}' } : {}),
             scheduledAt: now, dueAt: now, claimedAt: now, claimedByMachineId: receiver.id,
-            attempt: 1, leaseExpiresAt: new Date(now.getTime() + 120_000), executionInputEnvelope: frozen.executionInputEnvelope,
+            attempt: 1, leaseExpiresAt: new Date(now.getTime() + 120_000), executionInputEnvelope: manual === 'child' ? null : frozen.executionInputEnvelope,
             ...(presetId === undefined ? {} : { admittedPresetPlacement: { kind: 'hosted', homeId, presetId } }),
             assignments: { create: { machineId: receiver.id, admittedMachineInstallationId: receiver.installationId } },
         } });
@@ -160,7 +165,7 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
             return socket;
         }
         const sender = caller(receiver.installationId);
-        return { receiver, received, operand, request, method, caller, sender, managed, disconnectSource: () => { online = false; },
+        return { source, receiver, received, operand, request, method, caller, sender, managed, disconnectSource: () => { online = false; },
             async call(changes: Readonly<Record<string, unknown>> = {}, socket = sender) {
                 const callback = vi.fn();
                 await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
@@ -192,6 +197,58 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
         const f = await fixture({ foreignReceiver: true });
         expect(await f.call()).toMatchObject({ ok: false, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 });
         expect(f.received).not.toHaveBeenCalled();
+    });
+
+    it('forwards a present Account owner’s manual Pool copy for the exact frozen Plain folder', async () => {
+        const f = await fixture({ manual: 'person' });
+        const unavailable = { ok: false, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 };
+        const anotherRun = await fixture({ manual: 'person' });
+        const wrongFolder = { source: { ...f.operand.source, source: { kind: 'folder', path: '/owner/currently-saved' } } };
+        expect(await f.call({ params: wrongFolder })).toMatchObject(unavailable);
+        expect(await f.call({ workflowProjectFilesCopy: { ...f.request, attempt: 2 } })).toMatchObject(unavailable);
+        expect(await f.call({ workflowProjectFilesCopy: { ...f.request, runId: anotherRun.request.runId } })).toMatchObject(unavailable);
+        expect(await f.call({}, f.caller(randomUUID()))).toMatchObject(unavailable);
+        expect(f.received).not.toHaveBeenCalled();
+
+        expect(await f.call()).toMatchObject({ ok: true, result: { transferred: true } });
+        expect(f.received).toHaveBeenCalledOnce();
+        expect(f.received.mock.calls[0]?.[1]).toMatchObject({ params: f.operand, workflowProjectFilesCopyAdmission: f.request });
+
+        await db.automationRun.update({ where: { id: f.request.runId }, data: { leaseExpiresAt: new Date(0) } });
+        expect(await f.call()).toMatchObject(unavailable);
+        expect(f.received).toHaveBeenCalledOnce();
+    });
+
+    it('forwards the opaque E2EE operand for the present Account owner’s manual Pool copy', async () => {
+        const f = await fixture({ manual: 'person', encryptionMode: 'e2ee' });
+        expect(await f.call()).toMatchObject({ ok: false, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 });
+        expect(await f.call({ params: 'opaque-source-installation-sealed-packet' }))
+            .toMatchObject({ ok: true, result: { transferred: true } });
+        expect(f.received).toHaveBeenCalledOnce();
+    });
+
+    it('does not forward a manual claim without a recorded present Account owner', async () => {
+        const f = await fixture({ manual: 'unattributed' });
+        expect(await f.call()).toMatchObject({ ok: false, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 });
+        expect(f.received).not.toHaveBeenCalled();
+    });
+
+    it('does not forward a direct child Run without an admitted automation cause', async () => {
+        const f = await fixture({ manual: 'child' });
+        expect(await f.call()).toMatchObject({ ok: false, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 });
+        expect(f.received).not.toHaveBeenCalled();
+    });
+
+    it('keeps manual copy within the present Account owner’s Full computers', async () => {
+        const foreign = await fixture({ manual: 'person', foreignReceiver: true });
+        const restricted = await fixture({ manual: 'person', restricted: true });
+        const unavailable = { ok: false, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 };
+        const restrictedSource = await fixture({ manual: 'person' });
+        await db.machine.update({ where: { id: restrictedSource.source.id }, data: { accessClass: 'restricted' } });
+        for (const f of [foreign, restricted, restrictedSource]) {
+            expect(await f.call()).toMatchObject(unavailable);
+            expect(f.received).not.toHaveBeenCalled();
+        }
     });
 
     it('uses the exact Plain receiver preset file choice when the frozen placement inherits it', async () => {

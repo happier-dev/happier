@@ -12,6 +12,7 @@ import {
     type SocketRpcMachineAdmissionContextV1,
     type SocketRpcWorkflowProjectFilesCopyAdmissionV1,
 } from '@happier-dev/protocol/socketRpc';
+import { canCopyWorkflowProjectFilesForCauseV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { placeWorkflowPoolRunV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { readManagedOpaquePresetContent } from '@/app/machines/managed/managedRows';
@@ -72,7 +73,7 @@ async function matchesFrozenPlainOperand(tx: Tx, input: Readonly<{
     return sameStrictJsonValue(expected, input.rawOperand);
 }
 
-/** An installed receiver spends its current trigger Run claim to reach the exact own source installation. */
+/** An installed receiver spends its current automation Run claim to reach the exact own source installation. */
 export async function admitWorkflowProjectFilesCopy(input: Readonly<{
     accountId: string;
     socket: Socket;
@@ -100,12 +101,14 @@ export async function admitWorkflowProjectFilesCopy(input: Readonly<{
     return await inReadSnapshot(async tx => {
         const [run, machines] = await Promise.all([
             tx.automationRun.findFirst({ where: {
-                id: runId, accountId, originKind: 'automation', causeKind: 'trigger',
-                causeTriggerKind: restricted ? 'schedule' : { in: ['schedule', 'pluginEvent'] },
+                id: runId, accountId, originKind: 'automation',
                 state: 'claimed', attempt, claimedByMachineId: receiverMachineId, leaseExpiresAt: workerLeaseActiveWhere(new Date()),
                 assignments: { some: { machineId: receiverMachineId, admittedMachineInstallationId: receiverInstallationId } },
                 workflowAcceptedSnapshotEnvelope: null,
-            }, select: { executionInputEnvelope: true, managedCreationId: true } }),
+            }, select: {
+                causeKind: true, causeTriggerKind: true, causeInvokedByOwner: true,
+                executionInputEnvelope: true, managedCreationId: true,
+            } }),
             // This released flow serves the owner's own computers. There is no shared-Machine grant to spend here.
             tx.machine.findMany({ where: { accountId, id: { in: [sourceMachineId, receiverMachineId] } }, select: {
                 id: true, installationId: true, installationBinding: true, accessClass: true,
@@ -114,7 +117,11 @@ export async function admitWorkflowProjectFilesCopy(input: Readonly<{
         ]);
         const source = machines.find(machine => machine.id === sourceMachineId);
         const receiver = machines.find(machine => machine.id === receiverMachineId);
-        if (!run?.executionInputEnvelope || !source?.installationId || receiver?.installationId !== receiverInstallationId
+        if (!run?.executionInputEnvelope || !canCopyWorkflowProjectFilesForCauseV1({
+            causeKind: run.causeKind, triggerKind: run.causeTriggerKind,
+            invokedByOwner: run.causeInvokedByOwner, restricted: restricted !== undefined,
+        })) return null;
+        if (!source?.installationId || source.accessClass !== 'full' || receiver?.installationId !== receiverInstallationId
             || classifyMachineAvailabilityState(source) !== 'available' || classifyMachineAvailabilityState(receiver) !== 'available'
             || (restricted ? managedEnrollment?.managedId !== run.managedCreationId || receiver.accessClass !== 'restricted'
                 : receiver.accessClass !== 'full')) return null;
@@ -128,7 +135,7 @@ export async function admitWorkflowProjectFilesCopy(input: Readonly<{
         } else if (encryptionMode === 'e2ee') {
             const stored = AutomationStoredContentEnvelopeV1Schema.safeParse(frozen);
             if (!stored.success || stored.data.t !== 'encrypted' || typeof input.rawOperand !== 'string'
-                || input.rawOperand.length === 0 || source.accessClass !== 'full') return null;
+                || input.rawOperand.length === 0) return null;
             if (restricted) {
                 // Enrollment verified this binding. The source verifies the Account and delegate proofs before it opens any files.
                 const binding = MachineInstallationBindingV2Schema.safeParse(receiver.installationBinding);

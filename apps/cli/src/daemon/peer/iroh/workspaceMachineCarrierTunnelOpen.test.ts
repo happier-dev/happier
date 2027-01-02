@@ -31,6 +31,7 @@ import { signMachineInstallationBindingV2, MachineInstallationBindingV2Schema } 
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SocketRpcWorkflowProjectFilesCopyOperandV1Schema } from '@happier-dev/protocol/socketRpc';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createScheduledProjectWorkspaceCopy } from '@/daemon/workflows/copyScheduledProjectWorkspace';
@@ -62,7 +63,7 @@ function base64url(bytes: Uint8Array): string {
 }
 
 /** Two Machines with the real transfer listeners, admission route and grant checks; only the native stream is replaced. */
-async function twoMachines(homeId = 'home-1') {
+async function twoMachines(homeId = 'home-1', onFileConnectionAdmitted?: () => void) {
   const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(106)), secretKey: new Uint8Array(32).fill(106) };
   const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
   const copyingEndpointId = 'a'.repeat(64);
@@ -113,6 +114,7 @@ async function twoMachines(homeId = 'home-1') {
             headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: copyingEndpointId } });
           admissions.push({ accountId, status: response.statusCode });
           if (response.statusCode !== 204) throw new Error('Carrier admission refused');
+          onFileConnectionAdmitted?.();
           return { port: Number(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
             localCapability: String(response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]) };
         });
@@ -298,6 +300,40 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       expect(runGit(second, ['status', '--short']).trim()).toBe('M workspace.txt');
       expect(admissions.length).toBeGreaterThan(0);
       expect(admissions.every(admission => admission.status === 204)).toBe(true);
+    } finally { await stop(); }
+  });
+
+  it('leaves no receiver folder when stopped during its admitted transfer', async () => {
+    const controller = new AbortController();
+    const stopped = new Error('Stopped by the person');
+    const { directory, sourceLifecycle, admissions, openFor, admitCopy, stop } = await twoMachines('home-1',
+      () => controller.abort(stopped));
+    const sourcePath = join(directory, 'project');
+    const runId = 'stopped-run';
+    const operationId = 'stopped-copy';
+    const registry = createTestGitScmBackendRegistry();
+    const target = createManagedSessionDirectories({ activeServerDir: directory }).prepareForCreation({
+      sessionCreationTag: JSON.stringify(['workflow-project-files', runId]),
+    });
+    try {
+      await mkdir(sourcePath);
+      await writeFile(join(sourcePath, 'workspace.txt'), 'original');
+      await expect(receiveScheduledProjectFiles({
+        runId, operationId, activeServerDir: directory, sourceMachineId: 'machine-source',
+        receiverMachineId: 'machine-copying', openTunnel: openFor('source-account'), signal: controller.signal, registry,
+        request: async publicKey => ({
+          result: await publishAdmittedScheduledProjectFiles({
+            source: { serverId: 'home-1', machineId: 'machine-source', source: { kind: 'folder', path: sourcePath },
+              materialization: { kind: 'attach' } },
+            operationId, activeServerDir: directory, lifecycle: sourceLifecycle, registry,
+          }),
+          carrier: await admitCopy(publicKey),
+        }),
+      })).rejects.toThrow();
+      expect(controller.signal.reason).toBe(stopped);
+      expect(admissions).toContainEqual({ accountId: 'source-account', status: 204 });
+      await expect(access(target.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(join(sourcePath, 'workspace.txt'), 'utf8')).toBe('original');
     } finally { await stop(); }
   });
 

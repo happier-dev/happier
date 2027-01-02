@@ -36,6 +36,19 @@ export const PROFILE_UPGRADE_REQUIRED_V1 = 'profile_upgrade_required';
 export const WORKFLOW_AUTOMATION_REMOVAL_WARNING: string = 'Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.';
 export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = `This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`;
 
+/** The owner flag comes from the authenticated press recorded at automation Run admission. */
+export function canCopyWorkflowProjectFilesForCauseV1(input: Readonly<{
+  causeKind?: string | null;
+  triggerKind?: string | null;
+  invokedByOwner?: boolean | null;
+  restricted: boolean;
+}>): boolean {
+  if (input.causeKind === 'trigger') {
+    return input.triggerKind === 'schedule' || (!input.restricted && input.triggerKind === 'pluginEvent');
+  }
+  return !input.restricted && input.causeKind === 'manual' && input.invokedByOwner === true;
+}
+
 export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 = 'project_files_copy_unavailable';
 export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 = 'project_files_copy_source_offline';
 export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1 = 'project_files_copy_source_unreadable';

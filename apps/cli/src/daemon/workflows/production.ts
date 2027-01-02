@@ -185,7 +185,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { readWorkflowContextConsumerV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
-import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
+import { canCopyWorkflowProjectFilesForCauseV1, readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readSessionWorkSuggestionRecipeV1, readSessionWorkSuggestionSelectionV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
@@ -4337,9 +4337,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           accountId: params.accountId,
           restoreManagedWorkspaceSource: restricted ? undefined : params.restoreManagedWorkspaceSource,
           signal: claim.signal,
-          ...(copyScheduledProjectFiles && claim.automationCause?.kind === 'trigger'
-            && (claim.automationCause.triggerKind === 'schedule'
-              || (!restricted && claim.automationCause.triggerKind === 'pluginEvent')) ? {
+          ...(copyScheduledProjectFiles && canCopyWorkflowProjectFilesForCauseV1({
+            causeKind: claim.automationCause?.kind,
+            triggerKind: claim.automationCause?.kind === 'trigger' ? claim.automationCause.triggerKind : undefined,
+            invokedByOwner: claim.invokedByOwner,
+            restricted: restricted !== undefined,
+          }) ? {
               copyScheduledProjectFiles: (copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => copyScheduledProjectFiles(claim, copy),
             } : {}),
           ...(params.resolveRequesterFolder ? { resolveRequesterFolder: params.resolveRequesterFolder } : {}),
