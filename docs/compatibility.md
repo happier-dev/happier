@@ -28,7 +28,10 @@ Browser open requests can carry optional `emulation`. Recording chapters can
 carry optional `stillOffsetMs` for the step's result picture. Current readers
 accept requests and recordings that omit these fields and use the action end for
 older stills. Earlier strict development readers reject records that carry the
-added fields. Use matching 0.3 App and daemon builds. No database migration is needed.
+added fields. Checked Review steps also carry optional `decidingChapterId` for the
+exact Browser timeline chapter. Older Review reports still open. A checked
+step without a provable chapter shows no picture. Use matching 0.3 App and
+daemon builds. No database migration is needed.
 
 ## Feature suggestions in Try (unreleased 0.3)
 

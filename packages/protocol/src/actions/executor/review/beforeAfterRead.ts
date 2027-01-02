@@ -121,7 +121,8 @@ export async function readReviewBeforeAfterRunV1(
       // The first unmet check decides. While all checks are met, keep the latest one.
       if (deciding?.check.met !== false) deciding = { check, withheld: action.withheldOperand !== undefined, requestId };
     }
-    const replay = { address, requestIds, reason, ...(deciding ? { decidedBy: deciding.requestId ?? null } : {}) };
+    const replay = { address, requestIds, reason,
+      ...(deciding || step.verification === 'checked' ? { decidedBy: deciding?.requestId ?? null } : {}) };
     if (!deciding || protectedCheck || deciding.withheld) return [replay];
     const { met, observed } = deciding.check;
     return [{ ...replay, beforeCheck: { met, observed } }];

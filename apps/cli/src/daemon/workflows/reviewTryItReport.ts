@@ -154,7 +154,7 @@ export function joinReviewTryItReport(input: Readonly<{
     const stepActions = unmet ? actions.filter(action => !met.some(entry => entry.action === action)) : actions;
     const reason = [step.reason, check?.kind ? check.reason : undefined, ...(missing.length ? [`Browser evidence unavailable for request IDs: ${missing.join(', ')}.`] : [])]
       .filter(Boolean).join(' ');
-    // The step is shown by its last moment: the one in which the deciding check looked at the page. Without it no other check stands there.
+    // Keep the existing clip links for consumers that address moments directly. The step's picture uses decidingChapterId.
     const films = recordingsByTarget.get(address.targetId) ?? [];
     const isDeciding = (id: string) => id === deciding?.timelineEntryId;
     const decidedOnFilm = !deciding || films.some(({ chapters }) => [...chapters].some(([id, chapter]) => chapter && isDeciding(id)));
@@ -175,7 +175,9 @@ export function joinReviewTryItReport(input: Readonly<{
       ...(expected === undefined ? {} : { expected }), ...(observed === undefined ? {} : { observed }),
       ...(reason ? { reason } : {}) }),
       verdict: check ? (check.met ? 'passed' : 'failed') : step.verdict,
-      verification: check ? 'checked' : 'self_reported', ...(pageUrl ? { pageUrl } : {}), actions: stepActions, moments });
+      verification: check ? 'checked' : 'self_reported',
+      ...(deciding ? { decidingChapterId: deciding.timelineEntryId ?? null } : {}),
+      ...(pageUrl ? { pageUrl } : {}), actions: stepActions, moments });
   }
   const recordings = viewRecordings.map(recording => ({
     ...recording, chapters: recording.chapters.filter(chapter => linkedChapters.get(recording.recordingId)?.has(chapter.chapterId)),

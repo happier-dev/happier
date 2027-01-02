@@ -423,18 +423,16 @@ describe('Try it report', () => {
         actions: [1, 2].flatMap(occurrence => named(occurrence).map((id, index) => done(id, index === 2 ? 'tap' : 'check', met[index]))),
         recordings: [{ recordingId: 'film', coverage: 'complete', chapters: [1, 2].flatMap(named).map((chapterId, index) => ({ v: 1, chapterId,
           startOffsetMs: index * 10, endOffsetMs: index * 10 + 5, status: 'succeeded', requesterClass: 'agent', actionKind: 'check', diagnosticsRefs: [] })) }] }]]) });
-    expect(tryIt.steps.map(step => [step.occurrence, step.moments.at(-1)?.chapterId, step.moments.length])).toEqual([[1, `${shown}-1`, 3], [2, `${shown}-2`, 3]]);
+    expect(tryIt.steps.map(step => [step.occurrence, step.decidingChapterId, step.moments.length])).toEqual([[1, `${shown}-1`, 3], [2, `${shown}-2`, 3]]);
   });
 
   it.each([
-    { case: 'missing', films: [['tap', 'other-check']], moments: [['film-0', 'tap']], still: null },
-    { case: 'recorded twice under one id', films: [['tap', 'other-check', 'check', 'check']], moments: [['film-0', 'tap']], still: null },
-    { case: 'only in the earlier of two films', films: [['tap', 'check'], ['tap', 'other-check']],
-      moments: [['film-0', 'tap'], ['film-1', 'tap'], ['film-1', 'other-check'], ['film-0', 'check']], still: 15 },
-    { case: 'only in a film that was lost', films: [['tap', 'check'], ['tap', 'other-check']], lost: 0, at: 5,
-      moments: [['film-0', 'tap'], ['film-1', 'tap'], ['film-1', 'other-check'], ['film-0', 'check']], still: null },
-  ])('shows no other moment as the picture of a deciding check that is $case, and keeps the step’s place in the film', ({ films, moments, still, lost, at }: {
-    films: string[][]; moments: string[][]; still: number | null; lost?: number; at?: number }) => {
+    { case: 'missing', films: [['tap', 'other-check']], linked: [['film-0', 'tap']], still: null },
+    { case: 'recorded twice within a film', films: [['tap', 'other-check', 'check', 'check']], linked: [['film-0', 'tap']], still: null },
+    { case: 'recorded in two films', films: [['tap', 'check'], ['check']], still: null },
+    { case: 'only in the earlier of two films', films: [['tap', 'check'], ['tap', 'other-check']], still: 15 },
+    { case: 'only in a film that was lost', films: [['tap', 'check'], ['tap', 'other-check']], lost: 0, still: null },
+  ])('resolves the picture and time when the deciding check is $case', ({ films, linked, still, lost }) => {
     const action = (requestId: string, kind: 'check' | 'tap', met?: boolean) => ({ requestId, actionId: `browser.automation.${kind}` as const, status: 'succeeded' as const,
       timelineEntryId: requestId, ...(met === undefined ? {} : { check: { met, expected: 'Paid', observed: met ? 'Paid' : 'All' } }) });
     const { tryIt } = joinReviewTryItReport({ round: { reviewId: 'r', roundOrdinal: 1 }, reviewerId: 'qa',
@@ -448,9 +446,11 @@ describe('Try it report', () => {
           chapters: ids.map((chapterId, index) => ({ v: 1 as const, chapterId, startOffsetMs: index * 10, endOffsetMs: index * 10 + 5, status: 'succeeded' as const,
             requesterClass: 'agent' as const, actionKind: chapterId === 'tap' ? 'tap' as const : 'check' as const, diagnosticsRefs: [] })) })) }]]) });
     const step = tryIt.steps[0]!;
-    expect(step.verification).toBe('checked');
-    expect(step.moments.map(moment => [moment.recordingId, moment.chapterId])).toEqual(moments);
-    expect(readReviewTryItMomentV1(tryIt, step)).toMatchObject({ stillAtMs: still, ...(at === undefined ? {} : { atMs: at }) });
+    expect(step).toMatchObject({ verification: 'checked', decidingChapterId: 'check' });
+    if (linked) expect(step.moments.map(moment => [moment.recordingId, moment.chapterId])).toEqual(linked);
+    const moment = readReviewTryItMomentV1(tryIt, step);
+    if (still === null) expect(moment).toBeNull();
+    else expect(moment).toMatchObject({ recording: { recordingId: 'film-0' }, atMs: still, stillAtMs: still });
   });
 
   it('joins only the step’s view, keeps recorder moments, and uses the host check', () => {

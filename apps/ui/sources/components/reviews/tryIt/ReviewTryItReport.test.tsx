@@ -324,6 +324,44 @@ it.each([
   await screen.unmount();
 });
 
+it('shows no recording for a check that ran after capture ended and still plays an earlier step', async () => {
+  const report = compared(buildReviewTryItReportFixture({ recording: 'partial', checked: ['rename-4'] }));
+  const compare = compareWith(() => buildReviewBeforeAfterFixture(report));
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', report)], { compare }));
+  try {
+    await layout(screen);
+    expect(isSelected(screen, 'rename-4')).toBe(true);
+    expect(screen.findHostByTestId('review-try-it:no-recording')).not.toBeNull();
+    expect(video.mounts).toBe(0);
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/));
+    expect(pictureOf(screen, 'after')).toBeUndefined();
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.noPicture'));
+    await screen.pressByTestIdAsync('review-try-it:step:rename-1');
+    await vi.waitFor(() => expect(pictureOf(screen, 'after')).toMatch(/@53$/));
+  } finally { dispose(); }
+});
+
+it('keeps the big view’s note and steps when the chosen check ran after capture ended', async () => {
+  const report = buildReviewTryItReportFixture({ recording: 'partial', checked: ['rename-4'] });
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', report)]));
+  const shown = (testID: string) => screen.findAll(node => typeof node.type === 'string' && node.props.testID === testID).length;
+  const rows = (step: string) => screen.findAll(node => node.props.testID === `review-try-it:step:${step}` && typeof node.props.onPress === 'function');
+  try {
+    await act(async () => { rows('rename-1').at(-1)!.props.onPress(); });
+    await layout(screen);
+    await screen.pressByTestIdAsync('review-try-it:full-screen');
+    await vi.waitFor(() => expect(shown('review-try-it:outline')).toBe(2));
+    await act(async () => { rows('rename-4').at(-1)!.props.onPress(); });
+    // The page and the big view over it.
+    expect(shown('review-try-it:no-recording')).toBe(2);
+    expect(shown('review-try-it:outline')).toBe(2);
+    await act(async () => { rows('rename-1').at(-1)!.props.onPress(); });
+    expect(shown('review-try-it:no-recording')).toBe(0);
+  } finally { dispose(); }
+});
+
 it('stands at the end of a recording that stopped before the step, not at its start', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial' }))])} />);
   await layout(screen);

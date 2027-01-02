@@ -166,6 +166,7 @@ function ownRecordings(report: ReviewTryItReportV1, step: ReviewTryItStepResultV
 }
 
 function keptRecording(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItRecordingV1 | null {
+  if (step.verification === 'checked') return null;
   return ownRecordings(report, step).find(item => item.mediaRef) ?? null;
 }
 
@@ -202,7 +203,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const player = React.useRef<View>(null);
 
   const moment = React.useMemo(() => readTryItMoment(report, step), [report, step]);
-  // A step without a moment leaves the target's recording where it stands.
+  // An unchecked step without a moment leaves the target's recording where it stands.
   const recording = moment?.recording ?? keptRecording(report, step);
   const [playback] = React.useState(() => {
     const created = createTryItPlayback();
@@ -436,8 +437,8 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     {big.state === 'closed' ? null : comparing ? <FillTryItBigView slot={big.slot}>
       <TryItCompareCard comparison={comparison} pictures={beforeAfter} step={step} expectationTitle={tryItExpectationTitle(expectation)} target={target} address={address} commit={code?.commit ?? null}
         maxPictureHeight={big.maxStageHeight} outline={outline} onClose={closeCompare} />
-    </FillTryItBigView> : !recording ? null : <FillTryItBigView slot={big.slot}>
-      {phone ? <ReviewTryItTurnedPlayer recording={recording} viewport={target?.viewport} media={media} playback={playback} parts={parts} isActive={props.isActive}
+    </FillTryItBigView> : phone && !recording ? null : <FillTryItBigView slot={big.slot}>
+      {phone && recording ? <ReviewTryItTurnedPlayer recording={recording} viewport={target?.viewport} media={media} playback={playback} parts={parts} isActive={props.isActive}
         leads={big.state === 'open'} title={step.title} caption={place < 0 ? step.title : `${place + 1}. ${step.title}`} screenRef={big.to} onClose={big.close} /> : card('big')}
     </FillTryItBigView>}
     <TryItFacts tester={tester} testers={testers} target={target} targets={targets} host={host} code={code} finishedAt={step.carriedFrom ? triedIn?.finishedAt ?? null : tester.finishedAt} serverId={props.lifetime?.scope.serverId} narrow={stacked} />

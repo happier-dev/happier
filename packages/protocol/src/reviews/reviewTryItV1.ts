@@ -3,6 +3,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { BrowserHttpOriginV1Schema, BrowserHttpUrlV1Schema } from '../browser/url.js';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 
 const Id = z.string().check(z.minLength(1));
 const Count = z.number().check(z.int(), z.minimum(1));
@@ -194,6 +195,8 @@ export const ReviewTryItStepResultV1Schema = lazyZodSchema(() => z.strictObject(
   reason: z.optional(z.string()),
   actions: z.array(ReviewTryItActionV1Schema),
   moments: z.array(z.strictObject({ recordingId: Id, chapterId: Id })),
+  /** Timeline identity of the check that decided this step. Null means the host could not establish its identity. */
+  decidingChapterId: z.optional(z.nullable(Id)),
   /** Original observation when this result was carried into a later round. */
   carriedFrom: z.optional(ReviewTryItStepRefV1Schema),
 }));
@@ -393,20 +396,32 @@ export type ReviewTryItMomentV1 = Readonly<{
   recording: ReviewTryItRecordingV1;
   startMs: number;
   atMs: number;
-  /** Where the step's picture is; null when its deciding check wasn't recorded, so no other moment stands in for what it said. */
+  /** Where the step's picture is in the recording. */
   stillAtMs: number | null;
 }>;
 
-/** The latest retained chapter for the original Browser or other recorded target. */
+/** The deciding Check's chapter, or the latest retained moment for an unchecked step. */
 export function readReviewTryItMomentV1(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItMomentV1 | null {
-  // A checked step ends with its deciding check. Where that clip is gone, no other check's result may stand in for it.
-  const deciding = step.verification === 'checked' ? step.moments.at(-1)?.chapterId : undefined;
+  const checked = step.verification === 'checked';
+  const deciding = step.decidingChapterId;
+  if (checked && deciding === null) return null;
+  if (checked && deciding === undefined) {
+    // Older reports could omit other successful check actions from failed steps, even when their chapters remained.
+    if (step.verdict !== 'passed') return null;
+    const checks = step.actions.filter(action => action.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1);
+    if (checks.length !== 1 || checks[0]?.status !== 'succeeded') return null;
+  }
+  let exact: ReviewTryItMomentV1 | null = null;
   for (const moment of [...step.moments].reverse()) {
+    if (checked && deciding !== undefined && moment.chapterId !== deciding) continue;
     const recording = report.recordings.find(item => item.recordingId === moment.recordingId && item.targetId === step.targetId);
     const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
-    if (!recording || !chapter || (deciding !== undefined && chapter.actionKind === 'check' && moment.chapterId !== deciding)) continue;
-    return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs,
-      stillAtMs: deciding !== undefined && chapter.actionKind !== 'check' ? null : readBrowserRecordingChapterStillOffsetMsV1(chapter) };
+    if (!recording || !chapter || (checked && (chapter.actionKind !== 'check' || chapter.status !== 'succeeded'))) continue;
+    const result = { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs,
+      stillAtMs: readBrowserRecordingChapterStillOffsetMsV1(chapter) };
+    if (!checked) return result;
+    if (exact) return null;
+    exact = result;
   }
-  return null;
+  return exact;
 }

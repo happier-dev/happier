@@ -107,7 +107,10 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   const stepsOn = (targetId: string, list: readonly Expectation[]): ReviewTryItStepResultV1[] => list.flatMap(expectation => expectation.steps.map((step, index) => ({
     scenarioId: expectation.id, stepId: `${expectation.id}-${index + 1}`, targetId, occurrence: 1, attempt: 1,
     title: step.title, verdict: step.verdict ?? 'passed', ...(options.named ? { pageUrl: 'http://localhost:5173/transactions' } : {}),
-    ...(checked ? { verification: checked.includes(`${expectation.id}-${index + 1}`) ? 'checked' as const : 'self_reported' as const } : {}), ...(step.expected ? { expected: step.expected } : {}),
+    ...(checked?.includes(`${expectation.id}-${index + 1}`)
+      ? { verification: 'checked' as const, decidingChapterId: chapterId(targetId, expectation, index) }
+      : checked ? { verification: 'self_reported' as const } : {}),
+    ...(step.expected ? { expected: step.expected } : {}),
     ...(step.observed ? { observed: step.observed } : {}), ...(step.reason ? { reason: step.reason } : {}),
     actions: expectation === list[0] && index === 0 ? [{ requestId: `${targetId}:open`, actionId: 'browser.automation.navigate',
       input: { url: 'http://localhost:5173/transactions' }, status: 'succeeded' as const }] : [],

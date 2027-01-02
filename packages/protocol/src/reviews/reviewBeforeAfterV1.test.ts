@@ -238,7 +238,7 @@ describe('capturing a comparison Run', () => {
       step('original operand protected', [held(typingCheck(), 'protected'), check]),
       step('replayed operand protected', [check]),
       step('withheld', [checkAction]),
-      step('failed to run', [check]),
+      { ...step('failed to run', [check]), verification: 'checked' as const },
       step('no check', [reload]),
       step('entered', [typeAction]),
       step('echoed', [check]),
@@ -344,6 +344,7 @@ describe('capturing a comparison Run', () => {
     else expect(result.steps[0]?.before).toEqual({ kind: 'unavailable', reason: 'capture_unavailable' });
     if (filmCase !== 'absent') {
       expect(result.steps[1]?.before).toMatchObject({ atMs: 30 });
+      expect(result.steps[5]?.before).toEqual({ kind: 'unavailable', reason: 'runtime_unavailable' });
       expect(result.steps[6]?.before).toMatchObject({ atMs: 100 });
     }
     expect(result.steps.map(value => 'beforeCheck' in value ? value.beforeCheck : undefined)).toEqual([

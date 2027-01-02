@@ -10,6 +10,10 @@ import { createActionExecutor, FeaturesResponseSchema, type ActionExecuteResult,
 import { DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStopResultV1Schema } from '@happier-dev/protocol/browser/recording/v1';
 import { MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1 as avccTags } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { resolveBrowserRecordingCaptureProfile } from '@happier-dev/protocol/browser/recording/captureProfiles';
+import { projectReviewBeforeAfterV1 } from '@happier-dev/protocol/reviews/reviewBeforeAfterV1';
+import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
+import { materializeWorkflowSessionReview } from '../../workflows/reviewSessionStep';
 import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as persistence from '@/persistence';
@@ -61,7 +65,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 // applies backpressure; the real recording owners persist and read the resulting file.
 async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean; encoderFails?: boolean; encoderAbrupt?: boolean;
     encoderAvailable?: () => boolean; realEncoder?: boolean; spawnRealEncoder?: BrowserRecordingFfmpegSpawn; capableEncoder?: string; encodedBytes?: number;
-    nativeViewCapture?: boolean; automationChapters?: boolean; avccCapture?: boolean; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
+    nativeViewCapture?: boolean; automationChapters?: boolean; avccCapture?: boolean; automationViewId?: string; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-managed-recording-'));
     const binary = options.realEncoder || options.missingEncoder ? null
         : options.capableEncoder ?? await writeH264EncoderProbeFixture(directory);
@@ -79,10 +83,14 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
                 now += 24;
                 return { ok: false, errorCode: 'selector_not_found' };
             },
-            dispatchPageQuery: async ({ actionKind }) => {
+            dispatchPageQuery: async ({ actionKind, payload }) => {
                 if (actionKind !== 'getInteractionState') now += 20;
                 if (actionKind === 'waitFor') return { ok: false, errorCode: 'timed_out' };
-                if (actionKind === 'check') return { ok: true, data: { check: { met: true, expected: 'Visible', observed: 'Visible' } } };
+                if (actionKind === 'check') {
+                    if (payload.locator === '#missing') return { ok: false, errorCode: 'selector_not_found' };
+                    const met = payload.locator !== '#not-saved';
+                    return { ok: true, data: { check: { met, expected: 'Visible', observed: met ? 'Visible' : 'Missing' } } };
+                }
                 return actionKind === 'queryElements' ? { ok: false, errorCode: 'selector_not_found' } : { ok: true, data: {} };
             },
         } }),
@@ -110,7 +118,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         });
     };
     const resolveInputControl = options.automationChapters ? automation.getInputControl : () => control;
-    const control = options.automationChapters ? automation.getInputControl({ browserSessionId: 'session', viewId: 'view' })
+    const control = options.automationChapters ? automation.getInputControl({ browserSessionId: 'session', viewId: options.automationViewId ?? 'view' })
         : createSurfaceInputControl();
     const encoded: Buffer[] = [];
     let sequence = 0;
@@ -228,8 +236,8 @@ const start = { browserSessionId: 'session', viewId: 'view', profileId: 'profile
     navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend', recordingId: 'browser_recording_view_0_1000',
     mediaTarget: { sessionId: 'session', messageLocalId: 'recording' } } as const;
 
-async function startRecording(runtime: Awaited<ReturnType<typeof setup>>) {
-    const result = await runtime.execute('browser.recording.start', start);
+async function startRecording(runtime: Awaited<ReturnType<typeof setup>>, input: Omit<typeof start, 'viewId'> & { viewId: string } = start) {
+    const result = await runtime.execute('browser.recording.start', input);
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result).toMatchObject({ ok: true, result: { status: 'started' } });
     return 'browser_recording_view_0_1000';
@@ -398,11 +406,132 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                         requestIds: ['click-present', 'click-attempt'] }],
                 }] } },
                 views: new Map([['desktop', { actions, recordings: [
-                    { recordingId: film.recordingId, coverage: 'complete', chapters: film.chapters },
+                    { recordingId: film.recordingId, coverage: 'complete', chapters: [...film.chapters] },
                 ] }]]),
             });
             expect(tryIt.steps[0]?.moments).toEqual(film.chapters.map(({ chapterId }) => ({ recordingId: film.recordingId, chapterId })));
             expect(tryIt.steps[0]?.actions.map(({ requestId }) => requestId)).toEqual(actionRequestIds);
+        } finally { await runtime.dispose(); }
+    });
+
+    it.each([
+        { case: 'deciding chapter present', first: 0, last: 4, kept: true },
+        { case: 'only the earlier technical check was recorded', first: 0, last: 0, kept: false },
+        { case: 'only later checks were recorded', first: 2, last: 4, kept: false },
+    ])('reopens the exact Check picture in Review when $case', async ({ first, last, kept }) => {
+        const { readTryItMoment } = await import(new URL(
+            '../../../../../ui/sources/components/reviews/tryIt/tryItReport.ts', import.meta.url,
+        ).href) as { readTryItMoment: typeof import('@happier-dev/protocol/reviews/reviewTryItV1').readReviewTryItMomentV1 };
+        const round = { reviewId: 'review', roundOrdinal: 1 };
+        const reviewerId = 'tester';
+        const invocationId = 'review-invocation';
+        const view = { browserSessionId: start.browserSessionId,
+            viewId: reviewTryItViewIdV1(round, reviewerId, 'desktop', invocationId) };
+        const runtime = await setup({ automationChapters: true, automationViewId: view.viewId });
+        try {
+            const request = { ...view, v: 1, requestedBy: 'agent', requesterRef: { kind: 'session', id: view.browserSessionId },
+                navigationGeneration: 0, timeoutMs: 5_000 } as const;
+            const context = { authority: 'account_automation', defaultSessionId: view.browserSessionId } as const;
+            const checks = [
+                ['earlier', '#missing'], ['deciding', '#not-saved'], ['later', '#missing'],
+                ['repeat', '#not-saved'], ['second-attempt', '#saved'],
+            ] as const;
+            let stored: ReturnType<typeof recordingResult> | undefined;
+            for (const [index, [automationRequestId, locator]] of checks.entries()) {
+                const at = 1_100 + index * 100;
+                if (index === first) {
+                    runtime.setNow(at - 50);
+                    await startRecording(runtime, { ...start, viewId: view.viewId });
+                    runtime.frame();
+                }
+                runtime.setNow(at);
+                await expect(runtime.automationRoutes.dispatch('browser.automation.check', {
+                    ...request, automationRequestId, actionKind: 'check', payload: { locator, expect: { kind: 'visible' } },
+                }, context)).resolves.toMatchObject(locator === '#missing' ? { status: 'failed', errorCode: 'selector_not_found' }
+                    : { status: 'succeeded', check: { met: locator === '#saved' } });
+                if (index === last) {
+                    await expect(runtime.automationRoutes.dispatch('browser.automation.snapshot', {
+                        ...request, automationRequestId: 'told', actionKind: 'snapshot', payload: {},
+                    }, context)).resolves.toMatchObject({ status: 'succeeded' });
+                    runtime.setNow(at + 75);
+                    runtime.frame();
+                    stored = recordingResult(await runtime.execute('browser.recording.stop', {
+                        recordingId: start.recordingId, navigationGenerationEnd: 0,
+                    }));
+                }
+            }
+            if (!stored) throw new Error('Expected retained Session recording.');
+            const actions = runtime.automation.readReviewActions(view);
+            const chapterFor = (id: string) => stored.actionChapters.find(chapter =>
+                chapter.chapterId === actions.find(action => action.requestId === id)?.timelineEntryId);
+            const sessionId = view.browserSessionId;
+            const result = await materializeWorkflowSessionReview({
+                sessionId, localInputId: 'input', context: { surface: 'agent' },
+                agentId: 'claude', serverId: 'home', workspace: { machineId: 'machine', path: runtime.directory },
+                comments: async () => { throw new Error('No finding is published'); },
+                rawText: JSON.stringify({ reviewOutcome: 'complete', summary: 'Tried.', overviewMarkdown: 'Tried.', findings: [],
+                    tryIt: { notCovered: [], scenarios: [{ scenarioId: 'save-filter', title: 'Save a filter', steps: [
+                        { stepId: 'verify', targetId: 'desktop', title: 'Verify the filter', verdict: 'failed',
+                            requestIds: ['earlier', 'deciding', 'later', 'repeat'] },
+                        { stepId: 'verify', targetId: 'desktop', title: 'Verify the filter', verdict: 'passed',
+                            attempt: 2, requestIds: ['second-attempt'] },
+                        { stepId: 'look', targetId: 'desktop', title: 'Look at the page', verdict: 'passed', requestIds: ['told'] },
+                    ] }] },
+                }),
+                params: { runId: 'run', step: { id: 'review' },
+                    workspace: { machineId: 'machine', directory: runtime.directory, checkoutRootPath: runtime.directory },
+                    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+                        invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: invocationId },
+                    input: { values: [{ reviewRound: round }, { kind: 'review_session.v1', reviewerId,
+                        tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] } }] } },
+                readTryItView: async requested => {
+                    expect(requested).toEqual(view);
+                    return {
+                        actions: runtime.automation.readReviewActions(requested),
+                        recordings: runtime.recording.service.listRecordingsForView(requested).map(recording => ({
+                            recordingId: recording.recordingId, durationMs: recording.durationMs,
+                            coverage: recording.outcomeReason === 'user_stopped' ? 'complete' : 'partial',
+                            sessionId: runtime.recording.readMediaSessionId(recording.recordingId) ?? undefined,
+                            mediaRef: recording.mediaRef,
+                            chapters: recording.actionChapters.filter(chapter => chapter.requesterClass === 'agent'),
+                        })),
+                    };
+                },
+            });
+            if (result.kind !== 'completed') throw new Error(`The tester did not complete: ${JSON.stringify(result)}`);
+            const storedRunResult = join(runtime.directory, 'review-run-result.json');
+            await writeFile(storedRunResult, JSON.stringify(result.result));
+            const report = ReviewStartTerminalValueV1Schema.parse(JSON.parse(await readFile(storedRunResult, 'utf8')))
+                .perEngineOutcome[0]?.tryIt;
+            if (!report) throw new Error('Expected the stored Run result to contain Try it.');
+            const [failed, retried, told] = report.steps;
+            expect(failed).toMatchObject({ verdict: 'failed', verification: 'checked', observed: 'Missing' });
+            expect(retried).toMatchObject({ verdict: 'passed', verification: 'checked', attempt: 2 });
+            expect(told).toMatchObject({ verification: 'self_reported' });
+            expect(readTryItMoment(report, told!)).toMatchObject({ atMs: chapterFor('told')!.endOffsetMs });
+            const deciding = chapterFor('deciding');
+            expect(Boolean(deciding)).toBe(kept);
+            if (deciding) {
+                expect(readTryItMoment(report, failed!)).toMatchObject({
+                    startMs: deciding.startOffsetMs, atMs: deciding.endOffsetMs,
+                    stillAtMs: deciding.stillOffsetMs ?? deciding.endOffsetMs,
+                });
+            } else {
+                expect(readTryItMoment(report, failed!)).toBeNull();
+            }
+            const second = chapterFor('second-attempt');
+            const secondMoment = readTryItMoment(report, retried!);
+            if (second) expect(secondMoment).toMatchObject({ atMs: second.endOffsetMs });
+            else expect(secondMoment).toBeNull();
+            // Pre-identity reports can contain technical or surviving sibling chapters. Older single-check passes can still be shown.
+            const legacy = { ...report, steps: report.steps.map(({ decidingChapterId: _deciding, ...step }) => step) };
+            expect(readTryItMoment(legacy, legacy.steps[0]!)).toBeNull();
+            expect(readTryItMoment(legacy, legacy.steps[1]!)).toEqual(secondMoment);
+            expect(readTryItMoment(legacy, legacy.steps[2]!)).toEqual(readTryItMoment(report, told!));
+            const compared = projectReviewBeforeAfterV1(report, { kind: 'unavailable', reason: 'run_not_found' });
+            expect(compared.steps[0]?.after).toMatchObject(deciding ? {
+                kind: 'session_recording', atMs: deciding.stillOffsetMs ?? deciding.endOffsetMs,
+            } : { kind: 'unavailable', reason: 'capture_unavailable' });
         } finally { await runtime.dispose(); }
     });
 
@@ -453,7 +582,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                     ],
                 }] } },
                 views: new Map([[scenario.targetId, { actions: runtime.automation.readReviewActions(view), recordings: [
-                    { recordingId: film.recordingId, coverage: 'complete', chapters: film.chapters },
+                    { recordingId: film.recordingId, coverage: 'complete', chapters: [...film.chapters] },
                 ] }]]),
             });
             expect.soft(tryIt.steps[0]).toMatchObject({ actions: [{ requestId: 'retried-click' }], moments: [
@@ -461,7 +590,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 { recordingId: film.recordingId, chapterId: retried?.chapterId },
             ] });
             expect.soft(tryIt.steps[0]).not.toHaveProperty('reason');
-            const { drafts } = captureWorkflowReviewV1({ kind: 'review', ...round, reviewerId, scenarios: [scenario] }, tryIt);
+            const { drafts } = captureWorkflowReviewV1({ scenarios: [scenario] }, tryIt);
             expect(drafts).toMatchObject([{ unresolved: [], definition: { blocks: [
                 { kind: 'group', purpose: 'setup' },
                 { actionId: 'browser.automation.click', input: { payload: { kind: 'literal', value: { locator: '#save-filter' } } } },
@@ -613,7 +742,9 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             const recordingId = await startRecording(runtime);
             runtime.frame();
             const view = { browserSessionId: 'session', viewId: 'view' };
-            const chapterCount = runtime.automation.getTimeline(view).maxEntries + 1;
+            const { maxEntries } = runtime.automation.getTimeline(view);
+            if (maxEntries === undefined) throw new Error('Expected the Browser timeline entry limit.');
+            const chapterCount = maxEntries + 1;
             await automate(runtime, 'action-0');
             const firstChapterId = runtime.automation.getTimeline(view).entries[0]?.timelineEntryId;
             for (let action = 1; action < chapterCount; action++) await automate(runtime, `action-${action}`);
