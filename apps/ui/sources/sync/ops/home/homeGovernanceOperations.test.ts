@@ -958,7 +958,8 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
     }
 });
 
-it.each(['plain', 'e2ee'] as const)('offers Team Start to eligible Plain and E2EE members on the provider Connect press (%s custodian)', async (mode) => {
+it.each([['plain', 'default'], ['e2ee', 'default'], ['e2ee', 'ask']] as const)(
+    'submits Home and Team provider form presses and offers Team Start (%s custodian, %s App policy)', async (mode, policy) => {
     const { Platform } = await import('react-native');
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
     const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -970,7 +971,13 @@ it.each(['plain', 'e2ee'] as const)('offers Team Start to eligible Plain and E2E
     const { BrokerJobV1Schema, SignedBrokerEntryV1Schema, computeBrokerEntryDigestV1, verifyBrokerOwnerSignatureV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
     const { BrokerPermissionEnrollmentV1Schema, createBrokerPermissionSigningInputV1 } =
         await import('@happier-dev/protocol/broker/brokerPermissionV1');
-    const { prepareComputeProviderConnect } = await import('./homeComputeBroker');
+    const { prepareComputeProviderConnect, prepareComputeProviderReplace } = await import('./homeComputeBroker');
+    const { connectHomeComputeProvider, replaceHomeComputeProviderKey } = await import('./homeComputeOperations');
+    const { connectTeamComputeProvider, replaceTeamComputeProviderKey } = await import('../teams/teamComputeOperations');
+    const { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 } =
+        await import('@happier-dev/protocol/home/governance');
+    const { TEAM_COMPUTE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/teams/actionIdsV1');
+    const { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema } = await import('@happier-dev/protocol/machines/managed/homeComputeV1');
     const { z } = await import('zod/mini');
     const previousPlatform = Platform.OS;
     const browserStorage = installLocalStorageMock();
@@ -1001,15 +1008,15 @@ it.each(['plain', 'e2ee'] as const)('offers Team Start to eligible Plain and E2E
             signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(index + 11)), 'base64url'),
         })));
         const preparePath = '/v1/teams/compute/providers/start-permissions/prepare';
-        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
-        const read = { revision: 1, brokerRequired: true as const, isDeploymentLocked: false, providers: [],
-            choices: [{ name: 'E2B', provider, service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' } }],
+        const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
+        const choice = { name: 'Boat', provider, service: { pluginId: 'happier.machine.boat', localId: 'boat-account' } };
+        const read = { revision: 1, brokerRequired: true as const, isDeploymentLocked: false, providers: [], choices: [choice],
             memberLimit: { revision: 1, standardHoursPerMemberPerMonth: null } };
         harness.answer(serverId, `POST ${preparePath}`, { body: { recipients } });
         const prepared = await prepareComputeProviderConnect({ scope, read, teamId }, { provider, key: 'provider-key-in-form' });
         expect(prepared).not.toHaveProperty('kind');
-        if ('kind' in prepared) throw new Error('Expected the App to prepare the Team provider');
-        const job = z.object({ brokerJob: BrokerJobV1Schema }).parse(prepared).brokerJob;
+        if (!('brokerJob' in prepared)) throw new Error('Expected the App to prepare the Team provider');
+        const job = BrokerJobV1Schema.parse(prepared.brokerJob);
         const { enrollment, teamStartPermissions } = z.object({ enrollment: z.looseObject(SignedBrokerEntryV1Schema.shape),
             teamStartPermissions: z.array(BrokerPermissionEnrollmentV1Schema) }).parse(job.input);
         const entry = enrollment.entry;
@@ -1024,6 +1031,63 @@ it.each(['plain', 'e2ee'] as const)('offers Team Start to eligible Plain and E2E
                 createBrokerPermissionSigningInputV1(grant.permission))).toBe(true);
         }
         expect(JSON.stringify(prepared)).not.toContain('provider-key-in-form');
+
+        if (policy === 'ask') {
+            await harness.requireUiApproval(serverId, [HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
+                TEAM_COMPUTE_ACTION_IDS_V1.connect, TEAM_COMPUTE_ACTION_IDS_V1.replaceKey]);
+        }
+        const target = { scope, address: { serverId, teamId } };
+        const homePrepared = await prepareComputeProviderConnect({ scope, read }, { provider, key: 'provider-key-in-form' });
+        if (!('brokerJob' in homePrepared)) throw new Error('Expected the App to prepare the Home provider');
+        for (const [owner, connect] of [['home', homePrepared], ['teams', prepared]] as const) {
+            const team = owner === 'teams';
+            const ownerFields = team ? { teamId } : {};
+            const connectPath = `/v1/${owner}/compute/providers/connect`;
+            const replacePath = `/v1/${owner}/compute/providers/key/replace`;
+            const { enrollment: saved } = BrokerHomeComputeSaveV1Schema.parse(connect.brokerJob.input);
+            const { provider: entry } = BrokerHomeComputeTermsV1Schema.parse(saved.entry.settings.rental);
+            const row = { name: choice.name, service: choice.service, entry, hasKey: true, running: 0, stopped: 0, standardHoursThisMonth: 0 };
+            const stored = { ...row, entry: { ...entry, broker: { signedEntry: { entry: saved.entry, signature: saved.signature },
+                entryDigest: computeBrokerEntryDigestV1(saved.entry) } } };
+            const { memberLimit, brokerRequired, ...compute } = read;
+            const connected = { ...compute, revision: 2, providers: [stored] };
+            const direct = { ...compute, revision: 2, providers: [row] };
+            const brokerRead = { ...connected, brokerRequired };
+            const replace = await prepareComputeProviderReplace({ scope, read: brokerRead, ...ownerFields },
+                { providerId: entry.id, key: 'replacement-key-in-form' });
+            if (!('brokerJob' in replace)) throw new Error(`Expected the App to prepare the ${owner} replacement`);
+
+            const answerFields = team ? { memberLimit } : { access: { who: 'everyone' }, plansDecide: false };
+            harness.answer(serverId, connectPath, { body: { ...brokerRead, ...answerFields } });
+            harness.answer(serverId, replacePath, { body: { ...brokerRead, ...answerFields, revision: 3 } });
+            const connectedWithBroker = await (team ? connectTeamComputeProvider(target, connect) : connectHomeComputeProvider({ scope, ...connect }));
+            const replacedWithBroker = await (team ? replaceTeamComputeProviderKey(target, replace) : replaceHomeComputeProviderKey({ scope, ...replace }));
+            expect.soft(connectedWithBroker.kind, `${owner} Broker Connect${connectedWithBroker.kind === 'failed' ? `: ${connectedWithBroker.failure.code}` : ''}`).toBe('succeeded');
+            if (connectedWithBroker.kind === 'succeeded') expect.soft(connectedWithBroker.value.revision).toBe(2);
+            expect.soft(replacedWithBroker.kind, `${owner} Broker Replace${replacedWithBroker.kind === 'failed' ? `: ${replacedWithBroker.failure.code}` : ''}`).toBe('succeeded');
+            if (replacedWithBroker.kind === 'succeeded') expect.soft(replacedWithBroker.value.revision).toBe(3);
+            const connectRequests = harness.requestsFor(connectPath);
+            const replaceRequests = harness.requestsFor(replacePath);
+            expect.soft(connectRequests, `${owner} Broker Connect HTTP requests`).toHaveLength(1);
+            expect.soft(replaceRequests, `${owner} Broker Replace HTTP requests`).toHaveLength(1);
+            if (connectRequests[0]) expect.soft(connectRequests[0].input).toEqual({ ...connect, ...ownerFields });
+            if (replaceRequests[0]) expect.soft(replaceRequests[0].input).toEqual({ ...replace, ...ownerFields });
+
+            harness.answer(serverId, connectPath, { body: { ...direct, ...answerFields } });
+            harness.answer(serverId, replacePath, { body: { ...direct, ...answerFields, revision: 3 } });
+            const directConnect = await prepareComputeProviderConnect({ scope, read: compute, ...ownerFields }, { provider, key: 'direct-connect' });
+            const directReplace = await prepareComputeProviderReplace({ scope, read: direct, ...ownerFields }, { providerId: entry.id, key: 'direct-replace' });
+            if ('kind' in directConnect || 'kind' in directReplace) throw new Error(`Expected direct ${owner} inputs`);
+            const connectedDirect = await (team ? connectTeamComputeProvider(target, directConnect) : connectHomeComputeProvider({ scope, ...directConnect }));
+            const replacedDirect = await (team ? replaceTeamComputeProviderKey(target, directReplace) : replaceHomeComputeProviderKey({ scope, ...directReplace }));
+            expect.soft(connectedDirect.kind, `${owner} direct Connect${connectedDirect.kind === 'failed' ? `: ${connectedDirect.failure.code}` : ''}`).toBe('succeeded');
+            if (connectedDirect.kind === 'succeeded') expect.soft(connectedDirect.value.revision).toBe(2);
+            expect.soft(replacedDirect.kind, `${owner} direct Replace${replacedDirect.kind === 'failed' ? `: ${replacedDirect.failure.code}` : ''}`).toBe('succeeded');
+            if (replacedDirect.kind === 'succeeded') expect.soft(replacedDirect.value.revision).toBe(3);
+            expect.soft(harness.requestsFor(connectPath).at(-1)?.input).toEqual({ ...directConnect, ...ownerFields });
+            expect.soft(harness.requestsFor(replacePath).at(-1)?.input).toEqual({ ...directReplace, ...ownerFields });
+        }
+        expect.soft(harness.artifacts(serverId).list()).toHaveLength(0);
 
         harness.answer(serverId, `POST ${preparePath}`, { status: 403, body: { error: 'team_forbidden' } });
         const refused = await prepareComputeProviderConnect({ scope, read, teamId }, { provider, key: 'provider-key-in-form' });

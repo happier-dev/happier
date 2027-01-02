@@ -1,6 +1,7 @@
 import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { projectAccountErasureHistory } from '../accountErasureHistory.js';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
+import { COMPUTE_PROVIDER_KEY_FIELD } from './computeProviderFields.js';
 import { lazyActionSpecArray, type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import {
   HomeAccountDeleteResultV1Schema,
@@ -422,7 +423,7 @@ function createHomeComputeActionSpecs() {
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('provider.pluginId', 'Provider plugin', { required: true }),
       approvalField('provider.localId', 'Provider', { required: true }),
-      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      COMPUTE_PROVIDER_KEY_FIELD,
       approvalField('configuration', 'Provider settings', { widget: 'json' }),
     ] },
     safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
@@ -436,7 +437,7 @@ function createHomeComputeActionSpecs() {
     inputHints: { description: 'Use a new key for this provider. It must belong to the same provider account.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('providerId', 'Provider ID', { required: true }),
-      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      COMPUTE_PROVIDER_KEY_FIELD,
       approvalField('configuration', 'Provider settings', { widget: 'json' }),
     ] },
     safety: 'danger', sideEffectClass: 'danger', changesAccount: true,

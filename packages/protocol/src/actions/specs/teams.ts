@@ -1,4 +1,5 @@
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
+import { COMPUTE_PROVIDER_KEY_FIELD } from './computeProviderFields.js';
 import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, TeamComputeProviderConnectInputV1Schema,
   TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema,
   TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
@@ -938,7 +939,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('provider.pluginId', 'Provider plugin', { required: true }),
       approvalField('provider.localId', 'Provider', { required: true }),
-      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      COMPUTE_PROVIDER_KEY_FIELD,
       approvalField('configuration', 'Provider settings', { widget: 'json' }),
     ] },
   }),
@@ -953,7 +954,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       TEAM_ID_FIELD,
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('providerId', 'Provider ID', { required: true }),
-      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      COMPUTE_PROVIDER_KEY_FIELD,
       approvalField('configuration', 'Provider settings', { widget: 'json' }),
     ] },
   }),
