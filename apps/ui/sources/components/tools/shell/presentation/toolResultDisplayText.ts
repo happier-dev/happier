@@ -27,19 +27,25 @@ export function resolveToolResultPreview(result: unknown): string | null {
         ?? readAcpToolResultText(record);
 }
 
+export function readToolResultTextPart(block: unknown, shape: 'tool' | 'acp' = 'tool'): string | null {
+    let record = asRecord(block);
+    if (record?.type === 'content' && Object.keys(record).every((key) => key === 'type' || key === 'content')) {
+        record = asRecord(record.content);
+    } else if (shape === 'acp') {
+        return null;
+    }
+    if (!record || record.type !== 'text' || typeof record.text !== 'string'
+        || Object.keys(record).some(key => key !== 'type' && key !== 'text')) return null;
+    return record.text;
+}
+
 function readContentParts(value: unknown, shape: 'tool' | 'acp'): string[] | null {
     if (!Array.isArray(value)) return shape === 'tool' && typeof value === 'string' ? [value] : null;
     const lines: string[] = [];
     for (const block of value) {
-        let record = asRecord(block);
-        if (record?.type === 'content' && Object.keys(record).every((key) => key === 'type' || key === 'content')) {
-            record = asRecord(record.content);
-        } else if (shape === 'acp') {
-            return null;
-        }
-        if (!record || record.type !== 'text' || typeof record.text !== 'string'
-            || Object.keys(record).some(key => key !== 'type' && key !== 'text')) return null;
-        lines.push(record.text);
+        const text = readToolResultTextPart(block, shape);
+        if (text === null) return null;
+        lines.push(text);
     }
     return lines;
 }

@@ -43,6 +43,11 @@
       "types": "./dist/protocol/runtimeDescriptorV1.d.ts",
       "default": "./dist/protocol/runtimeDescriptorV1.js"
     },
+    "./protocol/scriptOutput": {
+      "happier-source": "./src/protocol/scriptOutput.ts",
+      "types": "./dist/protocol/scriptOutput.d.ts",
+      "default": "./dist/protocol/scriptOutput.js"
+    },
     "./agent/runtime/appServer/turnInput": {
       "happier-source": "./src/agent/runtime/appServer/turnInput.ts",
       "types": "./dist/agent/runtime/appServer/turnInput.d.ts",

@@ -1,3 +1,4 @@
+import { readCodexScriptOutputParts } from '@happier-dev/plugins-codex/protocol/scriptOutput';
 import {
   ScriptToolInputV2Schema,
   ScriptToolResultV2Schema,
@@ -12,6 +13,7 @@ import type {
 
 import { formatElapsedSecondsNumber } from '@/components/machines/durationWords';
 import { t } from '@/text';
+import { formatRawResult, readToolResultTextPart } from '@/components/tools/shell/presentation/toolResultDisplayText';
 
 import {
   toolTextBlock,
@@ -40,11 +42,14 @@ function nonEmpty(value: string | undefined | null): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
 }
 
-function formatReturned(output: unknown): string | null {
+function formatReturned(output: unknown, native: boolean): string | null {
   if (output === undefined || output === null) return null;
   if (typeof output === 'string') return nonEmpty(output);
   try {
-    return JSON.stringify(output, null, 2);
+    const parts = native ? readCodexScriptOutputParts(output) : null;
+    return parts
+      ? parts.map(part => readToolResultTextPart(part) ?? formatRawResult(part)).join('\n')
+      : formatRawResult(output);
   } catch {
     return String(output);
   }
@@ -170,7 +175,7 @@ export function parseScriptToolEnvelope(tool: ToolCall): ScriptToolEnvelope {
         ? tool.input.code
         : '',
     language: input?.language ?? 'javascript',
-    returned: formatReturned(result?.output),
+    returned: formatReturned(result?.output, input?.origin === 'native'),
     stdout: nonEmpty(result?.stdout),
     stderr: nonEmpty(result?.stderr),
     error: nonEmpty(result?.error) ?? nonEmpty(plainError),

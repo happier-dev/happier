@@ -2,6 +2,8 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import { createReducer, reducer } from '@happier-dev/session-core';
+import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import type {
@@ -10,6 +12,10 @@ import type {
   ToolCallMessage,
 } from '@happier-dev/session-core/messages';
 import { describe, expect, it, vi } from 'vitest';
+
+import {
+  createCodexAppServerToolEventProjector,
+} from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/projection/toolEvents';
 
 import {
   createTestSessionTranscriptSource,
@@ -88,7 +94,7 @@ const children = (count: number): Message[] =>
     },
   }));
 
-async function renderCard(tool: ToolCall, messages: Message[]) {
+async function renderCard(tool: ToolCall, messages: Message[], displaySettings = settingsDefaults) {
   return renderWithSessionTranscriptSource(
     <ToolView
       tool={tool}
@@ -96,7 +102,7 @@ async function renderCard(tool: ToolCall, messages: Message[]) {
       messages={messages}
       sessionId="s1"
       messageId="m1"
-      displaySettings={settingsDefaults}
+      displaySettings={displaySettings}
     />,
     createTestSessionTranscriptSource(),
   );
@@ -113,6 +119,74 @@ function ScriptPermissionRow({ sessionId, serverId }: { sessionId: string; serve
 }
 
 describe('Script in the transcript shells', () => {
+  it.each([
+    { title: 'projected content', stored: false, output: [
+      { type: 'input_text', text: 'Script completed\nWall time 0.1 seconds\nOutput:\n' },
+      { type: 'input_text', text: 'First returned line' },
+      { type: 'input_text', text: 'Second returned line' },
+      { type: 'input_image', image_url: 'data:image/png;base64,AA==' },
+    ], text: 'Script completed\nFirst returned line\nSecond returned line',
+      media: '"image_url": "data:image/png;base64,AA=="' },
+    { title: 'stored content from a yielded cell', stored: true, output: [
+      [
+        { type: 'input_text', text: 'Script running with cell ID 42' },
+        { type: 'input_text', text: 'Returned before waiting' },
+      ],
+      [
+        { type: 'input_text', text: 'Script completed' },
+        { type: 'input_text', text: 'Returned after waiting' },
+      ],
+    ], text: 'Script running with cell ID 42\nReturned before waiting\nScript completed\nReturned after waiting' },
+    { title: 'ordinary object', stored: false, output: { status: 42 }, text: '{\n  "status": 42\n}' },
+    { title: 'ordinary list of records', stored: false, output: [
+      { type: 'text', text: 'This is data' },
+    ], text: '[\n  {\n    "type": "text",\n    "text": "This is data"\n  }\n]' },
+  ])('shows $title in the Script summary and phone details', async ({ stored, output, text, media }) => {
+    const callId = 'returned-output';
+    const code = 'text("First returned line");';
+    const project = createCodexAppServerToolEventProjector().project;
+    const raw = (item: Record<string, unknown>) => project({
+      method: 'rawResponseItem/completed', scopeId: 'turn', notificationParams: { item },
+    });
+    const data = stored ? [
+      { type: 'tool-call', callId, name: 'Script', input: { code, origin: 'native', cellId: '42' } },
+      { type: 'tool-result', callId, output: { output }, isError: false },
+    ] : [
+      ...raw({ type: 'custom_tool_call', call_id: callId, name: 'exec', input: code }),
+      ...raw({ type: 'custom_tool_call_output', call_id: callId, output }),
+    ].map(({ sidechainId, ...event }) => sidechainId === null ? event : { ...event, sidechainId });
+    const rows = data.map((event, index) => {
+      const row = normalizeRawMessage(`returned-${index}`, null, 10 + index, {
+        role: 'agent', content: { type: 'acp', agentId: 'codex', data: event },
+      }, { seq: index + 1 });
+      if (!row) throw new Error('Expected the projected event to be a transcript row');
+      return row;
+    });
+    const { messages } = reducer(createReducer(), rows);
+    const message = messages.find(message => message.kind === 'tool-call' && message.tool.id === callId);
+    if (message?.kind !== 'tool-call') throw new Error('Expected a Script row');
+
+    const card = await renderCard(message.tool, message.children, {
+      ...settingsDefaults, toolViewDetailLevelByToolName: { Script: 'summary' },
+    });
+    const phone = await renderWithSessionTranscriptSource(
+      <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+        <ToolFullView tool={message.tool} messages={message.children} owningMessageId={message.id} metadata={null} />
+      </HappierUiPlatformProvider>,
+      createTestSessionTranscriptSource(),
+    );
+    try {
+      for (const screen of [card, phone]) {
+        const returned = screen.getTextContent(screen.findByTestId('script-view-returned')!);
+        expect(returned).toContain(text);
+        if (media) expect(returned).toContain(media);
+      }
+    } finally {
+      await card.unmount();
+      await phone.unmount();
+    }
+  });
+
   it('keeps one parent permission before hydration, after child arrival and while expanded', async () => {
     const previous = storage.getState();
     const serverId = 'script-permission-home';

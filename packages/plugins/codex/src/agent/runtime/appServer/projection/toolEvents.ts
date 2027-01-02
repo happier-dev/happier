@@ -1,6 +1,7 @@
 import { formatMcpToolWireNameV1, parseMcpToolWireNameV1, tailLiveToolOutput } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { resolveCodexMcpWireServerName } from '../../../mcp/serverKeys.js';
+import { asCodexScriptTextPart, readCodexScriptStatus } from '../../../../protocol/scriptOutput.js';
 import { mapCodexRolloutEventToActions } from '../../../rollout/projection/actions.js';
 import {
   formatCodexMcpToolSource,
@@ -495,15 +496,8 @@ type ScriptCell = {
   finished?: boolean;
 };
 
-function readScriptStatus(output: unknown): string | undefined {
-  // Codex rust-v0.162.1 emits a separate header content item before script output.
-  const first = Array.isArray(output) ? asRecord(output[0]) : null;
-  const text = typeof output === 'string' ? output : first?.type === 'input_text' ? first.text : null;
-  return typeof text === 'string' ? text.split('\n', 1)[0] : undefined;
-}
-
 function hasScriptOutput(result: ToolResult): boolean {
-  if (result.isError || readScriptStatus(result.output) !== 'Script completed') return true;
+  if (result.isError || readCodexScriptStatus(result.output)?.kind !== 'completed') return true;
   if (Array.isArray(result.output)) return result.output.length > 1;
   return typeof result.output !== 'string' || result.output.trim() !== 'Script completed';
 }
@@ -512,9 +506,8 @@ function isNativeCommandRelayResult(result: ToolResult, commandResult: ToolResul
   const command = asRecord(commandResult?.output);
   const { output } = result;
   if (result.isError || typeof command?.aggregatedOutput !== 'string'
-    || !Array.isArray(output) || output.length !== 2 || asRecord(output[0])?.type !== 'input_text') return false;
-  const echoed = asRecord(output[1]);
-  return echoed?.type === 'input_text' && echoed.text === command.aggregatedOutput;
+    || !Array.isArray(output) || output.length !== 2 || !asCodexScriptTextPart(output[0])) return false;
+  return asCodexScriptTextPart(output[1])?.text === command.aggregatedOutput;
 }
 
 // Match only the direct native command output relay.
@@ -771,20 +764,19 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
         if (scope && script && !publishedByScope.get(scopeId)?.has(localKey('script-output', id))) {
           getOrCreateScopePublished(scopeId).add(localKey('script-output', id));
           if (item.type === 'function_call_output') script.pendingWaits -= 1;
-          const status = readScriptStatus(item.output);
+          const status = readCodexScriptStatus(item.output);
           // Codex reports a declined child again as a generic Script failure. Keep the
           // raw output for inspection and let the child's typed result carry the refusal.
-          const isError = status === 'Script terminated'
-            || (status?.startsWith('Script failed') && script.childOutcome !== 'declined');
+          const isError = status?.kind === 'terminated'
+            || (status?.kind === 'failed' && script.childOutcome !== 'declined');
           script.result = { type: 'tool-result', callId: id, sidechainId: null, output: item.output,
             ...(isError ? { isError: true } : {}) };
-          const cellId = /^Script running with cell ID (\S+)$/.exec(status ?? '')?.[1];
-          if (cellId) {
-            script.cellId = cellId;
-            scope.cells.set(cellId, script);
+          if (status?.kind === 'running') {
+            script.cellId = status.cellId;
+            scope.cells.set(status.cellId, script);
             if (script.pendingWaits === 0) scope.active.delete(script);
             // Keep yielded output if the host reported more than a status header.
-            if (Array.isArray(item.output) ? item.output.length > 1 : status !== item.output) script.output.push(item.output);
+            if (Array.isArray(item.output) ? item.output.length > 1 : status.line !== item.output) script.output.push(item.output);
             if (!script.commandOutputRelay || script.output.length) publishScript(script, projected);
           } else {
             scope.active.delete(script);
