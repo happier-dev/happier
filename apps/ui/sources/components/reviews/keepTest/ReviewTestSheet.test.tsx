@@ -875,7 +875,10 @@ it('keeps a test that fails where the tester saw it fail, with its check unchang
   expect(screen.getTextContent()).toContain('1,284 transactions');
   await screen.pressByTestIdAsync('review-test:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
-  expect(writes()[0]!.definition).toEqual((starts()[0]!.source as { definition: unknown }).definition);
+  expect(writes()[0]!.definition).toEqual({
+    ...(starts()[0]!.source as { definition: WorkflowDefinitionV1 }).definition,
+    savedFrom: expect.objectContaining({ reviewId: 'review' }),
+  });
   await screen.unmount();
 });
 
