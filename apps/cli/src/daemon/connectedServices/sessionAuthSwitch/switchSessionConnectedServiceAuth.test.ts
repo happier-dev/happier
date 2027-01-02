@@ -36,6 +36,7 @@ import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '@/dae
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
+import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
 import { isPidSafeHappySessionProcess } from '@/daemon/pidSafety';
 import { adoptTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
@@ -633,6 +634,189 @@ describe('switchSessionConnectedServiceAuth', () => {
       runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.muse'] } });
   });
   afterAll(async () => { await catalogRuntime?.dispose(); });
+  it('acknowledges a native sign-in restart while the runner is answering ahead of the daemon turn event', async () => {
+    const sessionId = 'sess_1';
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const tracked = trackedSession({ pid: process.pid, spawnOptions: {
+      directory: '/tmp/project',
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      connectedServices: codexBindings('original'),
+    } });
+    const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const lifetime = new AbortController();
+    const retired = Promise.withResolvers<void>();
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const messageQueue = new MessageQueue2<string, string>(mode => mode);
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue,
+      session: { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) },
+    });
+    const receiveAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+      readHoldCurrent: async () => true,
+    });
+    let runnerHeldAtRestart = false;
+    try {
+      messageQueue.pushImmediate('active answer', 'original');
+      await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal }))
+        .resolves.toMatchObject({ message: 'active answer', mode: 'original' });
+      const result = await switchSessionConnectedServiceAuth({
+        core: createCore(), getChildren: () => [tracked],
+        postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+        turnDeferral: { queue, signal: lifetime.signal,
+          prepareRunnerHold: (signal, acknowledge) => prepareSessionRunnerRestartAdmission({
+            expectedPid: tracked.pid, signal, acknowledgeForegroundWait: acknowledge, accountChoice: true,
+            callRpc: (request, requestSignal) => receiveAdmission(request, requestSignal ?? signal),
+          }) },
+        api: { listConnectedServiceProfiles: async () => ({ serviceId, profiles: [] }) },
+        resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+        persistSessionBindings: async () => {},
+        restartSession: async (_tracked, _acknowledge, _signal, heldAdmission) => {
+          runnerHeldAtRestart = heldAdmission !== undefined;
+          retired.resolve();
+        },
+        hotApply: async () => { throw new Error('Native sign-in requires a replacement runner'); },
+        registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+        request: { sessionId, agentId: 'codex', bindings: { v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'native' },
+        } } },
+      });
+      expect(result).toMatchObject({ ok: true, action: 'restart_requested' });
+      expect(runnerHeldAtRestart).toBe(false);
+      consumer.releaseInputBatch();
+      await retired.promise;
+      expect(runnerHeldAtRestart).toBe(true);
+    } finally {
+      lifetime.abort();
+      consumer.releaseInputBatch();
+      await queue.cancelAll('daemon_shutdown');
+    }
+  });
+
+  it.each(['working Run', 'two choices'] as const)('keeps a resting lead available during an account choice (%s)', async (testCase) => {
+    const sessionId = 'sess_1';
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+    const tracked = trackedSession({ pid: process.pid, processStartTimeMs: 1, spawnOptions: {
+      directory: '/tmp/project', backendTarget, connectedServices: codexBindings('original'),
+    } });
+    const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const lifetime = new AbortController();
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const messageQueue = new MessageQueue2<string, string>(mode => mode);
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue, session: { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) },
+    });
+    const receiveAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: consumer.observeForegroundInputBoundary, readHoldCurrent: async () => true,
+    });
+    const prepare = (signal: AbortSignal, acknowledge?: () => void) => prepareSessionRunnerRestartAdmission({
+      expectedPid: tracked.pid, signal, acknowledgeForegroundWait: acknowledge, accountChoice: true,
+      callRpc: (request, requestSignal) => receiveAdmission(request, requestSignal ?? signal),
+    });
+    const workingObserved = Promise.withResolvers<void>();
+    const firstApplication = Promise.withResolvers<void>();
+    const finishFirst = Promise.withResolvers<void>();
+    const secondListed = Promise.withResolvers<void>();
+    const applied: string[] = [];
+    let replacementSignaled = false;
+    const common: Omit<SwitchTestInput, 'request'> = {
+      core: createCore(), getChildren: () => [tracked],
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      turnDeferral: { queue, signal: lifetime.signal, prepareRunnerHold: prepare },
+      api: { listConnectedServiceProfiles: async () => ({ serviceId, profiles: [
+        { profileId: 'first', status: 'connected' }, { profileId: 'second', status: 'connected' },
+      ] }) },
+      resolveContinuity: async () => ({ mode: testCase === 'working Run' ? 'restart_rematerialize' : 'hot_apply' }),
+      persistSessionBindings: async () => {},
+      restartSession: async (_tracked, _acknowledge, signal, heldRunnerAdmission) => {
+        const restart = await requestPlannedRunnerRestart({
+          sessionId, tracked, deferral: { kind: 'none' }, heldRunnerAdmission, beforeSignal: signal,
+          restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+          isProcessSafeToSignal: async () => true,
+          waitForChildTurns: (signal, admission) => waitForSessionRunnerChildTurns({
+            signal, admission, acknowledgeBoundary: workingObserved.resolve,
+            readForegroundActivity: () => null, assertSessionProcessCurrent: async () => {},
+            readRuns: async () => ({ runs: [{
+              runId: 'run', callId: 'call', sidechainId: 'sidechain', intent: 'review',
+              backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+              permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+              ioMode: 'request_response', status: 'running', startedAtMs: 1,
+            }] }),
+          }),
+          prepareSignal: prepare,
+          requestSignal: async ({ shouldSignal }) => {
+            if (!await shouldSignal()) return { status: 'skipped_stale_owner' };
+            replacementSignaled = true;
+            return { status: 'requested' };
+          },
+        });
+        if (!restart.signaled) throw new Error('Replacement did not signal');
+      },
+      hotApply: async ({ tracked: applying }) => {
+        const selected = readConnectedServiceChildSelectionsFromEnv(applying.spawnOptions?.environmentVariables ?? {})?.get(serviceId);
+        if (selected?.kind !== 'profile') throw new Error('Expected the applied account');
+        applied.push(selected.profileId);
+        if (selected.profileId === 'first') {
+          firstApplication.resolve();
+          await finishFirst.promise;
+        }
+        return { ok: true };
+      },
+      registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+    };
+    const choices: Promise<unknown>[] = [];
+    try {
+      if (testCase === 'working Run') {
+        const choice = switchSessionConnectedServiceAuth({
+          ...common, request: { sessionId, agentId: 'codex', bindings: { v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'native' },
+          } } },
+        });
+        choices.push(choice);
+        await Promise.race([workingObserved.promise, choice.then(() => {
+          throw new Error('Switch settled before observing the working Run');
+        })]);
+        const sent = rpc.runSessionPendingInput(lifetime.signal, async () => {
+          messageQueue.pushImmediate('message during Run', 'original');
+          return true;
+        });
+        const answered = consumer.waitForNextInput({ abortSignal: lifetime.signal });
+        let answer: unknown;
+        void answered.then(result => { answer = result; });
+        await vi.waitFor(() => expect(answer).toMatchObject({ message: 'message during Run', mode: 'original' }));
+        expect(await sent).toBe(true);
+        expect(replacementSignaled).toBe(false);
+      } else {
+        const choose = (profileId: string) => switchSessionConnectedServiceAuth({
+          ...common,
+          api: { listConnectedServiceProfiles: async () => {
+            if (profileId === 'second') secondListed.resolve();
+            return await common.api.listConnectedServiceProfiles({ serviceId });
+          } },
+          request: { sessionId, agentId: 'codex', bindings: codexBindings(profileId) },
+        });
+        const first = choose('first');
+        choices.push(first);
+        await firstApplication.promise;
+        const second = choose('second');
+        choices.push(second);
+        await secondListed.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        finishFirst.resolve();
+        await expect(first).resolves.toMatchObject({ ok: true, action: 'hot_applied' });
+        await expect(second).resolves.toMatchObject({ ok: true, action: 'hot_applied' });
+        expect(applied).toEqual(['first', 'second']);
+      }
+    } finally {
+      lifetime.abort();
+      finishFirst.resolve();
+      consumer.releaseInputBatch();
+      await queue.cancelAll('daemon_shutdown');
+      await Promise.allSettled(choices);
+    }
+  });
+
   it.each([
     { queued: 0, terminal: 'assistant_message_end' },
     { queued: 3, terminal: 'assistant_message_end' },

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ConnectedAccountServiceKey, QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 
-import type { SessionRunnerRestartAdmissionRelease } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { SessionRunnerRestartAdmissionUnsupportedError, type SessionRunnerRestartAdmissionRelease } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 
 type ConnectedServiceSwitchDeferralPolicy =
     | 'defer_until_turn_boundary'
@@ -70,6 +70,13 @@ type RunnerHeldSwitch = Readonly<{
     keepOnShutdown: () => Promise<unknown>;
     onSettledAfterAcknowledgement: (result: unknown) => Promise<void>;
     run: (input: RunHeldSwitch) => Promise<unknown>;
+    // The receiving runner may already be answering before the daemon sees a turn event.
+    probe?: Readonly<{
+        /** False while another restart holds the runner; a second hold would end that one. */
+        canStart: () => boolean;
+        prepare: (signal: AbortSignal, acknowledge: () => void) => Promise<SessionRunnerRestartAdmissionRelease | null>;
+        onReleaseFailure?: () => void;
+    }>;
 }>;
 
 type RunSwitch = (signal?: AbortSignal, acknowledgeBoundary?: () => void,
@@ -238,6 +245,10 @@ export function createConnectedServiceSwitchDeferralQueue(
     const turnStateBySessionId = new Map<string, SessionTurnState>();
     const pendingAccounts = new Map<string, PendingSwitch>();
     const pendingModels = new Map<string, PendingSwitch>();
+    const runnerProbes = new Map<string, Readonly<{
+        decision: Promise<'busy' | 'resting' | 'cancelled'>;
+        cancel: () => void;
+    }>>();
     const pendingFor = (target: TurnDeferralTarget) => 'kind' in target ? pendingModels : pendingAccounts;
 
     const emit = (sessionId: string, event: unknown): void | Promise<void> => (
@@ -412,6 +423,83 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
     };
 
+    const probeRunner = async (
+        sessionId: string,
+        input: ConnectedServiceSwitchRequest,
+        hold: RunnerHeldSwitch,
+        probe: NonNullable<RunnerHeldSwitch['probe']>,
+    ): Promise<unknown> => {
+        const previous = runnerProbes.get(sessionId);
+        if (previous) {
+            const decision = await previous.decision;
+            if (input.signal?.aborted) throw switchCancelled();
+            if (decision === 'resting') return await input.runSwitch(input.signal);
+            return await requestSwitch(input);
+        }
+        if (!probe.canStart()) return await input.runSwitch(input.signal);
+
+        const controller = new AbortController();
+        const decision = Promise.withResolvers<'busy' | 'resting' | 'cancelled'>();
+        const cancel = () => controller.abort();
+        const probing = { decision: decision.promise, cancel };
+        runnerProbes.set(sessionId, probing);
+        input.signal?.addEventListener('abort', cancel, { once: true });
+        const finishProbe = (result: 'busy' | 'resting' | 'cancelled') => {
+            if (runnerProbes.get(sessionId) === probing) runnerProbes.delete(sessionId);
+            input.signal?.removeEventListener('abort', cancel);
+            decision.resolve(result);
+        };
+
+        const result = Promise.withResolvers<unknown>();
+        let busy = false;
+        // The real queue takes custody synchronously on the receiving runner's
+        // busy receipt. The same RPC attempt remains live through the boundary.
+        const admission = Promise.resolve().then(() => probe.prepare(controller.signal, () => {
+            if (controller.signal.aborted || busy) return;
+            busy = true;
+            let adopted = false;
+            const selected = requestSwitch({
+                ...input,
+                runnerHold: { ...hold, probe: undefined, run: async (run) => {
+                    adopted = true;
+                    run.signal.addEventListener('abort', cancel, { once: true });
+                    if (run.signal.aborted) cancel();
+                    try {
+                        return await withConnectedServiceRunnerHold(run, async (_signal, acknowledge) => {
+                            acknowledge();
+                            return await admission;
+                        }, probe.onReleaseFailure);
+                    } finally {
+                        run.signal.removeEventListener('abort', cancel);
+                        cancel();
+                    }
+                } },
+            });
+            result.resolve(selected.finally(() => { if (!adopted) cancel(); }));
+            finishProbe('busy');
+        }));
+        void (async () => {
+            try {
+                const ready = await admission.catch((error: unknown) => {
+                    if (!busy && error instanceof SessionRunnerRestartAdmissionUnsupportedError) return null;
+                    throw error;
+                });
+                if (busy) return;
+                await ready?.().catch(() => probe.onReleaseFailure?.());
+                if (controller.signal.aborted) throw switchCancelled();
+                // Enter the normal Session transition before releasing followers.
+                // Each resting choice queues its own effect in arrival order.
+                result.resolve(input.runSwitch(input.signal));
+                finishProbe('resting');
+            } catch (error) {
+                if (busy) return; // The selected runner-held switch owns settlement.
+                result.reject(error);
+                finishProbe('cancelled');
+            }
+        })();
+        return await result.promise;
+    };
+
     const requestSwitch = async (input: ConnectedServiceSwitchRequest): Promise<unknown> => {
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return;
@@ -419,6 +507,10 @@ export function createConnectedServiceSwitchDeferralQueue(
         const target = 'kind' in input.target ? input.target : normalizeTarget(input.target);
         const pendingBySessionId = pendingFor(target);
         const pending = pendingBySessionId.get(sessionId);
+        const probe = input.runnerHold?.probe;
+        if (input.runnerHold && probe && !pending?.runnerHold) {
+            return await probeRunner(sessionId, input, input.runnerHold, probe);
+        }
         if (!input.runnerHold && !pending?.runnerHold && !input.waitForRunBoundary && shouldRunImmediately(input)) {
             return await input.runSwitch(input.signal);
         }
@@ -647,6 +739,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         } else {
             turnStateBySessionId.delete(normalizedSessionId);
         }
+        // A replaced runner ends its own check; the choice then applies to the next runner.
+        if (reason !== 'session_restarting') runnerProbes.get(normalizedSessionId)?.cancel();
         const account = pendingAccounts.get(normalizedSessionId);
         const model = pendingModels.get(normalizedSessionId);
         if (reason === 'session_restarting') {
@@ -675,6 +769,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     const cancelAll = async (reason: 'daemon_shutdown'): Promise<void> => {
         const pendingEntries = [...pendingAccounts.values(), ...pendingModels.values()];
         turnStateBySessionId.clear();
+        for (const probe of runnerProbes.values()) probe.cancel();
         await Promise.all(pendingEntries.map(async (pending) => await rejectPending(pending, reason)));
     };
 

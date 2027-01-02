@@ -616,5 +616,48 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(runSwitch).toHaveBeenCalledTimes(1);
     });
 
-
+    it.each(['ends with the replaced runner', 'meets a restart that already holds the runner'] as const)(
+        'applies the later of two resting account choices when its runner check %s', async (timing) => {
+            const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+            const secondAsked = Promise.withResolvers<void>();
+            const secondAnswer = Promise.withResolvers<null>();
+            const firstSignaled = Promise.withResolvers<void>();
+            const runnerHeld = timing === 'meets a restart that already holds the runner';
+            const applied: string[] = [];
+            const choose = (profileId: string, prepare: (signal: AbortSignal) => Promise<null>, canStart = true) => queue.requestSwitch({
+                sessionId: 'sess_1', source: 'manual', policy: 'defer_until_turn_boundary', requestIdentity: profileId,
+                target: target({ profileId }),
+                runnerHold: {
+                    receipt: { ok: true, profileId }, credentialRevision: profileId,
+                    keepOnShutdown: async () => ({ ok: true }), onSettledAfterAcknowledgement: async () => {},
+                    run: async () => { throw new Error('A resting choice uses the ordinary switch'); },
+                    probe: { canStart: () => canStart, prepare },
+                },
+                runSwitch: async () => {
+                    if (profileId === 'first') {
+                        await firstSignaled.promise;
+                        // The planned restart announces itself as its signal goes out.
+                        await queue.cancelSession('sess_1', 'session_restarting');
+                    }
+                    applied.push(profileId);
+                    return { ok: true, profileId };
+                },
+            });
+            const first = choose('first', async () => null);
+            await vi.waitFor(() => expect(queue.hasRunnerHeldSwitch('sess_1')).toBe(false));
+            await new Promise<void>(resolve => { process.nextTick(resolve); });
+            const asked = vi.fn(async (signal: AbortSignal) => {
+                secondAsked.resolve();
+                signal.addEventListener('abort', () => secondAnswer.resolve(null), { once: true });
+                return await secondAnswer.promise;
+            });
+            const second = choose('second', asked, !runnerHeld);
+            if (!runnerHeld) await secondAsked.promise;
+            firstSignaled.resolve();
+            await expect(first).resolves.toEqual({ ok: true, profileId: 'first' });
+            secondAnswer.resolve(null);
+            await expect(second).resolves.toEqual({ ok: true, profileId: 'second' });
+            expect(applied).toContain('second');
+            expect(asked).toHaveBeenCalledTimes(runnerHeld ? 0 : 1);
+        });
 });

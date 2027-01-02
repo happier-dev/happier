@@ -2641,10 +2641,11 @@ export async function switchSessionConnectedServiceAuth(
     },
   });
 
-  // Wait before taking the transition lock. A newer manual choice can replace the
-  // pending choice, and the active turn keeps its original materialized credentials.
+  // The receiving runner owns the foreground boundary. Its turn can already be
+  // running while the daemon still has no turn event to put in the queue.
   if (turnDeferral && switchReason === 'manual' && !input.dryRun
-    && (turnDeferral.queue.isTurnInFlight(sessionId) || turnDeferral.queue.hasRunnerHeldSwitch(sessionId))) {
+    && (turnDeferral.prepareRunnerHold || turnDeferral.queue.isTurnInFlight(sessionId)
+      || turnDeferral.queue.hasRunnerHeldSwitch(sessionId))) {
     const tracked = findTrackedSession(input.getChildren(), sessionId);
     const agentId = tracked ? resolveTrackedSessionCatalogAgentId(tracked) : null;
     const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.request.bindings);
@@ -2706,6 +2707,11 @@ export async function switchSessionConnectedServiceAuth(
         const runnerHold = prepareRunnerHold && admittedSelection && receipt ? {
           receipt,
           credentialRevision: JSON.stringify(admittedSelection.normalized),
+          ...(turnDeferral.queue.isTurnInFlight(sessionId) ? {} : { probe: {
+            canStart: () => tracked.plannedRestartAdmission?.signal.aborted !== false,
+            prepare: (signal: AbortSignal, acknowledge: () => void) => prepareRunnerHold(signal, acknowledge, tracked),
+            onReleaseFailure: turnDeferral.onRunnerHoldReleaseFailure,
+          } }),
           run: (hold: Parameters<typeof withConnectedServiceRunnerHold>[0]) => withConnectedServiceRunnerHold(
             hold, (signal, acknowledge) => prepareRunnerHold(signal, acknowledge, tracked), turnDeferral.onRunnerHoldReleaseFailure,
           ),
