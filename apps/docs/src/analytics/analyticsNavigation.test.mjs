@@ -19,11 +19,16 @@ test('captures restored docs pages only while analytics are on', async t => {
   let started = 0;
   let release;
   globals.docsAnalyticsPostHog = new Promise(resolve => {
+    // Like the real client: a dropped event is not sent, and an undefined setting changes nothing.
+    let beforeSend = [];
     release = () => resolve({
       init() { started += 1; },
       register() {},
-      capture(event) { captures.push([event, window.location.pathname]); },
-      set_config() {},
+      capture(event) {
+        if ([beforeSend].flat().some(hook => hook(event) === null)) return;
+        captures.push([event, window.location.pathname]);
+      },
+      set_config({ before_send }) { if (before_send !== undefined) beforeSend = before_send; },
     });
   });
   const restore = Object.entries(globals).map(([name, value]) => {

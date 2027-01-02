@@ -133,7 +133,8 @@ function reconcileCaptureChoice(): void {
         }
     } else if (client && started) {
         if (status !== 'active') {
-            client.set_config({ before_send: undefined });
+            // PostHog skips undefined config updates, so replace the drop hook with an empty list.
+            client.set_config({ before_send: [] });
             setAnalyticsStatus('active');
         }
     } else {

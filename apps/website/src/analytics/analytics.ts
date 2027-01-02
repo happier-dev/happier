@@ -67,8 +67,8 @@ import {
 let started = false;
 let loading = false;
 let client: PostHog | null = null;
-/** An explicit choice this page could not write to browser storage. */
-let pageChoice: 'on' | 'off' | null = null;
+// A known refusal survives read errors. A refusal we could not save also survives a stale empty store.
+let pageChoice: 'off' | 'unsaved-off' | null = null;
 let addressRead = false;
 
 export type AnalyticsStatus =
@@ -148,22 +148,23 @@ export function shouldCapture(): boolean {
 
 /** The visitor's refusal, using the local choice when it could not be stored. */
 export function readOptOut(): boolean {
-    if (pageChoice) return pageChoice === 'off';
     try {
-        return window.localStorage.getItem(OPT_OUT_STORAGE_KEY) === 'off';
+        if (window.localStorage.getItem(OPT_OUT_STORAGE_KEY) === 'off') pageChoice = 'off';
+        else if (pageChoice !== 'unsaved-off') pageChoice = null;
     } catch {
-        return false;
+        // Keep the last known choice when the browser denies access.
     }
+    return pageChoice !== null;
 }
 
 /** Keeps a choice for this page, and for future visits when the browser allows it. */
 function remember(choice: 'on' | 'off'): void {
+    pageChoice = choice === 'off' ? 'off' : null;
     try {
         if (choice === 'off') window.localStorage.setItem(OPT_OUT_STORAGE_KEY, 'off');
         else window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
-        pageChoice = null;
     } catch {
-        pageChoice = choice;
+        if (choice === 'off') pageChoice = 'unsaved-off';
     }
 }
 
@@ -196,7 +197,8 @@ function reconcileCaptureChoice(): void {
         }
     } else if (client && started) {
         if (status !== 'active') {
-            client.set_config({ before_send: undefined });
+            // PostHog skips undefined config updates, so replace the drop hook with an empty list.
+            client.set_config({ before_send: [] });
             setAnalyticsStatus('active');
         }
     } else {

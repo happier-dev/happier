@@ -12,19 +12,27 @@ function installBrowser({ gpc = false, optedOut = false, search = '', refusesSto
     const storage = new Map<string, string>();
     if (optedOut) storage.set('happier:analytics', 'off');
 
+    const windowEvents = new EventTarget();
+    const readStorage = vi.fn((key: string) => storage.get(key) ?? null);
     vi.stubGlobal('window', {
         location: { pathname: '/', search },
-        addEventListener: () => {},
+        addEventListener: windowEvents.addEventListener.bind(windowEvents),
         get localStorage() {
             if (refusesStorage) throw new DOMException('The operation is insecure.', 'SecurityError');
             return {
-                getItem: (key: string) => storage.get(key) ?? null,
+                getItem: readStorage,
                 setItem: (key: string, value: string) => storage.set(key, value),
                 removeItem: (key: string) => storage.delete(key),
             };
         },
     });
-    vi.stubGlobal('navigator', { globalPrivacyControl: gpc });
+    const navigator = { globalPrivacyControl: gpc };
+    vi.stubGlobal('navigator', navigator);
+    return {
+        navigator,
+        readStorage,
+        restorePage: () => windowEvents.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })),
+    };
 }
 
 describe('analytics status', () => {
@@ -54,7 +62,39 @@ describe('analytics status', () => {
         unsubscribe();
     });
 
-    it('applies Off and renewed consent from a neighboring tab before attempting capture', async () => {
+    it('keeps saved Off after restoring a page when reading storage fails', async () => {
+        const browser = installBrowser();
+        const analytics = await import('./analytics');
+        analytics.initAnalytics();
+        await vi.waitFor(() => expect(analytics.getAnalyticsStatus()).toBe('active'));
+        analytics.track('before_off');
+
+        analytics.optOut();
+        expect(window.localStorage.getItem('happier:analytics')).toBe('off');
+        browser.readStorage.mockImplementation(() => {
+            throw new DOMException('The operation is insecure.', 'SecurityError');
+        });
+        browser.restorePage();
+        expect.soft(analytics.getAnalyticsStatus()).toBe('opted-out');
+        analytics.track('after_restore');
+
+        browser.navigator.globalPrivacyControl = true;
+        browser.restorePage();
+        expect(analytics.getAnalyticsStatus()).toBe('browser-refused');
+        browser.navigator.globalPrivacyControl = false;
+        browser.restorePage();
+        expect.soft(analytics.getAnalyticsStatus()).toBe('opted-out');
+        analytics.track('after_gpc');
+
+        browser.readStorage.mockReset();
+        analytics.optIn();
+        expect(analytics.getAnalyticsStatus()).toBe('active');
+        analytics.track('after_explicit_on');
+
+        expect(posthog.capture.mock.calls.map(([event]) => event)).toEqual(['before_off', 'after_explicit_on']);
+    });
+
+    it.each([false, true])('applies Off and renewed consent across tabs (earlier On write failed: %s)', async onWriteFailed => {
         // @ts-expect-error jsdom ships no types, and only this test opens a window of its own.
         const { JSDOM } = await import('jsdom');
         const { window } = new JSDOM('<iframe></iframe>', { url: 'https://website.example.test' });
@@ -65,7 +105,16 @@ describe('analytics status', () => {
             analytics.initAnalytics();
             await vi.waitFor(() => expect(analytics.getAnalyticsStatus()).toBe('active'));
             // This page's earlier local Allow must not hide a later shared refusal.
-            analytics.optIn();
+            if (onWriteFailed) {
+                const removeItem = vi.spyOn(window.Storage.prototype, 'removeItem').mockImplementationOnce(() => {
+                    throw new DOMException('The operation is insecure.', 'SecurityError');
+                });
+                analytics.optIn();
+                expect(removeItem).toHaveBeenCalledWith('happier:analytics');
+                removeItem.mockRestore();
+            } else {
+                analytics.optIn();
+            }
 
             const changeFromSibling = async (change: () => void) => {
                 const delivered = new Promise<void>(resolve => window.addEventListener('storage', () => resolve(), { once: true }));
@@ -76,8 +125,14 @@ describe('analytics status', () => {
 
             analytics.track('before_off');
             await changeFromSibling(() => sibling.localStorage.setItem('happier:analytics', 'off'));
+            expect.soft(analytics.getAnalyticsStatus()).toBe('opted-out');
             analytics.track('after_off');
-            await changeFromSibling(() => sibling.localStorage.removeItem('happier:analytics'));
+            if (onWriteFailed) {
+                analytics.optIn();
+            } else {
+                await changeFromSibling(() => sibling.localStorage.removeItem('happier:analytics'));
+            }
+            expect(analytics.getAnalyticsStatus()).toBe('active');
             analytics.track('after_allow');
 
             expect(posthog.capture.mock.calls.map(([event]) => event)).toEqual(['before_off', 'after_allow']);
