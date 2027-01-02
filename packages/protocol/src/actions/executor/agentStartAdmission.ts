@@ -577,8 +577,10 @@ export async function openCrewRunStartV1(
         return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
     }
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
-    // Naming an Agent on a retained row leaves model and account selection to ordinary attached Run admission.
-    const independentDefault = !retainedSessionOnly && !takesSessionAgent
+    // A row that names its Session's Agent without a Preset can still use the Session's applied sign-in.
+    const repeatsSessionAgent = agent && attachedRouting && !preset && !opened.rowPreset
+        && readBackendTargetKeyV2(input.runnerAgentTarget ?? fields.agentTarget) === attachedRouting.key;
+    const independentDefault = !retainedSessionOnly && !takesSessionAgent && !repeatsSessionAgent
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;

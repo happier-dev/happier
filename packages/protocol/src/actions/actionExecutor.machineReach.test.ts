@@ -629,6 +629,48 @@ describe('Machine reach through existing Session Action targets', () => {
     });
 
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+    'keeps the applied Session selection when a Crew helper names the Session’s Agent through %s', async actionId => {
+      const { agentStartContext } = agent;
+      if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+      const other = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+      const otherKey = buildBackendTargetKeyV2(other);
+      const row = (rowId: string, key: string) => ({
+        rowId, label: rowId, as: 'subagent' as const, job: 'Read the diff',
+        setup: { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({
+          preferredAgentTargetKey: key, defaultPermissionModeByTargetKey: { [key]: 'read-only' },
+          defaultPersistenceModeByTargetKey: { [key]: 'persisted' },
+        }) },
+      });
+      const starts: unknown[] = [];
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'own' }),
+        executionRunStart: async (_sessionId, request) => {
+          starts.push(request);
+          return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+        },
+      });
+      const context: ActionExecutorContext = {
+        ...agent, machineDriveReach: { kind: 'own_machine' },
+        agentStartContext: {
+          ...agentStartContext, availableAgentTargetKeys: [targetKey, otherKey],
+          baseline: { ...agentStartContext.baseline, configuration: { agentTarget: startHere.agentTarget } },
+          crew: { source: { kind: 'session_edit', sessionId: source }, rows: [row('same', targetKey), row('other', otherKey)] },
+        },
+      };
+      for (const crewRowId of ['same', 'other']) {
+        const result = await executor.execute(actionId, {
+          sessionId: source, crewRowId, instructions: 'Check the work',
+          ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral',
+            runClass: 'bounded', ioMode: 'request_response' } : {}),
+        }, context);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      }
+      expect(starts[0]).toMatchObject({ backendTarget: startHere.agentTarget });
+      expect(starts[0]).not.toHaveProperty('childSelection');
+      expect(starts[1]).toMatchObject({ backendTarget: other, childSelection: 'agentDefault' });
+    });
+
+  it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
     'starts a Crew row on its Preset’s permission through %s, and names the Preset once it no longer fits', async actionId => {
       const starts: unknown[] = [];
       const presetId = 'b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55';
