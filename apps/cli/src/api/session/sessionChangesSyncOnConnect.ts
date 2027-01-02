@@ -635,9 +635,14 @@ export async function runSessionChangesSyncOnConnect(params: {
         // Ordinary hints can replace one another in Home's coalesced feed. Detail supplies
         // current Pending/turn state and the high-water mark committed alongside appends.
         let transcriptSeq: number | undefined;
-        snapshotSucceeded = await params.syncSessionSnapshotFromServer({
-            reason: 'reconnect', observeTranscriptSeq: seq => { transcriptSeq = seq; },
-        });
+        try {
+            snapshotSucceeded = await params.syncSessionSnapshotFromServer({
+                reason: 'reconnect', observeTranscriptSeq: seq => { transcriptSeq = seq; },
+            });
+        } catch (error) {
+            if (!transcriptNeededBeforeDetail) await catchUpSessionMessages(transcriptRequest);
+            throw error;
+        }
         if (!transcriptNeededBeforeDetail
             && (!snapshotSucceeded || transcriptSeq === undefined || transcriptSeq > params.lastObservedMessageSeq)) {
             await catchUpSessionMessages(transcriptRequest);

@@ -474,6 +474,32 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(await cursor.readChangesCursor('account-1')).toBe(204);
   });
 
+  it.each([false, true])('catches up before propagating a reconnect snapshot error (append hint: %s)', async (appendHint) => {
+    const snapshotError = new Error('metadata_privacy_upgrade_required');
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, changes: [
+      { kind: 'session', entityId: 's1', cursor: 4, changedAt: 4,
+        hint: appendHint ? { lastMessageSeq: 13 } : { pendingCount: 1, pendingVersion: 3 } },
+    ] } });
+    const cursor = createChangesCursorStore();
+    const events: string[] = [];
+    const catchUpSessionMessages = vi.fn(async () => { events.push('messages'); });
+    await expect(runSessionChangesSyncOnConnect({
+      reason: 'reconnect', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 11,
+      getAccountId: async () => 'account-1', ...cursor, catchUpSessionMessages,
+      syncSessionSnapshotFromServer: async ({ observeTranscriptSeq }) => {
+        events.push('detail');
+        observeTranscriptSeq?.(13);
+        throw snapshotError;
+      },
+      onDebug: vi.fn(),
+    })).rejects.toBe(snapshotError);
+
+    expect(catchUpSessionMessages).toHaveBeenCalledExactlyOnceWith({ afterSeq: 11 });
+    expect(events).toEqual(appendHint ? ['messages', 'detail'] : ['detail', 'messages']);
+    expect(await cursor.readChangesCursor('account-1')).toBe(3);
+    expect(cursor.writeChangesCursor).not.toHaveBeenCalled();
+  });
+
   it.each([true, undefined])('retains the reconnect cursor until catalog recovery succeeds (full: %s)', async (full) => {
     const changesCursor = createChangesCursorStore(3);
     const changes = Array.from({ length: full ? 1 : 200 }, (_, index) => ({
