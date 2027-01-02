@@ -2,6 +2,7 @@ import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
 import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
   OWN_MACHINE_ACCOUNT_KEYS_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '../sessions/creation/requesterCustodyAccessV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema, readApiTokenGrantDenialMessageV1 } from '../auth/apiTokenGrantDenialReasonV1.js';
@@ -240,6 +241,7 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
           : code === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE ? 'Finish encryption setup on a signed-in device, then try again.'
           : isExternalActionMachineKeyRefusalCode(code) ? OWN_MACHINE_ACCOUNT_KEYS_MESSAGE
           : code === 'computer_owner_encryption_disabled' ? COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE
+          : code === 'requester_account_material_unavailable' && nativeErrorReason === RESTRICTED_MACHINE_REASON ? RESTRICTED_MACHINE_MESSAGE
           : nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON ? PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE : code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
           : nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE
             : nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON ? TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE

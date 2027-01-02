@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
+import { RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '../sessions/creation/requesterCustodyAccessV1.js';
+
 import { isActionRefusedWithoutRequesterSignInV1, readRestrictedRequesterAccountRefusalV1, refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from './restrictedMachineCredentialScope.js';
 
 describe('a person\'s sign-in on a Machine that runs their work without it', () => {
@@ -14,6 +17,33 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
     'tells the %s which setting limits the person there and who can change it', (_caller, message) => {
       expect(message).toMatch(/Account access.*Restricted.*owner.*Full/);
     });
+
+  it('explains a contributed Machine Action refusal without changing Session refusals', () => {
+    const machine = { actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: 'example.plugin/actions/inspect',
+      restrictedTarget: true, machineId: 'shared', target: { kind: 'machine', machineId: 'shared' } } as const;
+    const sessionActionOrigin = { v: 1, caller: { kind: 'session', sessionId: 'source', starterDepth: 1, turnDepth: 2 },
+      sourceTurnId: 'turn', callerPermissionMode: 'safe-yolo', workspaceWrites: 'deny', requestId: 'original-request' } as const;
+    const sessionActionSource = { machineId: 'source-machine', installationId: 'source-installation' };
+    const refusal = readRestrictedRequesterAccountRefusalV1(machine, 'account_credentials');
+    const sessionRefusal = readRestrictedRequesterAccountRefusalV1({ ...machine,
+      target: { kind: 'session', sessionId: 'source' } }, 'account_credentials');
+    expect(sessionRefusal && isActionRefusedWithoutRequesterSignInV1(sessionRefusal)).toBe(true);
+    expect(refusal).toEqual({ ...sessionRefusal, error: RESTRICTED_MACHINE_MESSAGE, failureCause: {
+      ...sessionRefusal?.failureCause, nativeErrorReason: RESTRICTED_MACHINE_REASON,
+    } });
+    expect(readRestrictedRequesterAccountRefusalV1({ ...machine, sessionActionOrigin, sessionActionSource }, 'account_credentials'))
+      .toEqual(sessionRefusal);
+    expect(readRestrictedRequesterAccountRefusalV1({ ...machine, restrictedTarget: undefined }, 'account_credentials')).toBeNull();
+  });
+
+  it('keeps the existing refusal when a scoped codec would bring Account credentials to a Full Machine', () => {
+    const binding = { actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: 'example.plugin/actions/collect',
+      telemetryCollectorCodec: true, machineId: 'shared', target: { kind: 'machine', machineId: 'shared' } } as const;
+    const refusal = readRestrictedRequesterAccountRefusalV1(binding, 'account_credentials');
+    expect(refusal && isActionRefusedWithoutRequesterSignInV1(refusal)).toBe(true);
+    expect(refusal?.error).toBe('requester_account_material_unavailable');
+    expect(readRestrictedRequesterAccountRefusalV1(binding, 'forwarded_context')).toBeNull();
+  });
 
   const read = { restrictedTarget: true, requesterOperationRead: true, actionId: 'action.operations.get',
     accountId: 'member', custodianAccountId: 'owner' } as const;

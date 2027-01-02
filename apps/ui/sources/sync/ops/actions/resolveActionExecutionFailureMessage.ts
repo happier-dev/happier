@@ -24,6 +24,7 @@ import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/manage
 import { readManagedWakeFailureCopyKind } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -538,6 +539,12 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const details = pluginError ? readPluginActionFailureAuthorPayload(value.data).details : record.details;
     if (code === 'plugin_account_storage_unavailable' && asRecord(details)?.reason === 'transport-unavailable') {
         return t('settingsPlugins.targetSelection.unreachableThisHome');
+    }
+    if (code === 'requester_account_material_unavailable') {
+        const cause = readActionFailureCauseV1(record.failureCause);
+        if ('nativeErrorReason' in cause && cause.nativeErrorReason === RESTRICTED_MACHINE_REASON) {
+            return resolveRequesterAccountMaterialCauseCopy(code, cause);
+        }
     }
     // Resource snapshots retain adapter diagnostics in `message`; only an
     // authored failure envelope (or PluginError) supplies user-facing repair.

@@ -12,7 +12,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // Leaving the App for a web page is the browser's part.
 vi.mock('@/utils/url/requestOpenExternalUrl', () => ({ requestOpenExternalUrl: async (url: string) => { opened.urls.push(url); return true; } }));
 
-import { t } from '@/text';
+import { RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { ConnectedEditorNewsLine } from './ConnectedEditorNewsLine';
 import { resolveConnectedEditorView } from './connectedEditorView';
 
@@ -56,10 +57,26 @@ it.each([
 
 it.each([
     ['access_denied', 'restricted_machine', 'errors.restrictedMachineOperationUnsupported'],
+    ['requester_account_material_unavailable', 'restricted_machine', 'errors.restrictedMachineOperationUnsupported'],
     ['requester_account_material_unavailable', 'session_runs_without_requester_sign_in', 'errors.sessionOnOthersMachineUnavailable'],
 ] as const)('says why a computer with Restricted access refuses (%s) and offers no other try there', async (code, nativeErrorReason, words) => {
     const screen = await lineFor(code, { phase: 'execution_authorization', errorClass: 'RpcError', errorCode: code, nativeErrorReason, httpStatus: null });
     expect(screen.getTextContent()).toContain(t(words));
     expect(screen.findHostByTestId('connected-editor-try-again')).toBeNull();
     expect(screen.findHostByTestId('connected-editor-download')).toBeTruthy();
+});
+
+it('says why a computer with Restricted access refuses in the connected editor in French', async () => {
+    const previousLanguage = getPreferredLanguage();
+    try {
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        const code = 'requester_account_material_unavailable';
+        const screen = await lineFor(code, { phase: 'execution_authorization', errorClass: 'Error', errorCode: code,
+            nativeErrorReason: RESTRICTED_MACHINE_REASON, httpStatus: null });
+        expect(screen.getTextContent()).toContain(t('errors.restrictedMachineOperationUnsupported'));
+        expect(screen.getTextContent()).not.toContain(RESTRICTED_MACHINE_MESSAGE);
+    } finally {
+        setPreferredLanguageFromSettings(previousLanguage);
+    }
 });

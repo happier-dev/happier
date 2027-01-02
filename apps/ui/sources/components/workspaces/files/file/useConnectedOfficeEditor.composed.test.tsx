@@ -250,7 +250,7 @@ it('keeps the typed reason why a guest with Restricted access sends nothing to t
     try {
         await act(async () => { await hook.getCurrent().open(connection); });
         expect(resolveConnectedEditorView(hook.getCurrent().state)).toMatchObject({ kind: 'viewer', news: { kind: 'notOpened',
-            refusal: { code: 'requester_account_material_unavailable', cause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } } } });
+            refusal: { code: 'requester_account_material_unavailable', cause: { nativeErrorReason: 'restricted_machine' } } } });
         expect(fixture.requests).toEqual([]);
     } finally { fixture.withdraw(); }
 });

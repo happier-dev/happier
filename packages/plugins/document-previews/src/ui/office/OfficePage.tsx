@@ -226,7 +226,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const find = ready && !(file.format === 'xlsx' && viewer.opening) ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
     const wordMenu = useWordMenu(office, say);
-    const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, ownAnswers: narrow, say, waits: reviewBlocksTyping, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
+    const hostedHead = useOfficeHead(context.hostApi, typing, review?.refusal ? null : typeable, { computerAway, ownAnswers: narrow, say, waits: reviewBlocksTyping, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
     } : undefined, wordMenu);

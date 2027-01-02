@@ -235,24 +235,36 @@ async function setup(input: 'text' | 'number' = 'text') {
     };
 }
 
-it('shows the Restricted Machine refusal once on the Office page', async () => {
+it.each([
+    ['English', "Not available on this Machine. It's Restricted."],
+    ['French', 'Indisponible sur cette machine. Elle est restreinte.'],
+])('shows the Restricted Machine refusal once on the Office page in %s', async (_language, sentence) => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
-    const sentence = "Not available on this Machine. It's Restricted.";
-    page.action.mockRejectedValue(new PluginError({
-        code: 'access_denied', message: sentence,
-        failureCause: { phase: 'execution_authorization', errorClass: 'RpcError', errorCode: 'access_denied',
-            nativeErrorReason: 'restricted_machine', httpStatus: null },
-    }));
+    const refusal = Promise.withResolvers<never>();
+    page.action.mockImplementation(() => refusal.promise);
+    const setHead = vi.fn<NonNullable<RenderContext['hostApi']['setHead']>>(async () => {});
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     mounted.push(root);
     await act(async () => root.render(officeSurface({ loadAdapter: page.loadAdapter, file })({
         surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
         plugin: { id: 'happier.document-previews', version: '1' }, signal: new AbortController().signal,
-        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+        hostApi: { ...page.options.host, setHead, async onHeadPress() { return { dispose() {} }; },
+            readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
     })));
-    await settle(() => expect(container.textContent?.split(sentence)).toHaveLength(2));
+    await settle(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ edit: true })));
+    await act(async () => refusal.reject(new PluginError({
+        code: 'requester_account_material_unavailable', message: sentence,
+        failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'requester_account_material_unavailable',
+            nativeErrorReason: 'restricted_machine', httpStatus: null },
+    })));
+    await settle(() => {
+        expect(container.textContent?.split(sentence)).toHaveLength(2);
+        if (_language === 'French') expect(container.textContent).not.toContain("Not available on this Machine. It's Restricted.");
+        expect(setHead.mock.lastCall?.[0]?.edit).toBeUndefined();
+        expect(container.querySelector('[data-testid="office-edit"]')).toBeNull();
+    });
 });
 
 it('keeps the opened workbook and its review during an outage and opens the next edition on recovery', async () => {

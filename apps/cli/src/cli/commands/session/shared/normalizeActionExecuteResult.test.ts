@@ -3,8 +3,10 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1, DEPLOYMENT_TARGET_LINK_ACTI
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
+import { RESTRICTED_MACHINE_MESSAGE } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
+import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -265,6 +267,20 @@ describe('CLI Action failure presentation', () => {
     const failure = normalizeActionExecuteResult(refuseActionOnSessionWithoutRequesterSignInV1());
     if (failure.ok) throw new Error('Expected the refusal');
     expect(formatCliActionFailureText(undefined, failure)).toContain(SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1);
+  });
+
+  it.each(['local', 'Home'] as const)('explains a Restricted Machine Action refusal from %s in the terminal', source => {
+    const refusal = readRestrictedRequesterAccountRefusalV1({
+      actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: 'example.plugin/actions/inspect',
+      restrictedTarget: true, machineId: 'shared', target: { kind: 'machine', machineId: 'shared' },
+    }, 'account_credentials');
+    if (!refusal) throw new Error('Expected the custody refusal');
+    const outcome = source === 'local' ? refusal : projectExternalActionHttpFailureV1(
+      projectExternalActionHttpError(refusal.errorCode, undefined, undefined, undefined, undefined, undefined, refusal.failureCause).payload,
+    );
+    const failure = normalizeActionExecuteResult(outcome);
+    if (failure.ok) throw new Error('Expected the terminal refusal');
+    expect(formatCliActionFailureText(undefined, failure)).toContain(RESTRICTED_MACHINE_MESSAGE);
   });
 
   it('keeps the sentence of a refusal that says something else about that computer', () => {

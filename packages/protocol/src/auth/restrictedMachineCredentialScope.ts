@@ -1,10 +1,12 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { isRequesterOperationActionIdV1 } from '../actions/operations/actionIdsV1.js';
 import { isManagedEnrollmentRecoveryChildV1, isManagedStartV1 } from '../machines/managed/actionIdsV1.js';
+import { RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '../sessions/creation/requesterCustodyAccessV1.js';
 
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
@@ -181,7 +183,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     actionId?: string;
     accountId?: string;
     custodianAccountId?: string;
-  }> & ScopedRunBindingFactsV1,
+  }> & ScopedRunBindingFactsV1 & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'contributedActionId'>>,
   carrier: 'account_credentials' | 'forwarded_context',
 ) {
   // Home derives delegation from the preset. An Account or terminal root sent
@@ -202,5 +204,11 @@ export function readRestrictedRequesterAccountRefusalV1(
     || delegatedAcquire || managedCodec || isScopedReviewEngineDiscoveryBindingV1(binding) || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
     || (binding.accountEncryptionMode === 'e2ee' && (binding.restrictedWorkflowStart || isScopedDetachedRunBindingV1(binding)));
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
-  return refuseActionOnSessionWithoutRequesterSignInV1();
+  const refusal = refuseActionOnSessionWithoutRequesterSignInV1();
+  if (binding.restrictedTarget === true && binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.contributedActionId !== undefined
+    && isBoundMachineTargetV1(binding) && !binding.sessionActionOrigin && !binding.sessionActionSource) {
+    return { ...refusal, error: RESTRICTED_MACHINE_MESSAGE,
+      failureCause: { ...refusal.failureCause, nativeErrorReason: RESTRICTED_MACHINE_REASON } };
+  }
+  return refusal;
 }

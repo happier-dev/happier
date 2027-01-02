@@ -1870,6 +1870,77 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor('/v1/account/sign-ins/other-computer')).toEqual([]);
     });
 
+    it.each(['Office Inspect', 'Connected Editor Open', 'Connected Editor Inspect', 'Connected Editor Discard'] as const)(
+        'reports why a Restricted guest cannot run %s before sending the Action',
+        async label => {
+            if (!account) throw new Error('Expected captured Account');
+            const { DOCUMENT_PREVIEWS_PLUGIN_ID, OFFICE_ACTION_IDS } = await import('@happier-dev/protocol/actions/documentPreviewsActionMetadata');
+            const { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS } = await import('@happier-dev/plugins-office-editor');
+            const actions = {
+                'Office Inspect': { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.inspect },
+                'Connected Editor Open': OFFICE_EDITOR_OPEN,
+                'Connected Editor Inspect': OFFICE_EDITOR_RECOVERY_ACTIONS.inspect,
+                'Connected Editor Discard': OFFICE_EDITOR_RECOVERY_ACTIONS.discard,
+            };
+            const action = actions[label];
+            const machineId = 'machine-1';
+            const target = { kind: 'machine', machineId } as const;
+            const installationId = 'installation-1';
+            const custodian = { accountId: 'custodian' };
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
+            const actionId = 'action.invoke';
+            const root = { ...binding, actionId, requestId: 'restricted-office-inspect', target };
+            const path = '/v1/actions/action.invoke';
+            const admissionPath = `${path}/execution-authorization`;
+            await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+            homes.answer(serverId, admissionPath, { select: body => {
+                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                expect(envelope.target).toEqual(target);
+                return { body: { v: 1, token: 'home-restricted-proof',
+                    installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root,
+                        machineId, installationId, admittedMachineRole: 'use', contributedActionId: formatQualifiedPluginActionId(action),
+                        custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', restrictedTarget: true,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    } } };
+            } });
+            const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+                input: { action, input: { source: { kind: 'workspaceFile', machineId, workspaceId: 'guest-checkout', path: 'report.docx' } } },
+                authority: 'present_user',
+                machineCustody: { accountMode: 'plain', accessClass: 'restricted', installationId,
+                    installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
+            });
+            expect(homes.requestsFor(admissionPath)).toHaveLength(1);
+            const { RESTRICTED_MACHINE_MESSAGE } = await import('@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1');
+            expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+                error: RESTRICTED_MACHINE_MESSAGE,
+                failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'requester_account_material_unavailable',
+                    nativeErrorReason: 'restricted_machine', httpStatus: null },
+            });
+            if (label === 'Office Inspect' && !result.ok) {
+                const { createPluginSurfaceActionFailureError, projectPluginActionFailure } =
+                    await import('@/components/plugins/surfaces/actionFailure');
+                const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+                const previousLanguage = getPreferredLanguage();
+                try {
+                    await preloadTranslations('fr');
+                    setPreferredLanguageFromSettings('fr');
+                    const sentence = t('errors.restrictedMachineOperationUnsupported');
+                    expect(sentence).not.toBe(RESTRICTED_MACHINE_MESSAGE);
+                    const failure = projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error });
+                    expect(createPluginSurfaceActionFailureError(failure)).toMatchObject({ message: sentence });
+                    const presentation = presentActionExecutionFailure({ ...result, message: result.error });
+                    expect(presentation.reason).toBe(sentence);
+                    expect(presentation.technicalDetails).not.toContainEqual(expect.objectContaining({ value: RESTRICTED_MACHINE_MESSAGE }));
+                } finally {
+                    setPreferredLanguageFromSettings(previousLanguage);
+                }
+            }
+            expect(homes.requestsFor(path)).toEqual([]);
+            expect(homes.requestsFor('/v1/account/sign-ins/other-computer')).toEqual([]);
+        },
+    );
+
     it.each([[2, 1], [400, 3]])('pins %i restricted Start Profile defaults in %i selected Home reads and names a withdrawn default', async (count, readsPerStart) => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';

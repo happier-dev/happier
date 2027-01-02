@@ -335,7 +335,7 @@ async function projectTransportError(
     const apiTokenError = AccountApiTokensServerErrorV1Schema.safeParse(body);
     return apiTokenError.success ? { code: apiTokenError.data.error } : {};
   }
-  const { ExternalActionHttpErrorSchema } = await loadExternalActionApi();
+  const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } = await loadExternalActionApi();
   const externalActionError = ExternalActionHttpErrorSchema.safeParse(body);
   if (externalActionError.success) {
     if ('requestId' in externalActionError.data
@@ -360,8 +360,11 @@ async function projectTransportError(
         ...cause,
       };
     }
+    const requesterCustodyMessage = code === 'requester_account_material_unavailable'
+      ? projectExternalActionHttpFailureV1(refusal).error : undefined;
     return {
       code,
+      ...(requesterCustodyMessage !== undefined && requesterCustodyMessage !== code ? { message: requesterCustodyMessage } : {}),
       ...('code' in refusal && refusal.code === 'target_unavailable' && 'diagnostic' in refusal
         && refusal.diagnostic?.reason === 'machine_offline'
         ? { message: 'That Machine isn’t answering. Try again once it’s back online.' } : {}),

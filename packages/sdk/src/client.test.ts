@@ -1,3 +1,7 @@
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
+import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { RESTRICTED_MACHINE_MESSAGE } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -2938,6 +2942,32 @@ describe('Happier SDK client', () => {
       code: 'action_failed',
       message: 'Account security is unavailable',
     });
+  });
+
+  it('explains a Restricted Machine Action refusal from Home over HTTP', async () => {
+    const machineId = 'shared-machine';
+    const action = { pluginId: 'acme.notes', localId: 'save' };
+    const refusal = readRestrictedRequesterAccountRefusalV1({
+      actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: 'acme.notes/actions/save',
+      restrictedTarget: true, machineId, target: { kind: 'machine', machineId },
+    }, 'account_credentials');
+    if (!refusal) throw new Error('Expected the custody refusal');
+    vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+      expect(new URL(String(url)).pathname).toBe(`/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`);
+      const request = JSON.parse(String(init?.body)) as { requestId: string; target: unknown };
+      expect(request.target).toEqual({ kind: 'machine', machineId });
+      const { payload, statusCode } = projectExternalActionHttpError(
+        refusal.errorCode, request.requestId, undefined, undefined, undefined, undefined, refusal.failureCause,
+      );
+      return response(payload, statusCode);
+    }));
+    const client = connect({ endpoint: 'http://home', token: TEST_API_TOKEN });
+    try {
+      await expect(client.machine(machineId).actions.invoke(action, {})).rejects.toMatchObject({
+        name: 'HappierTransportError', code: refusal.errorCode, failureCause: refusal.failureCause,
+        message: RESTRICTED_MACHINE_MESSAGE,
+      });
+    } finally { await client.close(); }
   });
 
   it('exposes canonical Action discovery and contributed invocation as call-throughs', async () => {
