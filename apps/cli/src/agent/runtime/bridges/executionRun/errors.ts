@@ -227,6 +227,27 @@ export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1
   return parsed.success ? parsed.data : undefined;
 }
 
+/** The cause an error names itself, as opposed to one found inside the Agent's stream error. */
+function readOwnFailureCause(error: unknown, providerError?: ProviderErrorV1) {
+  return ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
+      ? error.failureCause : undefined).data
+    ?? providerError?.failureCause
+    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined);
+}
+
+type ExecutionRunIssue = NonNullable<ExecutionRunState['error']>['runtimeIssueV1'];
+
+function readDispatchRefusal(issue: ExecutionRunIssue) {
+  const cause = issue?.failureCause?.actionCause;
+  return cause?.phase === 'dispatch' && 'errorCode' in cause && cause.errorCode === 'credential_scope_denied'
+    ? { ...cause, errorCode: cause.errorCode } : undefined;
+}
+
+/** A dispatch refusal inside a generic Agent stream error names the Run's failure; an error with its own cause keeps its code. */
+function readPublishedErrorCode(error: unknown, issue: ExecutionRunIssue): string | null {
+  return (readOwnFailureCause(error) ? undefined : readDispatchRefusal(issue)?.errorCode) ?? readExecutionRunErrorCode(error);
+}
+
 function readExecutionRunFailureCause(
   error: unknown,
   providerError?: ProviderErrorV1,
@@ -237,12 +258,7 @@ function readExecutionRunFailureCause(
   // on the Run before the runtime issue is reduced to server-visible metadata.
   const workspaceRefusal = nativeCause?.phase === 'project.launch' && 'nativeErrorReason' in nativeCause
     && nativeCause.nativeErrorReason === 'outside_root' ? nativeCause : undefined;
-  return ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
-      ? error.failureCause : undefined).data
-    ?? providerError?.failureCause
-    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined)
-    ?? (nativeCause?.phase === 'dispatch' && 'errorCode' in nativeCause
-      && nativeCause.errorCode === 'credential_scope_denied' ? nativeCause : workspaceRefusal);
+  return readOwnFailureCause(error, providerError) ?? readDispatchRefusal(issue) ?? workspaceRefusal;
 }
 
 export function readTeamCredentialRefusal(error: unknown) {
@@ -317,8 +333,7 @@ export function projectExecutionRunError(
   } : cause;
   const failureCause = withExecutionRunFailureRequestId(publicCause, context?.requestId);
   const refusedTool = readExecutionRunRefusedTool(error);
-  const ownCode = cause?.phase === 'dispatch' && 'errorCode' in cause && cause.errorCode === 'credential_scope_denied'
-    ? cause.errorCode : readExecutionRunErrorCode(error) ?? 'execution_run_failed';
+  const ownCode = readPublishedErrorCode(error, issue) ?? 'execution_run_failed';
   // The Agent's own missing sign-in shares its code with a Provider's missing credential; a Session names it apart too.
   const code = ownCode === 'provider_endpoint_auth_required' && runtimeIssueV1?.source === 'auth_error'
     ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : ownCode;
@@ -381,10 +396,10 @@ export function sanitizeExecutionRunError(
   recordExecutionRunHttpFailure(error, sanitize, context);
   const sanitized = new Error(sanitize(typeof error === 'string' ? error : readExecutionRunErrorMessage(error)));
   if (error instanceof Error) sanitized.name = sanitize(error.name);
-  const code = readExecutionRunErrorCode(error);
   const runtimeIssueV1 = context?.openingAgentId
     ? readExecutionRunRuntimeIssue(error, context.openingAgentId, 'client_start')
     : readExecutionRunRuntimeIssue(error);
+  const code = readPublishedErrorCode(error, runtimeIssueV1);
   const providerError = readExecutionRunProviderRefusal(error);
   const safeProviderError = providerError
     ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
