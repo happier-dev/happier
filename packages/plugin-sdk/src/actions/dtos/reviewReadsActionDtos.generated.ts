@@ -310,6 +310,7 @@ export type ReviewReadsActionResultById = {
                             expected?: string | undefined;
                             observed?: string | undefined;
                             reason?: string | undefined;
+                            decidingChapterId?: null | string | undefined;
                             carriedFrom?: undefined | {
                                 scenarioId: string;
                                 stepId: string;
