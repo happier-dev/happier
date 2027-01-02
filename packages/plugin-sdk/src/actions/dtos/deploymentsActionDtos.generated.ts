@@ -640,8 +640,8 @@ export type DeploymentsActionInputById = {
             repository?: ActionDtoShape_49531d7a13e3a6bb;
             targetLinkId?: undefined;
             expectedTargetLinkRevision?: undefined;
-            providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
             sourceMethod?: 'gitIntegration' | 'upload' | undefined;
+            providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
             repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
             preparedNative?: ActionDtoShape_2e9881934d4851fa;
             productionBranch?: string | undefined;
