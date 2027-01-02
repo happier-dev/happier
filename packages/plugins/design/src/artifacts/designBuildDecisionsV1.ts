@@ -1,5 +1,6 @@
 import type { DesignBuildDecisionsV1, DesignBuildFailedLookV1, DesignBuildRepairV1 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { designBuiltScreen } from '../ui/built/designBuiltView.js';
 import type { DesignBuildManifestV1 } from './designBuildManifestV1.js';
 
 type View = DesignBuildManifestV1['views'][number];
@@ -91,6 +92,29 @@ function placesOverlap(a: NonNullable<Mark['place']>, b: NonNullable<Mark['place
         && a.y <= b.y + b.height && b.y <= a.y + a.height;
 }
 
+// Capture edges are rounded to CSS pixels, so allow up to half a pixel of rounding.
+const captureEdgeTolerance = 0.5;
+
+function placeInCrop(previous: View, place: NonNullable<Mark['place']>, crop: NonNullable<NonNullable<View['built']>['seen']>) {
+    const { built } = previous;
+    if (!built || (!built.seen && !built.wholePage)) return undefined;
+    // `seen` uses CSS page pixels and `place` uses fractions of the picture it marks.
+    const pictureWidth = designBuiltScreen(previous).width;
+    const { width, height } = built.seen ?? { width: pictureWidth, height: built.height * pictureWidth / built.width };
+    const origin = built.wholePage ? undefined : built.seen;
+    const x = (origin?.x ?? 0) + place.x * width;
+    const y = (origin?.y ?? 0) + place.y * height;
+    const markWidth = place.width * width;
+    const markHeight = place.height * height;
+    return {
+        covered: x >= crop.x - captureEdgeTolerance && y >= crop.y - captureEdgeTolerance
+            && x + markWidth <= crop.x + crop.width + captureEdgeTolerance
+            && y + markHeight <= crop.y + crop.height + captureEdgeTolerance,
+        place: { x: (x - crop.x) / crop.width, y: (y - crop.y) / crop.height,
+            width: markWidth / crop.width, height: markHeight / crop.height },
+    };
+}
+
 function buildLook(manifest: BuildDecisionBasis['manifest']) {
     const views = new Map<string, View | null>();
     for (const view of manifest.views) {
@@ -107,15 +131,19 @@ function buildLook(manifest: BuildDecisionBasis['manifest']) {
         const view = views.get(comparisonViewKey(previous)) ?? undefined;
         if (!view) return { settled: false };
         const inView = marks.get(view.id) ?? [];
+        const crop = view.built?.wholePage ? undefined : view.built?.seen;
+        const projected = crop && place ? placeInCrop(previous, place, crop) : undefined;
+        const here = crop ? projected?.place : place;
+        const covered = !crop || projected?.covered === true;
         const continued = continuity
             ? inView.find(mark => mark.continuity?.placeId === continuity.placeId
                 && mark.continuity.conditionId === continuity.conditionId)
-            : place && inView.find(mark => mark.place && placesOverlap(place, mark.place));
+            : here && inView.find(mark => mark.place && placesOverlap(here, mark.place));
         const lookedAt = manifest.pictureBy !== 'person' && !!view.reference && !!view.built
             && view.missing?.reference === undefined && view.missing?.built === undefined;
         return {
             view, continued,
-            settled: lookedAt && !continued && (continuity !== undefined
+            settled: lookedAt && covered && !continued && (continuity !== undefined
                 || (place !== undefined && inView.every(mark => mark.place !== undefined))),
         };
     };
