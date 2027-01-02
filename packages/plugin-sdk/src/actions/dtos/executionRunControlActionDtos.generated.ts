@@ -514,13 +514,13 @@ export type ExecutionRunControlActionResultById = {
             runtimeIssueV1?: ActionDtoShape_fe52099fe9e0dcec;
             usageLimitRecovery?: undefined | {
                 authSelectionKind: 'group' | 'native' | 'profile';
-                v: 1;
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
+                v: 1;
                 resetAtMs: null | number;
                 attemptCount: number;
-                maxAttempts: number;
                 issueFingerprint: string;
                 armedAtMs: number;
+                maxAttempts: number;
                 nextCheckAtMs: null | number;
                 lastProbeError: null | string;
             };
