@@ -29,7 +29,7 @@ function validateApiToken(raw: unknown, source: '--api-token' | typeof CLI_API_T
   const value = typeof raw === 'string' ? raw : '';
   if (parseAccountApiTokenBearerV1(value) === null && parseAccountApiTokenCredentialV1(value) === null) {
     throw new CliApiTokenInputError(
-      `Invalid ${source}. Use an exact API Token created in Settings.`,
+      `Invalid ${source}. Copy the whole API token again, or create a new one in Settings.`,
     );
   }
   return value;

@@ -61,7 +61,7 @@ export function createClientCredential(token: string) {
   const bearer = parsed?.bearer ?? token;
   const identity = parseAccountApiTokenBearerV1(bearer);
   if (identity === null || (token.startsWith('hapc_') && parsed === null)) {
-    throw new TypeError('token must be an exact Happier API Token or encryption-capable credential');
+    throw new TypeError('Invalid Happier API token or embed key. Copy the whole token again, or create a new one in Happier.');
   }
   if (parsed === null) return { bearer, broker: undefined, encryption: undefined, dispose: () => undefined };
 
