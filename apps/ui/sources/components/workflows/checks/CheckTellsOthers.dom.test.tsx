@@ -65,12 +65,14 @@ async function restoreCheck(recipients: readonly SharedChartCheckRecipientV1[], 
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'workflows', true);
     tryWriteServerEnabledBitInPlace(features, 'automations', true);
+    const automation = { select: async (_body: unknown, request: { url: string; init?: RequestInit }) => {
+        const response = await home.handle(new URL(request.url), request.init);
+        if (!response) throw new Error('Expected an Automation read');
+        return { status: response.status, body: await response.json() };
+    } };
     await account.restore({ accountId: 'owner-account', currentAccount: true, serverIdentityId: `srv_${'f'.repeat(32)}`, features, httpAnswers: {
-        'POST /v3/automations/query': { select: async (_body, request) => {
-            const response = await home.handle(new URL(request.url), request.init);
-            if (!response) throw new Error('Expected the Automation census');
-            return { status: response.status, body: await response.json() };
-        } },
+        'POST /v3/automations/query': automation,
+        [`GET /v3/automations/${CHECK.automationId}`]: automation,
         ...consent.answers,
         'POST /v1/session-access/principals/resolve': { select: async raw => ({ body: { v: 1, principals: (raw as { subjects: { accountId: string }[] }).subjects
             .map(({ accountId }) => ({ kind: 'account', accountId, firstName: PEOPLE.get(accountId) ?? null, lastName: null, username: null, avatarUrl: null })) } }) },
