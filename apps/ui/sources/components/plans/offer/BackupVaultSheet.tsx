@@ -165,7 +165,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         t('planSurface.addOnVaultTitle'),
         [
           t('planSurface.nowColumn', { plan: formatBackupVaultSubscription(current) }),
-          `${formatStorageBytes(next.storageBytes)} · ${formatMinorAmount(next.amountMinor, next.currency)} ${t('planSurface.perMonthShort')}`,
+          `${formatStorageBytes(next.storageBytes)} · ${monthlyPrice(next)}`,
           t('planSurface.vaultChangeNote'),
         ].join('\n'),
       );
