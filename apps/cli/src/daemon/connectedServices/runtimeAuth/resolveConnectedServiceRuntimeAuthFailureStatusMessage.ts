@@ -38,6 +38,7 @@ export function isRetryableConnectedServiceRuntimeAuthFailureReportDelivery(valu
 export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
   value: unknown,
   reportedServiceId?: string | null,
+  waitsForAccountReset = false,
 ): ConnectedServiceRuntimeAuthFailureStatusNote | null {
   const envelope = readRecord(value);
   if (!envelope || envelope.ok !== true) return null;
@@ -153,6 +154,12 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
     );
   }
   if (switchResult?.status === 'no_eligible_member') {
+    if (waitsForAccountReset) {
+      return toStatusNote(
+        'switch_attempted_no_eligible_member',
+        'This account reached its limit. Waiting for its reset, as chosen in the settings.',
+      );
+    }
     const excluded = Array.isArray(switchResult.excluded) ? switchResult.excluded.map(readRecord) : [];
     // The pool's own setting kept it on this account; the others weren't even looked at.
     if (excluded.length > 0 && excluded.every(member => member?.reason === 'policy_wait_until_reset')) {

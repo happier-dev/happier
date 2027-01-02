@@ -88,11 +88,14 @@ describe('the owner\'s event rows in the owner\'s app', () => {
         expect(visible(rows)).toEqual(['q', 'again', 'sign-in-retry', 'stopped']);
     });
 
-    it('draws one line for a pool with no account left, under a refused message and without one', async () => {
+    it.each([
+        'No other account in this pool can be used right now. Waiting for one to become available.',
+        'This account reached its limit. Waiting for its reset, as chosen in the settings.',
+    ])('draws one line for a pool wait under a refused message and without one (%s)', async (waitMessage) => {
         const at = new Date(2030, 0, 2, 1, 0).getTime();
         const wait = (id: string) => [
             eventRow(`${id}-quota`, { type: 'agent-quota-wait', serviceId, resetAtMs: at, reason: 'connected_service_group_quota_exhausted' }),
-            eventRow(`${id}-no-other`, { type: 'message', message: 'No other account in this pool can be used right now. Waiting for one to become available.' }),
+            eventRow(`${id}-no-other`, { type: 'message', message: waitMessage }),
             eventRow(`${id}-retry`, retry('usage_limit', { groupId: 'team', reason: 'no_eligible_member', nextRetryAtMs: at })),
         ];
         const refused = [textRow('q', 'user-text'), limit('limit'), ...wait('first'), ...wait('checked-again')];
@@ -103,7 +106,7 @@ describe('the owner\'s event rows in the owner\'s app', () => {
         expect(visible([textRow('q', 'user-text'), ...wait('early'), limit('limit')])).toEqual(['q', 'limit']);
         const unsent = (await renderScreen(drawnEventRows({ filter, Row }, [textRow('q', 'user-text'), ...wait('early')]))).getTextContent();
         expect(unsent.split(t('multiProviderPools.exhausted'))).toHaveLength(2);
-        expect(unsent).not.toContain('No other account');
+        expect(unsent).not.toContain(waitMessage);
         // Work that went on in between was a wait of its own.
         expect(visible([limit('limit'), textRow('a', 'agent-text'), ...wait('later')])).toEqual(['limit', 'a', 'later-retry']);
     });

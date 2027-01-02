@@ -2152,10 +2152,13 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     serviceId: RuntimeAuthRecoveryIntent['serviceId'];
     groupId: string;
     activeProfileId: string;
+    forPoolMove?: true;
   }>): boolean {
     return this.#readSessionSnapshot([input.sessionId])(input.sessionId).some(intent =>
       intent.serviceId === input.serviceId && intent.groupId === input.groupId
-      && intent.profileId === input.activeProfileId && isHandlingRuntimeAuthRefusal(intent));
+      && ((intent.profileId === input.activeProfileId && isHandlingRuntimeAuthRefusal(intent))
+        || (input.forPoolMove === true && isPendingRuntimeAuthRecoveryStatus(intent.status)
+          && readUsageLimitPoolHold(intent.classification) !== null)));
   }
 
   classifyDirectSignInRefusal(

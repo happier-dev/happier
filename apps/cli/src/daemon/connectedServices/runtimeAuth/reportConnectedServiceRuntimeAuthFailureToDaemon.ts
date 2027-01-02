@@ -8,6 +8,7 @@ import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/
 import { notifyDaemonConnectedServiceRuntimeAuthFailure } from '@/daemon/controlClient';
 import { logger as defaultLogger } from '@/ui/logger';
 
+import { readUsageLimitPoolHold } from './ConnectedServiceRecoveryPolicy';
 import { sanitizeConnectedServiceDiagnosticError } from './sanitizeConnectedServiceDiagnosticString';
 
 import {
@@ -177,6 +178,11 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     };
   }
   const reportedServiceId = sanitizedClassification.serviceId;
+  const waitsForAccountReset = !input.requestedSwitch && readUsageLimitPoolHold({
+    kind: sanitizedClassification.kind,
+    quotaScope: sanitizedClassification.quotaScope,
+    usageLimitRecoveryPreference: input.usageLimitRecoveryPreference,
+  }) === 'wait';
   const reportBody: RuntimeAuthFailureNotifyBody = {
     reportId: input.createReportId?.() ?? `runtime-auth-report:${randomUUID()}`,
     sessionId: input.sessionId,
@@ -215,7 +221,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
           }
         } } : {}),
       });
-      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, reportedServiceId);
+      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, reportedServiceId, waitsForAccountReset);
       const projection = normalizeConnectedServiceRuntimeAuthRecoveryProjection({
         report,
         statusNote,

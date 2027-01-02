@@ -505,9 +505,11 @@ choose, that switch still counts. A project, a Team, a preset or one start
 can have its own choice. See
 [where you can set it](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
 
-A Session in a connected pool does not always wait for the reset. It checks again
-as soon as another account in the pool has quota, or when you switch the pool to
-another account yourself.
+With **Ask me** or **Wait for the reset**, this Session leaves the pool on its
+current account while its message is held. If another Session switches the pool
+or you choose another account, the held Session checks the new account and can
+continue there. With **Use another account**, the Session also checks again
+when another pool account gains quota.
 
 Happier manages the wait even when the Agent has no separate quota-check command.
 A reported reset or Retry-After determines when it can try to continue. For a

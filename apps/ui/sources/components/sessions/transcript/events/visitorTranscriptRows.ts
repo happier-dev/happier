@@ -13,11 +13,12 @@ export function isExhaustedPoolRetryEvent(event: AgentEvent): boolean {
 
 /** What a computer writes beside its typed wait events when a pool has no other account to move to. */
 const NO_OTHER_POOL_ACCOUNT_MESSAGE = 'No other account in this pool can be used right now. Waiting for one to become available.';
+const WAIT_FOR_ACCOUNT_RESET_MESSAGE = 'This account reached its limit. Waiting for its reset, as chosen in the settings.';
 
 /** Every row a computer writes about one wait for a usage limit: the limit's reset, the pool with nothing left, the retry. */
 export function isUsageLimitWaitEvent(event: AgentEvent): boolean {
     return event.type === 'agent-quota-wait' || isExhaustedPoolRetryEvent(event)
-        || (event.type === 'message' && event.message === NO_OTHER_POOL_ACCOUNT_MESSAGE);
+        || (event.type === 'message' && (event.message === NO_OTHER_POOL_ACCOUNT_MESSAGE || event.message === WAIT_FOR_ACCOUNT_RESET_MESSAGE));
 }
 
 /** The wait before this row is over: it was cancelled or given up, the limit is back, or another account took over. */

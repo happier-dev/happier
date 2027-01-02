@@ -133,6 +133,7 @@ import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecovery
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../runtimeAuth/temporaryThrottleRetryScheduler';
 import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
 import { createConnectedServicePredictiveSwitchGuard } from '../accountGroups/switching/connectedServicePredictiveSwitchGuard';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync } from '../notifications/dispatchConnectedServiceQuotaLifecycleNotification';
 import {
@@ -8495,6 +8496,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
   it.each([
     'canonical_usage',
+    'saved_wait',
+    'saved_ask',
+    'held_wait_other_session',
+    'held_ask_other_session',
+    'held_wait_requested_switch',
+    'saved_inherit',
+    'saved_switch_then_wait',
     'during_refusal',
     'during_refusal_without_report_id',
     'before_refusal',
@@ -8514,31 +8522,51 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     let now = 1_000_000;
     const sessionIdAfterAdoption = 'canonical-session-1';
     const duringRefusal = scenario === 'during_refusal' || scenario === 'during_refusal_without_report_id';
-    const recoveryCase = duringRefusal || scenario === 'before_refusal'
+    const preference: 'wait' | 'ask' | 'inherit' | 'switch_then_wait' | undefined =
+      scenario === 'saved_wait' || scenario === 'held_wait_other_session' || scenario === 'held_wait_requested_switch' ? 'wait'
+      : scenario === 'saved_ask' || scenario === 'held_ask_other_session' ? 'ask'
+      : scenario === 'saved_inherit' ? 'inherit'
+      : scenario === 'saved_switch_then_wait' ? 'switch_then_wait' : undefined;
+    const recoveryCase = duringRefusal || scenario === 'before_refusal' || preference !== undefined
       || scenario === 'other_refused_profile' || scenario === 'other_refused_session';
-    const recoveringSessionId = scenario === 'other_refused_session' ? 'another-session' : sessionIdAfterAdoption;
+    const recoveringSessionId = scenario === 'other_refused_session' || scenario === 'held_wait_other_session'
+      || scenario === 'held_ask_other_session' ? 'another-session' : sessionIdAfterAdoption;
+    const resetAtMs = now + 60_000;
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    if (preference) {
+      parkedTimers.active = true;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    }
     const classification = {
       kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
       serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team',
       profileId: scenario === 'other_refused_profile' ? 'backup' : 'active',
-      groupGeneration: 1, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      groupGeneration: 1, resetsAtMs: preference ? resetAtMs : null, planType: null, rateLimits: null,
+      ...(preference ? { usageLimitRecoveryPreference: preference, expectedCredentialRevision: credentialRevision } : {}),
+      source: 'structured_provider_error',
     } as const;
     const scheduler = new RuntimeAuthRecoveryScheduler({
       nowMs: () => now,
-      recover: async () => { throw new Error('Expected the handler to settle the refusal'); },
+      recover: input => recover(input),
     });
-    onTestFinished(() => scheduler.dispose());
+    onTestFinished(() => {
+      scheduler.dispose();
+      if (preference) {
+        parkedTimers.active = false;
+        vi.useRealTimers();
+      }
+    });
     const beginRefusal = () => scheduler.beginClassifiedFailure({
       ...(scenario === 'during_refusal_without_report_id' ? {} : { reportId: 'runtime-auth-report:overlapping-usage' }),
       sessionId: recoveringSessionId, classification,
     });
-    if (recoveryCase && scenario !== 'before_refusal') await beginRefusal();
+    if (recoveryCase && scenario !== 'before_refusal' && !preference) await beginRefusal();
     const accountUsageStore = createProviderAccountUsageStore();
     const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
     const activeRemaining = scenario === 'forecast_only' ? 40 : scenario === 'above_threshold' || scenario === 'stale_cooldown'
       ? 52
-      : scenario === 'exhausted_candidates' || scenario === 'shared_cadence' ? 0 : 5;
-    const backupRemaining = scenario === 'exhausted_candidates' || scenario === 'shared_cadence'
+      : preference || scenario === 'exhausted_candidates' || scenario === 'shared_cadence' ? 0 : 5;
+    const backupRemaining = preference || scenario === 'exhausted_candidates' || scenario === 'shared_cadence'
       ? 0 : scenario === 'marginal_candidate' ? 10 : 90;
     const profiles = ['active', 'backup'].map((accountId): QualifiedConnectedAccountProfileV4 => ({
       ref: { service: CODEX_QUALIFIED_SERVICE, accountId },
@@ -8553,7 +8581,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       scopes: [],
     }));
     const activeSnapshot = buildConnectedGroupProviderAccountUsageSnapshot({
-      profileId: 'active', now, remainingPct: activeRemaining, resetAtMs: now + 600_000,
+      profileId: 'active', now, remainingPct: activeRemaining, resetAtMs: preference ? resetAtMs : now + 600_000,
     });
     if (scenario !== 'unhydrated_usage') {
       for (const [profileId, snapshot] of [
@@ -8625,9 +8653,43 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         applications.push({
           sessionId: input.sessionId, profileId: input.activeProfileId, generation: input.generation,
         });
-        return { ok: true, mode: 'hot_apply' };
+        if (!input.activeProfileId) throw new Error('Expected to apply a switch to an account');
+        return {
+          ok: true, mode: 'hot_apply',
+          materializedTargetByServiceId: { [CODEX_QUALIFIED_SERVICE_ID]: {
+            serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team', profileId: input.activeProfileId,
+            generation: input.generation, credentialRevision,
+          } },
+        };
       },
     });
+    const deliveries: (string | null)[] = [];
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: { token: 'fixture', encryption: null },
+      sendMessage: async ({ localId }) => {
+        deliveries.push(group.activeConnectedAccountId);
+        return { ok: true, sessionId: recoveringSessionId, localId: localId!, waited: false };
+      },
+    });
+    let attemptId: string;
+    const recover = (input: Pick<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0],
+      'classification' | 'recoveryInvocationSource' | 'requestedSwitch'>) =>
+      handleConnectedServiceRuntimeAuthFailureForSession({
+        ...input, sessionId: recoveringSessionId, switchCoordinator: switcher, nowMs: () => now,
+        getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(124), pid: 124,
+          startedBy: 'daemon', happySessionId: recoveringSessionId }],
+        resolveRegisteredRuntimeAuthFailureSource: async () => ({
+          serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team',
+          profileId: group.activeConnectedAccountId!, generation: group.generation, credentialRevision,
+        }),
+        continueAfterRuntimeAuthSwitch: async continuation => {
+          expect(continuation.activeProfileId).toBe(group.activeConnectedAccountId);
+          await dispatcher.enqueueInterruptedOriginContinuation({
+            sessionId: recoveringSessionId, attemptId, interruptedOriginId: 'failed-turn', interruption: 'provider_failed_turn',
+            resumePromptMode: 'standard', recoveryKind: 'usage_limit',
+          });
+        },
+      });
     // Observe the real public outcome without replacing selector behavior.
     const switchBeforeTurn = vi.spyOn(switcher, 'switchBeforeTurn');
     const diagnostics: unknown[] = [];
@@ -8685,6 +8747,72 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       snapshot: activeSnapshot,
       source: 'in_band' as const,
     };
+    if (preference) {
+      const admitted = await beginRefusal();
+      if (admitted.status !== 'scheduled' || !admitted.attemptId) throw new Error('Expected an admitted refusal');
+      attemptId = admitted.attemptId;
+      const settle = async (result: Awaited<ReturnType<typeof recover>>) => scheduler.settleResultByKey({
+        sessionId: recoveringSessionId, serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team', profileId: 'active',
+        expectedAttemptId: attemptId, classificationResetsAtMs: resetAtMs, classificationFailureKind: 'usage_limit', result,
+      });
+      await settle(await recover({ classification }));
+      expect(scheduler.read(recoveringSessionId)).toMatchObject({
+        status: 'waiting',
+        ...(scenario === 'saved_wait' ? { nextRetryAtMs: resetAtMs } : {}),
+      });
+      expect(deliveries).toEqual([]);
+      expect(scheduler.isHandlingRefusalFor({
+        sessionId: recoveringSessionId, serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team', activeProfileId: 'active',
+      })).toBe(false);
+
+      const observeUsage = async (profileId: string, remainingPct: number, resetsAtMs: number) => {
+        const snapshot = buildConnectedGroupProviderAccountUsageSnapshot({
+          profileId, now, remainingPct, resetAtMs: resetsAtMs, groupGeneration: group.generation,
+        });
+        accountUsageStore.recordSnapshot(snapshot, buildConnectedGroupProviderAccountUsageObservation({
+          profileId, groupGeneration: group.generation,
+        }));
+        await coordinator.handleAccountUsageChanged({
+          ...change, profileId, recordId: snapshot.recordId, snapshot, groupGeneration: group.generation,
+        });
+      };
+      const backupFetchedAtMs = now + 45_000;
+      now = backupFetchedAtMs;
+      await vi.advanceTimersByTimeAsync(45_000);
+      await observeUsage('backup', 90, now + 600_000);
+      if (scenario === 'saved_inherit' || scenario === 'saved_switch_then_wait') {
+        expect(commits).toEqual(['backup']);
+        return;
+      }
+      if (scenario === 'held_wait_other_session' || scenario === 'held_ask_other_session') {
+        expect(commits).toEqual(['backup']);
+        await scheduler.wakeAfterPoolSwitch({ sessionId: recoveringSessionId,
+          target: { serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team', profileId: 'backup' } });
+        expect(deliveries).toEqual(['backup']);
+        return;
+      }
+      expect(commits).toEqual([]);
+      expect(deliveries).toEqual([]);
+      if (scenario === 'held_wait_requested_switch') {
+        await settle(await recover({ classification, requestedSwitch: true }));
+        expect(commits).toEqual(['backup']);
+        expect(deliveries).toEqual(['backup']);
+        return;
+      }
+      now = resetAtMs;
+      await observeUsage('active', 100, resetAtMs + 600_000);
+      await vi.advanceTimersByTimeAsync(resetAtMs - backupFetchedAtMs);
+      expect(commits).toEqual([]);
+      const expectedDeliveries = preference === 'wait' ? ['active'] : [];
+      expect(deliveries).toEqual(expectedDeliveries);
+      expect(scheduler.read(recoveringSessionId)).toMatchObject({
+        status: preference === 'wait' ? 'resumed_awaiting_proof' : 'waiting', nextRetryAtMs: null,
+      });
+      now += 600_000;
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(deliveries).toEqual(expectedDeliveries);
+      return;
+    }
     await coordinator.handleAccountUsageChanged(change);
     if (duringRefusal) {
       expect(group).toMatchObject({ activeConnectedAccountId: 'active', generation: 1 });

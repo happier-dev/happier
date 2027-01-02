@@ -124,6 +124,26 @@ describe('bootstrapAccountSettingsContext', () => {
     } finally { controller.abort(); }
   });
 
+  it.each([{ error: 'server_restarting' }, 'Service Unavailable'])('retries a short Settings HTTP 503 during hosted Session startup (%j)', async data => {
+    const get = vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce({ status: 503, headers: {}, data })
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: { version: 4, content: {
+        t: 'plain', v: { themePreference: 'dark' },
+      } } });
+    const controller = new AbortController();
+    const state = { phase: 'online', lastConnectedAt: 1 } as const;
+    try {
+      await expect(bootstrapAccountSettingsContext({
+        credentials: createTokenOnlyCredentialsStub('startup-settings-restart'), publication: 'invocation',
+        minSettingsVersion: 4, refresh: 'force', honorAccountSettingsModeEnv: false,
+        expectedAccountEncryptionMode: 'plain', signal: controller.signal,
+        homeConnection: { read: () => state, subscribe(listener) { listener(state); return () => {}; } },
+        deps: { resolveCachePath: () => '/tmp/startup-settings-restart.cache', readCache: async () => null, writeCache: async () => {} },
+      })).resolves.toMatchObject({ source: 'network', settingsVersion: 4, settings: { themePreference: 'dark' } });
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally { controller.abort(); get.mockRestore(); }
+  });
+
   it('keeps a named Settings HTTP 503 refusal for its requester', async () => {
     const get = vi.spyOn(axios, 'get').mockResolvedValue({
       status: 503, headers: {}, data: { error: 'settings_unavailable' },

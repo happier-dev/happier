@@ -44,7 +44,7 @@ export function createConnectedServicePredictiveSwitchGuard(deps: Readonly<{
       if (predictiveDecision.status === 'suppress') {
         return predictiveDecision;
       }
-      if (input.reason === 'soft_threshold' && deps.runtimeAuthRecovery?.isHandlingRefusalFor(input)) {
+      if (input.reason === 'soft_threshold' && deps.runtimeAuthRecovery?.isHandlingRefusalFor({ ...input, forPoolMove: true })) {
         return { status: 'suppress', reason: 'runtime_auth_recovery_in_flight' };
       }
     }

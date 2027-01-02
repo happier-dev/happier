@@ -25,6 +25,23 @@ const classification = {
 } satisfies ConnectedServiceRuntimeFailureClassification;
 
 describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
+  it.each([
+    { preference: 'wait', requestedSwitch: undefined, waitsForReset: true },
+    { preference: 'inherit', requestedSwitch: undefined, waitsForReset: false },
+    { preference: 'wait', requestedSwitch: true, waitsForReset: false },
+  ] as const)('reports the reason for an exhausted pool ($preference, requestedSwitch=$requestedSwitch)', async ({
+    preference, requestedSwitch, waitsForReset,
+  }) => {
+    const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
+      sessionId: 'exhausted-pool', classification: { ...classification, quotaScope: 'account' },
+      usageLimitRecoveryPreference: preference, requestedSwitch,
+      notify: async () => ({ ok: true, result: { status: 'switch_attempted', result: { status: 'no_eligible_member' } } }),
+    });
+    expect(report.statusMessage).toBe(waitsForReset
+      ? 'This account reached its limit. Waiting for its reset, as chosen in the settings.'
+      : 'No other account in this pool can be used right now. Waiting for one to become available.');
+  });
+
   it.each(['usage_limit', 'auth_expired', 'refresh_failed', 'account_changed', 'account_disabled', 'permission_denied'] as const)('lets daemon binding authority decline unattributed %s reports', async (kind) => {
     const notify = vi.fn(async () => ({ ok: true, result: { status: 'not_applicable', reason: 'no_connected_service_binding' } }));
     const result = await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: 'native-quota-session',
