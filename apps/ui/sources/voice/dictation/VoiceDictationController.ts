@@ -226,7 +226,7 @@ export type FinalizedDictationCleanup = (input: Readonly<{
 
 export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
-    attachComposer: (sessionId: string, deliver: VoiceDictationDelivery) => () => void;
+    attachComposer: (sessionId: string, deliver: VoiceDictationDelivery, handBack?: VoiceDictationDelivery) => () => void;
     releaseComposer: (sessionId: string) => Promise<void>;
     suspendComposer: (sessionId: string) => Promise<void>;
     discard: (sessionId: string) => Promise<void>;
@@ -270,7 +270,7 @@ export function createVoiceDictationController(deps: Readonly<{
     let latestAttemptGeneration = 0;
     let nextFailureId = 1;
     let nativeLifecycleWork = Promise.resolve();
-    const composers = new Map<string, { deliver?: VoiceDictationDelivery; pendingText?: string }>();
+    const composers = new Map<string, { deliver?: VoiceDictationDelivery; handBack?: VoiceDictationDelivery; pendingText?: string }>();
     let accountRetirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | null = null;
 
     const publish = (next: VoiceDictationSnapshot): void => {
@@ -598,8 +598,12 @@ export function createVoiceDictationController(deps: Readonly<{
             const { captureError, ...completed } = result;
             if (completed.text) {
                 const composer = composers.get(attempt.sessionId) ?? {};
-                if (!composer.deliver?.(completed)) {
-                    composer.pendingText = composer.pendingText ? `${composer.pendingText} ${completed.text}` : completed.text;
+                if (composer.pendingText) {
+                    const text = `${composer.pendingText} ${completed.text}`;
+                    if (composer.handBack?.({ ...completed, text })) delete composer.pendingText;
+                    else composer.pendingText = text;
+                } else if (!composer.deliver?.(completed)) {
+                    composer.pendingText = completed.text;
                     composers.set(attempt.sessionId, composer);
                 }
             }
@@ -809,16 +813,18 @@ export function createVoiceDictationController(deps: Readonly<{
 
     return {
         cancel,
-        attachComposer: (sessionId, deliver) => {
+        attachComposer: (sessionId, deliver, handBack = deliver) => {
             const id = sessionId.trim();
             const composer = composers.get(id) ?? {};
             composer.deliver = deliver;
+            composer.handBack = handBack;
             composers.set(id, composer);
             const text = composer.pendingText;
-            if (text && deliver({ kind: 'completed', text })) delete composer.pendingText;
+            if (text && handBack({ kind: 'completed', text })) delete composer.pendingText;
             return () => {
-                if (composer.deliver !== deliver) return;
+                if (composer.deliver !== deliver || composer.handBack !== handBack) return;
                 delete composer.deliver;
+                delete composer.handBack;
                 if (!composer.pendingText) composers.delete(id);
             };
         },

@@ -558,6 +558,156 @@ describe('mounted field Dictation Actions', () => {
                 delayed.resolve();
             }
         }
+        const { composerRefV1Key } = await import('@happier-dev/protocol/plugins/ui/composerRef');
+        const { SessionAuthoringComposer } = await import('@/components/sessions/authoring/SessionAuthoringComposer');
+        const { useNewSessionComposerDocument } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument');
+        const { useNewSessionPromptAutomationState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPromptAutomationState');
+        const { useNewSessionPromptValue } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { buildNewSessionDraftRowPresentation } = await import('@/components/sessions/drafts/newSessionDraftPresentation');
+        const { deleteSessionDraft, getSessionDraftSnapshot, listNewSessionDraftProjections, reloadSessionDraftFromLocalPersistence, writeNewSessionDraft }
+            = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const beta = 'dictation-beta';
+        const storedDraft = (draftId: string) => readNewSessionDraftFromRepository({ scope, draftId });
+        const draftRowText = (draftId: string) => {
+            const row = listNewSessionDraftProjections(scope).find((draft) => draft.draftId === draftId);
+            return row && buildNewSessionDraftRowPresentation(row).title;
+        };
+        const emptyAttachments = Object.freeze([]);
+        const attachmentCatalog = Object.freeze({});
+        function DurableDraft({ draftId, presented = true, isSubmitting = false, inputRef }: Readonly<{
+            draftId: string;
+            presented?: boolean;
+            isSubmitting?: boolean;
+            inputRef?: React.Ref<import('@/components/ui/forms/MultiTextInput').MultiTextInputHandle>;
+        }>) {
+            const saved = storedDraft(draftId);
+            const { promptStore, setSessionPrompt } = useNewSessionPromptAutomationState({
+                dataId: draftId, automationParam: undefined, persistedDraftEntryIntent: undefined,
+                hydratedTempAuthoringDraft: null,
+                hydratedPersistedAuthoringDraft: saved ? { displayText: saved.input } : null,
+            });
+            const document = useNewSessionComposerDocument({
+                draftId, draftScope: scope, scopeKey: draftId, promptStore, setSessionPrompt,
+                persistedAttachments: emptyAttachments, composerAttachmentEntriesById: attachmentCatalog,
+                canSubmitRef: React.useRef(true), isSubmitting, isPresented: presented,
+            });
+            return <SessionAuthoringComposer ref={inputRef} composerRef={document.ref} dictationEnabled presented={presented} editable={!isSubmitting}
+                value={useNewSessionPromptValue(promptStore)} onChangeText={setSessionPrompt}
+                onDictationHandback={document.onDictationHandback}
+                renderDictationAccessory={() => null} testID="durable-dictation-input" />;
+        }
+        const seedDraft = (draftId: string, text: string) =>
+            writeNewSessionDraft({ scope, draftId, patch: { text }, materializationIntent: 'userEdit' });
+        const startDraftDictation = async (draftId: string, sentence: string) => {
+            const controlId = composerRefV1Key({ kind: 'newSession', instanceId: draftId });
+            spokenWords = sentence;
+            await act(async () => { await voiceDictationController.toggle({ controlId, transcriptionSessionId: null }); });
+            expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'listening', sessionId: controlId });
+        };
+        const waitForDraftDictation = () => waitForHomeGovernance(() => {
+            expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+        });
+        seedDraft(beta, 'Draft Beta.');
+        for (const sentences of [['The blue kettle stands by the window.'], ['The door is open.', 'The garden is quiet.']]) {
+            const alpha = `dictation-alpha-${sentences.length}`;
+            seedDraft(alpha, 'Draft Alpha.');
+            const draftElement = (draftId: string) => <DurableDraft key={draftId} draftId={draftId} />;
+            const draftScreen = await renderScreen(draftElement(alpha), { wrapper });
+            let expected = 'Draft Alpha.';
+            try {
+                for (const sentence of sentences) {
+                    await startDraftDictation(alpha, sentence);
+                    await draftScreen.update(draftElement(beta));
+                    await waitForDraftDictation();
+                    await draftScreen.update(draftElement(alpha));
+                    expected += ` ${sentence}`;
+                    expect.soft(draftScreen.findByTestId('durable-dictation-input')?.props.value, 'first return to Alpha').toBe(expected);
+                    expect.soft(draftRowText(alpha), 'Alpha sidebar row').toBe(expected);
+                }
+                await draftScreen.update(draftElement(beta));
+                expect(draftRowText(beta)).toBe('Draft Beta.');
+                await draftScreen.update(draftElement(alpha));
+                expect.soft(draftScreen.findByTestId('durable-dictation-input')?.props.value, 'second return to Alpha').toBe(expected);
+            } finally {
+                await draftScreen.unmount();
+            }
+            await reloadSessionDraftFromLocalPersistence({ scope, address: { kind: 'newSession', draftId: alpha } });
+            expect.soft(storedDraft(alpha)?.input, 'fresh load from stored bytes').toBe(expected);
+        }
+
+        for (const { route, followUp } of [
+            { route: 'switch', followUp: false },
+            { route: 'switch', followUp: true },
+            { route: 'hide', followUp: false },
+        ] as const) {
+            const draftId = `dictation-fresh-${route}-${followUp}`;
+            const address = { kind: 'newSession', draftId } as const;
+            const inputRef = React.createRef<import('@/components/ui/forms/MultiTextInput').MultiTextInputHandle>();
+            const freshDraft = (presented = true) => <DurableDraft key={draftId} draftId={draftId} presented={presented} inputRef={inputRef} />;
+            const draftScreen = await renderScreen(freshDraft(), { wrapper });
+            const first = 'The first thing I said.';
+            const second = 'The next thing I said.';
+            const fieldText = () => draftScreen.findByTestId('durable-dictation-input')?.props.value;
+            try {
+                expect(fieldText()).toBe('');
+                expect(getSessionDraftSnapshot(scope, address)).toBeNull();
+                await startDraftDictation(draftId, first);
+                await draftScreen.update(route === 'switch' ? <DurableDraft key={beta} draftId={beta} /> : freshDraft(false));
+                await waitForDraftDictation();
+                await draftScreen.update(freshDraft());
+                expect.soft(fieldText(), `first dictation in fresh draft after ${route}`).toBe(first);
+                expect.soft(draftRowText(draftId), `fresh draft sidebar row after ${route}`).toBe(first);
+                if (followUp) {
+                    const end = inputRef.current?.getText().length ?? 0;
+                    act(() => inputRef.current?.setSelection({ start: end, end }));
+                    await startDraftDictation(draftId, second);
+                    const controlId = composerRefV1Key({ kind: 'newSession', instanceId: draftId });
+                    await act(async () => { await voiceDictationController.toggle({ controlId, transcriptionSessionId: null }); });
+                    await waitForDraftDictation();
+                    expect.soft(fieldText(), 'second dictation in visible fresh draft').toBe(`${first} ${second}`);
+                    expect.soft(draftRowText(draftId), 'visible fresh draft sidebar row after second dictation').toBe(`${first} ${second}`);
+                }
+                await draftScreen.update(<DurableDraft key={beta} draftId={beta} />);
+                await draftScreen.update(freshDraft());
+                expect.soft(fieldText(), 'fresh draft after another switch').toBe(followUp ? `${first} ${second}` : first);
+            } finally {
+                await draftScreen.unmount();
+            }
+            await reloadSessionDraftFromLocalPersistence({ scope, address });
+            expect.soft(storedDraft(draftId)?.input, 'fresh draft loaded from stored bytes').toBe(followUp ? `${first} ${second}` : first);
+        }
+
+        const inactive = 'dictation-inactive';
+        seedDraft(inactive, 'Draft Inactive.');
+        const inactiveScreen = await renderScreen(<DurableDraft key={inactive} draftId={inactive} />, { wrapper });
+        try {
+            await startDraftDictation(inactive, 'The field is hidden.');
+            await inactiveScreen.update(<DurableDraft key={inactive} draftId={inactive} presented={false} />);
+            await waitForDraftDictation();
+            expect.soft(draftRowText(inactive), 'hidden draft').toBe('Draft Inactive. The field is hidden.');
+
+            await inactiveScreen.update(<DurableDraft key={inactive} draftId={inactive} />);
+            await startDraftDictation(inactive, 'The field was sending.');
+            await inactiveScreen.update(<DurableDraft key={beta} draftId={beta} />);
+            await waitForDraftDictation();
+            await inactiveScreen.update(<DurableDraft key={inactive} draftId={inactive} isSubmitting />);
+            expect.soft(draftRowText(inactive), 'sending draft').toBe('Draft Inactive. The field is hidden.');
+            await inactiveScreen.update(<DurableDraft key={inactive} draftId={inactive} />);
+            expect.soft(draftRowText(inactive), 'unlocked draft').toBe('Draft Inactive. The field is hidden. The field was sending.');
+
+            await startDraftDictation(inactive, 'The field was deleted.');
+            await inactiveScreen.update(<DurableDraft key={beta} draftId={beta} />);
+            await waitForDraftDictation();
+            await expect(deleteSessionDraft({ scope, address: { kind: 'newSession', draftId: inactive } })).resolves.toBe(true);
+            await inactiveScreen.update(<DurableDraft key={inactive} draftId={inactive} />);
+            expect.soft(draftRowText(inactive), 'deleted draft').toBeUndefined();
+            expect.soft(inactiveScreen.findByTestId('durable-dictation-input')?.props.value, 'deleted draft composer').toBe('');
+            expect(draftRowText(beta)).toBe('Draft Beta.');
+        } finally {
+            await inactiveScreen.unmount();
+        }
+
         const groveBeforeRetry = drafts.grove;
         spokenWords = dictatedWords;
 
@@ -596,6 +746,30 @@ describe('mounted field Dictation Actions', () => {
         const groveAfterRetry = drafts.grove;
         expect(recording.starts).toBe(startsBeforeSetup);
         expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
+
+        const { t } = await import('@/text');
+        const noSpeechClose = 'agent-input-dictation-recovery-close';
+        const expectNoSpeech = async (operation: string) => {
+            expect.soft(screen.getTextContent(), operation).toContain(t('voiceAssistant.dictationNoSpeech'));
+            const close = screen.findByTestId(noSpeechClose);
+            expect.soft(close, operation).toBeTruthy();
+            if (close) await screen.pressByTestIdAsync(noSpeechClose);
+        };
+        spokenWords = '';
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        await expectNoSpeech('first finish with no speech');
+
+        transcriptionFails = true;
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
+        transcriptionFails = false;
+        await screen.pressByTestIdAsync('agent-input-dictation-recovery-retry');
+        expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
+        await expectNoSpeech('retry with no speech');
+        expect(drafts.grove).toBe(groveAfterRetry);
+        spokenWords = dictatedWords;
 
         const requestsBeforeLock = countTranscriptions();
         await screen.pressByTestIdAsync('agent-input-dictation');

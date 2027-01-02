@@ -59,6 +59,7 @@ export function useTextInputDictation(input: Readonly<{
     editable: boolean;
     transcriptionSessionId: string | null;
     onTranscription(text: string): void;
+    onDictationHandback?(text: string): boolean;
     releaseOnUnmount?: VoiceDictationController['releaseComposer'];
 }>): TextInputDictation {
     const authorityRef = React.useRef(input);
@@ -71,17 +72,31 @@ export function useTextInputDictation(input: Readonly<{
     }, [input.controlId]);
     const [notice, setNotice] = React.useState<TextInputDictationNotice | null>(null);
     const showMessage = React.useCallback((title: string) => setNotice({ kind: 'message', title, action: null }), []);
-    const deliver = React.useCallback<VoiceDictationDelivery>(({ text, cleanupFailure }) => {
+    const deliverToField = React.useCallback((
+        { text, cleanupFailure }: Parameters<VoiceDictationDelivery>[0],
+        handBack: typeof input.onDictationHandback,
+    ) => {
         const owner = authorityRef.current;
         if (!text || owner.controlId !== input.controlId || !owner.enabled || !owner.editable) return false;
-        owner.onTranscription(text);
+        if (handBack) {
+            if (!handBack(text)) return false;
+        } else {
+            owner.onTranscription(text);
+        }
         if (cleanupFailure) {
             showMessage(t(presentProviderError(cleanupFailure.providerError ?? cleanupFailure.errorCode).titleKey));
         }
         return true;
     }, [input.controlId, showMessage]);
+    const deliver = React.useCallback<VoiceDictationDelivery>((completion) => {
+        const owner = authorityRef.current;
+        return deliverToField(completion, owner.presented ? undefined : owner.onDictationHandback);
+    }, [deliverToField]);
+    const handBack = React.useCallback<VoiceDictationDelivery>((completion) =>
+        deliverToField(completion, authorityRef.current.onDictationHandback), [deliverToField]);
     const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.editable, input.transcriptionSessionId, {
         deliver,
+        handBack,
         enabled: input.enabled,
         releaseOnUnmount: input.releaseOnUnmount,
     });
@@ -166,17 +181,19 @@ export function useTextInputDictation(input: Readonly<{
         try {
             const result = await (retry ? controller.retry(invocation) : controller.toggle(invocation, current));
             if (!(operation === 'start' ? current() : writable()) || result.kind === 'cancelled') return unavailable('dictation_cancelled');
-            return {
-                status: 'completed', dictationStatus: controller.getSnapshot().status,
-                inserted: result.kind === 'completed' && Boolean(result.text),
-            };
+            const inserted = result.kind === 'completed' && Boolean(result.text);
+            const snapshot = controller.getSnapshot();
+            if (result.kind === 'completed' && !inserted && !snapshot.failure && current()) {
+                showMessage(t('voiceAssistant.dictationNoSpeech'));
+            }
+            return { status: 'completed', dictationStatus: snapshot.status, inserted };
         } catch (error) {
             captureErrorRef.current = error;
             if (error instanceof Error && error.message === 'mic_permission_denied') return unavailable('dictation_consent_required');
             if (error instanceof Error && error.message === 'mic_unavailable') return unavailable('dictation_microphone_unavailable');
             return unavailable(resolveVoiceDictationStartErrorTranslationKey(error) ? 'dictation_capture_unavailable' : 'dictation_failed');
         } finally { signal?.removeEventListener('abort', cancel); }
-    }, []);
+    }, [showMessage]);
 
     const onFocus = React.useCallback(async (): Promise<boolean> => {
         const field = authorityRef.current;
@@ -297,10 +314,6 @@ export function useTextInputDictation(input: Readonly<{
                 else if (result.code === 'dictation_failed' || result.code === 'dictation_microphone_unavailable' || result.code === 'dictation_capture_unavailable') {
                     showMessage(t(resolveVoiceDictationStartErrorTranslationKey(captureErrorRef.current) ?? 'errors.dictationFailed'));
                 }
-                return;
-            }
-            if (operation === 'finish' && !result.inserted) {
-                showMessage(t('voiceAssistant.dictationNoSpeech'));
                 return;
             }
         } catch (error) {

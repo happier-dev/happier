@@ -491,6 +491,7 @@ interface AgentInputProps {
     sessionAddress?: SessionAddress | null;
     /** Exact Composer identity for origin-neutral authoring surfaces without a Session. */
     composerRef?: ComposerRefV1;
+    onDictationHandback?: (text: string) => boolean;
     /** Borrows the current suggestion/provider owner; drops retain identity only. */
     composerReferenceHost?: ComposerReferenceSearchHost | null;
     /** Machine-addressed composers use their existing file-search scope. */
@@ -2406,6 +2407,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         presented: surfacePresented,
         editable: dictationEditable,
         transcriptionSessionId: props.sessionId ?? null,
+        onDictationHandback: props.onDictationHandback,
         inputRef,
         stateRef: inputStateRef,
     });

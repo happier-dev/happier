@@ -293,6 +293,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         onComposerBlurRequestChange={props.composerDocument?.onComposerBlurRequestChange}
                         onPromptPickerOpenRequestChange={props.composerDocument?.onPromptPickerOpenRequestChange}
                         composerRef={props.composerDocument?.ref}
+                        onDictationHandback={props.composerDocument?.onDictationHandback}
                         composerReferenceHost={props.composerReferenceHost}
                         composerFileScope={props.composerFileScope}
                         onComposerInputFlushRequestChange={props.composerDocument?.onComposerInputFlushRequestChange}

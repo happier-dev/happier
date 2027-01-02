@@ -24,6 +24,7 @@ export function useSessionAuthoringComposerDictation(input: Readonly<{
     transcriptionSessionId: string | null;
     inputRef: React.RefObject<MultiTextInputHandle | null>;
     stateRef: React.MutableRefObject<TextInputState>;
+    onDictationHandback?: (text: string) => boolean;
 }>): SessionAuthoringComposerDictation {
     const composerKey = React.useMemo(
         () => input.composerRef === null ? '' : composerRefV1Key(input.composerRef),
@@ -36,6 +37,7 @@ export function useSessionAuthoringComposerDictation(input: Readonly<{
         presented: input.presented,
         editable: input.editable,
         transcriptionSessionId: input.transcriptionSessionId,
+        onDictationHandback: input.onDictationHandback,
         onTranscription(text) {
             input.stateRef.current = applyDictationToComposer({
                 input: input.inputRef.current,
@@ -54,6 +56,7 @@ export type SessionAuthoringComposerProps = MultiTextInputProps & Readonly<{
     transcriptionSessionId?: string | null;
     dictationEnabled?: boolean;
     presented?: boolean;
+    onDictationHandback?: (text: string) => boolean;
     /** Lets the host place the canonical dictation control in its existing field chrome. */
     renderDictationAccessory?: (dictation: SessionAuthoringComposerDictation) => React.ReactNode;
 }>;
@@ -66,12 +69,14 @@ function SessionAuthoringComposerDictationAccessory(props: Readonly<{
     transcriptionSessionId: string | null;
     inputRef: React.RefObject<MultiTextInputHandle | null>;
     stateRef: React.MutableRefObject<TextInputState>;
+    onDictationHandback?: (text: string) => boolean;
     focusRef: React.MutableRefObject<TextInputDictation['onFocus'] | null>;
     render: NonNullable<SessionAuthoringComposerProps['renderDictationAccessory']>;
 }>): React.ReactElement {
     const dictation = useSessionAuthoringComposerDictation({
         composerRef: props.composerRef, fieldLabel: props.fieldLabel, enabled: true, presented: props.presented, editable: props.editable,
         transcriptionSessionId: props.transcriptionSessionId, inputRef: props.inputRef, stateRef: props.stateRef,
+        onDictationHandback: props.onDictationHandback,
     });
     React.useLayoutEffect(() => {
         props.focusRef.current = dictation.onFocus;
@@ -99,6 +104,7 @@ const SessionAuthoringComposerSurface = React.forwardRef<
         dictationEnabled = false,
         presented = true,
         renderDictationAccessory,
+        onDictationHandback,
         onStateChange,
         value,
         ...inputProps
@@ -154,7 +160,8 @@ const SessionAuthoringComposerSurface = React.forwardRef<
                 ? <SessionAuthoringComposerDictationAccessory composerRef={composerRef} presented={presented}
                     fieldLabel={inputProps.accessibilityLabel ?? inputProps.placeholder}
                     editable={inputProps.editable !== false} transcriptionSessionId={transcriptionSessionId ?? null}
-                    inputRef={inputRef} stateRef={stateRef} focusRef={dictationFocus} render={renderDictationAccessory} />
+                    inputRef={inputRef} stateRef={stateRef} focusRef={dictationFocus} render={renderDictationAccessory}
+                    onDictationHandback={onDictationHandback} />
                 : null}
         </>
     );

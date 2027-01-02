@@ -851,6 +851,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         onComposerBlurRequestChange={props.footer.composerDocument?.onComposerBlurRequestChange}
                                         onPromptPickerOpenRequestChange={props.footer.composerDocument?.onPromptPickerOpenRequestChange}
                                         composerRef={props.footer.composerDocument?.ref}
+                                        onDictationHandback={props.footer.composerDocument?.onDictationHandback}
                                         statusRegions={props.footer.composerDocument?.statusRegions}
                                         composerReferenceHost={props.footer.composerReferenceHost}
                                         composerFileScope={props.footer.composerFileScope}

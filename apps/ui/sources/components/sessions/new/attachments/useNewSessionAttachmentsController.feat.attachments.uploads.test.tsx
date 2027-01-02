@@ -232,6 +232,7 @@ function createComposerDocument(input: Readonly<{
             structuredInputMentions: [],
             onStructuredInputMentionsChange: () => {},
             onExpressionAttachment: () => {},
+            onDictationHandback: () => false,
             onComposerFocusChange: () => {},
             onComposerFocusRequestChange: () => {},
             onComposerBlurRequestChange: () => {},

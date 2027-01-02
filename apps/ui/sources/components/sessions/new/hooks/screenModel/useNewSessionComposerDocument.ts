@@ -11,7 +11,9 @@ import type {
 import type {
     SessionDirectoryIntentV1,
 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
-import type { SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraft, isNewSessionDraftDeleted, type SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { applyDictationToComposer } from '@/components/sessions/agentInput/applyDictationToComposer';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PromptPickerOpenRequest } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
@@ -157,6 +159,7 @@ export type NewSessionComposerDocument = Readonly<{
     structuredInputMentions: readonly ComposerStructuredInputMention[];
     onStructuredInputMentionsChange: (mentions: readonly ComposerStructuredInputMention[]) => void;
     onExpressionAttachment: ExpressionAttachmentHandler;
+    onDictationHandback: (text: string) => boolean;
     /** The Account the Session starts in: it receives the picked pack references. */
     expressionAccountLifetime?: ServerAccountScopeLifetime | null;
     /** Bound by the mounted New Session input; never a global focus registry. */
@@ -246,6 +249,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
     /** The execution target's Account. Omitted: the focused Account. */
     targetAccountLifetime?: ServerAccountScopeLifetime | null;
     promptStore: NewSessionPromptStore;
+    setSessionPrompt?: (text: string) => void;
     referenceWorkspace?: WorkspaceScopeBase | null;
     persistedAttachments: readonly ComposerAttachmentDraftV1[];
     /** Draft-local attachment requests waiting for current catalog admission. */
@@ -523,7 +527,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         state: NewSessionComposerDocumentState;
         notify: boolean;
         local: boolean;
-    }>): number => {
+    }>): ComposerTransactionResultV1 => {
         const textChanged = params.promptStore.getPrompt() !== input.text;
         const stateChanged = !sameDocumentState(documentRef.current, input.state);
         const current = documentOwner.read();
@@ -534,7 +538,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         const ownerChanged = current.document.text !== input.text
             || !sameDocumentState(ownerState, input.state);
         if (!textChanged && !stateChanged && !ownerChanged) {
-            return current.revision;
+            return { status: 'applied', revision: current.revision };
         }
 
         localApplyInFlightRef.current = true;
@@ -549,7 +553,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
                     entriesById: params.composerAttachmentEntriesById,
                 })),
             });
-            if (result.status !== 'applied') return documentOwner.read().revision;
+            if (result.status !== 'applied') return result;
 
             if (textChanged) {
                 suppressPromptNotificationRef.current = true;
@@ -569,7 +573,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
             if (input.notify) {
                 notifyComposerPresentationTargetChanged(ref);
             }
-            return result.revision;
+            return result;
         } finally {
             localApplyInFlightRef.current = false;
         }
@@ -668,6 +672,45 @@ export function useNewSessionComposerDocument(params: Readonly<{
         }
     }, [documentOwner, params.promptStore, pendingAttachmentSeeds, ref]);
 
+    const onDictationHandback = React.useCallback((spoken: string): boolean => {
+        if (!isNewSessionComposerCurrent() || !isNewSessionComposerEditable({
+            isSubmitting: isSubmittingRef.current,
+            inputLock: composerInputEffects.readComposerInputLock(),
+        })) return false;
+
+        const address = { kind: 'newSession', draftId } as const;
+        if (draftScope && isNewSessionDraftDeleted(draftScope, draftId)) return false;
+
+        const { document } = documentOwner.read();
+        const end = document.text.length;
+        const { text } = applyDictationToComposer({
+            input: null,
+            state: { text: document.text, selection: { start: end, end } },
+            text: spoken,
+        });
+        // The editor can attach before the prompt-store observers. Commit the
+        // handback through the document owner before acknowledging delivery.
+        const result = updateDocument({
+            text,
+            state: {
+                attachments: document.composerAttachments,
+                mentions: document.structuredInputMentions,
+            },
+            notify: true,
+            local: true,
+        });
+        if (result.status !== 'applied') return false;
+        // Preserve the same hydration guard as typing in this mount.
+        params.setSessionPrompt?.(text);
+        if (draftScope) {
+            fireAndForget(flushSessionDraft({ scope: draftScope, address }), { tag: 'newSessionDictationHandback.flush' });
+        }
+        return true;
+    }, [
+        composerInputEffects.readComposerInputLock, documentOwner, draftId, draftScope,
+        isNewSessionComposerCurrent, params.setSessionPrompt, updateDocument,
+    ]);
+
     const readScope = React.useCallback(() => draftScope ?? composerAccountLifetime?.scope ?? null,
         [draftScope, composerAccountLifetime]);
     const target = useStableComposerPresentationTarget(ref, {
@@ -675,12 +718,13 @@ export function useNewSessionComposerDocument(params: Readonly<{
         readRevision: () => documentOwner.read().revision,
         replace: (text, expectedRevision) => {
             if (documentOwner.read().revision !== expectedRevision) return documentOwner.read().revision;
-            return updateDocument({
+            const result = updateDocument({
                 text,
                 state: documentRef.current,
                 notify: true,
                 local: true,
             });
+            return result.status === 'applied' ? result.revision : documentOwner.read().revision;
         },
         readSnapshot,
         readScope,
@@ -1083,6 +1127,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         structuredInputMentions: documentState.mentions,
         onStructuredInputMentionsChange,
         onExpressionAttachment,
+        onDictationHandback,
         expressionAccountLifetime: params.targetAccountLifetime,
         onComposerFocusChange,
         onComposerFocusRequestChange,
@@ -1136,6 +1181,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         flushComposerInput,
         onStructuredInputMentionsChange,
         onExpressionAttachment,
+        onDictationHandback,
         params.targetAccountLifetime,
         inputPersistence,
         isNewSessionComposerCurrent,

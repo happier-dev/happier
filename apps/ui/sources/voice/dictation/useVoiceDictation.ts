@@ -25,10 +25,12 @@ export function useVoiceDictation(
     transcriptionSessionId?: string | null,
     {
         deliver,
+        handBack,
         enabled = true,
         releaseOnUnmount = voiceDictationController.releaseComposer,
     }: Readonly<{
         deliver?: VoiceDictationDelivery;
+        handBack?: VoiceDictationDelivery;
         enabled?: boolean;
         releaseOnUnmount?: VoiceDictationController['releaseComposer'];
     }> = {},
@@ -70,8 +72,8 @@ export function useVoiceDictation(
             void voiceDictationController.suspendComposer(normalizedSessionId);
             return;
         }
-        if (deliver) return voiceDictationController.attachComposer(normalizedSessionId, deliver);
-    }, [deliver, isEditable, normalizedSessionId, voiceEnabled]);
+        if (deliver) return voiceDictationController.attachComposer(normalizedSessionId, deliver, handBack);
+    }, [deliver, handBack, isEditable, normalizedSessionId, voiceEnabled]);
 
     React.useEffect(() => {
         if (!normalizedSessionId) return;

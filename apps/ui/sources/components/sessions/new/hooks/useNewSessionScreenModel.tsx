@@ -3103,6 +3103,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftScope,
         targetAccountLifetime,
         promptStore,
+        setSessionPrompt,
         referenceWorkspace: newSessionComposerFileScope,
         persistedAttachments: scopedPersistedDraft?.composerAttachments ?? [],
         persistedAttachmentSeeds: scopedPersistedDraft?.composerAttachmentSeeds ?? [],

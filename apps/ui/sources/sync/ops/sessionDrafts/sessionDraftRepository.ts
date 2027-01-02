@@ -1384,7 +1384,8 @@ export class SessionDraftRepository {
     private readonly exactReadInFlight = new Map<string, Readonly<{ runtime: RepositoryRuntime; invalidationRevision?: number; promise: Promise<void> }>>();
     /** Exact replicas read under a runtime; a replaced runtime (scope, credentials, reconnect owner) reads again. */
     private readonly exactMaterialized = new Map<string, RepositoryRuntime>();
-    private readonly observedTombstoneRevisions = new Map<string, number>();
+    // Local Delete has no server revision, but still retires the draft for in-flight work.
+    private readonly observedTombstoneRevisions = new Map<string, number | null>();
     /**
      * Per scope and collection, the exact addresses the last finished census (or gap retry) could not
      * open because their Session context was unavailable. Absent means the gap is unknown (no
@@ -2074,6 +2075,14 @@ export class SessionDraftRepository {
         const entry: { snapshot: SessionDraftSnapshot; composerSnapshot?: SessionComposerDraftSnapshot | null } = { snapshot };
         this.snapshotCache.set(replica, entry);
         return entry;
+    }
+
+    isNewSessionDraftDeleted(scope: SessionDraftRepositoryScope, draftId: string): boolean {
+        const address = { kind: 'newSession', draftId } as const;
+        if (!this.observedTombstoneRevisions.has(this.replicaListenerKey(scope, address))) return false;
+        // A newer edit can retain a live successor; failed cleanup can retain only the removed replica.
+        const replica = this.readReplica(scope, address);
+        return !replica || replica.errorReason === 'cleanup';
     }
 
     getSessionDraftSnapshot(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): SessionDraftSnapshot | null {
@@ -3261,6 +3270,10 @@ export class SessionDraftRepository {
             unavailable: async status => {
                 const current = this.readReplica(params.scope, params.address);
                 if (status === 'pending' || !current || !matchesDraftDeletionSnapshot(params.scope, expectedSnapshot, current)) return false;
+                if (params.address.kind === 'newSession') {
+                    const key = this.replicaListenerKey(params.scope, params.address);
+                    if (!this.observedTombstoneRevisions.has(key)) this.observedTombstoneRevisions.set(key, null);
+                }
                 this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
                 await this.awaitDraftRemovalCleanup(params.scope, params.address);
                 if (this.storage.flush) await this.flushStorage(params.scope, params.address);
@@ -4299,7 +4312,7 @@ export class SessionDraftRepository {
         // Clean removal drops the replica. Keep its observed server revision
         // with its scope so an older overlapping collection/scoped read
         // cannot recreate it after that replica's revision guard disappears.
-        if (response.status !== 'absent' && tombstoneRevision !== undefined && response.record.revision < tombstoneRevision) {
+        if (response.status !== 'absent' && typeof tombstoneRevision === 'number' && response.record.revision < tombstoneRevision) {
             return false;
         }
         if (
@@ -4386,7 +4399,7 @@ export class SessionDraftRepository {
     private updateObservedTombstoneRevision(scope: SessionDraftRepositoryScope, record: SessionDraftRecordV2): void {
         const key = this.replicaListenerKey(scope, record.address);
         const observedRevision = this.observedTombstoneRevisions.get(key);
-        if (observedRevision !== undefined && record.revision < observedRevision) return;
+        if (typeof observedRevision === 'number' && record.revision < observedRevision) return;
         if (record.content === null) this.observedTombstoneRevisions.set(key, record.revision);
         else this.observedTombstoneRevisions.delete(key);
     }
@@ -4731,6 +4744,7 @@ export async function forgetSessionDrafts(matches: (key: string) => boolean): Pr
     await forgetSessionDraftPersistence(matches);
 }
 
+export const isNewSessionDraftDeleted = singleton.isNewSessionDraftDeleted.bind(singleton);
 export const getSessionDraftSnapshot = singleton.getSessionDraftSnapshot.bind(singleton);
 
 export function captureSessionDraftDeletionSnapshot(
