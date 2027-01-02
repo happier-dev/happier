@@ -158,7 +158,7 @@ it.skipIf(!executable)('holds a form that a real page only sends during the step
         } });
         await page('document.querySelector("#submit").style.visibility = "hidden"');
         await expect.soft(inspect()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
-        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'reviewed_form_changed' });
         expect.soft(await page('window.fixtureSends || 0')).toBe(0);
         await page(`(() => {
             const send = document.querySelector('#submit');
@@ -171,11 +171,11 @@ it.skipIf(!executable)('holds a form that a real page only sends during the step
         await expect.soft(inspect()).resolves.toMatchObject({ status: 'succeeded' });
         await page('document.querySelector("#duplicate").style.visibility = ""');
         await expect.soft(inspect()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
-        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'reviewed_form_changed' });
         expect.soft(await page('window.fixtureSends || 0')).toBe(0);
         await page(`document.querySelector('#submit').outerHTML = '<button id="replacement">New send</button>';
             document.querySelector('#duplicate').style.visibility = 'hidden'`);
-        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        await expect.soft(send()).resolves.toMatchObject({ status: 'failed', errorCode: 'reviewed_form_changed' });
         expect.soft(await page('window.fixtureSends || 0')).toBe(0);
         await page('document.querySelector("#replacement").textContent = "Send"');
         await expect(send(await inspect())).resolves.toMatchObject({ status: 'succeeded' });

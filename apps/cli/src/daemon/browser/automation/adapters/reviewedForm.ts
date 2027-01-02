@@ -246,7 +246,8 @@ export function reviewedClickExpression(
     ${PAGE}
     releaseForms(); // A step that broke off may have left its hold.
     const target = ${locate(parseLocator(locator))};
-    if ('errorCode' in target) return target.errorCode;
+    // A button or place that got another name is a changed form too: what was approved can't be found any more.
+    if ('errorCode' in target) return ${'form' in reviewed && reviewed.formReviewId !== undefined ? "'reviewed_form_changed'" : 'target.errorCode'};
     const control = target.element;
     const ways = waysToSend(control);
     if (ways.length === 0) return 'policy_denied';

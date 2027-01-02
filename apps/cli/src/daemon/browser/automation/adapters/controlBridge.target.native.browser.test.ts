@@ -44,7 +44,7 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
         const act = (actionKind: 'tap' | 'press' | 'type' | 'click' | 'setValue' | 'select', payload: Record<string, unknown>) =>
             transport.dispatchInputCommand!({ ...at(), actionKind, payload });
         const draw = (html: string, script = '') => evaluate(`(() => { document.body.innerHTML = ${JSON.stringify(html)}; window.effects = [];
-            document.onsubmit = event => { event.preventDefault(); effects.push(event.target.closest('[data-place]').querySelector('h3').textContent); };
+            document.onsubmit = event => { event.preventDefault(); effects.push([event.target.closest('[data-place]').querySelector('h3').textContent, event.submitter?.id, event.target.querySelector('input').value, event.target.getAttribute('action')]); };
             ${script} })()`);
         const swapHeadings = () => evaluate(`(() => { const [a, b] = document.querySelectorAll('h3');
             [a.textContent, b.textContent] = [b.textContent, a.textContent]; })()`);
@@ -58,9 +58,20 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
         };
         const inForm = (name: string, body: string) => name === 'form' ? body : `<form>${body}</form>`;
 
+        // A yes stands for what is sent and for the facts shown with it, not for one element of the page.
+        const staging = `Array.from(document.querySelectorAll('[data-place]')).find(place => place.querySelector('h3').textContent === 'Staging')`;
+        const afterReview = {
+            'the headings swap': { change: `const [a, b] = document.querySelectorAll('h3'); [a.textContent, b.textContent] = [b.textContent, a.textContent];`, sent: [['Staging', 'apply1', '2', null]] },
+            'the intact form moves': { change: `const place = ${staging}; place.parentNode.append(place);`, sent: [['Staging', 'apply0', '2', null]] },
+            'the headings swap over different values': { change: `const [a, b] = document.querySelectorAll('h3'); [a.textContent, b.textContent] = [b.textContent, a.textContent]; document.querySelector('#replicas1').value = '5';`, sent: [] },
+            'the value changes': { change: `${staging}.querySelector('input').value = '3';`, sent: [] },
+            'the destination changes': { change: `const button = ${staging}.querySelector('button'); button.form.setAttribute('action', 'https://other.test/send');`, sent: [] },
+            'the button says something else': { change: `${staging}.querySelector('button').textContent = 'Delete';`, sent: [] },
+            'the heading names another place': { change: `${staging}.querySelector('h3').textContent = 'Canary';`, sent: [] },
+        };
         for (const [name, wrap] of Object.entries(wraps)) {
-            for (const step of ['tap', 'Enter on the button', 'Enter in the field'] as const) {
-                const label = `review, ${name}, ${step}`;
+            for (const [after, { change, sent: expected }] of Object.entries(afterReview)) for (const step of ['tap', 'Enter on the button', 'Enter in the field'] as const) {
+                const label = `review, ${name}, ${step}, then ${after}`;
                 await draw(places(wrap, slot => inForm(name, `<label>Replicas<input id="replicas${slot}" value="2"></label><button id="apply${slot}">Apply</button>`)));
                 const button = 'role=button[name="Apply"][context="Staging"]';
                 const read = await transport.dispatchPageQuery({ ...at(), actionKind: 'semanticSnapshot', payload: {} });
@@ -71,10 +82,11 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
                 const review = BrowserInteractionResultV1Schema.safeParse(stopped.interactionResult);
                 expect.soft(review.success, `${label}: ${JSON.stringify(stopped)}`).toBe(true);
                 if (!review.success || review.data.kind !== 'form') continue;
-                await swapHeadings();
+                await evaluate(`(() => { ${change} })()`);
                 const sent = await act('click', { reviewedClick: { locator: review.data.locator, form: review.data.form, formReviewId: stopped.data?.formReviewId } });
                 const effects = await evaluate('window.effects');
-                expect.soft(effects, `${label}: ${review.data.locator} ${JSON.stringify(sent)}`).not.toContain('Production');
+                expect.soft(effects, `${label}: ${review.data.locator} ${JSON.stringify(sent)}`).toEqual(expected);
+                if (expected.length === 0) expect.soft(sent, `${label}: ${review.data.locator}`).toMatchObject({ ok: false, errorCode: 'reviewed_form_changed' });
             }
             const label = `setValue, ${name}`;
             await draw(places(wrap, slot => `<label>Replicas<input id="replicas${slot}" value="2"></label>`));
@@ -117,6 +129,6 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
     } finally {
         child.kill('SIGKILL');
         await closed;
-        await rm(profile, { recursive: true, force: true });
+        await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
 }, 120_000);

@@ -670,7 +670,7 @@ describe('reviewed submit on a managed page', () => {
 
     button.style.visibility = 'hidden';
     await expect.soft(query()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
-    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'reviewed_form_changed' });
     expect.soft(submitted).toBe(0);
     duplicate.style.visibility = 'hidden';
     button.after(duplicate);
@@ -678,14 +678,14 @@ describe('reviewed submit on a managed page', () => {
     await expect.soft(query()).resolves.toMatchObject({ status: 'succeeded' });
     duplicate.style.visibility = '';
     await expect.soft(query()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
-    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'reviewed_form_changed' });
     expect.soft(submitted).toBe(0);
 
     const replacement = button.cloneNode(true) as HTMLButtonElement;
     replacement.textContent = 'Send draft';
     button.replaceWith(replacement);
     duplicate.style.visibility = 'hidden';
-    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    await expect.soft(send(original)).resolves.toMatchObject({ status: 'failed', errorCode: 'reviewed_form_changed' });
     expect.soft(submitted).toBe(0);
 
     replacement.textContent = 'Send';
