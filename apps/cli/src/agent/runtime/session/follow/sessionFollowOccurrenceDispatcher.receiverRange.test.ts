@@ -58,6 +58,8 @@ it.each([
   ['manager', { preset: 'important' }, 'wake'],
   ['manager', { preset: 'important' }, 'wake', true],
   ['manager', { preset: 'important' }, 'wake', false, 'stopping'],
+  ['manager', { preset: 'important' }, 'wake', false, 'stopped-root'],
+  ['manager', { preset: 'important' }, 'wake', false, 'step-failed'],
   ['manager', { preset: 'important' }, 'wake', false, 'cancelled'],
   ['manager', { preset: 'important' }, 'wake', false, 'running'],
   ['manager', { preset: 'important' }, 'wake', false, 'failed'],
@@ -71,9 +73,10 @@ it.each([
   const sourceSessionId = 'c111111111111111111111111';
   const destinationSessionId = 'c222222222222222222222222';
   const runId = 'c333333333333333333333333';
-  const sourceTurn = { id: 'one-native-turn', status: parent ? 'cancelled' as const : 'completed' as const };
+  const sourceTurn = { id: 'one-native-turn', status: parent === 'step-failed' ? 'failed' as const
+    : parent ? 'cancelled' as const : 'completed' as const };
   const event = { kind: parent ? 'failed_or_stopped' as const : 'finished' as const };
-  const suppress = parent === 'stopping' || parent === 'cancelled';
+  const suppress = parent === 'stopping' || parent === 'stopped-root' || parent === 'cancelled';
   const explicitRule = { ...unrelatedFactsRule, ruleId: 'explicit-step-rule',
     receiver: { kind: 'session' as const, sessionId: destinationSessionId },
     content: { ...unrelatedFactsRule.content, v: { ...unrelatedFactsRule.content.v,
@@ -122,12 +125,13 @@ it.each([
       expect(body).toMatchObject({ operation: 'get', runId });
       runReads++;
       if (parent === 'unavailable') throw new Error('Home unavailable');
-      const state = parent === 'stopping' ? 'running' : parent === 'running' || parent === 'failed' ? parent : 'cancelled';
+      const state = parent === 'stopping' || parent === 'stopped-root' || parent === 'step-failed' ? 'running' : parent === 'running' || parent === 'failed' ? parent : 'cancelled';
       return { status: 200, data: { run: { state, origin: { originSessionId: destinationSessionId },
         originDeliveryAckRevision: parent === 'report-off' ? null : 0,
         resultRecipientSessionId: parent === 'handed-over' ? 'c444444444444444444444444' : null,
       }, rootProgress: {
-        index: { lifecycle: parent === 'stopping' || parent === 'failed' ? 'cancel_requested' : 'running' },
+        index: { lifecycle: parent === 'stopped-root' || parent === 'step-failed' ? 'cancelled'
+          : parent === 'stopping' || parent === 'failed' ? 'cancel_requested' : 'running' },
       } } };
     }
     expect(path).toBe(`/v2/sessions/${destinationSessionId}/pending`);
@@ -166,7 +170,7 @@ it.each([
       })]);
     }
     expect(admissions, 'one admission per distinct original').toBe(expected.length);
-    expect(runReads).toBe(parent && parent !== 'standalone' ? 1 : 0);
+    expect(runReads).toBe(sourceTurn.status === 'cancelled' && parent !== 'standalone' ? 1 : 0);
     source.dispose();
     source = createProductionDispatcher({ ...input, dispatchReceiverRange });
     await Promise.all([source.dispatch(occurrence), recover(), recover()]);

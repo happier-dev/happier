@@ -179,8 +179,10 @@ export function createAccountRunFollowRoutes(input: Readonly<{
       const { run, rootProgress } = parsed.data;
       if (run.originDeliveryAckRevision === null || run.origin.originSessionId !== recipientSessionId
         || (run.resultRecipientSessionId ?? run.origin.originSessionId) !== recipientSessionId) return false;
+      // Recovery can cancel the original root before it settles the Run.
+      const rootLifecycle = rootProgress?.index.lifecycle;
       return run.state === 'cancelled'
-        || (!isTerminalAutomationRunStateV3(run.state) && rootProgress?.index.lifecycle === 'cancel_requested');
+        || (!isTerminalAutomationRunStateV3(run.state) && (rootLifecycle === 'cancel_requested' || rootLifecycle === 'cancelled'));
     },
     read: async (request: RunRequest, context?: DispatchContext, diagnostic?: SessionFollowRunRouteReleaseReasonV1) => {
       const routes = await read(request, context, diagnostic);
