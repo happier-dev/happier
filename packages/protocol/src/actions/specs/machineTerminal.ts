@@ -30,7 +30,7 @@ export const MachineTerminalListInputSchema = lazyZodSchema(() => (<T extends z.
 export const MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS = {
   'machines.terminal.open': MachineTerminalOpenInputSchema,
   'machines.terminal.list': MachineTerminalListInputSchema,
-  'machines.terminal.read': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(TerminalStreamReadRequestSchema, routing))),
+  'machines.terminal.read': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(TerminalStreamReadRequestSchema, { ...routing, workspaceRefId: z.optional(id) }))),
   'machines.terminal.write': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TerminalStreamInputRequestSchema, routing))),
   'machines.terminal.close': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonTerminalCloseRequestSchema, routing))),
   'machines.terminal.restart': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(DaemonTerminalRestartRequestSchema, routing))),

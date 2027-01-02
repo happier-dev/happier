@@ -58,6 +58,7 @@ type MachineTerminalStreamCarrierOptions = Readonly<{
     serverId?: string | null;
     accountId?: string | null;
     sessionId?: string;
+    workspaceRefId?: string;
     timeoutMs?: number | null;
     signal?: AbortSignal;
 }>;
@@ -137,6 +138,7 @@ export function createMachineRpcTerminalStreamCarrier(
             return accountBound
                 ? TerminalStreamReadResponseSchema.parse(await executeStreamAction('machines.terminal.read', {
                     ...request, serverId: options.serverId, machineId: options.machineId,
+                    ...(options.workspaceRefId ? { workspaceRefId: options.workspaceRefId } : {}),
                 }, lifetime.signal))
                 : await machineTerminalStreamReadBytes(options.machineId, request, {
                     ...rpcOptions, ...(lifetime.signal ? { signal: lifetime.signal } : {}) });

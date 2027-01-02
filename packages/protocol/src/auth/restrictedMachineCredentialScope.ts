@@ -11,6 +11,8 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewAction
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { isRequesterOperationActionIdV1 } from '../actions/operations/actionIdsV1.js';
 import { isManagedEnrollmentRecoveryChildV1, isManagedStartV1 } from '../machines/managed/actionIdsV1.js';
+import { MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from '../actions/specs/machineTerminal.js';
+import { MACHINE_TERMINAL_READ_ACTION_ID_V1 } from '../actions/specs/machineTerminalActionIdsV1.js';
 import { RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '../sessions/creation/requesterCustodyAccessV1.js';
 
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
@@ -130,17 +132,24 @@ export function isRestrictedProjectScriptBindingV1(binding: ScopedRunBindingFact
     && target?.kind === 'machine' && isBoundMachineTargetV1(binding)
     && target.project?.machineId === target.machineId && target.project.directory === RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1
     && Boolean(target.project.workspaceRefId) && !target.project.sessionPlacement
-    && (binding.actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID || binding.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1);
+    && (binding.actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID || binding.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+      || binding.actionId === MACHINE_TERMINAL_READ_ACTION_ID_V1);
 }
 
 /** The Scripts views and placement lookup read from the same checkout that runs the selected script. */
-export function readRestrictedProjectScriptWorkspaceV1(actionId: string, input: unknown): ProjectDefinitionWorkspace | undefined {
+export function readRestrictedProjectScriptWorkspaceV1(actionId: string, input: unknown):
+  Pick<ProjectDefinitionWorkspace, 'workspaceId' | 'machineId'> | undefined {
   if (actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID) {
     const { data } = ProjectDefinitionInspectInputSchema.safeParse(input);
     if (!data || data.reviewSetupConsent || data.reviewSharedSetup) return;
     const read = data.read;
     if (read?.kind === 'scripts' || read?.kind === 'placement' || read?.kind === 'overview' || read?.kind === 'rail'
+        || read?.kind === 'detail' && read.sources.length > 0 && read.sources.every(source => source.usage === 'script')
         || read?.kind === 'execution' && read.command?.usage === 'script') return data.workspace;
+  }
+  if (actionId === MACHINE_TERMINAL_READ_ACTION_ID_V1) {
+    const { data } = MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[MACHINE_TERMINAL_READ_ACTION_ID_V1].safeParse(input);
+    if (data?.workspaceRefId) return { workspaceId: data.workspaceRefId, machineId: data.machineId };
   }
   if (actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1) {
     const { data } = ProjectScriptRunInputV1Schema.safeParse(input);

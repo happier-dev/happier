@@ -373,7 +373,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                     return await machineTerminalList(machineId, { ...request, serverId, accountId: context.runtimeAccountId, signal });
                 }
                 case 'machines.terminal.read': {
-                    const { machineId, serverId, ...request } = MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+                    const { machineId, serverId, workspaceRefId: _workspaceRefId, ...request } = MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[actionId].parse(input);
                     return await machineTerminalStreamReadBytes(machineId, request, { serverId, accountId: context.runtimeAccountId, signal });
                 }
                 case 'machines.terminal.write': {

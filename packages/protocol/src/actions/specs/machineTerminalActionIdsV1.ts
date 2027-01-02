@@ -1,8 +1,9 @@
 
 /** Action identity leaf: schema modules and the registry share these constants. */
+export const MACHINE_TERMINAL_READ_ACTION_ID_V1 = 'machines.terminal.read' as const;
 export const MACHINE_TERMINAL_LIST_ACTION_ID_V1 = 'machines.terminal.list' as const;
 export const MACHINE_TERMINAL_ACTION_IDS = [
-  'machines.terminal.open', MACHINE_TERMINAL_LIST_ACTION_ID_V1, 'machines.terminal.read',
+  'machines.terminal.open', MACHINE_TERMINAL_LIST_ACTION_ID_V1, MACHINE_TERMINAL_READ_ACTION_ID_V1,
   'machines.terminal.write', 'machines.terminal.close', 'machines.terminal.restart',
 ] as const;
 

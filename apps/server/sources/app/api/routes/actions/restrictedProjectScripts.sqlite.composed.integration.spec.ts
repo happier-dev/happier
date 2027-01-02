@@ -5,8 +5,9 @@ import {
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV2Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -38,6 +39,7 @@ import { setServerProfileIdentityForUrl, upsertServerProfile } from '../../../..
 import { createMachineFixture } from '../../../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { storage } from '../../../../../../ui/sources/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '../../../../../../ui/sources/sync/ops/actions/actionAccountContext';
+import { createMachineRpcTerminalStreamCarrier } from '../../../../../../ui/sources/sync/domains/terminal/stream/carrier';
 import { createFrontDoorActionExecute } from '../../../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { prepareAccountSettingsV2Content } from '../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { resetRuntimeFetch, setRuntimeFetch } from '../../../../../../ui/sources/utils/system/runtimeFetch';
@@ -96,7 +98,7 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
         expect(settings.json()).toMatchObject({ success: true });
 
         const actionId = 'projects.script.run';
-        const cliPolicy = { authentication: 'account', machineCustodianAccountId: owner.id, machineRole: 'use', additionalActionIds: ['projects.inspect'],
+        const cliPolicy = { authentication: 'account', machineCustodianAccountId: owner.id, machineRole: 'use', additionalActionIds: ['projects.inspect', 'machines.terminal.read'],
             ...(mode === 'e2ee' ? { encryptedGuest: true } : {}),
             agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
         } as const;
@@ -115,7 +117,8 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
             },
         }, false, false, cliPolicy);
 
-        const ref = installed.ref;
+        const daemon = installed;
+        const ref = daemon.ref;
         const machineId = ref.machineId;
         const installationKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installed.installation.privateKey, 'base64url'));
         const metadata = { host: machineId, platform: 'linux', happyCliVersion: 'test',
@@ -170,6 +173,7 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
         } : {}) })).toBe(true);
         // Keep the App and Home's request boundaries in process. All authorization and serialization still run.
         const actionRequests: string[] = [];
+        const outputResponses: string[] = [];
         setRuntimeFetch(async (url, init) => {
             const request = new Request(url, init);
             const address = new URL(request.url);
@@ -177,6 +181,7 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
             if (address.pathname.startsWith('/v1/actions/')) actionRequests.push(await request.clone().text());
             const reply = await app.inject({ method: request.method === 'POST' ? 'POST' : 'GET', url: address.pathname + address.search,
                 headers: Object.fromEntries(request.headers), ...(request.body ? { payload: await request.text() } : {}) });
+            if (address.pathname === '/v1/actions/machines.terminal.read' && reply.statusCode === 200) outputResponses.push(reply.body);
             const responseHeaders = Object.fromEntries(Object.entries(reply.headers)
                 .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
             return new Response(reply.body || null, { status: reply.statusCode, headers: responseHeaders });
@@ -194,8 +199,22 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
             && entry.source.kind === 'native' && entry.source.tool === 'package_script' && entry.source.target === 'native');
         if (!detected) throw new Error('The Scripts list did not find the package script');
         const native = { kind: 'native', source: detected.source } as const;
+        await expect.soft(card.inspect({ kind: 'detail', sources: [detected] })).resolves.toMatchObject({
+            detection: { entries: [expect.objectContaining({ usage: 'script', source: detected.source })] },
+        });
+        const streamOptions = { machineId, serverId: profileId, accountId: guest.id };
         const scriptDispatches = () => dispatch.mock.calls.flatMap(([request]) => request.actionId === actionId ? [request] : []);
         const operationIds = new Set<string>();
+        const scope = { accountId: guest.id, role: 'use' } as const;
+        const readOperation = async (operationId: string, sinceRevision?: number) => {
+            const response = ActionOperationGetV1ResponseSchema.parse(await daemon.terminalPressAs(
+                scope, ACTION_OPERATION_RPC_METHODS_V2.get, { operationId, waitForTerminal: true, sinceRevision }));
+            if (response.kind !== 'found') throw new Error('The run is missing from the operation history');
+            return response.operation;
+        };
+        const read = (terminalId: string, workspaceRefId = workspace.workspaceId) => createMachineRpcTerminalStreamCarrier({ ...streamOptions, workspaceRefId })
+            .read({ terminalId, cursor: { mode: 'byte-offset', value: 0 } });
+        let latestTerminalId = '';
         for (const selection of [named, native, named, native]) {
             const count = scriptDispatches().length;
             const result = await card.runScript(selection);
@@ -212,9 +231,39 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
             ]);
             expect(pty).toMatchObject({ kind: 'spawned', process: { cwd: ref.rootPath } });
             if (pty.kind !== 'spawned') throw new Error('The Project script did not start');
-            pty.process.exit(0);
+            const printed = 'GUEST_PROJECT_TERMINAL_OUTPUT';
+            const output = expect.objectContaining({ t: 'bytes', bytes: new Uint8Array(Buffer.from(printed)) });
+            try {
+                let current = result.operation;
+                while (current.domainRef?.kind !== 'projectCommand' || !current.domainRef.terminalId) {
+                    const next = await readOperation(current.operationId, current.revision);
+                    expect(next.revision).toBeGreaterThan(current.revision);
+                    current = next;
+                }
+                latestTerminalId = current.domainRef.terminalId;
+                pty.process.emitBytes(Buffer.from(printed));
+                await expect.soft(read(latestTerminalId)).resolves.toMatchObject({ ok: true, frames: expect.arrayContaining([output]) });
+            } finally {
+                pty.process.exit(0);
+            }
+            const completed = await readOperation(result.operation.operationId);
+            expect(completed.domainRef).toMatchObject({ kind: 'projectCommand', terminalId: latestTerminalId });
+            await expect.soft(read(latestTerminalId)).resolves.toMatchObject({ ok: true, done: true,
+                frames: expect.arrayContaining([output, expect.objectContaining({ t: 'exit', exitCode: 0 })]) });
         }
         expect(operationIds.size).toBe(4);
+        const forbidden = { ok: false, code: 'terminal_forbidden', message: 'terminal_forbidden' };
+        await expect.soft(read(latestTerminalId, otherRef.id)).resolves.toEqual(forbidden);
+        await expect.soft(read('missing-terminal')).resolves.toEqual(forbidden);
+        expect.soft(dispatch.mock.calls.some(([request]) => request.actionId === 'machines.terminal.read')).toBe(true);
+        if (mode === 'e2ee') {
+            expect.soft(outputResponses).not.toHaveLength(0);
+            for (const body of outputResponses) {
+                expect(ExternalActionResponseEnvelopeV2Schema.parse(JSON.parse(body)).actionId).toBe('machines.terminal.read');
+                expect(body).not.toContain('GUEST_PROJECT_TERMINAL_OUTPUT');
+                expect(body).not.toContain(Buffer.from('GUEST_PROJECT_TERMINAL_OUTPUT').toString('base64'));
+            }
+        }
         for (const read of [{ kind: 'scripts' }, { kind: 'overview', detectedRows: 6 }, { kind: 'rail', detectedRows: 12 }] as const) {
             expect(await card.inspect(read)).toMatchObject({ definition: { document: { status: 'valid', manifest: { scripts: {
                 checked: { source: { kind: 'command', command: 'echo GUEST_SCRIPT' } },
@@ -225,8 +274,6 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
 
         const execute = createFrontDoorActionExecute();
         const context = { surface: 'ui', authority: 'present_user', serverId: profileId, expectedAccountId: guest.id } as const;
-        expect(await execute('projects.inspect', { workspace, read: { kind: 'detail', sources: [] } }, context))
-            .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
         expect(await execute(actionId, { workspace, selection: named, choice: { kind: 'primary' },
             environmentBindings: { v: 1, bindings: { CHECK_TOKEN: { ref: 'fixture-token' } } } }, context))
             .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
@@ -236,6 +283,19 @@ it.each(['plain', 'e2ee'] as const)('runs Project scripts from the App through H
         expect(await execute(actionId, { workspace: { ...workspace, workspaceId: 'other-project' }, selection: named }, context))
             .toMatchObject({ ok: false });
         expect(scriptDispatches()).toHaveLength(4);
+        const terminalDispatches = () => dispatch.mock.calls.filter(([request]) => request.actionId.startsWith('machines.terminal.'));
+        const beforeRefusals = terminalDispatches().length;
+        for (const [id, input] of [
+            ['machines.terminal.write', { terminalId: latestTerminalId, event: { t: 'text', text: 'do not write' } }],
+            ['machines.terminal.close', { terminalId: latestTerminalId }],
+            ['machines.terminal.list', {}],
+            ['machines.terminal.open', { terminalKey: 'other-shell' }],
+        ] as const) {
+            expect(await execute(id, { machineId, serverId: profileId, ...input }, context)).toMatchObject({ ok: false });
+        }
+        await db.machineGrant.deleteMany({ where: { machineId, accountId: guest.id } });
+        await expect.soft(read(latestTerminalId)).rejects.toMatchObject({ code: expect.any(String) });
+        expect(terminalDispatches()).toHaveLength(beforeRefusals);
     } finally {
         account?.dispose();
         storage.setState(priorStorage, true);

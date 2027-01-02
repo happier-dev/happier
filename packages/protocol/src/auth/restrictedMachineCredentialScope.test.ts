@@ -1,6 +1,7 @@
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '../actions/projectDefinitionActionIdsV1.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
-import { readRestrictedProjectScriptWorkspaceV1 } from './restrictedMachineCredentialScope.js';
+import { MACHINE_TERMINAL_READ_ACTION_ID_V1 } from '../actions/specs/machineTerminalActionIdsV1.js';
+import { isRestrictedProjectScriptBindingV1, readRestrictedProjectScriptWorkspaceV1 } from './restrictedMachineCredentialScope.js';
 import { describe, expect, it } from 'vitest';
 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
@@ -143,6 +144,34 @@ describe('the Restricted Project Scripts scope', () => {
     { kind: 'execution', command: { usage: 'script', name: 'check' } },
   ])('admits the $kind inspection on the requested checkout', read => {
     expect(readRestrictedProjectScriptWorkspaceV1(PROJECT_DEFINITION_INSPECT_ACTION_ID, { workspace, read })).toEqual(workspace);
+  });
+
+  it('lets a guest inspect script details without permitting other sources or setup reviews', () => {
+    const script = { source: native.source, usage: 'script' };
+    const read = { kind: 'detail', sources: [script] };
+    const scope = (more: object) => readRestrictedProjectScriptWorkspaceV1(PROJECT_DEFINITION_INSPECT_ACTION_ID, { workspace, read, ...more });
+    expect.soft(scope({})).toEqual(workspace);
+    expect(scope({ read: { ...read, sources: [script, { ...script, usage: 'service' }] } })).toBeUndefined();
+    expect(scope({ read: { ...read, sources: [script, { ...script, usage: 'setup' }] } })).toBeUndefined();
+    expect(scope({ reviewSetupConsent: true })).toBeUndefined();
+    expect(scope({ reviewSharedSetup: { sourceId: 'source' } })).toBeUndefined();
+  });
+
+  it('admits a Project terminal read only with a workspace reference and a direct, sealed requester binding', () => {
+    const input = { serverId: 'home', machineId: 'shared', terminalId: 'terminal', byteOffset: 0 };
+    const select = (value: object) => readRestrictedProjectScriptWorkspaceV1(MACHINE_TERMINAL_READ_ACTION_ID_V1, { ...input, ...value });
+    expect.soft(select({ workspaceRefId: workspace.workspaceId })).toEqual({ workspaceId: workspace.workspaceId, machineId: workspace.machineId });
+    expect(select({})).toBeUndefined();
+    expect(select({ workspaceRefId: '' })).toBeUndefined();
+
+    const binding = { actionId: MACHINE_TERMINAL_READ_ACTION_ID_V1, accountId: 'guest', custodianAccountId: 'owner',
+      accountEncryptionMode: 'e2ee', machineId: 'shared', authentication: { kind: 'account' }, restrictedTarget: true,
+      target: { kind: 'machine', machineId: 'shared', project: { machineId: 'shared', workspaceRefId: 'checkout', directory: '.' } } } as const;
+    expect.soft(isRestrictedProjectScriptBindingV1(binding)).toBe(true);
+    expect.soft(readRestrictedRequesterAccountRefusalV1(binding, 'forwarded_context')).toBeNull();
+    expect(readRestrictedRequesterAccountRefusalV1(binding, 'account_credentials')).not.toBeNull();
+    expect(isRestrictedProjectScriptBindingV1({ ...binding, target: { kind: 'machine', machineId: 'shared' } })).toBe(false);
+    expect(isRestrictedProjectScriptBindingV1({ ...binding, actionId: 'machines.terminal.write' })).toBe(false);
   });
 
   it.each([named, native])('admits a $kind script on the primary checkout', selection => {

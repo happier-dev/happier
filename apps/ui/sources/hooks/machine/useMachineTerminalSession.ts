@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { TERMINAL_STREAM_MAX_READ_BYTES } from '@happier-dev/protocol/terminal/stream';
 import type { DaemonPersonTerminalPresentationV1, DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
-import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { EmbeddedTerminalPaneController, EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
 
@@ -825,6 +825,8 @@ export function useMachineTerminalSession(params: Readonly<{
                 serverId: scope?.serverId ?? params.serverId,
                 accountId: scope?.accountId,
                 sessionId: !workspace && !params.launch ? params.sessionId : undefined,
+                workspaceRefId: workspace && params.readOnly && params.attachedTerminalId && !isManagedWorkspaceRefV2(workspace)
+                    ? workspace.workspaceId : undefined,
                 signal: interest.signal,
             });
             terminalStreamCarrierRef.current = carrier;

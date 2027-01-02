@@ -1,3 +1,5 @@
+import { isRestrictedProjectScriptBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { MACHINE_TERMINAL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRunningNativeSessionShellPlacement } from '@/daemon/sessionRegistry';
 import { readAgentIsolationMemberDirectories } from '@/daemon/agentIsolation/prepareNativeOperation';
@@ -581,6 +583,18 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     admittedCensusCustody?: TerminalPtyCustody): Promise<boolean> => {
     const manager = getSessionManager();
     const custody = manager.getCustody(terminalId);
+    const binding = context?.localActionContext?.externalActionExecutionAuthorization?.binding;
+    if (binding?.actionId === MACHINE_TERMINAL_READ_ACTION_ID_V1 && isRestrictedProjectScriptBindingV1(binding)) {
+      const admission = context?.machineAdmission;
+      if (!context || !admission || context.signal.aborted || params.deps?.requiredSessionId || purpose !== 'finite_output'
+        || custody?.kind !== undefined || custody?.scriptRun !== true) return false;
+      return admission.actorAccountId === binding.accountId && admission.installationId === binding.installationId
+        && admission.machineId === binding.machineId && !manager.get(terminalId)?.sessionId
+        && binding.target.kind === 'machine' && custody.workspaceRefId === binding.target.project?.workspaceRefId
+        && custody.homeServerIdentityId === binding.serverIdentityId
+        && matchesTerminalRequesterCustody(custody, { serverId: params.deps?.serverId ?? '',
+          accountId: admission.actorAccountId, machineId: admission.machineId, installationId: admission.installationId });
+    }
     // A managed Project retains guest execution custody. Controller-native
     // isolation applies only to shells that launched on this Machine.
     const managedProject = custody?.kind === undefined && custody?.workspace !== undefined;

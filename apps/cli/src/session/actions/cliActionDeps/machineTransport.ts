@@ -1,6 +1,7 @@
+import { MACHINE_TERMINAL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { MACHINE_VITALS_GET_ACTION_ID_V1, isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
-import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isActionRefusedWithoutRequesterSignInV1, isRestrictedProjectScriptBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1, readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -550,12 +551,14 @@ export function createCliMachineActionTransport(
       && admittedRecapController?.machineId === input.machineId
       && admittedRecapController.installationId === managedBinding.installationId
       && Boolean(input.context?.continueHandoffRecap);
+    const admittedLocalProjectScriptOutput = managedBinding?.actionId === MACHINE_TERMINAL_READ_ACTION_ID_V1
+      && isRestrictedProjectScriptBindingV1(managedBinding) && input.method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES;
     const admittedLocalAction = receivedSessionStart || Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || admittedMcpServerSignIn || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedLocalSessionShell || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume || admittedLocalRecap
+        : admittedLocalSessionShell || admittedLocalProjectScriptOutput || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume || admittedLocalRecap
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing

@@ -95,6 +95,8 @@ type TerminalPtyCustodyBase = Readonly<{
 export type TerminalPtyProjectCustody = TerminalPtyCustodyBase & Readonly<{
   kind?: undefined;
   sessionId?: never;
+  /** Stamped by the finite Project script owner at process birth. */
+  scriptRun?: true;
   workspaceRefId: string;
   projectKey: string;
   workspace?: WorkspaceSourcePlacement['workspace'];

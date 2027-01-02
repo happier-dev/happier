@@ -350,6 +350,8 @@ export function createCliMachineActionDeps(
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) {
         return { ok: false, errorCode: 'terminal_transport_unavailable', error: 'An authenticated machine transport is required.' };
       }
+      // The Project address is part of the signed Action. The PTY reads the admitted target from its local context.
+      if (actionId === 'machines.terminal.read' && 'workspaceRefId' in request) delete request.workspaceRefId;
       const spec = getActionSpec(actionId);
       const method = spec.bindings?.rpcMethod;
       if (!method) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };

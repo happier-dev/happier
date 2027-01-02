@@ -240,9 +240,13 @@ export async function executeProjectFiniteProcess(input: ProjectFiniteProcessInp
     const operationId = input.operation.operationAcceptance?.operationId ?? input.operation.actionRequestId;
     if (!operationId || !input.requesterAccountId) return { kind: 'no_launch', result: actionFailure('project_setup_operation_unavailable') };
     const attachment = publishProjectFiniteAdmission(input);
+    const custody = input.terminalCustody;
+    const terminalCustody = input.purpose === 'script' && custody && custody.kind === undefined
+        ? { ...custody, scriptRun: true as const } : custody;
     return await executeHostFiniteTerminalProcess({
         operation: input.operation, terminalSessions: input.terminalSessions,
-        requesterAccountId: input.requesterAccountId, terminalCustody: input.terminalCustody,
+        requesterAccountId: input.requesterAccountId,
+        terminalCustody,
         terminalKey: `${operationId}:${input.purpose}:${input.step ?? 0}`, signal,
         launch: { ...input.launch, cwd: input.launch.cwd ?? input.workspace.rootPath },
         authorizedNativeLaunch: input.launch,

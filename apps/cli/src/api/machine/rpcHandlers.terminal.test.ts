@@ -32,7 +32,7 @@ import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
-import { MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
+import { MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, MACHINE_TERMINAL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 
 import { RpcHandlerManager, RpcTransportDisconnect } from '../rpc/RpcHandlerManager';
 import { registerMachineTerminalRpcHandlers as registerUnadmittedMachineTerminalRpcHandlers } from './rpcHandlers.terminal';
@@ -2267,6 +2267,57 @@ describe('registerMachineTerminalRpcHandlers', () => {
       await expect(asRequester(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, { ...read, terminalId: shell.terminalId }, true))
         .resolves.toMatchObject({ ok: true, terminalId: shell.terminalId });
       expect(h.sessionManager.list().some(entry => entry.terminalId === terminalId)).toBe(true);
+    } finally {
+      for (const { pty } of h.provider.spawned) if (!pty.exited) pty.exit(0);
+      await h.dispose();
+    }
+  });
+
+  it('refuses all other terminal births through an admitted guest Project script read', async () => {
+    const h = await finiteHarness({ waived: true, homeServerId: 'stable-home', daemonProfileId: 'home' });
+    const admission = { ...h.ingress.machineAdmission!, actorAccountId: 'guest', role: 'use' as const };
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'read-script',
+      target: { kind: 'machine', machineId: admission.machineId,
+        project: { machineId: admission.machineId, workspaceRefId: 'accepted', directory: '.' } }, input: {} });
+    // The test enters the PTY owner's boundary after the installed executor has admitted and opened the Action.
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-output', binding: {
+      accountId: admission.actorAccountId, custodianAccountId: admission.custodianAccountId,
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', restrictedTarget: true,
+      serverIdentityId: 'stable-home', machineId: admission.machineId, installationId: admission.installationId,
+      actionId: MACHINE_TERMINAL_READ_ACTION_ID_V1, requestId: envelope.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
+    } });
+    const readBytes = h.handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!;
+    const read = (terminalId: string, signal = new AbortController().signal) => readBytes({ terminalId, byteOffset: 0 },
+      { ...h.ingress, signal, machineAdmission: admission, localActionContext: { externalActionExecutionAuthorization: authorization } });
+    const project = { serverId: 'home', homeServerIdentityId: 'stable-home', requesterAccountId: admission.actorAccountId,
+      machineId: admission.machineId, installationId: admission.installationId, workspaceRefId: 'accepted',
+      projectKey: 'project', rootPath: h.root, scriptRun: true } as const;
+    const launchProcess = { file: '/managed/tool', args: [] };
+    const finite = { cwd: h.root, holdUntilExit: true, launchProcess };
+    const forbidden = { ok: false, code: 'terminal_forbidden', message: 'terminal_forbidden' };
+    try {
+      const own = await h.sessionManager.ensure({ ...finite, terminalKey: 'own', custody: project });
+      if (!own.ok) throw new Error('The guest script terminal did not open');
+      await expect(read(own.terminalId)).resolves.toMatchObject({ ok: true });
+      await expect(read(own.terminalId, AbortSignal.abort())).resolves.toEqual(forbidden);
+
+      const sessionId = 'guest-session';
+      for (const [label, process] of [
+        ['other guest', { ...finite, custody: { ...project, requesterAccountId: 'other-guest' } }],
+        ['owner', { ...finite, custody: { ...project, requesterAccountId: admission.custodianAccountId } }],
+        ['other checkout', { ...finite, custody: { ...project, workspaceRefId: 'other' } }],
+        ['setup', { ...finite, custody: { ...project, scriptRun: undefined } }],
+        ['shell', { cwd: h.root, custody: { ...project, scriptRun: undefined } }],
+        ['session', { cwd: h.root, sessionId, custody: { kind: 'session' as const, serverId: project.serverId,
+          machineId: project.machineId, installationId: project.installationId, requesterAccountId: project.requesterAccountId,
+          rootPath: h.root, sessionId } }],
+      ] as const) {
+        const terminal = await h.sessionManager.ensure({ ...process, terminalKey: label });
+        if (!terminal.ok) throw new Error('The comparison terminal did not open');
+        await expect(read(terminal.terminalId), label).resolves.toEqual(forbidden);
+      }
+      await expect(read('missing-terminal')).resolves.toEqual(forbidden);
     } finally {
       for (const { pty } of h.provider.spawned) if (!pty.exited) pty.exit(0);
       await h.dispose();
