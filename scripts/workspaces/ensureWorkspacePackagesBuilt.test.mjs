@@ -50,6 +50,7 @@ import { buildTypeScriptPackageDist } from './buildTypeScriptPackageDist.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../../apps/stack/scripts/utils/server/source_server_workspace_deps.mjs';
 import { ensureUiWorkspacePackagesBuilt } from '../../apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs';
+import { resolveDesignIllustrationsSourcePath } from '../../apps/ui/scripts/generateDesignIllustrationsAsset.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 import { bundleWorkspacePackageWithRuntimeDependencies } from '@happier-dev/cli-common/workspaces';
 import { buildRunEnv, fullComputerEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
@@ -76,6 +77,9 @@ beforeEach(() => { process.env.HAPPIER_STACK_CANONICAL_HOME_DIR = join(stores, S
 function writeUiHostedGuestFixture(t, root) {
   // The browser worker compilers have tests of their own (prepareLocaleAssets.test.mjs).
   withPatchedProcessEnv(t, { HAPPIER_UI_POSTINSTALL_TASKS: '[]' });
+  const illustrations = resolveDesignIllustrationsSourcePath(join(root, 'apps/ui'));
+  mkdirSync(dirname(illustrations), { recursive: true });
+  writeFileSync(illustrations, '{"items":[]}\n');
   const entryDir = join(root, 'packages/plugin-sdk/src/ui');
   mkdirSync(entryDir, { recursive: true });
   writeFileSync(join(entryDir, 'hostedHtmlGuestEntry.ts'), 'globalThis.hostGuest = true;\n');
