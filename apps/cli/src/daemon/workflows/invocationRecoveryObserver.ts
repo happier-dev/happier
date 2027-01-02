@@ -326,7 +326,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   getWorkflow?: (runId: string) => Promise<unknown>;
   getApproval?: (artifactId: string) => Promise<unknown>;
   inspectContinuation?: (machineId: string, input: Readonly<{
-    sessionId: string; selection: SessionAgentTransitionSelectionV1;
+    sessionId: string; selection: SessionAgentTransitionSelectionV1; includeResumeEligibility?: true;
   }>) => Promise<unknown>;
   signal?: AbortSignal;
 }>): Promise<WorkflowInvocationRecoveryEvidence> {
@@ -544,32 +544,39 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         lifecycleStateReason: target.rawSession.lifecycleStateReason,
         metadataLifecycleState: typeof metadata.lifecycleState === 'string' ? metadata.lifecycleState : undefined,
       }) === 'stopped' || (exited && !restarted);
-      const canContinue = (capabilities: { delivery: readonly string[]; open: readonly string[] } | null | undefined) =>
-        capabilities?.delivery.includes('newTurn') === true && ((target.rawSession.active === true && !stopped)
-          || (capabilities.open.includes('resume') && Boolean(buildInactiveSessionResumeSnapshot({
-            sessionId: execution.sessionId, rawSession: target.rawSession, metadata,
-          })?.snapshot.vendorResumeId)));
+      const live = target.rawSession.active === true && !stopped;
+      const configured = readLegacyConfiguredAcpBackendId(continuationAgentId) !== null;
+      const requiresConfiguredResume = configured && !live;
+      if (!live && !buildInactiveSessionResumeSnapshot({
+        sessionId: execution.sessionId, rawSession: target.rawSession, metadata,
+      })?.snapshot.vendorResumeId) return evidence;
+      const resumeRequest = requiresConfiguredResume ? { includeResumeEligibility: true as const } : {};
+      // The roster describes the contribution. Cold Custom ACP eligibility comes from the exact saved definition.
+      const canDeliverFollowUp = (capabilities: { delivery: readonly string[]; open: readonly string[] } | null | undefined) =>
+        capabilities?.delivery.includes('newTurn') === true
+          && (live || requiresConfiguredResume || capabilities.open.includes('resume'));
       if (params.credentials.heldWorkflowRun && machineId === params.machineId) {
         // The Run already opened this Session's recorded facts. It has no Account owner key for a second inspection.
         const catalog = readAgentCatalogSnapshot().agentDefinitionsById;
         const routingId = resolveAgentRoutingId(agentId, catalog.values());
         const capabilities = routingId === null ? null : readAgentSessionCapabilities(catalog.get(routingId)?.richDefinition?.definition);
-        if (!canContinue(capabilities)
-          || (!params.operationContext && readLegacyConfiguredAcpBackendId(continuationAgentId))) return evidence;
+        if (!canDeliverFollowUp(capabilities) || (!params.operationContext && configured)) return evidence;
         const { inspections } = await inspectSessionContinuations({
-          credentials: params.credentials, sourceMetadata: metadata,
+          credentials: params.credentials, sourceMetadata: metadata, ...resumeRequest,
           request: { v: 1, sourceSessionId: execution.sessionId, selections: [selection] },
           ...(params.operationContext ? { operationContext: params.operationContext } : {}),
           ...(params.signal ? { signal: params.signal } : {}),
         });
-        return { ...evidence, canContinueConversation: inspections[0]?.type === 'available' };
+        const inspection = inspections[0];
+        return { ...evidence, canContinueConversation: inspection?.type === 'available'
+          && (!requiresConfiguredResume || inspection.canResumeConfiguredSession === true) };
       }
       if (!params.inspectContinuation) return evidence;
       const request = { credentials: params.credentials, machineId, requireCurrentMachine: true,
         ...(params.signal ? { signal: params.signal } : {}) };
       const [inspectedRaw, describedRaw] = await Promise.all([
         params.inspectContinuation(machineId, { sessionId: execution.sessionId,
-          selection }),
+          selection, ...resumeRequest }),
         callExactMachineRpc({ ...request,
           method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
         }),
@@ -578,7 +585,8 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       if (!inspected.success || inspected.data.status !== 'answered' || inspected.data.inspection.type !== 'available') return evidence;
       const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(describedRaw);
       const capabilities = described.success ? described.data.projection.agentsById[agentId]?.capabilities?.sessions : undefined;
-      return { ...evidence, canContinueConversation: canContinue(capabilities) };
+      return { ...evidence, canContinueConversation: canDeliverFollowUp(capabilities)
+        && (!requiresConfiguredResume || inspected.data.inspection.canResumeConfiguredSession === true) };
     } catch {
       // Losing capability inspection does not erase exact settled-input proof.
       return evidence;

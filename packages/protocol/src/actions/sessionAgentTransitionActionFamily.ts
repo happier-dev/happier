@@ -6,6 +6,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from './sessionTargetV1.js';
 import { SessionAgentTransitionRequestV1Schema, SessionAgentTransitionSelectionV1Schema,
   SessionAgentTransitionResultV1Schema, SessionContinuationInspectionBatchRequestV1Schema,
+  SessionContinuationInspectionRequestV1Schema,
   SessionContinuationInspectionV1Schema } from '../sessions/agentTransition.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 export type SessionAgentTransitionActionId = typeof SESSION_AGENT_TRANSITION_ACTION_IDS[number];
@@ -15,7 +16,8 @@ const inspectionQuerySchema = lazyZodSchema(() => z.discriminatedUnion('status',
 ]));
 export const SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS = {
   'session.continuation.inspect': lazyZodSchema(() => z.union([
-    z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), selection: SessionAgentTransitionSelectionV1Schema }),
+    z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), selection: SessionAgentTransitionSelectionV1Schema,
+      includeResumeEligibility: SessionContinuationInspectionRequestV1Schema.shape.includeResumeEligibility }),
     z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), selections: SessionContinuationInspectionBatchRequestV1Schema.shape.selections }),
   ])),
   'session.agent.transition': lazyZodSchema(() => z.extend(z.omit(SessionAgentTransitionRequestV1Schema, { v: true }), { sessionId: SessionTargetV1Schema })),

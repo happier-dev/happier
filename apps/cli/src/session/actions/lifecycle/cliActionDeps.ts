@@ -288,7 +288,8 @@ export function createCliSessionLifecycleActionDeps(
       }
       if (!params.credentials) return { status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } };
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionContinuationInspection').inspectSessionContinuation>[0] = {
-        credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection },
+        credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection,
+          ...(input.includeResumeEligibility ? { includeResumeEligibility: true } : {}) },
         ...(operationContext ? { operationContext } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
       };

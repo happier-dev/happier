@@ -321,6 +321,7 @@ export const SessionContinuationInspectionRequestV1Schema = lazyZodSchema(() => 
     v: z.literal(1),
     sourceSessionId: z.string().check(z.trim(), z.minLength(1)),
     selection: SessionAgentTransitionSelectionV1Schema,
+    includeResumeEligibility: z.optional(z.literal(true)),
   }));
 export type SessionContinuationInspectionRequestV1 =
   z.infer<typeof SessionContinuationInspectionRequestV1Schema>;
@@ -346,6 +347,8 @@ export const SessionContinuationInspectionV1Schema = lazyZodSchema(() => z.discr
       protocolVersion: z.literal(1),
       /** In-place transition on the source machine. */
       sameSessionTransition: z.boolean(),
+      /** Whether the exact configured ACP definition supports restoring its conversation. Returned on request. */
+      canResumeConfiguredSession: z.optional(z.boolean()),
     }),
   z.strictObject({
       type: z.literal('unavailable'),

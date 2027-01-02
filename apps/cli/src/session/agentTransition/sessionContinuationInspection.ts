@@ -51,7 +51,7 @@ export type SessionContinuationTargetAgent = Readonly<{
   agentId: AgentId;
   catalogEntry: import('@/plugins/projection/registry/types').ResolvedCatalogEntry | null;
   backendTargetKey: string;
-  configuredBackend?: Readonly<{ backendId: string; title: string }>;
+  configuredBackend?: Readonly<{ backendId: string; title: string; canResume: boolean }>;
 }>;
 
 /**
@@ -121,7 +121,8 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
       agentId: params.agentId,
       catalogEntry: contribution.catalogEntry ?? null,
       backendTargetKey: buildBackendTargetKeyV2(backendTarget),
-      configuredBackend: { backendId: configuredBackendId, title: launch.configuredBackend.title },
+      configuredBackend: { backendId: configuredBackendId, title: launch.configuredBackend.title,
+        canResume: launch.sessionCapabilities.open.includes('resume') },
     };
   }
   const definitions = params.readAgentCatalogSnapshot().agentDefinitionsById;
@@ -175,6 +176,7 @@ export async function inspectSessionContinuation(
       sourceSessionId: params.request.sourceSessionId,
       selections: [params.request.selection],
     },
+    ...(params.request.includeResumeEligibility ? { includeResumeEligibility: true } : {}),
     ...(params.operationContext ? { operationContext: params.operationContext } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.deps ? { deps: params.deps } : {}),
@@ -233,6 +235,7 @@ function projectSessionContinuationSource(
 async function inspectSessionContinuationSelection(params: Readonly<{
   source: SessionContinuationSource;
   selection: SessionAgentTransitionSelectionV1;
+  includeResumeEligibility?: true;
   operationContext?: SavedSecretOperationContextV1;
   deps: SessionContinuationInspectionDeps;
 }>): Promise<SessionContinuationInspectionV1> {
@@ -257,6 +260,8 @@ async function inspectSessionContinuationSelection(params: Readonly<{
     type: 'available',
     protocolVersion: 1,
     sameSessionTransition: params.source.sourceAgentId !== target.agentId,
+    ...(params.includeResumeEligibility && target.configuredBackend
+      ? { canResumeConfiguredSession: target.configuredBackend.canResume } : {}),
   };
 }
 
@@ -268,6 +273,7 @@ async function inspectSessionContinuationSelection(params: Readonly<{
 export async function inspectSessionContinuations(params: Readonly<{
   credentials: StoredCredentials;
   request: SessionContinuationInspectionBatchRequestV1;
+  includeResumeEligibility?: true;
   /** Private metadata already opened for this exact Session by the requesting host owner. */
   sourceMetadata?: Record<string, unknown>;
   operationContext?: SavedSecretOperationContextV1;
@@ -299,6 +305,7 @@ export async function inspectSessionContinuations(params: Readonly<{
     v: 1,
     inspections: await Promise.all(params.request.selections.map(async (selection) => (
       await inspectSessionContinuationSelection({ source, selection, deps,
+        ...(params.includeResumeEligibility ? { includeResumeEligibility: true } : {}),
         ...(params.operationContext ? { operationContext: params.operationContext } : {}),
       })
     ))),

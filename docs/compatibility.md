@@ -15448,6 +15448,12 @@ Use matching builds for live detached transcript refresh.
 Lifecycle notifications and authorized Run Details reads on open and reload
 keep their existing shape and behavior.
 
+In unreleased 0.3, a single Session continuation inspection can ask for
+`includeResumeEligibility: true`. The available reply for a configured ACP
+definition includes its `canResumeConfiguredSession` result. Earlier strict
+Action readers decline the new request. Workflow recovery withholds cold
+same-conversation Resume without a positive result from the hosting Machine.
+
 In unreleased 0.3, the hosted Design canvas observes `artifact.get` with
 `includeDesignBuilds: true`. The App admits the same Artifact and follows the
 existing Account Artifact feed. This projection reads the Home's Build summary

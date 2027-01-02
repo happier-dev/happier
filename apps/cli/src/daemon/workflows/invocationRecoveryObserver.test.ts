@@ -7,6 +7,17 @@ import { reloadConfiguration } from '@/configuration';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { createSessionRecordFixture } from '@/testkit';
+import { projectCurrentAgentSessionView } from '@happier-dev/agents';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { createCustomAcpAdmissionRuntimeFixture } from '@/daemon/startup/customAcpAdmission.testkit';
+import { buildAgentsById } from '@/plugins/projection/registry/projection/v2';
+import { inspectSessionContinuations } from '@/session/agentTransition/sessionContinuationInspection';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { StoredCredentials } from '@/persistence';
@@ -524,6 +535,95 @@ describe('exact Workflow recovery observation', () => {
       sessionId: 'c111111111111111111111111', localInputId: 'input-1' } },
       terminalParent: cancelled, cancellationRequested: cancelled })).toEqual({ kind: 'unresolved', code: 'session_not_found' });
   });
+  it.each([
+    { supportsLoadSession: false, active: true },
+    { supportsLoadSession: true, active: true },
+    { supportsLoadSession: false, active: false },
+    { supportsLoadSession: true, active: false },
+  ])('uses the exact saved ACP resume capability after the Session stops ($supportsLoadSession, active=$active)', async ({
+    supportsLoadSession, active,
+  }) => {
+    const runtime = await createCustomAcpAdmissionRuntimeFixture();
+    onTestFinished(() => runtime.dispose());
+    const [agent] = runtime.registry.contributes.agents;
+    if (!agent) throw new Error('Missing admitted Custom ACP contribution');
+    const sessionId = 'c111111111111111111111111';
+    const machineId = 'participant-machine';
+    const backendId = 'night-stub';
+    const credentials = { token: 'token', encryption: null };
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+      id: backendId, name: backendId, title: 'Night Stub', env: {},
+      launch: { kind: 'command', command: process.execPath, args: [] },
+      capabilities: supportsLoadSession ? { supportsLoadSession } : {},
+      createdAt: 1, updatedAt: 1,
+    }] });
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true,
+      snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        acpCatalog: { status: 'ready', revision: 1, record: catalog } },
+    });
+    const metadata = projectCurrentAgentSessionView({ machineId, path: '/repo',
+      lifecycleState: 'stopped', lifecycleStateSince: 12 }, {
+      agentId: agent.id,
+      runtimeDescriptor: RuntimeDescriptorV1Schema.parse({
+        v: 1, agentId: agent.id, agent: { definitionId: backendId },
+      }),
+      nativeResumeIdentity: { v: 1, vendorResumeId: 'native-thread' },
+      configuredBackend: { v: 1, backendId, title: 'Night Stub', updatedAt: 1 },
+    });
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active,
+      metadata: JSON.stringify(metadata) });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (path === ACP_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: catalog },
+      } };
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (path.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
+        id: 'input', localId: 'input-1', seq: 7, createdAt: 7, updatedAt: 7,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+      } } };
+      if (path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
+        turnId: 'turn', status: 'failed', startedAt: 7, updatedAt: 12, terminalAt: 12,
+        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed',
+          code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error', occurredAt: 12 },
+        transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], startSeqInclusive: 7,
+          endSeqInclusive: 12, finalAssistantMessageSeq: null },
+      }] } };
+      if (path.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [] } };
+      if (path.endsWith('/pending')) return { status: 200, data: { pending: [], version: 0 } };
+      throw new Error(`Unexpected Home boundary: ${path}`);
+    });
+    const agentsById = buildAgentsById(runtime.registry.contributes, 1);
+    const roster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1, projection: { v: 2, generation: 1, agentsById },
+    });
+    expect(roster.projection.agentsById[agent.id]?.capabilities?.sessions?.open).toContain('resume');
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue(roster);
+    expect(await observeWorkflowInvocationRecoveryEvidence({
+      runId: 'run-1', credentials, machineId: 'workflow-machine',
+      progress: { ...progress, execution: { kind: 'session', sessionId, localInputId: 'input-1' },
+        workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } },
+      getRun: async () => { throw new Error('Unexpected Run request'); },
+      inspectContinuation: async (targetMachineId, input) => {
+        expect(targetMachineId).toBe(machineId);
+        expect(input.selection.agentId).toBe(formatLegacyConfiguredAcpAgentId(backendId));
+        const { inspections } = await inspectSessionContinuations({
+          credentials, sourceMetadata: metadata, operationContext,
+          request: { v: 1, sourceSessionId: input.sessionId, selections: [input.selection] },
+          ...(input.includeResumeEligibility ? { includeResumeEligibility: true } : {}),
+        });
+        expect(inspections[0]).toMatchObject({ type: 'available', sameSessionTransition: false });
+        return { status: 'answered', inspection: inspections[0] };
+      },
+    })).toEqual({ activity: 'not_active', canReattach: true, canContinueConversation: supportsLoadSession });
+  });
+
   it.each(['local', 'remote', 'mapped', 'inactive', 'inactive-no-thread', 'inactive-no-resume', 'crashed', 'crashed-no-resume', 'restarted', 'stopped-no-resume', 'turn-failed', 'pending', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
   ('recovers Session continuation only from its retained Machine and selected Agent projection (%s)', async scenario => {
     const sessionId = 'c111111111111111111111111';
