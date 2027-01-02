@@ -27,7 +27,7 @@ function reader(transport: CapturedServerReadTransport) {
 
 it('omits bundled catalog bytes on the first read and accepts a replacement and older Homes', async () => {
     const ask = { ...query, includePriceCatalog: true };
-    const catalog = bundledUsageModelPriceCatalog;
+    const catalog = { ...bundledUsageModelPriceCatalog };
     const digest = computeSha256HexDigest(createCanonicalJsonSigningInput(catalog));
     const replacement = { ...catalog, provenance: { ...catalog.provenance, revision: 'replacement' } };
     const deliveries: number[] = [];
