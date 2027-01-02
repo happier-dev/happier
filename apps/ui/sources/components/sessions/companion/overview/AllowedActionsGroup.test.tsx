@@ -111,6 +111,23 @@ describe('Done without asking', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('draws a title without its one closing full stop, and every other ending as it is', async () => {
+        const kept = ['Start plan run', 'Looking…', 'Wait...', 'Really?', 'Ask first. Then send.'];
+        const entries = [entry('a', { title: 'Hand off a task.' }), ...kept.map((title, index) => entry(`kept-${index}`, { title })),
+            entry('new', { title: 'Start review.' }), entry('old', { title: 'Start review.' })];
+        const screen = await renderScreen(<AllowedActionsGroup testID="done" actions={actions({ entries })} />);
+        const name = (testID: string) => screen.findHostByTestId(testID)?.props.accessibilityLabel;
+        try {
+            await screen.pressByTestIdAsync('done-all');
+            expect(name('done:a')).toBe('Hand off a task');
+            expect(kept.map((_, index) => name(`done:kept-${index}`))).toEqual(kept);
+            expect(name('done:equal:old-row')).toBe(joinHappierFacts('Start review', '2 times'));
+            await screen.pressByTestIdAsync('done:equal:old-row');
+            expect(name('done:old')).toMatch(/^Start review[^.]/);
+            expect(screen.getTextContent()).not.toMatch(/a task\.|review\./);
+        } finally { await screen.unmount(); }
+    });
+
     it('adds a word only to what was partly done or has no known outcome', async () => {
         const screen = await renderScreen(<AllowedActionsGroup testID="done" actions={actions({ entries: [
             entry('a'), entry('b', { outcome: 'partly' }), entry('c', { outcome: 'unknown' }),
