@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0209542ace379966, ActionDtoShape_9e2feaaede69ff2f, ActionDtoShape_c8ae8fee9e947472 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0209542ace379966, ActionDtoShape_1fdc737a8c0afd81, ActionDtoShape_74491a9f8cbe783b, ActionDtoShape_9e2feaaede69ff2f, ActionDtoShape_b8227afd29b43081, ActionDtoShape_c8ae8fee9e947472 } from './pluginActionDtoShapes.generated.js';
 
 export type HostedDataViewsActionInputById = {
     readonly "dataViews.hosted.delivery.prepare": {
@@ -65,6 +65,17 @@ export type HostedDataViewsActionResultById = {
         viewId: string;
         viewRevision: number;
         sourceRevision?: number | undefined;
+        reportSnapshot?: undefined | {
+            v: 1;
+            asOf: string;
+            view: ActionDtoShape_1fdc737a8c0afd81;
+            preview: {
+                v: 1;
+                document: Readonly<ActionDtoShape_b8227afd29b43081>;
+                asOf: string;
+                provenance: ActionDtoShape_74491a9f8cbe783b[];
+            };
+        };
     };
     readonly "dataViews.hosted.invalidate": {
         ok: false;
