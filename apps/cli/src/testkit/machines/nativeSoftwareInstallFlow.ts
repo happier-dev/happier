@@ -667,8 +667,10 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
         expect(await fixture.readInstalled()).toEqual({ installed: true, version: '1.0', effects: ['apt-get'], updatesChecks: 2 });
         expect(machine.metadataVersion).toBe(2);
         expect(metadataWrites).toHaveLength(2);
-        expect(rootLaunches).toHaveLength(2);
-        expect(rootPlans[1]).toEqual(second.recipePlans?.map(entry => ({ plan: entry.plan })));
+        // The second source attaches an already installed package. Apply
+        // verifies it in the daemon and keeps the original elevated plan.
+        expect(rootLaunches).toHaveLength(1);
+        expect(rootPlans).toEqual([reviewed.recipePlans.map(entry => ({ plan: entry.plan }))]);
       }
       if (!removing && !initiallyPresent) return;
       const saved = await client.getMachineSetupDesiredSnapshot();
