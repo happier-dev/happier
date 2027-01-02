@@ -23159,7 +23159,7 @@ const voiceMomentsTranslations = { de: {
         setupClose: 'Schließen',
         setupNotNow: 'Nicht jetzt',
         setupFooterNote: 'Nichts wird gesendet, bis du sprichst.',
-        setupInCallNote: 'Das ist schon dein Gespräch mit dieser Session.',
+        setupInCallNote: 'Das ist schon dein Gespräch.',
         needsYouEnded: 'Eine Freigabe wartet noch.',
         needsYouReview: 'Anfrage prüfen',
         briefWantsTo: ({ action }: { action: string }) => `Möchte ${action}`,

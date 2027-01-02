@@ -133,7 +133,7 @@ export const voiceMomentsTranslationsEnglish = { en: {
         setupClose: 'Close',
         setupNotNow: 'Not now',
         setupFooterNote: 'Nothing is sent until you speak.',
-        setupInCallNote: 'This is already your conversation with this session.',
+        setupInCallNote: 'This is already your conversation.',
         needsYouEnded: 'An approval is still waiting.',
         needsYouReview: 'Review request',
         briefWantsTo: ({ action }) => `Wants to ${action}`,
