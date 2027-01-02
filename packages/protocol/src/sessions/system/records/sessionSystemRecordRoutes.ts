@@ -108,7 +108,7 @@ export const SessionSystemRecordStoredBatchUpsertRequestSchema = lazyZodSchema((
 });
 export type SessionSystemRecordStoredBatchUpsertRequest = z.infer<typeof SessionSystemRecordStoredBatchUpsertRequestSchema>;
 export const SessionSystemRecordStoredBatchUpsertResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })));
-export const SessionSystemRecordStoredUpsertResponseSchema = lazyZodSchema(() => z.strictObject({ record: SessionSystemRecordStoredSchema }));
+export const SessionSystemRecordStoredUpsertResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ record: SessionSystemRecordStoredSchema })));
 export type SessionSystemRecordStoredUpsertResponse = z.infer<typeof SessionSystemRecordStoredUpsertResponseSchema>;
 export const SessionSystemRecordStoredReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ record: z.nullable(SessionSystemRecordStoredSchema) })));
 export type SessionSystemRecordStoredReadResponse = z.infer<typeof SessionSystemRecordStoredReadResponseSchema>;

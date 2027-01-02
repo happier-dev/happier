@@ -7,7 +7,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 describe('sessionControl.sessionSystemRecordsHttp', () => {
   let envScope = createEnvKeyScope(['HAPPIER_SERVER_URL']);
 
-  it.each(['read', 'list', 'upsert'] as const)('opens retained V1 rows on %s without relaxing the response envelope', async (operation) => {
+  it.each(['read', 'list', 'upsert'] as const)('opens retained V1 rows on %s and ignores additive Home answer fields', async (operation) => {
     const { readSessionSystemRecordV1, listSessionSystemRecordsV1, upsertSessionSystemRecordV1 } = await import('./sessionSystemRecordsHttp');
     const address = { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'note' } as const;
     const canonical = { id: 'row', address, revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
@@ -15,12 +15,17 @@ describe('sessionControl.sessionSystemRecordsHttp', () => {
       createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' };
     const record = { ...canonical, content: { ...canonical.content, retiredField: true } };
     const body = operation === 'list' ? { records: [record], nextCursor: null, hasNext: false } : { record };
-    const invalidRecord = { ...canonical, retiredRoutingField: true };
+    const outOfScope = { ...canonical, address: { ...address, localId: 'other' } };
+    const additionalField = { ...record, displayHint: 'newer Home' };
     vi.spyOn(axios, operation === 'upsert' ? 'put' : 'get')
       .mockResolvedValueOnce({ status: 200, data: body })
       .mockResolvedValueOnce({ status: 200, data: operation === 'list'
-        ? { records: [invalidRecord], nextCursor: null, hasNext: false } : { record: invalidRecord } })
-      .mockResolvedValueOnce({ status: 200, data: { ...body, retiredEnvelopeField: true } });
+        ? { ...body, records: [outOfScope] } : { record: outOfScope } })
+      .mockResolvedValueOnce({ status: 200, data: operation === 'list'
+        ? { ...body, records: [additionalField], displayHint: 'newer Home' }
+        : { record: additionalField, displayHint: 'newer Home' } })
+      .mockResolvedValueOnce({ status: 200, data: operation === 'list'
+        ? { ...body, hasNext: 'false' } : { record: 42 } });
     const open = async () => operation === 'read'
       ? readSessionSystemRecordV1({ token: 'token', sessionId: 'session', address })
       : operation === 'list'
@@ -30,6 +35,7 @@ describe('sessionControl.sessionSystemRecordsHttp', () => {
         } });
     await expect(open()).resolves.toEqual(canonical);
     await expect(open()).rejects.toMatchObject({ code: 'plugin_session_record_invalid_response' });
+    await expect(open()).resolves.toEqual(canonical);
     await expect(open()).rejects.toMatchObject({ code: 'plugin_session_record_invalid_response' });
   });
 
