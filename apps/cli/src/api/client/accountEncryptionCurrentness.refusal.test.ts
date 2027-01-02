@@ -56,6 +56,13 @@ describe('Account encryption currentness refusals', () => {
     }
   });
 
+  it('returns only known currentness fields from a later Home', () => {
+    const currentness = { mode: 'plain', version: 1, updatedAt: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null };
+    expect(parseAccountEncryptionCurrentnessResponse({ status: 200, data: { ...currentness, laterHomeField: true } }))
+      .toEqual(currentness);
+  });
+
   it('leaves a failure without a typed refusal as unavailable', () => {
     expect(refusalOf({ status: 503, data: { error: 'unavailable' } })).toBeNull();
     expect(refusalOf({ status: 403, data: 'Forbidden' })).toBeNull();

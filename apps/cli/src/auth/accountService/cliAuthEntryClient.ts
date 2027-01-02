@@ -1,4 +1,4 @@
-import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema } from '@happier-dev/protocol/auth/entry';
+import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1AnswerSchema, AuthEntryRequestV1Schema } from '@happier-dev/protocol/auth/entry';
 import type { AuthEntryProjectionV1, AuthEntryRequestV1 } from '@happier-dev/protocol/auth/entry';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -82,7 +82,7 @@ export async function fetchCliAuthEntry(input: Readonly<{
       // The reader answers an interrupted body like an unreadable one.
       signal.throwIfAborted();
       if (raw === null) return { kind: 'incompatible' };
-      const parsed = AuthEntryProjectionV1Schema.safeParse(raw);
+      const parsed = AuthEntryProjectionV1AnswerSchema.safeParse(raw);
       return parsed.success
         ? { kind: 'ready', projection: parsed.data }
         : { kind: 'incompatible' };

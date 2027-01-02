@@ -9,6 +9,17 @@ const exactPluginDeclarationAuthorityParts = [
 ] as const;
 
 export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
+    HomeConnectionDescriptorV1Schema: {
+        file: 'packages/protocol/src/auth/homeConnectionDescriptorV1.ts',
+        letter: 'C',
+        reason: 'Broker provisioning uses the exact published descriptor as a signed operand. Routing uses the separate feature answer projection.',
+    },
+    MemorySettingsV1Schema: {
+        file: 'packages/protocol/src/memory/memorySettings.ts',
+        letter: 'D',
+        reason: 'Clients edit this settings readback and resubmit a full replacement. Dropping an added search setting would erase it on the next save.',
+        parts: ['$.conversationSearch', '$.conversationSearch.standardSearch', '$.conversationSearch.indexExternal'],
+    },
     SavedSecretResourceMaterialsResponseV1Schema: {
         file: 'packages/protocol/src/account/settings/savedSecretCatalogV1.ts',
         letter: 'C',
@@ -33,6 +44,31 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/auth/accountDirectory.ts',
         letter: 'E',
         reason: 'An exact Directory refusal differentiates an authoritative rejection from a gateway reply.',
+    },
+    AutomationKeptConversationRecipientContextV1Schema: {
+        file: 'packages/protocol/src/automations/automationEventTriggerEvidence.ts',
+        letter: 'C',
+        reason: 'The producer binds this context to the Account, Home, Automation and machine recipient before sealing evidence.',
+    },
+    AutomationTriggerRecipientContextV1Schema: {
+        file: 'packages/protocol/src/automations/automationEventTriggerEvidence.ts',
+        letter: 'C',
+        reason: 'The recipient context governs which installation can open signed Account trigger evidence.',
+    },
+    RunnerEndpointFactsRecipientV1Schema: {
+        file: 'packages/protocol/src/ephemeralRunner/activation.ts',
+        letter: 'C',
+        reason: 'The whole recipient is carried in the signed activation binding and is checked against the Account pins.',
+    },
+    CommunityIndexPublisherCredentialV1Schema: {
+        file: 'packages/protocol/src/registries/communityIndexV1.ts',
+        letter: 'D',
+        reason: 'The App uses this exact response to obtain the credential for publishing under the Account authority.',
+    },
+    BinaryBlobAccountEncryptionStageV1Schema: {
+        file: 'packages/protocol/src/storage/binaryBlobV1.ts',
+        letter: 'C',
+        reason: 'The staged upload identifier and byte digest are included in the signed encryption conversion.',
     },
     AccountEncryptionCurrentnessErrorResponseSchema: {
         file: 'packages/protocol/src/account/encryptionMode.ts',
@@ -101,12 +137,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/auth/refreshCredential.ts',
         letter: 'E',
         reason: 'An exact Home refusal can clear a saved sign-in during refresh.',
-    },
-    AccountScopedWritePolicyChangedResponseSchema: {
-        file: 'packages/protocol/src/account/encryptionMode.ts',
-        letter: 'C',
-        reason: 'The client retries using currentness that governs protected writes and retained content.',
-        parts: ['$.currentness'],
     },
     AccountSignInNotFoundSchema: {
         file: 'packages/protocol/src/auth/accountSignIns.ts',

@@ -1,4 +1,4 @@
-import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessErrorResponseSchema, accountEncryptionCurrentnessAnswer, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { HappyError } from '@/utils/errors/errors';
@@ -37,7 +37,7 @@ export async function readAccountResourceSealCurrentness(input: AccountResourceS
     const cacheKey = buildHttpConditionalCacheKey(scope, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
     const currentness = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
         sharedSignal.throwIfAborted();
-        const cached = readConditionalHttpCache<ReturnType<typeof AccountEncryptionCurrentnessResponseSchema.parse>>(cacheKey);
+        const cached = readConditionalHttpCache<AccountEncryptionCurrentnessResponse>(cacheKey);
         const response = await request(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, {
             method: 'GET',
             ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
@@ -60,7 +60,7 @@ export async function readAccountResourceSealCurrentness(input: AccountResourceS
                 code: 'account_encryption_currentness_unavailable', status: response.status,
             });
         }
-        const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(await response.json().catch(() => null));
+        const parsed = accountEncryptionCurrentnessAnswer.safeParse(await response.json().catch(() => null));
         if (!parsed.success) {
             throw new HappyError('Account encryption currentness response is invalid', false, {
                 code: 'account_encryption_currentness_unavailable', status: response.status,

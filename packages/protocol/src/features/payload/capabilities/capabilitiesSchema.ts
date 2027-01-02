@@ -1,4 +1,4 @@
-import { answerReader } from '../../../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { AccountStoredContentCompatibilityServerRequirementsV1Schema } from '../../../clientCompatibility/accountStoredContentCompatibilityV1.js';
@@ -122,9 +122,9 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
     pexelsConfigured: z.optional(z.boolean()),
     pixabayConfigured: z.optional(z.boolean()),
   })), undefined),
-  accountDirectory: z.optional(AccountDirectoryCapabilitiesSchema),
+  accountDirectory: z.optional(createAnswerReadSchema(AccountDirectoryCapabilitiesSchema)),
   accountStoredContentCompatibility:
-    z.optional(AccountStoredContentCompatibilityServerRequirementsV1Schema),
+    z.optional(createAnswerReadSchema(AccountStoredContentCompatibilityServerRequirementsV1Schema)),
   bugReports: z._default(z.optional(BugReportsCapabilitiesSchema), DEFAULT_BUG_REPORTS_CAPABILITIES),
   voice: z._default(z.optional(VoiceCapabilitiesSchema), DEFAULT_VOICE_CAPABILITIES),
   pets: z._default(z.optional(PetsCapabilitiesSchema), DEFAULT_PETS_CAPABILITIES),

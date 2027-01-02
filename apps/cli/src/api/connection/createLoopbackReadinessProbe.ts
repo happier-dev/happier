@@ -14,7 +14,7 @@ import { captureSavedHomeProbe, holdsSignedRequests, readSavedHttpHomeAnnouncedW
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/readRestrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
+import { HomeFeaturesUnreadableError, readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
 import { createHomeConnectionObservationFetch, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 
@@ -155,6 +155,9 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       }
       return { status: 'ready' };
     } catch (error) {
+      if (isHeld && error instanceof HomeFeaturesUnreadableError) {
+        return { status: 'server_unreachable', errorMessage: error.message };
+      }
       return readHomeProbeFailure(error, serverUrl, homeReadinessRefusal);
     }
   };

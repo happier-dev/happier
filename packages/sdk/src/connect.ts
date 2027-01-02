@@ -1356,7 +1356,7 @@ function createClient(
             const contentRefusal = () => new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
               code: 're_link_required', requestId,
             });
-            const [{ AccountEncryptionCurrentnessResponseSchema }, { admitAccountWritePolicy },
+            const [{ accountEncryptionCurrentnessAnswer }, { admitAccountWritePolicy },
               fingerprint, witness] = await Promise.all([
               loadAccountEncryptionMode(),
               loadAccountScopedCipher(),
@@ -1369,7 +1369,7 @@ function createClient(
                 throw error;
               }),
             ]);
-            const currentness = witness.kind === 'currentness' ? AccountEncryptionCurrentnessResponseSchema.safeParse(witness.value) : null;
+            const currentness = witness.kind === 'currentness' ? accountEncryptionCurrentnessAnswer.safeParse(witness.value) : null;
             if (currentness && (!currentness.success || currentness.data.mode !== 'e2ee')) {
               throw new HappierTransportError('The Home returned invalid Account write currentness.', {
                 code: 'invalid_encrypted_envelope', requestId,

@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
@@ -288,3 +289,6 @@ export const AuthEntryProjectionV1Schema = z.union([
   InvitationUnavailableProjectionV1Schema,
 ]);
 export type AuthEntryProjectionV1 = z.infer<typeof AuthEntryProjectionV1Schema>;
+
+/** The Home's projection can add display fields while request and producer validation stay exact. */
+export const AuthEntryProjectionV1AnswerSchema = createAnswerReadSchema(AuthEntryProjectionV1Schema);

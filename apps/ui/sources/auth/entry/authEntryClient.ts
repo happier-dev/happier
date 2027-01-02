@@ -1,6 +1,6 @@
 import {
     AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1,
-    AuthEntryProjectionV1Schema,
+    AuthEntryProjectionV1AnswerSchema,
     type AuthEntryRequestV1,
     type AuthEntryProjectionV1,
 } from '@happier-dev/protocol/auth/entry';
@@ -64,7 +64,7 @@ async function decodeAuthEntryResponse(response: Response): Promise<AuthEntryFet
     if (!response.ok) return response.status >= 500 ? { kind: 'unavailable', retryable: true } : { kind: 'unavailable' };
     const read = await readBoundedJsonResponse(response, AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1);
     if (!read.ok) return { kind: 'incompatible', cause: read.cause };
-    const parsed = AuthEntryProjectionV1Schema.safeParse(read.value);
+    const parsed = AuthEntryProjectionV1AnswerSchema.safeParse(read.value);
     return parsed.success
         ? { kind: 'ready', projection: parsed.data }
         : { kind: 'incompatible', cause: 'schema' };

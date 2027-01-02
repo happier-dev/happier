@@ -88,6 +88,7 @@ it('reads the same Home answer when a newer Home adds fields', async () => {
     const discoveryMs = Math.round(performance.now() - started);
     const discovered = answers.flatMap(answer => answer.uses.map(use => [answer.name, use.file.split(':')[0]]));
     const requiredReaders = [
+        ['FeaturesResponseSchema', 'apps/ui/sources/sync/api/capabilities/serverFeaturesParse.ts'],
         ['SessionDraftListResponseV2StoredContentSchema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
         ['SessionDraftReadResponseV2Schema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
         ['SessionDraftMutateResponseV2Schema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
@@ -269,6 +270,7 @@ async function checkAnswers(
         for (const group of readers.values()) {
             const use = group[0];
             const namedExact = use.parts?.length ? undefined : registeredExact;
+            const httpBoundary = group.some(site => site.transport === 'http');
             const problems = new Set<string>();
             try {
                 const candidate = !actionOutput ? await exported(module, name) : actionOutput.map
@@ -373,6 +375,12 @@ async function checkAnswers(
                                     && !namedExact.additiveParts?.some(within));
                             const nativeRefusal = site.exact && !core.safeParse(site.exact.schema,
                                 addField(site.exact.value, site.path.slice(site.exact.path.length))).success;
+                            // A marker preserves strict parsing. It does not record why an
+                            // HTTP answer's whole member needs to refuse additive fields.
+                            if (httpBoundary && location === '$' && nativeRefusal && !listedExact) {
+                                problems.add(`${memberName} ${location} has an exact HTTP answer without a documented reason`);
+                                hasRegression = true;
+                            }
                             const expectsRefusal = listedExact || nativeRefusal;
                             hasProbe = true;
                             memberProbed = true;

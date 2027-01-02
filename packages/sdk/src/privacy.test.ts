@@ -222,8 +222,8 @@ async function serve(params: Readonly<{
           params.currentnessFailureStatus);
         return;
       }
-      send(response, params.currentness?.() ?? { mode: 'e2ee', version: 1, updatedAt: 1,
-        accountScopedWriteV2At: null, signingKeyFingerprint: null, contentKeyFingerprint: null });
+      send(response, { ...(params.currentness?.() ?? { mode: 'e2ee', version: 1, updatedAt: 1,
+        accountScopedWriteV2At: null, signingKeyFingerprint: null, contentKeyFingerprint: null }), laterHomeField: true });
       return;
     }
     const envelope = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(body));

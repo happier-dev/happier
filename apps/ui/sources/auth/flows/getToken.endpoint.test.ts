@@ -885,6 +885,13 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         expect(requestBody('/v1/auth')).not.toHaveProperty('challenge');
     });
 
+    it('reports an incompatible answer before sending a sign-in proof', async () => {
+        serve({ '/v1/features': () => jsonResponse({ features: 'later-shape', capabilities: {} }) });
+        await expect(authenticate()).rejects.toMatchObject({ name: 'HappyError', kind: 'server',
+            code: 'invalid_payload', canTryAgain: true, message: t('welcome.homeIncompatibleReason') });
+        expect(requestedPaths()).toEqual(['/v1/features']);
+    });
+
     it.each([
         { name: 'cannot be reached', kind: 'network', features: (): Response => { throw new TypeError('network unavailable'); } },
         { name: 'is busy', kind: 'server', features: () => new Response('{}', { status: 429 }) },

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
@@ -27,11 +28,20 @@ describe('server profile observations', () => {
       };
       const second: HomeConnectionDescriptorV1 = { ...first, revision: 2,
         endpoints: [...first.endpoints, { kind: 'https', url: 'https://announced.example.test' }] };
+      const fromFeatures = (descriptor: HomeConnectionDescriptorV1) => FeaturesResponseSchema.parse({
+        features: {},
+        homeConnectionDescriptor: { ...descriptor, laterField: true,
+          endpoints: descriptor.endpoints.map(endpoint => ({ ...endpoint, laterHint: true })) },
+      }).homeConnectionDescriptor!;
       for (const descriptor of [first, second]) {
         vi.resetModules();
         const { adoptServerProfileHomeConnectionDescriptor } = await import('./serverProfiles');
-        expect(await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor }))
-          .toMatchObject({ outcome: 'updated', profile: { serverUrl: proxy, homeConnectionDescriptor: descriptor } });
+        expect(await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profile.id, observation: 'exact', descriptor: descriptor === first ? descriptor : fromFeatures(descriptor),
+        })).toMatchObject({ outcome: 'updated', profile: { serverUrl: proxy, homeConnectionDescriptor: descriptor } });
+        expect(await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profile.id, observation: 'exact', descriptor: fromFeatures(descriptor),
+        })).toMatchObject({ outcome: 'unchanged', profile: { serverUrl: proxy, homeConnectionDescriptor: descriptor } });
         vi.resetModules();
         const { listServerProfiles } = await import('./serverProfiles');
         expect(await listServerProfiles()).toContainEqual(expect.objectContaining({

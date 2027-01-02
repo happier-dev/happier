@@ -150,7 +150,7 @@ it.each([
 });
 
 describe('v2 PAT content custody', () => {
-  it('opens remembered repository Workflow trust under the encrypted API token requester', async () => {
+  it('opens remembered repository Workflow trust for the API token requester after an additive Home currentness answer', async () => {
     const contentRoot = new Uint8Array(32).fill(51);
     const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
     const serverId = 'srv_home';
@@ -184,7 +184,7 @@ describe('v2 PAT content custody', () => {
         return { status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } };
       }
       expect(url).toBe(`${baseUrl}${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}`);
-      return { status: 200, data: { ...currentness, accountScopedWriteV2At: 1 } };
+      return { status: 200, data: { ...currentness, accountScopedWriteV2At: 1, laterCurrentnessHint: true } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       expect(url).toBe(`${baseUrl}${PROJECT_TRUST_ROUTE_V1}/read`);

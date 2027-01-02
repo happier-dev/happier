@@ -1,4 +1,4 @@
-import { answerReader } from '../../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -19,16 +19,25 @@ export { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from './responseLimits.js';
 
 const ServerIdentityIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.regex(SERVER_IDENTITY_ID_PATTERN)));
 
-export const HomeSignInServicePolicyV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
-  z.strictObject({ v: z.literal(1), mode: z.literal('disabled') }),
-  z.strictObject({ v: z.literal(1), mode: z.literal('self') }),
-  z.strictObject({
+export const HomeSignInServicePolicyV1Schema = lazyZodSchema(() => {
+  // Endpoint selection belongs exclusively to external mode, including on an
+  // additive read of the other variants.
+  const local = {
     v: z.literal(1),
-    mode: z.literal('external'),
-    endpoint: HttpsOrLoopbackApplicationOriginV1Schema,
-    expectedServerIdentityId: z.optional(ServerIdentityIdSchema),
-  }),
-]));
+    endpoint: z.optional(z.never()),
+    expectedServerIdentityId: z.optional(z.never()),
+  };
+  return z.discriminatedUnion('mode', [
+    z.strictObject({ ...local, mode: z.literal('disabled') }),
+    z.strictObject({ ...local, mode: z.literal('self') }),
+    z.strictObject({
+      v: z.literal(1),
+      mode: z.literal('external'),
+      endpoint: HttpsOrLoopbackApplicationOriginV1Schema,
+      expectedServerIdentityId: z.optional(ServerIdentityIdSchema),
+    }),
+  ]);
+});
 export type HomeSignInServicePolicyV1 = z.infer<typeof HomeSignInServicePolicyV1Schema>;
 
 export const AccountServicePresentationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,6 +74,9 @@ export const HomeHostFactSchema = lazyZodSchema(() => z.discriminatedUnion('kind
 ]));
 export type HomeHostFact = z.infer<typeof HomeHostFactSchema>;
 
+const signInServiceAnswer = answerReader(HomeSignInServicePolicyV1Schema);
+const accountServicePresentationAnswer = answerReader(AccountServicePresentationV1Schema);
+const homePresentationAnswer = answerReader(HomePresentationV1Schema);
 const homeHostFactAnswer = answerReader(HomeHostFactSchema);
 
 function coerceFeaturesResponsePayload(raw: unknown): unknown {
@@ -74,9 +86,9 @@ function coerceFeaturesResponsePayload(raw: unknown): unknown {
   // Coerce it to a safe default while preserving the rest of the payload.
   const next = { ...raw } as Record<string, unknown>;
   for (const [key, schema] of [
-    ['signInService', HomeSignInServicePolicyV1Schema],
-    ['accountServicePresentation', AccountServicePresentationV1Schema],
-    ['homePresentation', HomePresentationV1Schema],
+    ['signInService', signInServiceAnswer],
+    ['accountServicePresentation', accountServicePresentationAnswer],
+    ['homePresentation', homePresentationAnswer],
     ['homeHostFact', homeHostFactAnswer],
   ] as const) {
     if (next[key] !== undefined) {
@@ -123,10 +135,9 @@ function coerceFeaturesResponsePayload(raw: unknown): unknown {
 export const FeaturesResponseSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(coerceFeaturesResponsePayload), z.object({
     features: FeatureGatesSchema,
     capabilities: CapabilitiesSchema,
-    // Additive optional Home connection descriptor (Home Iroh publication):
-    // old servers omit the field and remain valid; a present field must parse
-    // through the one canonical outer descriptor schema or the response fails.
-    homeConnectionDescriptor: z.optional(HomeConnectionDescriptorV1Schema),
+    // Read the V1 routing projection here. Publishers, stored profiles and
+    // signed protocols continue to own their canonical descriptor validation.
+    homeConnectionDescriptor: z.optional(createAnswerReadSchema(HomeConnectionDescriptorV1Schema)),
     signInService: z.optional(HomeSignInServicePolicyV1Schema),
     accountServicePresentation: z.optional(AccountServicePresentationV1Schema),
     homePresentation: z.optional(HomePresentationV1Schema),

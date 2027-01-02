@@ -73,24 +73,36 @@ describe('fetchHomeAuthEntry', () => {
         answer = () => Response.json({
             v: 1,
             state: 'ready',
-            scope: { kind: 'home' },
+            scope: { kind: 'home', addedScopeLabel: 'Home' },
             actions: [{
                 kind: 'authenticate',
                 methodId: 'acme',
                 action: 'login',
                 mode: 'keyless',
                 origin: 'home',
-                presentation: { displayName: 'Acme' },
+                presentation: { displayName: 'Acme', laterPresentationHint: true },
             }],
+            signInService: { v: 1, mode: 'self', laterField: true },
             autoRedirect: null,
         });
-        await expect(fetchHomeAuthEntry()).resolves.toMatchObject({ kind: 'ready' });
+        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'ready', projection: {
+            v: 1, state: 'ready', scope: { kind: 'home' },
+            actions: [{ kind: 'authenticate', methodId: 'acme', action: 'login', mode: 'keyless',
+                origin: 'home', presentation: { displayName: 'Acme' } }],
+            signInService: { v: 1, mode: 'self' }, autoRedirect: null,
+        } });
         expect(entryRequests()).toEqual([{
             url: 'https://focused.example.test/v1/auth/entry',
             method: 'POST',
             body: { v: 1, scope: { kind: 'home' } },
             authorization: null,
         }]);
+
+        answer = () => Response.json({
+            v: 1, scope: { kind: 'home' }, state: 'ready', actions: [],
+            signInService: { v: 1, mode: 'future', laterField: true }, autoRedirect: null,
+        });
+        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible', cause: 'schema' });
 
         answer = () => Response.json({ v: 2, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null });
         await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible', cause: 'schema' });

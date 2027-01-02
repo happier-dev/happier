@@ -164,7 +164,7 @@ export async function prepareUiBrokerRentalStart({ account, funding, operationId
         const observation = await observeAuthenticatedServerFeaturesFresh({
             request: (path, init, options) => account.request(path, { ...init, signal }, options),
         });
-        if (observation.status === 'ready') home = observation.features.homeConnectionDescriptor;
+        if (observation.status === 'ready') home = observation.publishedHomeConnectionDescriptor;
     }
     if (!home || home.homeServerIdentityId !== bound.pin.homeId
         || new URL(home.canonicalServerUrl).origin !== new URL(bound.pin.homeOrigin).origin) {

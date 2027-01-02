@@ -1,5 +1,5 @@
 import {
-    AccountEncryptionCurrentnessResponseSchema,
+    accountEncryptionCurrentnessAnswer,
     type AccountEncryptionCurrentnessResponse,
 } from '@happier-dev/protocol/account/encryptionMode';
 import {
@@ -11,7 +11,7 @@ import {
     isAccountModeDowngradeUnverifiedError,
     type AccountE2eeCustody,
 } from './accountModeAdmission.js';
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer } from '@happier-dev/protocol/updates';
 
 /** Socket identity is not an exact Account-sequence or Settings cursor witness. */
 export type AccountEncryptionIdentity = Readonly<Omit<AccountEncryptionCurrentnessResponse, 'version' | 'settingsVersion' | 'accountScopedResealComplete'>>;
@@ -99,7 +99,7 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
     const readFresh = async (captured: AbortController, afterRefusedPush = false) => {
         if (!afterRefusedPush && hasTerminalReadFailure()) throw readError;
         const next = await waitForAccountEncryptionObservation(options.readFresh(captured.signal), captured.signal);
-        const witness = AccountEncryptionCurrentnessResponseSchema.parse(next);
+        const witness = accountEncryptionCurrentnessAnswer.parse(next);
         admitReportedAccountMode({ reported: witness.mode, custody: options.accountE2eeCustody() });
         if (connected && !disposed && lifetime === captured) {
             const prior = fact;
@@ -185,15 +185,15 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         disconnected() { connected = false; pushedSettingsVersion = undefined; invalidate(); },
         update(raw: unknown): boolean {
             if (!connected || disposed) return false;
-            // Route before validating the shared Account feed. The strict
-            // container remains the boundary for every matching publication.
+            // Route before validating the shared Account feed. Read matching
+            // publications through the same answer boundary as other socket updates.
             const body = raw && typeof raw === 'object' && 'body' in raw ? raw.body : null;
             if (!body || typeof body !== 'object' || !('t' in body)) return false;
             const ownAccount = body.t === 'update-account' && 'id' in body && body.id === options.accountId;
             const hasEncryption = ownAccount && 'encryptionCurrentness' in body;
             if (body.t !== 'account-settings-changed'
                 && !(ownAccount && ('settingsV2' in body || 'settings' in body || hasEncryption))) return false;
-            const parsed = UpdateContainerSchema.safeParse(raw);
+            const parsed = updateContainerAnswer.safeParse(raw);
             if (!parsed.success) {
                 if (!hasEncryption) return false;
                 invalidate();

@@ -77,7 +77,7 @@ describe('automations/automationAccountCurrentnessV1', () => {
       material: AccountScopedCryptoMaterialSnapshotV1) => resolveValidatedAutomationAccountEncryptionV1({
       signal: new AbortController().signal,
       resolveAccountEncryptionCurrentness: async () => ({ mode: 'e2ee', version: 4, updatedAt: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, ...fact }),
+        signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, laterHomeField: true, ...fact }),
       resolveAccountEncryptionMaterial: async () => material,
     });
 

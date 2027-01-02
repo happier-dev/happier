@@ -208,7 +208,58 @@ export const overlappingMembers: Readonly<Record<string, Readonly<Record<number,
 };
 
 // Add input examples here only for refinements or codecs the generator cannot satisfy.
+const featureDescriptor = {
+    v: 1,
+    homeServerIdentityId: 'srv_features_home',
+    canonicalServerUrl: 'https://home.example.test',
+    revision: 3,
+    machineRelayUrls: ['https://machine-relay.example.test'],
+    endpoints: [
+        { kind: 'https', url: 'https://home.example.test' },
+        { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test'], directAddresses: ['127.0.0.1:4000'] },
+    ],
+};
+
+const simulator = {
+    v: 1, platform: 'ios', simulatorId: 'studio', deviceId: 'iphone', displayName: 'iPhone',
+    pool: { displayName: 'Studio' },
+};
+
+export const featureAnswers = [{
+    features: { teams: { enabled: true } },
+    homeConnectionDescriptor: featureDescriptor,
+    signInService: { v: 1, mode: 'external', endpoint: 'https://account.example.test' },
+    accountServicePresentation: { v: 1, displayName: 'Personal Account service' },
+    homePresentation: { v: 1, displayName: 'Personal Home' },
+    homeHostFact: { kind: 'known', machineName: 'Studio', platform: 'linux', mobility: 'portable' },
+    capabilities: {
+        accountStoredContentCompatibility: {
+            v: 1, minimumProtocolVersion: 1, currentProtocolVersion: 1,
+            declarationTransport: 'http-header-and-socket-auth-v1',
+        },
+        accountDirectory: {
+            version: 1, homeDirectory: true, homeEnrollment: true,
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
+        },
+        devices: {
+            simulatorPreview: {
+                enabled: true,
+                availableDevices: [
+                    { ...simulator, capture: { status: 'available', sourceId: 'display', supportedCodecs: ['h264.avcc'],
+                        inputMode: 'exclusive', streamControls: { snapshot: true } } },
+                    { ...simulator, deviceId: 'iphone-se', capture: { status: 'unavailable', reasonCode: 'not_ready' } },
+                ],
+            },
+        },
+    },
+}, {
+    features: {}, signInService: { v: 1, mode: 'disabled' }, homeHostFact: { kind: 'unknown' },
+}, {
+    features: {}, signInService: { v: 1, mode: 'self' },
+}];
+
 export const examples: Readonly<Record<string, readonly unknown[]>> = {
+    FeaturesResponseSchema: featureAnswers,
     ExternalActionExecutionAuthorizationV1Schema: [executionAuthorization],
     ExternalActionExecutionAuthorizationAnswerV1Schema: [
         {

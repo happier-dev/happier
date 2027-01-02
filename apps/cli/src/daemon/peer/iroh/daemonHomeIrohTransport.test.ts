@@ -604,8 +604,12 @@ describe('prepareDaemonHomeIrohTransport', () => {
           acquire: async () => ({ homeServerIdentityId: descriptor.homeServerIdentityId, endpointId: 'c'.repeat(64), status: 'ready',
             runtimeOrigin: 'http://127.0.0.1:43235', observedPath: 'relay', isConnectionActive: async () => true, release: async () => {} }) }, profile.id);
         const requestReconnect = vi.fn();
+        const adoptedRelays: string[][] = [];
         const report = (published: typeof connected) => applyDaemonHomeDescriptorRefresh({ homeTarget, requestReconnect,
-          features: FeaturesResponseSchema.parse({ features: {}, homeConnectionDescriptor: published,
+          onExactDescriptorAdopted: (adopted) => { adoptedRelays.push(adopted.machineRelayUrls ?? []); },
+          features: FeaturesResponseSchema.parse({ features: {},
+            homeConnectionDescriptor: { ...published, laterField: true,
+              endpoints: published.endpoints.map(endpoint => ({ ...endpoint, laterHint: true })) },
             capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }) });
 
         const restarted = at(5, '10.200.0.1:41002');
@@ -614,8 +618,11 @@ describe('prepareDaemonHomeIrohTransport', () => {
         expect(requestReconnect).not.toHaveBeenCalled();
         expect(await borrowServerHttpRuntimeHomeTunnel(restarted)).toMatchObject({ runtimeOrigin: 'http://127.0.0.1:43235' });
 
-        const moved = at(6, '10.200.0.1:41002', 'https://other-relay.example.test');
+        const moved = { ...at(6, '10.200.0.1:41002', 'https://other-relay.example.test'),
+          machineRelayUrls: ['https://machine-relay.example.test'] };
         expect(await report(moved)).toBe('updated');
+        expect((await getServerProfile(profile.id)).homeConnectionDescriptor).toEqual(moved);
+        expect(adoptedRelays).toEqual([[], moved.machineRelayUrls]);
         expect(requestReconnect).toHaveBeenCalledOnce();
         expect(await borrowServerHttpRuntimeHomeTunnel(moved)).toBeNull();
       });

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
+import { enrollCreatedAccountPq } from '@/auth/flows/enrollCreatedAccountPq';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -61,6 +62,10 @@ const requestRealHome: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = asyn
             if (field !== undefined) headers.append(name, String(field));
         }
     }
+    if (url.pathname === '/v1/account/encryption/currentness' && result.statusCode === 200) {
+        headers.delete('content-length');
+        return Response.json({ ...result.json(), laterHomeField: true }, { status: result.statusCode, headers });
+    }
     return new Response(result.rawPayload.length > 0 ? new Uint8Array(result.rawPayload) : null, { status: result.statusCode, headers });
 };
 
@@ -103,4 +108,19 @@ it.each([
     await expect(fetchAccountEncryptionCurrentness(credentials)).resolves.toMatchObject({ mode: 'e2ee' });
     expect(await db.account.findUnique({ where: { id: accountId }, select: { contentPublicKey: true } }))
         .toMatchObject({ contentPublicKey: expect.anything() });
+});
+
+it('enrolls a newly created Account after reading an additive Home currentness answer', async () => {
+    const secret = new Uint8Array(32).fill(252);
+    const { token } = await authGetTokenAtEndpoint({
+        endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId, secret,
+    });
+    await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, { token, secret: encodeBase64(secret, 'base64url') });
+
+    await expect(enrollCreatedAccountPq({
+        canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+        verifyExistingRecipient: true,
+    }, token)).resolves.toBe(true);
+    await expect(db.account.findUnique({ where: { id: parseToken(token) }, select: { contentPublicKey: true } }))
+        .resolves.toMatchObject({ contentPublicKey: expect.anything() });
 });

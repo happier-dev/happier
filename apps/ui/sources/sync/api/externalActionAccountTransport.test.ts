@@ -7614,10 +7614,11 @@ describe('captured Account Action response decoding', () => {
     );
 
     it.each([
-        { captureDefaults: true, observeCommit: false },
-        { captureDefaults: true, observeCommit: true },
-        { captureDefaults: false, observeCommit: true },
-    ])('transports the signed UI Session caller without a review marker (defaults=$captureDefaults, observation=$observeCommit)', async ({ captureDefaults, observeCommit }) => {
+        { captureDefaults: true, observeCommit: false, additiveCurrentness: false },
+        { captureDefaults: true, observeCommit: true, additiveCurrentness: false },
+        { captureDefaults: false, observeCommit: true, additiveCurrentness: false },
+        { captureDefaults: true, observeCommit: false, additiveCurrentness: true },
+    ])('transports the signed UI Session caller without a review marker (defaults=$captureDefaults, observation=$observeCommit, additive=$additiveCurrentness)', async ({ captureDefaults, observeCommit, additiveCurrentness }) => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
             creationKey: 'ordinary-ui-capture', executionTarget: { serverId: binding.serverIdentityId, machineId: 'machine-1' },
@@ -7648,6 +7649,16 @@ describe('captured Account Action response decoding', () => {
                 return parsed.success ? parsed.data : null;
             },
         });
+        const currentnessPath = '/v1/account/encryption/currentness';
+        const initialReadCount = homes.requestsFor(currentnessPath).length;
+        if (additiveCurrentness) {
+            homes.answer(serverId, `GET ${currentnessPath}`, { body: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' }, laterCurrentnessHint: true,
+            } });
+            const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            invalidateAccountEncryptionModeCache({ serverId, reason: 'account-changes' });
+        }
         const result = await createDefaultActionExecutor().execute('session.spawn_new', input, {
             surface: 'ui', authority: 'present_user', ...(captureDefaults ? { sessionCreationDefaults } : {}),
         });
@@ -7669,6 +7680,12 @@ describe('captured Account Action response decoding', () => {
             executionTarget: input.executionTarget, agentTarget: input.agentTarget,
         } });
         expect(receivedInput).toMatchObject(input);
+        if (additiveCurrentness) {
+            expect(homes.requestsFor(currentnessPath).length).toBeGreaterThan(initialReadCount);
+            const sent = homes.requestsFor('/v1/actions/session.spawn_new');
+            expect(sent).toHaveLength(1);
+            expect(JSON.stringify(sent[0]?.input)).not.toContain('laterCurrentnessHint');
+        }
     });
     it.each(['voice', 'api'] as const)('keeps the sealed %s Session caller terminal despite an observation preference', async surface => {
         account?.dispose();

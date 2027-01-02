@@ -204,7 +204,7 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
         if (/^(?:machineRpc|sessionRpc|callMachineRpc|requestMachineRpc|machineScopedRpc|sessionScopedRpc|machine(?:Rpc|Action)With[A-Z]\w*|call(?:Machine|Computer)[A-Z]\w*)$/.test(name)) return 'call to a computer';
         if (/^(?:dispatchAction|executeAction|runAction|invokeAction|pressAction|dispatch(?:Home|Account|Server|Session|Machine)Action|execute(?:Home|Account|Server|Session|Machine)Action|run(?:Home|Account|Server|Session|Machine)Action|.*Action(?:Executor|Dispatcher))$/.test(name)
             && !/^(?:adapter|handler|operation)\./.test(call.expression.getText(source))) return 'Action result';
-        if (/^(?:fetch|fetchJson|serverFetch\w*|homeFetch\w*|accountServerFetch\w*|requestJson|.*HttpRequest|.*ServerFetch|.*ServerRequest|readHttp\w*|readResponseJson|parseResponseJson|fetchResponseJson)$/.test(name)) return 'http';
+        if (/^(?:fetch|fetchJson|serverFetch\w*|homeFetch\w*|accountServerFetch\w*|requestJson|.*HttpRequest|.*ServerFetch|.*ServerRequest|readHttp\w*|readResponseJson|readBoundedJsonResponse|parseResponseJson|fetchResponseJson)$/.test(name)) return 'http';
         if (ts.isPropertyAccessExpression(call.expression)) {
             const receiver = call.expression.expression.getText(source);
             if (/^(?:axios|(?:this\.)?http|(?:this\.)?axios)(?:\.|$)/.test(receiver)

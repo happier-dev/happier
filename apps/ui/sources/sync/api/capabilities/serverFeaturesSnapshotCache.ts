@@ -17,7 +17,7 @@ export const TTL_READY_MS = Number.POSITIVE_INFINITY;
 export const TTL_ERROR_NETWORK_MS = 5 * 1000;
 
 export type ServerFeaturesSnapshot =
-    | Readonly<{ status: 'ready'; features: ServerFeatures; serverIdentityId?: string | null }>
+    | Readonly<{ status: 'ready'; features: ServerFeatures; publishedHomeConnectionDescriptor?: ServerFeatures['homeConnectionDescriptor']; serverIdentityId?: string | null }>
     | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
     | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;

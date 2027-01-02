@@ -17,6 +17,7 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/auth/accountAdmission';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { isTokenExpired } from '@/utils/auth/parseToken';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -129,6 +130,12 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     const authPaths = resolveKeyAuthPaths(params.credentialTarget);
     const serverFeaturesSnapshot = await params.probe();
     if (serverFeaturesSnapshot.status !== 'ready') {
+        if (serverFeaturesSnapshot.status === 'unsupported' && serverFeaturesSnapshot.reason === 'invalid_payload') {
+            throw new HappyError(t('welcome.homeIncompatibleReason'), true, {
+                kind: 'server',
+                code: serverFeaturesSnapshot.reason,
+            });
+        }
         throw new HappyError(
             'Authentication failed: server capability probe did not return a valid response.',
             true,

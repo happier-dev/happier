@@ -97,7 +97,7 @@ describe('fetchCliHomeAuthEntry', () => {
   it('returns the complete contextual Home method projection', async () => {
     const request = vi.fn(async () => Response.json({
       v: 1,
-      scope: { kind: 'home' },
+      scope: { kind: 'home', addedScopeLabel: 'Home' },
       state: 'ready',
       actions: [{
         kind: 'authenticate',

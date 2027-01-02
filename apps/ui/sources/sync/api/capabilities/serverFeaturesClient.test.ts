@@ -480,6 +480,35 @@ describe('serverFeaturesClient', () => {
         ))).toBe(true);
     });
 
+    it('keeps discovery usable while a changed publication is unavailable to signed jobs', async () => {
+        const descriptor = {
+            v: 1, revision: 4, homeServerIdentityId: 'srv_active_identity',
+            canonicalServerUrl: 'https://active.example.test',
+            endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test'] }],
+        };
+        const payload = {
+            features: { teams: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_active_identity' } },
+            homeConnectionDescriptor: descriptor,
+        };
+        const { observeAuthenticatedServerFeaturesFresh } = await import('./serverFeaturesClient');
+        const observed = await observeAuthenticatedServerFeaturesFresh({
+            request: async () => createResponse(200, {
+                ...payload, homeConnectionDescriptor: { ...descriptor, laterField: true },
+            }),
+        });
+        expect(observed).toMatchObject({
+            status: 'ready',
+            features: { features: { teams: { enabled: true } }, homeConnectionDescriptor: descriptor },
+        });
+        expect(observed).not.toHaveProperty('publishedHomeConnectionDescriptor');
+        await expect(observeAuthenticatedServerFeaturesFresh({
+            request: async () => createResponse(200, payload),
+        })).resolves.toMatchObject({
+            status: 'ready', publishedHomeConnectionDescriptor: descriptor,
+        });
+    });
+
     it('falls back to the public projection on older Homes and preserves its advisory observation mode', async () => {
         const homeConnectionDescriptor = {
             v: 1 as const,

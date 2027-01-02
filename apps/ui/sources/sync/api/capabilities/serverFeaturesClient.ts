@@ -908,7 +908,7 @@ async function getServerFeaturesSnapshotWithRetry(
                     const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload', cause: read.cause };
                     return publishSnapshot(value);
                 }
-                const parsed = read.features;
+                let parsed = read.features;
 
                 const serverIdentityId = parsed.capabilities.serverIdentity.serverIdentityId;
                 if (serverIdentityId) {
@@ -936,8 +936,13 @@ async function getServerFeaturesSnapshotWithRetry(
                         });
                         throwIfAborted(signal);
                         if (reconciliation.kind === 'conflict') {
-                            const value: ServerFeaturesSnapshot = { status: 'error', reason: 'identity_conflict' };
-                            return publishSnapshot(value);
+                            if (reconciliation.code === 'identity_mismatch') {
+                                const value: ServerFeaturesSnapshot = { status: 'error', reason: 'identity_conflict' };
+                                return publishSnapshot(value);
+                            }
+                            // A disagreement about the route of the same Home cannot change its feature gates.
+                            const { homeConnectionDescriptor: _, ...remaining } = parsed;
+                            parsed = remaining;
                         }
                     }
                 }
@@ -1099,12 +1104,13 @@ async function observeServerFeaturesFresh(params: Readonly<{
                 ? { status: 'unsupported', reason: 'endpoint_missing' }
                 : await readRefusedFeatures(response);
         }
-        const read = await readServerFeaturesResponse(response);
+        const read = await readServerFeaturesResponse(response, params.projection === 'authenticated');
         if (!read.ok) return { status: 'unsupported', reason: 'invalid_payload', cause: read.cause };
         const parsed = read.features;
         return {
             status: 'ready',
             features: parsed,
+            ...(read.publishedHomeConnectionDescriptor ? { publishedHomeConnectionDescriptor: read.publishedHomeConnectionDescriptor } : {}),
             serverIdentityId: parsed.capabilities.serverIdentity.serverIdentityId,
         };
     } catch (error) {

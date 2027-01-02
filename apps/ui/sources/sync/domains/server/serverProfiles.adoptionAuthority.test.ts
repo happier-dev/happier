@@ -1,3 +1,5 @@
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/homeConnectionDescriptorV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MMKV } from 'react-native-mmkv';
 
@@ -82,6 +84,36 @@ describe('serverProfiles adoption authority', () => {
             .toBe('https://edge-a.example.test');
     });
 
+    it('keeps the features of a Home whose route disagrees, and takes none from a route naming another Home', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const saved = await profiles.adoptHomeProfile({ descriptor: privateHome, source: 'qr' });
+        let published: HomeConnectionDescriptorV1 = privateHome;
+        setRuntimeFetch(async () => Response.json({
+            ...createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: privateHome.homeServerIdentityId } },
+            }),
+            homeConnectionDescriptor: published,
+        }));
+        const { refreshAuthenticatedServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const read = (descriptor: HomeConnectionDescriptorV1) => {
+            published = descriptor;
+            return refreshAuthenticatedServerFeaturesSnapshot({
+                credentials: { token: 'home-token' }, serverId: saved.id, force: true,
+            });
+        };
+        expect(await read(privateHome)).toMatchObject({
+            status: 'ready', features: { homeConnectionDescriptor: privateHome },
+        });
+        const otherRoute = await read({
+            ...privateHome, endpoints: [{ kind: 'https', url: 'https://edge-b.example.test' }],
+        });
+        expect(otherRoute.status).toBe('ready');
+        expect(otherRoute).not.toHaveProperty('features.homeConnectionDescriptor');
+        expect(await read({ ...privateHome, homeServerIdentityId: 'srv_another_home' }))
+            .toEqual({ status: 'error', reason: 'identity_conflict' });
+        expect(profiles.getServerProfileById(saved.id)?.homeConnectionDescriptor).toEqual(privateHome);
+    });
+
     it.each(['https://edge-a.example.test', undefined])('sends a saved HTTP Home to the address it was reached at (%s)', async (reachedApplicationOrigin) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const saved = await profiles.upsertServerProfile({ serverUrl: privateHome.canonicalServerUrl, source: 'manual' });
@@ -147,10 +179,16 @@ describe('serverProfiles adoption authority', () => {
         const moved = { ...privateHome, revision: 2, endpoints: [
             { kind: 'https' as const, url: 'https://edge-b.example.test' }, privateHome.endpoints[1]!,
         ] };
-        const observe = (descriptor: typeof moved) => profiles.reconcileServerProfileHomeConnectionDescriptor({
+        const observe = (descriptor: HomeConnectionDescriptorV1) => profiles.reconcileServerProfileHomeConnectionDescriptor({
             descriptor, serverUrl: privateHome.canonicalServerUrl, observedServerIdentityId: privateHome.homeServerIdentityId,
             reachedDirectly: true,
         });
+        const fromFeatures = (descriptor: HomeConnectionDescriptorV1) => FeaturesResponseSchema.parse({
+            features: {},
+            homeConnectionDescriptor: { ...descriptor, laterField: true,
+                endpoints: descriptor.endpoints.map(endpoint => ({ ...endpoint, laterHint: true })) },
+        }).homeConnectionDescriptor!;
+        expect(await observe(fromFeatures(privateHome))).toMatchObject({ kind: 'unchanged' });
         const probes = vi.fn();
         setRuntimeFetch(async input => {
             probes(new URL(String(input)).origin);
@@ -159,7 +197,7 @@ describe('serverProfiles adoption authority', () => {
             }));
         });
         const target = { canonicalServerUrl: privateHome.canonicalServerUrl, serverIdentityId: original.id };
-        expect(await observe(moved)).toMatchObject({ kind: 'unchanged', profile: { homeConnectionDescriptor: privateHome } });
+        expect(await observe(fromFeatures(moved))).toMatchObject({ kind: 'unchanged', profile: { homeConnectionDescriptor: privateHome } });
         await vi.waitFor(() => {
             expect(probes).toHaveBeenCalledWith('https://edge-b.example.test');
             expect(profiles.getSavedHomeConnectionAddress(target)).toBe('https://edge-b.example.test');

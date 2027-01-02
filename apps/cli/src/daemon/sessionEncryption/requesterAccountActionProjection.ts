@@ -12,7 +12,7 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, accountEncryptionCurrentnessAnswer,
   type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -589,7 +589,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
       ...(mode === 'e2ee' && material ? { resolveProjectTrustRowCipher: async () => {
         const { createProjectSetupTrustRowCipher } = await import('@/workspaces/projectSetup/projectSetupTrust');
-        const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request('GET', ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1));
+        const currentness = accountEncryptionCurrentnessAnswer.parse(await request('GET', ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1));
         if (currentness.mode !== mode) throw new Error('action_forbidden');
         const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: storage,
           signal, shouldContinue: () => live, predecessor: 'read' });

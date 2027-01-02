@@ -27,7 +27,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     AccountEncryptionModeResponseSchema,
-    AccountEncryptionCurrentnessResponseSchema,
+    accountEncryptionCurrentnessAnswer,
     AccountEncryptionCurrentnessErrorResponseSchema,
     type AccountEncryptionCurrentnessResponse,
     type AccountEncryptionModeResponse,
@@ -962,7 +962,7 @@ async function readReportedAccountEncryptionCurrentness(
                     }
                 }
                 if (response.ok) {
-                    const repaired = AccountEncryptionCurrentnessResponseSchema.safeParse(
+                    const repaired = accountEncryptionCurrentnessAnswer.safeParse(
                         await response.json().catch(() => null),
                     );
                     if (repaired.success) {
@@ -1001,7 +1001,7 @@ async function readReportedAccountEncryptionCurrentness(
         ), explicitRefusal);
     }
     const parsed =
-        AccountEncryptionCurrentnessResponseSchema.safeParse(
+        accountEncryptionCurrentnessAnswer.safeParse(
             await response.json().catch(() => null),
         );
     if (!parsed.success) {

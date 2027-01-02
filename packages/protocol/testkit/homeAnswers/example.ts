@@ -224,7 +224,12 @@ export function answerMembers(
     switch (def.type) {
         case 'union': return def.options.flatMap(option => answerMembers(option, isExact, boundary));
         case 'lazy': return answerMembers((schema as core.$ZodLazy)._zod.innerType, isExact, boundary);
-        case 'pipe': return answerMembers(def.in, isExact, boundary);
+        case 'pipe':
+            // A preprocessing transform has no input shape. Keep the whole pipe
+            // as the reader so every generated input still passes its transform.
+            return def.in._zod.def.type === 'transform'
+                ? [{ member: schema, exact: boundary }]
+                : answerMembers(def.in, isExact, boundary);
         case 'optional': case 'nullable': case 'default': case 'prefault': case 'readonly':
             return answerMembers(def.innerType, isExact, boundary);
         default: return [{ member: schema, exact: boundary }];
@@ -309,7 +314,9 @@ export function* objectSites(
             break;
         }
         case 'array': {
-            if (Array.isArray(value) && value.length > 0) yield* child(def.element, value[0], [...path, 0]);
+            if (Array.isArray(value)) {
+                for (const [index, item] of value.entries()) yield* child(def.element, item, [...path, index]);
+            }
             break;
         }
         case 'tuple':
@@ -327,7 +334,11 @@ export function* objectSites(
             yield* child(def.right, value, path);
             break;
         case 'lazy': yield* child((schema as core.$ZodLazy)._zod.innerType, value, path); break;
-        case 'pipe': yield* child(def.in, value, path); break;
+        case 'pipe':
+            // Test the output shape at paths present in the original input.
+            // The caller probes the full pipe with that input, including coercion.
+            yield* child(def.in._zod.def.type === 'transform' ? def.out : def.in, value, path);
+            break;
         case 'optional': case 'nullable': case 'default': case 'prefault': case 'catch': case 'nonoptional': case 'readonly':
             if (value !== null && value !== undefined) yield* child(def.innerType, value, path);
             break;

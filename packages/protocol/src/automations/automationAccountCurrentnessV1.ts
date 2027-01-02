@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import {
-  AccountEncryptionCurrentnessResponseSchema,
+  accountEncryptionCurrentnessAnswer,
   type AccountEncryptionCurrentnessResponse,
 } from '../account/encryptionMode.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -119,7 +119,7 @@ export async function resolveValidatedAutomationAccountEncryptionV1(params: Read
     return { kind: 'unavailable', cause };
   }
   if (params.signal.aborted) return { kind: 'unavailable' };
-  const parsedCurrentness = AccountEncryptionCurrentnessResponseSchema.safeParse(rawCurrentness);
+  const parsedCurrentness = accountEncryptionCurrentnessAnswer.safeParse(rawCurrentness);
   if (!parsedCurrentness.success) return { kind: 'unavailable' };
   const currentness = parsedCurrentness.data;
   // A plain Account may still retain the content key of the E2EE state it

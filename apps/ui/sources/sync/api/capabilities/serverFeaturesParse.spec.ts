@@ -82,6 +82,27 @@ function createValidFeaturesResponse() {
 }
 
 describe('serverFeaturesParse', () => {
+    it('decodes an additive Home endpoint and retains the enabled features', async () => {
+        const endpoint = { kind: 'https', url: 'https://home.example.test' };
+        const payload = {
+            features: { teams: { enabled: true } },
+            capabilities: {},
+            homeConnectionDescriptor: {
+                v: 1, homeServerIdentityId: 'srv_features_home', canonicalServerUrl: endpoint.url,
+                revision: 1, endpoints: [endpoint],
+            },
+        };
+        const clean = await decodeServerFeaturesResponse(Response.json(payload));
+        expect(clean?.features.teams.enabled).toBe(true);
+        expect(clean?.homeConnectionDescriptor?.endpoints).toEqual([endpoint]);
+        const evolved = {
+            ...payload, homeConnectionDescriptor: {
+                ...payload.homeConnectionDescriptor, endpoints: [{ ...endpoint, fieldFromLaterHome: true }],
+            },
+        };
+        await expect(decodeServerFeaturesResponse(Response.json(evolved))).resolves.toEqual(clean);
+    });
+
     it('reads a typed Home host fact and treats absent or invalid facts as unknown', () => {
         const known = { kind: 'known' as const, machineName: 'Studio', platform: 'linux' as const, mobility: 'portable' as const };
         const payload = createValidFeaturesResponse();

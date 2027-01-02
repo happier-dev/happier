@@ -1,4 +1,4 @@
-import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -58,7 +58,9 @@ export const ACCOUNT_ENCRYPTION_SEAL_QUERY_V1 = `?recipient=${ACCOUNT_ENCRYPTION
 export const ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 =
   `${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}${ACCOUNT_ENCRYPTION_SEAL_QUERY_V1}`;
 
-export const AccountEncryptionCurrentnessResponseSchema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
+// Fields that restrict clients raise the Account stored-content compatibility header (426).
+// Keep writes exact: a field added to this answer alone must not grow requests to older peers.
+export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,
   version: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
   // Additive presentation-currentness witness. Consumers that use it for
@@ -81,13 +83,15 @@ export const AccountEncryptionCurrentnessResponseSchema = exactAnswerPart(lazyZo
   // rather than rejecting the whole currentness read.
   recipientEnvelopeReadiness: z.optional(AccountRecipientEnvelopeReadinessSchema),
   // The person's sealed choice behind a Plain mode, for their own devices. The Home stores it and can't read it.
-  encryptionOffStatement: z.optional(AccountEncryptionOffCiphertextSchema),
+  encryptionOffStatement: z.optional(exactAnswerPart(AccountEncryptionOffCiphertextSchema)),
   // The Broker has not received the last change of the signing key: the former key still counts there.
   brokerSignerChangeUndelivered: z.optional(z.literal(true)),
   // Only the authenticated Account's current public binding and independently pinned locator.
-  signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
+  signedXWingRecipient: z.optional(exactAnswerPart(AccountPqCurrentBindingProofSchema)),
   recipientEd25519Pk: z.optional(AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk),
-})));
+}));
+
+export const accountEncryptionCurrentnessAnswer = answerReader(AccountEncryptionCurrentnessResponseSchema);
 
 export type AccountEncryptionCurrentnessResponse = z.infer<
   typeof AccountEncryptionCurrentnessResponseSchema

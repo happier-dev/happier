@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity } from './accountEncryptionCurrentnessObservation';
 
 const plain = { mode: 'plain', version: 1, settingsVersion: 1, updatedAt: 1,
@@ -13,7 +13,7 @@ const unavailable = () => new Error('currentness unavailable');
 
 describe('portable Account encryption observation', () => {
     it('uses the existing HTTP reader when demand precedes any socket snapshot', async () => {
-        const readFresh = vi.fn(async () => plain);
+        const readFresh = vi.fn(async () => ({ ...plain, laterHomeField: true }));
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
             accountE2eeCustody: () => 'absent', readFresh, unavailable });
         let reading: ReturnType<typeof observation.readWitness> | undefined;
@@ -38,7 +38,7 @@ describe('portable Account encryption observation', () => {
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh, unavailable });
         try {
             observation.connected({ refresh: false });
-            observation.update(update(plain));
+            observation.update(update({ ...plain, laterHomeField: true }));
             const first = observation.readWitness();
             expect(await first).toEqual(plain);
             expect(readFresh).toHaveBeenCalledTimes(0);
@@ -267,9 +267,9 @@ describe('portable Account encryption observation', () => {
     });
 
     it('does no whole-update validation for unrelated feed traffic while strictly checking matching facts', async () => {
-        // Pass-through performance instrumentation: the real strict parser runs
+        // Pass-through performance instrumentation: the real answer reader runs
         // unchanged; its invocation count is the multiplied feed cost under test.
-        const validation = vi.spyOn(UpdateContainerSchema, 'safeParse');
+        const validation = vi.spyOn(updateContainerAnswer, 'safeParse');
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh: async () => plain, unavailable });
         try {
             observation.connected();

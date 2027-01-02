@@ -73,6 +73,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(
 
 it.each([
     { authenticationKind: 'account', scenario: 'session start' },
+    { authenticationKind: 'account', scenario: 'session start after an additive Home currentness answer' },
     { authenticationKind: 'terminal', scenario: 'session start' },
     { authenticationKind: 'account', scenario: 'retained startup' },
     { authenticationKind: 'terminal', scenario: 'retained startup' },
@@ -82,6 +83,11 @@ it.each([
     { authenticationKind: 'account', scenario: 'keep a pick made while the accepted Session is answering' },
 ] as const)('admits $authenticationKind custody through real daemon ingress for $scenario', async ({ authenticationKind, scenario }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-r35-requester-birth-'));
+    const additiveCurrentness = scenario === 'session start after an additive Home currentness answer';
+    const currentness = {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    } as const;
     const inFlightPick = scenario === 'keep a pick made while the accepted Session is answering';
     const switching = inFlightPick || scenario === 'switch the account of the accepted Session';
     const homeId = switching ? 'srv_requester_account_pick_birth' : 'srv_requester_birth';
@@ -155,9 +161,10 @@ it.each([
             return { status: 404, data: null };
         }
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
-        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
-            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+        if (url.endsWith('/v1/account/encryption/currentness')) {
+            if (additiveCurrentness) expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+            return { status: 200, data: { ...currentness, ...(additiveCurrentness ? { laterCurrentnessHint: true } : {}) } };
+        }
         if (url.endsWith('/v2/account/settings')) {
             if (assertRequesterReads) expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
             return { status: 200, data: { content: { t: 'plain', v: {} }, version: 0 } };
@@ -459,6 +466,7 @@ it.each([
         }
         const { prepareRequesterAccountContext } = ingress;
         const startedAs: unknown[] = [];
+        const preparedCurrentness: unknown[] = [];
         const invoke = (surface?: 'ui') => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.spawn_new', envelope,
             ...(surface ? { surface } : {}),
             principal,
@@ -468,6 +476,9 @@ it.each([
             verifyExecutionAuthorization: async () => admissionCurrent,
             prepareRequesterAccountContext: async (...args) => {
                 const prepared = await prepareRequesterAccountContext(...args);
+                if (additiveCurrentness && prepared) {
+                    preparedCurrentness.push(readRequesterAccountActionContext(prepared.authorization)?.accountEncryptionCurrentness);
+                }
                 const executor = prepared?.executor;
                 return prepared && executor ? { ...prepared, executor: { ...executor, execute: (actionId, actionInput, context) => {
                     startedAs.push({ surface: context?.surface, authority: context?.authority });
@@ -480,6 +491,7 @@ it.each([
         const refusedPhases = phaseDiagnostics.mock.calls.filter(([message]) => message === '[external-action-phase]')
             .map(([, diagnostic]) => diagnostic);
         expect(physicalLaunches, JSON.stringify({ outcome, refusedPhases })).toBe(1);
+        if (additiveCurrentness) expect(preparedCurrentness).toEqual([currentness]);
         expect(received, JSON.stringify(outcome)).toBeDefined();
         expect(received?.attribution).toEqual({ serverId: homeId, accountId: 'bob', machineId: 'machine', installationId: installation.installationId });
         expect(received?.credentials.token).toBe(requesterToken);

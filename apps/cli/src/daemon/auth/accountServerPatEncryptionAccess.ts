@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1AnswerSchema, parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { accountEncryptionCurrentnessAnswer } from '@happier-dev/protocol/account/encryptionMode';
 import { readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 
 export type AccountServerPatReader = (
@@ -61,7 +61,7 @@ export function createAccountServerPatCurrentnessReader(options: Readonly<{ serv
       });
       signal?.throwIfAborted();
       if (response.status === 200) {
-        const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(response.data);
+        const parsed = accountEncryptionCurrentnessAnswer.safeParse(response.data);
         if (parsed.success) return { statusCode: 200, body: parsed.data };
       }
       if (response.status === 401) return { statusCode: 401, body: { error: 'invalid_token' } };

@@ -3,6 +3,8 @@ import { createServer, type ServerResponse } from 'node:http';
 
 import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 
+import { createServerUrlServerFeaturesSnapshotStore } from './serverFeaturesSnapshotStore';
+
 import {
   fetchServerFeaturesSnapshot,
   observeServerFeaturesSnapshot,
@@ -25,6 +27,33 @@ function interruptedJsonResponse(status: number): Response {
 }
 
 describe('fetchServerFeaturesSnapshot', () => {
+  it.each(['CLI', 'daemon'] as const)('keeps features and the Home descriptor on the %s reader', async (reader) => {
+    const endpoint = { kind: 'https', url: 'https://home.example.test' };
+    const descriptor = {
+      v: 1, homeServerIdentityId: 'srv_features_home', canonicalServerUrl: endpoint.url,
+      revision: 1, endpoints: [endpoint],
+    };
+    vi.stubGlobal('fetch', async () => Response.json({
+      features: { teams: { enabled: true } },
+      capabilities: {},
+      homeConnectionDescriptor: { ...descriptor, endpoints: [{ ...endpoint, fieldFromLaterHome: true }] },
+    }));
+    const serverUrl = endpoint.url;
+    const store = createServerUrlServerFeaturesSnapshotStore({ serverUrl, token: 'fixture-token' });
+
+    const observe = reader === 'CLI'
+      ? await observeServerFeaturesSnapshot({ serverUrl, fetchImpl: globalThis.fetch })
+      : await store.refresh();
+    expect(observe).toMatchObject({
+      status: 'ready',
+      provenance: reader === 'CLI' ? 'public' : 'authenticated',
+      features: { features: { teams: { enabled: true } } },
+    });
+    if (observe?.status !== 'ready') throw new Error('Expected the Home feature snapshot');
+    expect(observe.features.homeConnectionDescriptor).toEqual(descriptor);
+    if (reader === 'daemon') expect(store.getSnapshot()).toBe(observe);
+  });
+
   it.each([302, 307])('follows HTTP %s without forwarding credentials cross-origin and preserves recovery', async (status) => {
     let redirect = true;
     let secondHopRequests = 0;

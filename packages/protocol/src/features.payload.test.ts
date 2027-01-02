@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import { objectSites } from '../testkit/homeAnswers/example.js';
+import { featureAnswers } from '../testkit/homeAnswers/fixtures.js';
+import { HomeConnectionDescriptorV1Schema } from './auth/homeConnectionDescriptorV1.js';
+import { SimulatorDeviceResourceV1Schema } from './devices/simulator/v1.js';
+
 import {
   coerceBugReportsCapabilitiesFromFeaturesPayload,
   DEFAULT_BUG_REPORTS_CAPABILITIES,
@@ -41,6 +46,42 @@ function readOptionalPath(root: unknown, path: ReadonlyArray<string>): unknown {
 }
 
 describe('FeaturesResponseSchema', () => {
+  it('retains the V1 feature projection when one object gains a field', () => {
+    const checked = new Set<string>();
+    for (const raw of featureAnswers) {
+      const expected = FeaturesResponseSchema.parse(raw);
+      expect(expected.signInService).toEqual(raw.signInService);
+      expect(expected.homeConnectionDescriptor).toEqual(raw.homeConnectionDescriptor);
+      expect(expected.capabilities.accountDirectory).toEqual(raw.capabilities?.accountDirectory);
+      if (raw.capabilities) expect(expected.capabilities.devices.simulatorPreview.availableDevices).toHaveLength(2);
+      for (const { path } of objectSites(FeaturesResponseSchema, raw, () => false)) {
+        const evolved: unknown = structuredClone(raw);
+        let object = evolved;
+        for (const key of path) object = (object as Record<string | number, unknown>)[key];
+        Object.assign(object as object, { fieldFromLaterHome: 'ignored' });
+        checked.add(JSON.stringify(path));
+        expect.soft(FeaturesResponseSchema.safeParse(evolved), JSON.stringify(path)).toEqual({ success: true, data: expected });
+      }
+    }
+    for (const path of [
+      ['homeConnectionDescriptor', 'endpoints', 0],
+      ['homeConnectionDescriptor', 'endpoints', 1],
+      ['capabilities', 'accountDirectory', 'homeLoginAssertion'],
+      ['capabilities', 'devices', 'simulatorPreview', 'availableDevices', 0, 'capture', 'streamControls'],
+      ['capabilities', 'devices', 'simulatorPreview', 'availableDevices', 1, 'capture'],
+    ]) expect(checked).toContain(JSON.stringify(path));
+  });
+
+  it('keeps canonical descriptor and simulator validation exact outside the feature answer', () => {
+    const [raw] = featureAnswers;
+    const descriptor = raw?.homeConnectionDescriptor;
+    const device = raw?.capabilities?.devices.simulatorPreview.availableDevices[0];
+    expect(HomeConnectionDescriptorV1Schema.safeParse(descriptor).success).toBe(true);
+    expect(HomeConnectionDescriptorV1Schema.safeParse({ ...descriptor, fieldFromLaterHome: true }).success).toBe(false);
+    expect(SimulatorDeviceResourceV1Schema.safeParse(device).success).toBe(true);
+    expect(SimulatorDeviceResourceV1Schema.safeParse({ ...device, fieldFromLaterHome: true }).success).toBe(false);
+  });
+
   it('accepts the directory SID certificate identity source', () => {
     const defaults = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
     const parsed = FeaturesResponseSchema.parse({

@@ -5,7 +5,7 @@ import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnroll
 import {
   ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
   ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
-  AccountEncryptionCurrentnessResponseSchema,
+  accountEncryptionCurrentnessAnswer,
   AccountEncryptionCurrentnessErrorResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountEncryptionCurrentnessResponse, AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -491,7 +491,7 @@ export function parseAccountEncryptionCurrentnessResponse(response: Readonly<{ s
         ...(refusal?.success ? { refusal: { effectAttempted: false, ...projectExternalActionHttpFailureV1(refusal.data) } } : {}) },
     );
   }
-  const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(
+  const parsed = accountEncryptionCurrentnessAnswer.safeParse(
     response.data,
   );
   if (!parsed.success) {

@@ -61,7 +61,7 @@ describe('direct daemon PAT currentness transport', () => {
   it('uses the caller bearer at its Home and preserves refusals', async () => {
     const currentness = { mode: 'e2ee', version: 3, accountScopedWriteV2At: 123,
       signingKeyFingerprint: null, contentKeyFingerprint: 'retained', updatedAt: 123 };
-    get.mockResolvedValueOnce(response(200, currentness))
+    get.mockResolvedValueOnce(response(200, { ...currentness, laterHomeField: true }))
       .mockResolvedValueOnce(response(403, { error: 'credential_scope_denied' }))
       .mockResolvedValueOnce(response(401, { error: 'invalid_token' }));
     const read = createAccountServerPatCurrentnessReader({ serverBaseUrl: 'https://home.example/base/' });

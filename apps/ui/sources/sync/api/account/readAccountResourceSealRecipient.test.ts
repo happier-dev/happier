@@ -74,12 +74,14 @@ async function homeMintedRotatedProof(xWingPublicKey: Uint8Array) {
 it('seals to the own Account only when the Home-supplied rotated proof names the locally held X-Wing key', async () => {
     const local = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(new Uint8Array(32).fill(83)));
     const homeChosen = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(new Uint8Array(32).fill(17)));
-    const read = async (proofKey: Uint8Array) => {
-        const signedXWingRecipient = await homeMintedRotatedProof(proofKey);
+    const read = async (proofKey: Uint8Array, evolveBinding = false) => {
+        const proof = await homeMintedRotatedProof(proofKey);
+        const signedXWingRecipient = evolveBinding ? { ...proof, binding: { ...proof.binding, laterHomeField: true } } : proof;
         return readAccountResourceSealRecipient({
             request: async () => Response.json({
                 mode: 'e2ee', updatedAt: 1, version: 1, settingsVersion: 0,
                 signingKeyFingerprint: null, contentKeyFingerprint: null,
+                laterHomeField: true,
                 recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient,
             }),
             homeId, accountId,
@@ -87,6 +89,7 @@ it('seals to the own Account only when the Home-supplied rotated proof names the
         });
     };
 
+    await expect(read(local.publicKey, true)).rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
     await expect(read(homeChosen.publicKey)).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
     await expect(read(local.publicKey)).resolves.toMatchObject({
         kind: 'other', recipient: { recipientAccountId: accountId, publicKey: local.publicKey },

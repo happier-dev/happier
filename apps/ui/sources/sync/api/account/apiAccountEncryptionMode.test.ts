@@ -312,13 +312,14 @@ describe('apiAccountEncryptionMode', () => {
     })).rejects.toMatchObject({ status, code: status === 401 ? 'unauthorized' : 'forbidden' });
   });
 
-  it('reads strict migration currentness without fabricating missing fields', async () => {
+  it('keeps known migration currentness from a later Home without fabricating missing fields', async () => {
     const fetchMock = installNetworkBoundary(async () => new Response(JSON.stringify({
       mode: 'plain',
       version: 17,
       signingKeyFingerprint: null,
       contentKeyFingerprint: null,
       updatedAt: 42,
+      laterHomeField: true,
     }), { status: 200 }));
 
     const { fetchAccountEncryptionCurrentness } = await import(

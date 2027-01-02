@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
@@ -8,7 +9,10 @@ import { knownValues } from './knownValues.js';
 const BackedSimulatorSidebandKindsV1Schema = lazyZodSchema(() => z.pipe(z._default(z.optional(z
   .array(z.unknown())), []), z.transform((kinds) => normalizeBackedSimulatorSidebandKindsV1(kinds))));
 
-const VisibleSimulatorDeviceResourceV1Schema = lazyZodSchema(() => z.pipe(SimulatorDeviceResourceV1Schema, z.transform((resource) => normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(resource))));
+const VisibleSimulatorDeviceResourceV1Schema = lazyZodSchema(() => z.pipe(
+  createAnswerReadSchema(SimulatorDeviceResourceV1Schema),
+  z.transform(normalizeSimulatorDeviceResourceVisibleCapabilitiesV1),
+));
 
 export const DeviceSimulatorPreviewCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),

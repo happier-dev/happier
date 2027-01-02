@@ -1052,7 +1052,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                                 if (!bound?.pin.rentalReceiptPublicKey) {
                                     throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
                                 }
-                                return { brokerRental: prepareBrokerRentalSchedule(bound, home, reviewed, providers) };
+                                const published = observation.publishedHomeConnectionDescriptor;
+                                if (!published) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+                                return { brokerRental: prepareBrokerRentalSchedule(bound, published, reviewed, providers) };
                             }
                         }
                     }
@@ -1065,7 +1067,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
                         throw Object.assign(new Error('automation_broker_changed'), { code: 'automation_broker_changed' });
                     }
-                    return { privateBroker: { broker, home, triggerId, trigger, withdrawalPublicKey } };
+                    const published = observation.publishedHomeConnectionDescriptor;
+                    if (!published) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+                    return { privateBroker: { broker, home: published, triggerId, trigger, withdrawalPublicKey } };
                 },
             });
         } }),

@@ -24,7 +24,7 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getServer
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { createLoopbackReadinessProbe } from './createLoopbackReadinessProbe';
+import { createLoopbackHomeIdentityProbe, createLoopbackReadinessProbe } from './createLoopbackReadinessProbe';
 
 describe('createLoopbackReadinessProbe', () => {
   beforeEach(() => {
@@ -41,6 +41,24 @@ describe('createLoopbackReadinessProbe', () => {
     })();
     expect(readiness).toMatchObject({ status: 'server_unreachable' });
     expect(readiness).not.toHaveProperty('failure');
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it('explains an unreadable saved Home answer and keeps waiting for a usable one', async () => {
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => Response.json({ features: 'later-shape', capabilities: {} }))
+      .mockImplementationOnce(async () => Response.json({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } },
+      }));
+    vi.stubGlobal('fetch', fetch);
+    const probe = createLoopbackHomeIdentityProbe({
+      serverUrl: 'http://127.0.0.1:39741', savedServerIdentityIds: ['srv_expected'],
+    });
+    await expect(probe()).resolves.toEqual({
+      status: 'server_unreachable',
+      errorMessage: 'The selected Home reports features this CLI cannot read. Update the CLI/daemon and retry.',
+    });
+    await expect(probe()).resolves.toEqual({ status: 'ready' });
     expect(axiosGet).not.toHaveBeenCalled();
   });
 

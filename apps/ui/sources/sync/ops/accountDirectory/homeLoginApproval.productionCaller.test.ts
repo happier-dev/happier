@@ -136,7 +136,8 @@ describe('Directory enrollment production composition', () => {
                     ...createRootLayoutFeaturesResponse({
                         capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
                     }),
-                    homeConnectionDescriptor: descriptor,
+                    homeConnectionDescriptor: { ...descriptor, laterField: true,
+                        endpoints: descriptor.endpoints.map(endpoint => ({ ...endpoint, laterHint: true })) },
                 }
                 : HomeLoginRedemptionResultV1Schema.parse({
                     v: 1,
