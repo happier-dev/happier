@@ -15,6 +15,7 @@ export type ToolDisplayTextContext = Readonly<{
     messages?: readonly Message[];
     workflowRun?: SessionWorkflowRunSnapshotV1 | null;
     accountScope?: ServerAccountScope | null;
+    hasResultMedia?: boolean;
     /** The question is its own card or line, without a tool's name above it. */
     questionStandsAlone?: boolean;
 }>;

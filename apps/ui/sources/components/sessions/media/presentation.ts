@@ -1,4 +1,12 @@
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import type { SessionMediaInlineMediaSummary } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+
+export function isSessionMediaInlinePlaceholder(
+    media: Pick<SessionMediaInlineMediaSummary, 'status'>,
+    canPreviewMedia: boolean,
+): boolean {
+    return media.status !== 'unavailable' && !canPreviewMedia;
+}
 
 export type SessionMediaInlineRenderableImageMimeType =
     | 'image/png'

@@ -2271,11 +2271,12 @@ function ToolCallBlock(props: {
 	  }), [message, props.sessionId, props.toolChromeCommon.serverId, props.interaction, handleJumpToAnchor,
     props.messageDisplayCommon.debugInformationEnabled]);
   const structuredResultIsCard = hasToolCarriedStructuredResultCard(message);
-  const { turnChanges, shouldRenderToolChrome, sessionMedia: toolSessionMediaMeta } = React.useMemo(() => deriveToolMessageDisplay({
+  const { turnChanges, shouldRenderToolChrome, sessionMedia: toolSessionMediaMeta, hasResultMedia } = React.useMemo(() => deriveToolMessageDisplay({
     tool: message.tool,
     meta: props.message.meta,
     presentedAsAskRecord: presentsAskRecord,
-  }), [message.tool, props.message.meta, presentsAskRecord]);
+    canPreviewMedia: props.interaction.canPreviewMedia,
+  }), [message.tool, props.message.meta, presentsAskRecord, props.interaction.canPreviewMedia]);
   const toolPinAction = resolveToolRowPinAction({
     sessionId: props.sessionId,
     seq: toolSeq,
@@ -2344,6 +2345,7 @@ function ToolCallBlock(props: {
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
           displaySettings={props.toolChromeCommon.toolDisplaySettings}
+          hasResultMedia={hasResultMedia}
         >
           {structuredResultIsCard ? null : structuredNode}
           {toolMedia}
@@ -2362,6 +2364,7 @@ function ToolCallBlock(props: {
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
           displaySettings={props.toolChromeCommon.toolDisplaySettings}
+          hasResultMedia={hasResultMedia}
         >
           {structuredResultIsCard ? null : structuredNode}
           {toolMedia}

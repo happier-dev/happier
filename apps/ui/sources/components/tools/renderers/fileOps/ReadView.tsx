@@ -51,17 +51,27 @@ function truncateLines(text: string, maxLines: number): { text: string; truncate
     return { text: prefix.includes('\r\n') ? prefix.replace(/\r\n/g, '\n') : prefix, truncated: true };
 }
 
-export const projectReadDisplayText: ToolDisplayTextProjector = (tool) => tool.state === 'completed'
-    ? toolTextBlock('tool-read', extractReadContent(tool.result)?.content ?? t('tools.workflowActivityView.unavailable')) : [];
+function resolveReadDetails(state: ToolViewProps['tool']['state'], result: unknown, hasResultMedia?: boolean) {
+    if (state !== 'completed') return null;
+    const extracted = extractReadContent(result);
+    if (extracted) return { kind: 'text' as const, content: extracted.content };
+    return hasResultMedia ? null : { kind: 'unavailable' as const };
+}
 
-export const ReadView = React.memo<ToolViewProps>(({ tool, detailLevel, messageId }) => {
+export const projectReadDisplayText: ToolDisplayTextProjector = (tool, _metadata, context) => {
+    const details = resolveReadDetails(tool.state, tool.result, context?.hasResultMedia);
+    if (!details) return [];
+    return toolTextBlock('tool-read', details.kind === 'text' ? details.content : t('tools.workflowActivityView.unavailable'));
+};
+
+export const ReadView = React.memo<ToolViewProps>(({ tool, detailLevel, messageId, hasResultMedia }) => {
     const find = useToolFindState(messageId);
-    const extracted = React.useMemo(
-        () => (tool.state === 'completed' ? extractReadContent(tool.result) : null),
-        [tool.result, tool.state],
+    const details = React.useMemo(
+        () => resolveReadDetails(tool.state, tool.result, hasResultMedia),
+        [tool.result, tool.state, hasResultMedia],
     );
-    if (tool.state !== 'completed') return null;
-    if (!extracted) {
+    if (!details) return null;
+    if (details.kind === 'unavailable') {
         return (
             <ToolSectionView>
                 <ToolFindText text={t('tools.workflowActivityView.unavailable')} blockId="tool-read" messageId={messageId} style={styles.unavailable} />
@@ -71,7 +81,7 @@ export const ReadView = React.memo<ToolViewProps>(({ tool, detailLevel, messageI
 
     // Protect the UI from extremely large reads; keep `_raw` for debugging.
     const maxLines = detailLevel === 'full' ? 400 : 20;
-    const { text, truncated } = find.active ? { text: extracted.content, truncated: false } : truncateLines(extracted.content, maxLines);
+    const { text, truncated } = find.active ? { text: details.content, truncated: false } : truncateLines(details.content, maxLines);
     return (
         <ToolSectionView fullWidth>
             <View style={styles.container}>

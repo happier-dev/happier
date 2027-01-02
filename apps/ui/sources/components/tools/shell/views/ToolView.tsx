@@ -27,7 +27,7 @@ import { t } from '@/text';
 import { resolveToolViewDetailLevel, type ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { Text } from '@/components/ui/text/Text';
 import { useToolCardDisplaySettings, type ToolCardDisplaySettings } from './toolViewDisplaySettings';
-import { ToolInlineBody } from './ToolInlineBody';
+import { ToolInlineBody, useToolInlineBodyPresentation } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
@@ -84,6 +84,7 @@ const EMPTY_SIDECHAIN_IDS: readonly string[] = Object.freeze([]);
 interface ToolViewProps {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
+    hasResultMedia?: boolean;
     metadata: Metadata | null;
     tool: ToolCall;
     messages?: Message[];
@@ -393,17 +394,12 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 : null;
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
-    const isBodyVisible = !headerModel.shouldHideBodyPermanently
-        && effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
+    const { isBodyVisible, renderBodyDetailLevel, hasVisibleResultMedia } = useToolInlineBodyPresentation(
+        inlineDetailLevel, isExpanded, props.hasResultMedia, !headerModel.shouldHideBodyPermanently,
+    );
     const scriptChildApproval = normalizedToolName === 'Script' ? selectScriptChildApprovalRequest({
         requests: props.approvalRequests, sessionId, messageId, parentToolCallId: toolForRendering.id,
     }) : undefined;
-    const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
-    const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
-    if (isBodyVisible) {
-        lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
-    }
-    const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
 
     const collapsibleId =
         messageId ??
@@ -576,6 +572,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             findBodyBlockId={props.findBodyBlockId ?? (findBodyReveal ? find?.reveal?.blockId : undefined)}
                             interaction={interaction}
                             detailLevel={renderBodyDetailLevel}
+                            hasResultMedia={hasVisibleResultMedia}
                             setHeaderActions={setHeaderActions}
                             declinedApprovalShown={declinedApprovalShown}
                             answerSaysHowItEnded={keptAnswer.saysHowItEnded}

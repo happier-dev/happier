@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { HappierStoredImage } from '@happier-dev/plugin-ui/presentation';
-import { STORED_IMAGE_HOST } from '@/components/ui/media/StoredImagePicture';
+import { createStoredImageHost } from '@/components/ui/media/StoredImagePicture';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { isSessionMediaInlinePlaceholder } from './presentation';
 import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -227,9 +228,12 @@ function SessionMediaInlineImageTile(props: Readonly<{
     const preview = useFilePreviewSource(props.previewInput);
     const viewerKind = resolveFileViewerKind({ path: props.media.path, mimeType: props.media.mimeType });
     const backing = useImageBacking(viewerKind.kind === 'svg' ? 'svg' : 'image', !isInlineVideo(props.media) && viewerKind.alphaCapable);
-    const actionable = preview.status !== 'error' || props.fileOpenEnabled;
+    const [failedPreviewUri, setFailedPreviewUri] = React.useState<string | null>(null);
+    const imageHost = React.useMemo(() => createStoredImageHost(setFailedPreviewUri), []);
     const { onPreviewLoaded } = props;
     const loadedUri = preview.status === 'loaded' ? preview.uri : null;
+    const previewUnavailable = preview.status === 'error' || (loadedUri !== null && loadedUri === failedPreviewUri);
+    const actionable = !previewUnavailable || props.fileOpenEnabled;
     const revealNativeItem = useTranscriptNativeItemReveal();
     React.useEffect(() => {
         if (loadedUri && onPreviewLoaded) onPreviewLoaded(props.media.path, loadedUri);
@@ -250,29 +254,29 @@ function SessionMediaInlineImageTile(props: Readonly<{
         <HappierStoredImage
             square={props.square}
             identity={JSON.stringify([props.media.path, props.media.sha256])}
-            status={preview.status}
+            status={previewUnavailable ? 'error' : preview.status}
             uri={preview.uri}
             dimensions={props.media}
-            host={STORED_IMAGE_HOST}
+            host={imageHost}
             borderColor={theme.colors.border.default}
             backgroundColor={theme.colors.surface.elevated}
             checkerboardColor={backing.checkerboard ? theme.colors.text.primary : undefined}
             imageTestID={`${props.testIdPrefix}-inline-image-preview:${props.media.path}`}
             testID={`${props.testIdPrefix}-inline-image:${props.media.path}`}
             accessibilityLabel={resolveInlineImageAccessibilityLabel(props.media)}
-            accessibilityHint={preview.status === 'error'
+            accessibilityHint={previewUnavailable
                 ? t('files.sessionMedia.previewUnavailableA11y')
                 : undefined}
             onPress={actionable
                 ? () => {
-                    if (preview.status === 'error') {
+                    if (previewUnavailable) {
                         props.onOpenPath(props.media.path);
                         return;
                     }
                     props.onOpenPreview(props.imageIndex);
                 }
                 : undefined}
-            placeholder={preview.status === 'error' ? (
+            placeholder={previewUnavailable ? (
                 // No picture here: say so in words, as the video tile does; the hint and the viewer carry the rest.
                 <SessionMediaTileState icon="warning-circle" iconSize={20} label={t('files.sessionMedia.noPreview')} />
             ) : (
@@ -447,7 +451,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
                         media={entry.media}
                         testIdPrefix={testIdPrefix}
                     />
-                ) : !props.mediaPreviewEnabled ? (
+                ) : isSessionMediaInlinePlaceholder(entry.media, props.mediaPreviewEnabled) ? (
                     <SessionMediaInlineInertTile
                         key={`${entry.media.id}:${entry.media.path}`}
                         media={entry.media}

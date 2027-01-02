@@ -1,7 +1,8 @@
 import claudeToolFailures from '@/components/tools/shell/views/claudeToolFailureFixtures.json';
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
-import { projectTranscriptFindText } from './transcriptFindText';
+import { t } from '@/text';
+import { projectTranscriptFindText, type TranscriptFindTextContext } from './transcriptFindText';
 
 describe('projectTranscriptFindText', () => {
     it('finds reference labels at their original Markdown offsets, including code literals', () => {
@@ -96,6 +97,27 @@ describe('projectTranscriptFindText', () => {
         expect(blocks.find((block) => block.id === 'tool-stdout')).toMatchObject({ text: 'visible 😀 result', kind: 'toolBody' });
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('secret-input');
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('secret-result');
+    });
+
+    it('only indexes the Read notice when it is visible in the expanded row', () => {
+        const message: Extract<Message, { kind: 'tool-call' }> = {
+            kind: 'tool-call', id: 'm', localId: null, createdAt: 1, children: [],
+            tool: { id: 'read-1', name: 'Read', state: 'completed', input: { file_path: 'photo.png' },
+                createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: {} },
+            meta: { happierMedia: { kind: 'session_media.v1', payload: { media: [{
+                id: 'image', role: 'output', category: 'tool-artifact', mediaKind: 'image',
+                mimeType: 'image/png', name: 'photo.png', path: '.happier/uploads/artifacts/photo.png', sizeBytes: 80,
+                origin: { source: 'tool-output', toolCallId: 'read-1' },
+            }] } } },
+        };
+        const preview: TranscriptFindTextContext = { canPreviewMedia: true };
+        const readBlock = (input: Message, context?: TranscriptFindTextContext) =>
+            projectTranscriptFindText(input, context).find((block) => block.id === 'tool-read');
+        expect(readBlock(message, preview)).toBeUndefined();
+        expect(readBlock(message)?.text).toBe(t('tools.workflowActivityView.unavailable'));
+        expect(readBlock({ ...message, meta: undefined }, preview)?.text).toBe(t('tools.workflowActivityView.unavailable'));
+        expect(readBlock({ ...message, tool: { ...message.tool, result: { content: 'visible text' } } }, preview)?.text)
+            .toBe('visible text');
     });
 
     it.each(['multiline', 'read'] as const)('indexes the complete Claude %s reason and omits the transport record', (kind) => {

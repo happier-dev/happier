@@ -25,6 +25,24 @@ import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessio
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { applyLoadedToolOutput, detachedToolOutputStatusText, useDetachedToolOutput } from './useDetachedToolOutput';
 import { SessionActionConfirmationPromptCard } from '@/components/tools/shell/userActions/SessionActionConfirmationPromptCard';
+import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
+
+export function useToolInlineBodyPresentation(
+    detailLevel: ToolViewDetailLevel,
+    expanded: boolean,
+    hasResultMedia?: boolean,
+    bodyAllowed = true,
+) {
+    const isBodyVisible = bodyAllowed && detailLevel !== 'title' && detailLevel !== 'compact';
+    const lastVisibleBodyDetailLevel = React.useRef<ToolInlineBodyProps['detailLevel']>('summary');
+    if (isBodyVisible) lastVisibleBodyDetailLevel.current = detailLevel;
+    return {
+        isBodyVisible,
+        renderBodyDetailLevel: lastVisibleBodyDetailLevel.current,
+        // Keep the notice hidden while a title-only body animates out.
+        hasVisibleResultMedia: hasResultMedia === true && (expanded || !isBodyVisible),
+    };
+}
 
 type ToolInlineBodyMode = 'card' | 'timeline';
 
@@ -47,6 +65,7 @@ type ToolInlineBodyProps = {
     readDetachedOutput?: boolean;
     errorDisplay?: ToolInlineErrorDisplay;
     detailLevel: 'summary' | 'full';
+    hasResultMedia?: boolean;
     executionRun?: ExecutionRunPromptResponseTarget;
     /** The row shows a declined request's card for this call: that card says what was asked and that the person said no. */
     declinedApprovalShown?: boolean;
@@ -155,6 +174,7 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
                         messageId={props.messageId}
                         findBodyBlockId={props.findBodyBlockId}
                         detailLevel={props.detailLevel}
+                        hasResultMedia={props.hasResultMedia}
                         interaction={props.interaction}
                         executionRun={props.executionRun}
                     />

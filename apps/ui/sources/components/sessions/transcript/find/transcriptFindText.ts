@@ -25,6 +25,7 @@ export type TranscriptFindTextBlock = FindDisplayText & Readonly<{
 }>;
 
 export type TranscriptFindTextContext = ToolFindTextContext & Omit<TranscriptMessageDisplayOptions, 'ownerAccountId'> & StructuredFindTextContext & Readonly<{
+    canPreviewMedia?: boolean;
     workflowRunCardTitle?: string;
     /** The report a Workflow step's row shows in place of its text. */
     workflowStepReport?: SessionUpdatePostInputV1;
@@ -58,9 +59,10 @@ export function projectTranscriptFindText(message: Message, context?: Transcript
         const display = deriveToolMessageDisplay({
             tool: message.tool,
             meta: message.meta,
+            canPreviewMedia: context?.canPreviewMedia,
         });
         const toolBlocks = display.shouldRenderToolChrome || display.turnChanges
-            ? projectToolFindText(message.tool, context) : [];
+            ? projectToolFindText(message.tool, { ...context, hasResultMedia: display.hasResultMedia }) : [];
         const workflowRunCardTitle = context?.workflowRunCardTitle;
         const resultCardBlocks = workflowRunCardTitle === undefined ? [] : projectStructuredBlocks([{
             id: TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID, text: workflowRunCardTitle,

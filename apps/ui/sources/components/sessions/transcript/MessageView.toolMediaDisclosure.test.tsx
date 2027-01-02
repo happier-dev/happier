@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderWithSessionTranscriptSource as renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPartialStorageModuleMock } from '@/dev/testkit/mocks/storage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { ToolCallMessage } from '@happier-dev/session-core/messages';
@@ -32,8 +33,17 @@ const { MessageViewWithSessionCommon } = await import('./MessageView');
 afterEach(() => standardCleanup());
 
 describe('tool-result media disclosure', () => {
-    it.each(['cards', 'activity_feed'] as const)('mounts media only inside expanded %s tool details', async (mode) => {
+    it.each([
+        { mode: 'cards', viewer: 'owner' },
+        { mode: 'cards', viewer: 'public' },
+        { mode: 'activity_feed', viewer: 'owner' },
+        { mode: 'activity_feed', viewer: 'public' },
+    ] as const)('mounts media only inside expanded $mode tool details ($viewer)', async ({ mode, viewer }) => {
         chromeMode = mode;
+        const interaction = deriveTranscriptInteraction(viewer === 'public'
+            ? { kind: 'public' }
+            : { kind: 'session', access: createSessionAccessFixture('owner') });
+        const unavailable = 'tools.workflowActivityView.unavailable';
         const path = '.happier/uploads/artifacts/read-image/comparison.png';
         const message: ToolCallMessage = {
             kind: 'tool-call', id: 'read-image', localId: null, createdAt: 1, children: [],
@@ -47,13 +57,17 @@ describe('tool-result media disclosure', () => {
         for (const detail of ['title', 'summary'] as const) {
             collapsedDetail = detail;
             const screen = await renderScreen(<MessageViewWithSessionCommon {...createTranscriptSessionCommonPropsFixture({ toolChromeCommon: { toolViewTimelineChromeMode: mode } })}
-                message={message} metadata={null} sessionId="s1" interaction={deriveTranscriptInteraction({ kind: 'public' })} />);
-            expect(screen.findByTestId(`message-session-media-inline-image:${path}`) !== null).toBe(false);
+                message={message} metadata={null} sessionId="s1" interaction={interaction} />);
+            const tileId = `message-session-media-inline-image:${path}`;
+            expect(screen.findByTestId(tileId)).toBeNull();
+            expect(screen.getTextContent().includes(unavailable)).toBe(detail === 'summary');
             const header = mode === 'cards' ? 'tool-view-header-primary' : 'tool-timeline-row';
             await act(async () => { screen.pressByTestId(header); });
-            expect(screen.findByTestId(`message-session-media-inline-image:${path}`)).not.toBeNull();
+            expect(screen.findByTestId(tileId)).not.toBeNull();
+            expect(screen.getTextContent().includes(unavailable)).toBe(viewer === 'public');
             await act(async () => { screen.pressByTestId(header); });
-            expect(screen.findByTestId(`message-session-media-inline-image:${path}`) !== null).toBe(false);
+            expect(screen.findByTestId(tileId)).toBeNull();
+            expect(screen.getTextContent().includes(unavailable)).toBe(detail === 'summary');
             await screen.unmount();
         }
     });

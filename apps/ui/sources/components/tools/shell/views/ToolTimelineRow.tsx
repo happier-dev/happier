@@ -13,7 +13,7 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { useToolFeedRowDisplaySettings, type ToolViewDisplaySettings } from './toolViewDisplaySettings';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { ToolInlineBody, useToolInlineBodyPresentation } from '@/components/tools/shell/views/ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
@@ -85,6 +85,7 @@ const EMPTY_SIDECHAIN_IDS: readonly string[] = Object.freeze([]);
 type ToolTimelineRowProps = {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
+    hasResultMedia?: boolean;
     tool: ToolCall;
     metadata: Metadata | null;
     messages?: Message[];
@@ -367,7 +368,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const planAnswer = readOfferedPlanAnswer(toolForRendering);
     const isRefusal = actionFailure?.outcome === 'refused' || (planAnswer !== null && statusKind === 'permission_blocked')
         || formatToolPermissionDecisionLabel(toolForRendering.permission) !== null;
-    const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
+    const { isBodyVisible, renderBodyDetailLevel, hasVisibleResultMedia } = useToolInlineBodyPresentation(
+        inlineDetailLevel, effectiveIsExpanded, props.hasResultMedia,
+    );
     // A permission shows it below the row, every other request in its body.
     const answerSaysHowItEnded = keptAnswer.saysHowItEnded && ((isBodyVisible && !shouldHideBodyPermanently)
         || shouldShowGenericPermissionPromptForRequest({ toolName: toolForRendering.name, requestKind: toolForRendering.permission?.kind }));
@@ -443,12 +446,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         requests: props.approvalRequests, sessionId: props.sessionId, messageId: props.messageId,
         parentToolCallId: toolForRendering.id,
     }) : undefined;
-    const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
-    const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
-    if (isBodyVisible) {
-        lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
-    }
-    const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
 
     const collapsibleId =
         props.messageId ??
@@ -601,6 +598,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                             messageId={props.messageId}
                             interaction={interaction}
                             detailLevel={renderBodyDetailLevel}
+                            hasResultMedia={hasVisibleResultMedia}
                             setHeaderActions={questionStandsAlone ? undefined : setHeaderActions}
                             declinedApprovalShown={declinedApprovalShown}
                             answerSaysHowItEnded={answerSaysHowItEnded}

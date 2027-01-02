@@ -56,6 +56,12 @@ export function StoredImagePicture(props: Readonly<{
     return fallback;
 }
 
-export const STORED_IMAGE_HOST: HappierStoredImageHost = Object.freeze({
-    renderImage: ({ uri, testID, square, onLoad }) => <StoredImagePicture uri={uri} testID={testID} contentFit={square ? 'cover' : 'contain'} onLoad={onLoad} />,
-} satisfies HappierStoredImageHost);
+export function createStoredImageHost(onDecodeError?: (uri: string) => void): HappierStoredImageHost {
+    return {
+        renderImage: ({ uri, testID, square, onLoad }) => <StoredImagePicture
+            uri={uri} testID={testID} contentFit={square ? 'cover' : 'contain'} onLoad={onLoad}
+            onError={onDecodeError ? () => onDecodeError(uri) : undefined} />,
+    };
+}
+
+export const STORED_IMAGE_HOST: HappierStoredImageHost = Object.freeze(createStoredImageHost());

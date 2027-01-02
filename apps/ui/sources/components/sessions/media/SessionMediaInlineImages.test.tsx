@@ -652,6 +652,31 @@ describe('SessionMediaInlineImages', () => {
         expect(tile?.props.accessibilityHint).toBe(t('files.sessionMedia.previewUnavailableA11y'));
     });
 
+    it('shows the existing unavailable state when a downloaded image cannot decode', async () => {
+        const { t } = await import('@/text');
+        const path = '.happier/uploads/artifacts/undecodable.png';
+        const onOpenPath = vi.fn();
+        const screen = await renderScreen(
+            <SessionMediaInlineImages
+                sessionId="s1"
+                media={[{ id: 'media-invalid', name: 'undecodable.png', path, mimeType: 'image/png',
+                    sizeBytes: 3, category: 'tool-artifact', role: 'output' }]}
+                onOpenPath={onOpenPath}
+                fileOpenEnabled
+                mediaPreviewEnabled
+            />,
+        );
+        const previewId = `message-session-media-inline-image-preview:${path}`;
+        await vi.waitFor(() => expect(screen.findByTestId(previewId)).not.toBeNull());
+
+        await act(async () => { screen.findByTestId(previewId)?.props.onError({ error: 'Could not decode image' }); });
+
+        expect(screen.getTextContent()).toContain(t('files.sessionMedia.noPreview'));
+        expect(screen.findByTestId(previewId)).toBeNull();
+        screen.pressByTestId(`message-session-media-inline-image:${path}`);
+        expect(onOpenPath).toHaveBeenCalledWith(path);
+    });
+
     it('does not announce an unavailable image as actionable when file opening is unavailable', async () => {
         rejectDownloads = true;
 
