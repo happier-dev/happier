@@ -244,6 +244,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep1.byRule.automationRuns).toBe(5);
         expect(sweep1.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 5,
+            moreRemain: false,
             candidatesExamined: 10,
             batches: 2,
             stopReason: 'exhausted',
@@ -283,6 +285,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep2.byRule.automationRuns).toBe(5);
         expect(sweep2.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 5,
+            moreRemain: false,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'exhausted',
@@ -390,6 +394,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep.byRule.automationRuns).toBe(5);
         expect(sweep.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 5,
+            moreRemain: false,
             candidatesExamined: 10,
             batches: 2,
             stopReason: 'exhausted',
@@ -441,6 +447,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep.byRule.automationRuns).toBe(5);
         expect(sweep.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 0,
+            moreRemain: false,
             candidatesExamined: 10,
             batches: 2,
             stopReason: 'exhausted',
@@ -459,6 +467,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         const sweepWithPreexistingCursor = await runRetentionSweep({ policy, now });
         expect(sweepWithPreexistingCursor.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 0,
+            moreRemain: false,
             candidatesExamined: 10,
             batches: 2,
             stopReason: 'exhausted',
@@ -588,6 +598,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep1.byRule.automationRuns).toBe(0);
         expect(sweep1.details.automationRuns).toEqual({
             deleted: 0,
+            removed: 0,
+            moreRemain: true,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'candidate_budget',
@@ -597,6 +609,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep2.byRule.automationRuns).toBe(5);
         expect(sweep2.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 5,
+            moreRemain: false,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'exhausted',
@@ -635,6 +649,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep3.byRule.automationRuns).toBe(5);
         expect(sweep3.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 5,
+            moreRemain: false,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'exhausted',
@@ -694,6 +710,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep1.byRule.automationRuns).toBe(0);
         expect(sweep1.details.automationRuns).toEqual({
             deleted: 0,
+            removed: 0,
+            moreRemain: true,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'candidate_budget',
@@ -762,6 +780,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(multiSweep.byRule.automationRuns).toBe(6);
         expect(multiSweep.details.automationRuns).toEqual({
             deleted: 6,
+            removed: 6,
+            moreRemain: false,
             candidatesExamined: 11,
             batches: 3,
             stopReason: 'exhausted',
@@ -838,6 +858,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep1.byRule.automationRuns).toBe(0);
         expect(sweep1.details.automationRuns).toEqual({
             deleted: 0,
+            removed: 0,
+            moreRemain: true,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'time_budget',
@@ -847,6 +869,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep2.byRule.automationRuns).toBe(5);
         expect(sweep2.details.automationRuns).toEqual({
             deleted: 5,
+            removed: 5,
+            moreRemain: false,
             candidatesExamined: 5,
             batches: 1,
             stopReason: 'exhausted',
@@ -968,6 +992,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep1.byRule.automationRuns).toBe(0);
         expect(sweep1.details.automationRuns).toEqual({
             deleted: 0,
+            removed: 0,
+            moreRemain: true,
             candidatesExamined: 2,
             batches: 1,
             stopReason: 'time_budget',
@@ -977,6 +1003,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep2.byRule.automationRuns).toBe(2);
         expect(sweep2.details.automationRuns).toEqual({
             deleted: 2,
+            removed: 2,
+            moreRemain: false,
             candidatesExamined: 3,
             batches: 1,
             stopReason: 'exhausted',
@@ -1070,6 +1098,8 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(sweep1.byRule.automationRuns).toBe(0);
         expect(sweep1.details.automationRuns).toEqual({
             deleted: 0,
+            removed: 0,
+            moreRemain: null,
             candidatesExamined: 0,
             batches: 1,
             stopReason: 'exhausted',
