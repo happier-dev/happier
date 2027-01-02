@@ -43,7 +43,7 @@ it.each([1, 2])('packs %i selected themes without an executable entry or install
     expect(manifest.entrypoints?.daemon).toBeUndefined();
     expect(await readFile(packed.digestPath, 'utf8')).toContain(packed.archiveDigest);
     const retry = await packLocalPlugin({ locator: scaffold.targetDir, outPath });
-    expect(retry).toMatchObject({ ok: false, diagnostics: [{ code: 'plugin_manifest_invalid' }] });
+    expect(retry).toMatchObject({ ok: false, diagnostics: [{ code: 'plugin_package_build_failed' }] });
     expect(await readJsonFile(scaffold.sourceEntryPath)).toMatchObject({ contributes: { themes: expect.any(Array) } });
   } finally { await rm(root, { recursive: true, force: true }); }
 });

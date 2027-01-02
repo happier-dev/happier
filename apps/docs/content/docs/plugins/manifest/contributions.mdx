@@ -1863,8 +1863,9 @@ than retried against a new selection.
 
 ### Settings, catalogs, actions, and limits
 
-Voice settings are bounded non-secret text, number, static-select,
-catalog-select, switch, or JSON fields. Speech can declare at most one `models`
+Voice settings are non-secret text, number, static-select, catalog-select,
+switch, or JSON fields. Each needs a `default` (`''` for an empty text field); a
+text field's `maxLength` is optional. Speech can declare at most one `models`
 catalog and one `voices` catalog, each bound to a declared setting field.
 Provider limits only tighten the host's input/output limits.
 

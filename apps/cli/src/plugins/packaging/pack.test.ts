@@ -17,7 +17,7 @@ import { packLocalPlugin } from './pack';
 it('preserves the typed cause of a pack failure without exposing its input', async () => {
   const result = await packLocalPlugin({ locator: '/unused', sdkRegistryOrigin: 'not-a-url' });
   expect(result).toMatchObject({ ok: false, diagnostics: [{
-    code: 'plugin_manifest_invalid',
+    code: 'plugin_package_build_failed',
     details: { failureCause: { phase: 'plugin.pack', errorCode: 'ERR_INVALID_URL' } },
   }] });
   expect(JSON.stringify(result)).not.toContain('not-a-url');
@@ -45,7 +45,7 @@ async function startCandidateSdkRegistry(params: Readonly<{
 
 async function writeSdkRegistryPackFixture(
   root: string,
-  options?: Readonly<{ sdkVersion?: string }>,
+  options?: Readonly<{ sdkVersion?: string; definition?: string }>,
 ): Promise<void> {
   await mkdir(root, { recursive: true });
   await writeFile(join(root, 'package.json'), JSON.stringify({
@@ -62,7 +62,8 @@ async function writeSdkRegistryPackFixture(
     'export const { manifest, activate } = definePlugin({',
     "  id: 'acme.sdk-registry-pack', version: '1.0.0',",
     "  displayName: 'SDK registry pack', engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },",
-    "  entrypoints: { daemon: './dist/index.js' }, hostAccess: { required: [], optional: [] },",
+    options?.definition ?? "  entrypoints: { daemon: './dist/index.js' },",
+    '  hostAccess: { required: [], optional: [] },',
     `  metadata: JSON.parse(${JSON.stringify('{"__proto__":{"inert":true},"ordinary":"preserved"}')}),`,
     '});',
     '',
@@ -405,7 +406,7 @@ describe('packLocalPlugin', () => {
       const result = await packLocalPlugin({ locator: root, outPath: archivePath, publication: {
         iconSource: { dataBase64: Buffer.from('not a PNG').toString('base64'), contentType: 'image/png' },
       } });
-      expect(result).toMatchObject({ ok: false, diagnostics: [expect.objectContaining({ code: 'plugin_manifest_invalid' })] });
+      expect(result).toMatchObject({ ok: false, diagnostics: [expect.objectContaining({ code: 'plugin_package_build_failed' })] });
       await expect(readFile(archivePath)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(parent, { recursive: true, force: true });
@@ -703,6 +704,27 @@ describe('packLocalPlugin', () => {
         .toMatchObject({ ok: true, pluginId: 'acme.sdk-registry-pack' });
       await expect(readFile(join(root, 'node_modules', '@happier-dev', 'plugin-sdk', 'index.js'), 'utf8'))
         .rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await registry.close();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['packs a plugin without code for the computer', '', { ok: true }],
+    ['refuses one whose Action runs there', "  actions: { run: { title: 'Run', surfaces: ['cli'], run: async () => ({}) } },",
+      { ok: false, diagnostics: [{ code: 'plugin_package_build_failed', message: expect.stringContaining('entrypoints.daemon') }] }],
+    ['keeps an invalid manifest an invalid manifest', "  displayName: 7,", { ok: false, diagnostics: [{ code: 'plugin_manifest_invalid' }] }],
+  ] as const)('without a daemon entry it %s', async (_title, definition, expected) => {
+    const parent = await mkdtemp(join(tmpdir(), 'happier-pack-no-daemon-'));
+    const root = join(parent, 'plugin');
+    const registry = await startCandidateSdkRegistry({ sdkTarball: await createTestPluginSdkTarball() });
+    try {
+      await writeSdkRegistryPackFixture(root, { definition });
+      const archivePath = join(parent, 'candidate.tgz');
+      const result = await packLocalPlugin({ locator: root, outPath: archivePath, sdkRegistryOrigin: registry.origin });
+      expect(result, JSON.stringify(result)).toMatchObject(expected);
+      if (expected.ok) expect(await readPackedManifest(archivePath)).not.toHaveProperty('entrypoints');
     } finally {
       await registry.close();
       await rm(parent, { recursive: true, force: true });

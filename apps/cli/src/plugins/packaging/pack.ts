@@ -8,6 +8,7 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 
 import { createMarketplaceNpmDiscoveryProjectionV1, deriveMarketplaceNpmDiscoveryKeywordsV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
+import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
 
@@ -48,6 +49,7 @@ import {
   cleanupPluginDaemonOutputManifest,
   isPluginDaemonOutputManifestPath,
 } from '../authoring/daemonOutputManifest';
+import { PluginAuthorSourceError } from '../authoring/sourceEntrypoint';
 import { resolvePluginAuthoringSource } from '../authoring/sourceModule';
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '../runtime/activationSources';
 
@@ -98,11 +100,12 @@ export type PackLocalPluginResult =
       diagnostics: readonly PluginCompatibilityDiagnostic[];
     }>;
 
-function createDiagnostic(message: string): PluginCompatibilityDiagnostic {
-  return {
-    code: 'plugin_manifest_invalid',
-    message,
-  };
+/** Packing fails for many reasons; only a manifest the source evaluation refused is an invalid manifest. */
+function createDiagnostic(
+  message: string,
+  code: 'plugin_package_build_failed' | 'plugin_manifest_invalid' = 'plugin_package_build_failed',
+): PluginCompatibilityDiagnostic {
+  return { code, message };
 }
 
 async function canonicalPluginSdkSpecifier(): Promise<string> {
@@ -1027,7 +1030,10 @@ async function resolvePackSource(locator: string): Promise<
     }
     return {
       ok: false,
-      diagnostics: [createDiagnostic(error instanceof Error ? error.message : 'Plugin author source evaluation failed')],
+      diagnostics: [createDiagnostic(
+        error instanceof Error ? error.message : 'Plugin author source evaluation failed',
+        error instanceof PluginAuthorSourceError && error.code === 'plugin_author_manifest_invalid' ? 'plugin_manifest_invalid' : undefined,
+      )],
     };
   }
 }
@@ -1347,20 +1353,24 @@ export async function packLocalPlugin(params: Readonly<{
       let generatedRuntimeSelectors: readonly string[] | undefined;
       if (resolvedSource.authorEntryPath !== null) {
         const daemonEntrypoint = resolvedSource.manifest.entrypoints?.daemon;
-        if (!daemonEntrypoint) {
-          throw new Error('Code-defined plugin pack requires entrypoints.daemon');
+        // The package lists its generated manifest also when it runs nothing on the computer.
+        generatedRuntimeSelectors = [];
+        if (daemonEntrypoint) {
+          const { stagePluginDaemonRuntime } = await import('../authoring/bundleDaemonRuntime');
+          const stagedRuntime = await stagePluginDaemonRuntime({
+            sourceRootPath: resolvedSource.pluginRootPath,
+            sourceEntryPath: resolvedSource.authorEntryPath,
+            stagedRootPath: stagedRoot,
+            daemonEntrypoint,
+            bundledDaemonDependencies,
+            sessionRunnerFactories: resolvedSource.sessionRunnerFactories,
+            ...(params.publication ? { effectiveManifest: resolvedSource.manifest } : {}),
+          });
+          generatedRuntimeSelectors = stagedRuntime.outputRelativePaths;
+        } else if (bundledDaemonDependencies.size > 0
+          || derivePluginDaemonContributionRegistrationRights(resolvedSource.manifest.contributes).length > 0) {
+          throw new Error('This plugin runs code on the computer, so packing requires entrypoints.daemon');
         }
-        const { stagePluginDaemonRuntime } = await import('../authoring/bundleDaemonRuntime');
-        const stagedRuntime = await stagePluginDaemonRuntime({
-          sourceRootPath: resolvedSource.pluginRootPath,
-          sourceEntryPath: resolvedSource.authorEntryPath,
-          stagedRootPath: stagedRoot,
-          daemonEntrypoint,
-          bundledDaemonDependencies,
-          sessionRunnerFactories: resolvedSource.sessionRunnerFactories,
-          ...(params.publication ? { effectiveManifest: resolvedSource.manifest } : {}),
-        });
-        generatedRuntimeSelectors = stagedRuntime.outputRelativePaths;
       }
       if (bundledDaemonDependencies.size > 0) {
         if (resolvedSource.authorEntryPath === null) {

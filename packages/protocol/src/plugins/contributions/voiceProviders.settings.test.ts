@@ -27,6 +27,21 @@ function nestedJson(depth: number): unknown {
 }
 
 describe('Voice provider structured settings declarations', () => {
+  it.each(['text', 'textarea', 'select'] as const)('accepts a %s setting without a length limit, and any limit its author chose', control => {
+    const field = { id: 'address', title: 'Address', default: '', presentation: { control } };
+    for (const schema of [{ type: 'string' }, { type: 'string', maxLength: 2048 }, { type: 'string', maxLength: 50_000 }]) {
+      expect(VoiceProviderSettingsSchema.safeParse({ schemaVersion: 1, fields: [{ ...field, schema }] })).toMatchObject({ success: true });
+    }
+    for (const invalid of [{ default: undefined }, { default: 7 }]) {
+      expect(VoiceProviderSettingsSchema.safeParse({ schemaVersion: 1, fields: [{ ...field, schema: { type: 'string' }, ...invalid }] }).success).toBe(false);
+    }
+  });
+  it('names a missing default as the only problem of a text setting', () => {
+    const result = VoiceProviderSettingsSchema.safeParse({ schemaVersion: 1, fields: [{
+      id: 'address', title: 'Address', schema: { type: 'string' }, presentation: { control: 'text' },
+    }] });
+    expect(result.error?.issues.map(issue => issue.message)).toEqual(['Voice settings require a default.']);
+  });
   it('admits compact localized privacy facts while rejecting incomplete facts and unknown policy fields', () => {
     const facts = {
       audioDestination: { key: 'voice.audio', fallback: 'Your endpoint' },

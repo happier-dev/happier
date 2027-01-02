@@ -362,18 +362,19 @@ export const VoiceProviderSettingFieldSchema: typeof PluginSettingFieldV2Schema 
     context.addIssue({ code: 'custom', path: ['schema'], message: 'Voice setting schemas must be valid bounded JSON Schema.' });
     return;
   }
-  if (field.default === undefined || !isValidPluginJsonSchemaValue(validatesDefault, field.default)) {
+  if (field.default === undefined) {
+    context.addIssue({ code: 'custom', path: ['default'], message: 'Voice settings require a default.' });
+    return;
+  }
+  if (!isValidPluginJsonSchemaValue(validatesDefault, field.default)) {
     context.addIssue({ code: 'custom', path: ['default'], message: 'Voice setting defaults must satisfy their schema.' });
   }
   if (control === 'text' || control === 'textarea') {
     if (field.schema.type !== 'string'
-      || field.schema.maxLength === undefined
-      || field.schema.maxLength < 1
-      || field.schema.maxLength > 10_000
-      || (field.schema.minLength ?? 0) > field.schema.maxLength
+      || (field.schema.maxLength !== undefined && (field.schema.minLength ?? 0) > field.schema.maxLength)
       || field.schema.enum !== undefined
       || typeof field.default !== 'string') {
-      context.addIssue({ code: 'custom', message: 'Voice text settings require a bounded string schema and matching default.' });
+      context.addIssue({ code: 'custom', message: 'Voice text settings require a string schema without an enum and a matching default.' });
     }
     return;
   }
@@ -401,11 +402,7 @@ export const VoiceProviderSettingFieldSchema: typeof PluginSettingFieldV2Schema 
     const values = field.schema.enum;
     const options = field.presentation?.options;
     const staticSelect = field.schema.type === 'string' && Array.isArray(values);
-    const catalogSelect = field.schema.type === 'string'
-      && values === undefined
-      && field.schema.maxLength !== undefined
-      && field.schema.maxLength >= 1
-      && field.schema.maxLength <= 512;
+    const catalogSelect = field.schema.type === 'string' && values === undefined;
     if (staticSelect) {
       if (values.length < 1 || values.length > 32
         || values.some((value) => typeof value !== 'string' || value.length > 512)
@@ -416,7 +413,7 @@ export const VoiceProviderSettingFieldSchema: typeof PluginSettingFieldV2Schema 
         context.addIssue({ code: 'custom', message: 'Voice static selects require 1–32 unique bounded values and exact options.' });
       }
     } else if (!catalogSelect || options !== undefined || typeof field.default !== 'string') {
-      context.addIssue({ code: 'custom', message: 'Voice catalog selects require a bounded string schema and no static options.' });
+      context.addIssue({ code: 'custom', message: 'Voice catalog selects require a string schema and no static options.' });
     }
     return;
   }

@@ -290,7 +290,7 @@ describe('DX-2 packLocalPlugin direct staged validation & streaming tar digest',
       expect(symResult).toMatchObject({
         ok: false,
         diagnostics: [expect.objectContaining({
-          code: 'plugin_manifest_invalid',
+          code: 'plugin_package_build_failed',
           message: expect.stringContaining('unsupported symbolic link'),
         })],
       });
