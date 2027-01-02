@@ -1,5 +1,8 @@
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { openReviewArtifactV1 } from '@happier-dev/plugin-sdk/reviews';
+import { matchScmHostingPullRequestWebUrl } from '@happier-dev/plugin-sdk/scm';
 import {
     type TriageAdmittedReviewV1,
     type TriageReviewSkipV1,
@@ -81,6 +84,32 @@ export async function readTriageEntryDetail(
     });
 }
 
+async function readAddressedReturnedReview(
+    { reviewId, roundOrdinal, pullRequestUrl }: NonNullable<TriageReadEntryDetailInputV1['returnedReview']>,
+    returnedHead: string,
+    context: TriageDataActionContext,
+    options?: PluginCancellationOptions,
+): Promise<TriageAdmittedReviewV1 | undefined> {
+    const review = await context.services.actions.execute('review.get', {
+        reviewId, roundOrdinal, includeContentArtifact: true,
+    }, options);
+    if (isPluginActionApprovalRequestCreated(review)) throw new PluginError({ code: 'approval_required' });
+    if (review.review.reviewId !== reviewId) throw new PluginError({ code: 'invalid_action_output' });
+    let content = review.reviewContent;
+    if (content === undefined) {
+        const opened = await context.services.actions.execute('artifact.get', { artifactId: reviewId }, options);
+        if (isPluginActionApprovalRequestCreated(opened)) throw new PluginError({ code: 'approval_required' });
+        if (opened.artifact?.artifactId !== reviewId) throw new PluginError({ code: 'artifact_content_unavailable' });
+        content = openReviewArtifactV1(opened.artifact);
+    }
+    const round = content.rounds.find(candidate => candidate.ordinal === roundOrdinal);
+    const source = round?.comparisonCapture?.input.source;
+    if (round?.reviewedHead === returnedHead && source?.kind === 'pullRequest'
+        && matchScmHostingPullRequestWebUrl(source.locator, pullRequestUrl) !== false) {
+        return { reviewId, roundOrdinal };
+    }
+}
+
 export function createTriageReadEntryDetailActionHandler(): TriageDataActionHandler<
     TriageReadEntryDetailInputV1,
     TriageReadEntryDetailResultV1
@@ -110,6 +139,13 @@ export function createTriageReadEntryDetailActionHandler(): TriageDataActionHand
             // Only pull-request kinds carry PR review outcomes on userMarks; skip the userMarks read for tasks/issues/errors.
             ...(kind.workflowSubject !== 'pullRequest' ? {} : {
                 readReviewOutcome: async (entryRef, readOptions) => {
+                    if (input.returnedReview !== undefined) {
+                        if (input.returnedReviewHead === undefined) return {};
+                        const admittedReview = await readAddressedReturnedReview(
+                            input.returnedReview, input.returnedReviewHead, context, readOptions,
+                        );
+                        return admittedReview === undefined ? {} : { admittedReview };
+                    }
                     const outcome = await readReviewOutcome({ collections: { userMarks }, entryRef,
                         ...(readOptions?.signal ? { signal: readOptions.signal } : {}) });
                     const { admittedReview, ...remainingOutcome } = outcome;

@@ -142,6 +142,7 @@ const ROOT_RUNTIME_EXPORTS = [
     'gitlabRepositoryEventSourceInstanceId',
     'hasForbiddenGitRefName',
     'isScmPatchBoundToPath',
+    'matchScmHostingPullRequestWebUrl',
     'normalizeScmBranchSourceRef',
     'normalizeScmHostingRepositoryIdentity',
     'normalizeScmOperationOutcome',

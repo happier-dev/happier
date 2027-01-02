@@ -4,7 +4,7 @@ import { evaluateScmRemoteMutationPolicy as canonicalEvaluateScmRemoteMutationPo
 import { normalizeScmBranchSourceRef as canonicalNormalizeScmBranchSourceRef, normalizeScmRemoteName as canonicalNormalizeScmRemoteName, normalizeScmRemoteRequest as canonicalNormalizeScmRemoteRequest, normalizeScmRemoteUrl as canonicalNormalizeScmRemoteUrl } from '@happier-dev/protocol/scm/remoteNormalization';
 import { ScmCommitOidSchema as canonicalScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
 import { ScmComparisonCaptureOutputSchema as canonicalScmComparisonCaptureOutputSchema, type ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
-import { buildScmHostingPullRequestWebUrl as canonicalBuildScmHostingPullRequestWebUrl, readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId, githubRepositoryCollisionScope as canonicalGithubRepositoryCollisionScope, readGithubRepositoryCollisionScopeId as canonicalReadGithubRepositoryCollisionScopeId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { buildScmHostingPullRequestWebUrl as canonicalBuildScmHostingPullRequestWebUrl, matchScmHostingPullRequestWebUrl as canonicalMatchScmHostingPullRequestWebUrl, readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId, githubRepositoryCollisionScope as canonicalGithubRepositoryCollisionScope, readGithubRepositoryCollisionScopeId as canonicalReadGithubRepositoryCollisionScopeId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { resolveScmScopedChangedPaths as canonicalResolveScmScopedChangedPaths } from '@happier-dev/protocol/scm/pathScope';
 import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './operationError.js';
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
@@ -1448,6 +1448,11 @@ export const buildScmHostingPullRequestWebUrl: (
     number: number,
     repositoryPath?: string,
 ) => string | null = canonicalBuildScmHostingPullRequestWebUrl;
+
+export const matchScmHostingPullRequestWebUrl: (
+    locator: Pick<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator'], 'providerId' | 'repository' | 'number'>,
+    value: string,
+) => boolean | null = canonicalMatchScmHostingPullRequestWebUrl;
 
 export const readScmHostingRepositoryIdentityFromWebUrl: (
     identity: ScmHostingRepositoryIdentityV1,

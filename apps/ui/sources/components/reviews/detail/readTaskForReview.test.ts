@@ -35,6 +35,7 @@ function setup(options: Readonly<{
     resolveError?: string;
     resolveUnavailable?: boolean;
     detailUnavailable?: boolean;
+    detailError?: string;
 }>): void {
     const fixture = createTriageSourceV1Fixture();
     const entryRef = { source: fixture.configuredInstance.instance.source, ...fixture.getInput.localRef };
@@ -63,6 +64,7 @@ function setup(options: Readonly<{
                 : { ok: false, errorCode: options.resolveError };
         }
         if (localId === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+            if (options.detailError) return { ok: false, errorCode: options.detailError };
             if (options.detailUnavailable) return { ok: true, result: { kind: 'unavailable' } };
             const requestedHead = (input as { input?: { returnedReviewHead?: string } }).input?.returnedReviewHead;
             const headMatches = requestedHead === undefined || requestedHead === options.reviewedHead;
@@ -127,6 +129,36 @@ it('finds the Review for the saved Task head and excludes a newer Review of the 
     await expect(read()).resolves.toEqual({ todo: value, relation: 'returnedPullRequest' });
     setup({ todo: value, resolvedReviewId: reviewId, reviewedHead: 'b'.repeat(40) });
     await expect(read()).resolves.toEqual({ errorCode: 'task_subject_not_found' });
+});
+
+it('carries the exact Review round with the returned head', async () => {
+    const url = 'https://github.com/acme/repo/pull/17';
+    const head = 'a'.repeat(40);
+    const value = todo({ handoff: { prRef: { url, headSha: head }, kind: 'leave_in_review', taskId: task.taskId,
+        attempt: { sessionId: 'worker-session' } } });
+    const { readTaskForReview } = await import('./readTaskForReview');
+    const read = (roundOrdinal: number) => readTaskForReview({ lifetime, task, reviewId, roundOrdinal, signal: new AbortController().signal });
+    setup({ todo: value, reviewedHead: head, resolvedReviewId: reviewId });
+    await expect(read(1)).resolves.toEqual({ todo: value, relation: 'returnedPullRequest' });
+    expect(execute).toHaveBeenLastCalledWith('action.invoke', expect.objectContaining({
+        input: expect.objectContaining({ returnedReviewHead: head, returnedReview: { reviewId, roundOrdinal: 1, pullRequestUrl: url } }),
+    }), expect.objectContaining({ expectedAccountId: lifetime.scope.accountId }));
+    await expect(read(2)).resolves.toEqual({ errorCode: 'task_subject_not_found' });
+});
+
+it.each([
+    { origin: { v: 1, originReview: { reviewId, findingIds: ['finding-1'] } }, relation: 'origin' },
+    { origin: undefined, relation: undefined },
+])('checks the origin after an addressed Review refusal ($relation)', async ({ origin, relation }) => {
+    const value = todo({ handoff: {
+        prRef: { url: 'https://github.com/acme/repo/pull/17', headSha: 'a'.repeat(40) },
+        kind: 'leave_in_review', taskId: task.taskId, attempt: { sessionId: 'worker-session' },
+    } });
+    setup({ todo: value, detailError: 'review_not_found', origin });
+    const { readTaskForReview } = await import('./readTaskForReview');
+
+    await expect(readTaskForReview({ lifetime, task, reviewId, roundOrdinal: 1, signal: new AbortController().signal }))
+        .resolves.toEqual(relation === undefined ? { errorCode: 'review_not_found' } : { todo: value, relation });
 });
 
 it('returns task_subject_not_found when an unstarted Task has no relation', async () => {

@@ -92,6 +92,7 @@ export function createContext(input: Readonly<{
     relationFailure?: Error;
     readRelations?: () => Promise<unknown>;
     readReview?: (reviewId: string) => Promise<unknown>;
+    executeAction?: (id: string, input: unknown) => Promise<unknown>;
     sources?: readonly TriageAdmittedSourceV1[];
 }>): PluginAccountActionContext {
     return {
@@ -117,10 +118,10 @@ export function createContext(input: Readonly<{
                     if (input.readRelations !== undefined) return await input.readRelations();
                     throw input.relationFailure;
                 },
-                execute: async (actionId: string, actionInput: { reviewId: string }) => {
+                execute: input.executeAction ?? (async (actionId: string, actionInput: { reviewId: string }) => {
                     if (actionId !== 'review.get' || input.readReview === undefined) throw new Error('Unexpected Action');
                     return await input.readReview(actionInput.reviewId);
-                },
+                }),
             },
             storage: {
                 account: {

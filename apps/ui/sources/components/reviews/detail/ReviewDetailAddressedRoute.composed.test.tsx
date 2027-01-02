@@ -100,7 +100,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     roundEvidence?: Pick<ReviewArtifactBodyV1['rounds'][number], 'summary' | 'reviewerIds' | 'reviewerOutcomes'> & Partial<Pick<ReviewArtifactBodyV1['rounds'][number], 'runs'>>,
     runsWorkflows = false,
     recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number; subjectKind?: ReviewArtifactV1SubjectKind;
-        sharedBy?: string }> = {},
+        sharedBy?: string; rounds?: ReadonlyArray<Partial<ReviewArtifactBodyV1['rounds'][number]>> }> = {},
 ) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
@@ -109,7 +109,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     const currentRoundOrdinal = recorded.roundCount ?? 1;
     const rounds = Array.from({ length: currentRoundOrdinal }, (_, index) => ({
         ordinal: index + 1, state: 'completed', startedAt: index * 10 + 1, finishedAt: index * 10 + 2,
-        reviewerIds: [], runs: [], summary, comparisonCapture, ...roundEvidence,
+        reviewerIds: [], runs: [], summary, comparisonCapture, ...roundEvidence, ...recorded.rounds?.[index],
     }));
     const artifact = createPlainArtifactHttpFixture({
         id: reviewId, title: summary, isDecrypted: true, storageMode: 'plain',
@@ -186,6 +186,36 @@ it('recovers the addressed Home from a device credential read failure and keeps 
     }
 });
 
+
+it('opens the historical PR round at its exact address without controls for the later head', async () => {
+    const id = 'returned-pull-request';
+    const comparisonCapture: ReviewRoundComparisonCaptureV1 = {
+        target: { kind: 'machine', machineId: 'review-machine' }, input: {
+            cwd: '/repo', comparisonId: 'c'.repeat(64), source: {
+                kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 17 },
+            },
+        },
+    };
+    const h1 = 'a'.repeat(40);
+    const h2 = 'b'.repeat(40);
+    const home = await addReviewHome(id, 'reviewer', 'Pull request Review', true, undefined, comparisonCapture,
+        undefined, undefined, false, { roundCount: 2, rounds: [
+            { reviewedHead: h1, summary: 'Findings for the returned head' },
+            { reviewedHead: h2, summary: 'Findings for the later head' },
+        ] });
+    const target = new URL(reviewViewRoute(id, { serverId: home.serverId, roundOrdinal: 1 }), 'https://app.test');
+    navigator.params = { id, ...Object.fromEntries(target.searchParams) };
+    const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+    try {
+        await waitForHomeGovernance(() => {
+            expect(screen.findByType(ReviewRoundPicker).props.selectedRound).toBe(1);
+            expect(screen.findHostByTestId('review-detail:facts')?.children).toContain('Findings for the returned head');
+        });
+        expect(screen.getTextContent()).not.toContain('Findings for the later head');
+        expect(screen.findHostByTestId('review-detail:bulk:accept')).toBeNull();
+        expect(screen.getTextContent()).not.toMatch(/\b(?:Accept|Merge)\b/u);
+    } finally { await screen.unmount(); }
+});
 
 it('says why a teammate with Home-managed storage cannot open an encrypted shared Review', async () => {
     const id = 'waiting-review';

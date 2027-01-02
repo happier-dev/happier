@@ -185,6 +185,7 @@ export { encodeCompareRef } from './projections.js';
 export { evaluateScmRemoteMutationPolicy } from './projections.js';
 export { evaluateScmRemoteMutationPreconditions } from './projections.js';
 export { isScmPatchBoundToPath } from './projections.js';
+export { matchScmHostingPullRequestWebUrl } from './projections.js';
 export { normalizeScmBranchSourceRef } from './projections.js';
 export { normalizeScmHostingRepositoryIdentity } from './projections.js';
 export { normalizeScmRemoteName } from './projections.js';

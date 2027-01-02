@@ -10,16 +10,17 @@ import {
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-/** The route supplies an address. The Task result and the Triage mark supply the relationship. */
+/** The route supplies the Review address. The Task supplies the returned subject. */
 export type ReviewTaskRelation = 'returnedResult' | 'returnedPullRequest' | 'origin';
 type AppliedTaskRead = Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>;
 type ReviewTaskRead = Readonly<{ todo: AppliedTaskRead['todo']; relation: ReviewTaskRelation }>;
 type ReviewTaskReadResult = ReviewTaskRead | Readonly<{ errorCode: string }>;
 
-export async function readTaskForReview({ lifetime, task, reviewId, signal }: Readonly<{
+export async function readTaskForReview({ lifetime, task, reviewId, roundOrdinal, signal }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     task: TaskResourceAddressV1;
     reviewId: string;
+    roundOrdinal?: number;
     signal: AbortSignal;
 }>): Promise<ReviewTaskReadResult> {
     const { serverId, accountId } = lifetime.scope;
@@ -53,16 +54,21 @@ export async function readTaskForReview({ lifetime, task, reviewId, signal }: Re
             if (!resolved.success) rememberFailure('task_storage_unavailable');
             else if (resolved.data.kind === 'unavailable') rememberFailure(resolved.data.code);
             else {
+                const returnedReview = headSha === undefined || roundOrdinal === undefined
+                    ? undefined : { reviewId, roundOrdinal, pullRequestUrl: url };
                 const detail = await invoke(TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, {
                     v: 1, entryRef: resolved.data.entryRef, sourceInstanceId: resolved.data.sourceInstance.sourceInstanceId,
                     ...(headSha === undefined ? {} : { returnedReviewHead: headSha }),
+                    ...(returnedReview === undefined ? {} : { returnedReview }),
                 });
-                if (!detail.ok) rememberFailure(detail.errorCode);
-                else {
+                if (!detail.ok) {
+                    rememberFailure(detail.errorCode);
+                } else {
                     const admitted = TriageReadEntryDetailResultV1Schema.safeParse(detail.result);
                     if (!admitted.success) rememberFailure('task_storage_unavailable');
                     else if (admitted.data.kind !== 'read') rememberFailure(admitted.data.kind);
-                    else if (admitted.data.admittedReview?.reviewId === reviewId) {
+                    else if (admitted.data.admittedReview?.reviewId === reviewId
+                        && (!returnedReview || admitted.data.admittedReview.roundOrdinal === returnedReview.roundOrdinal)) {
                         return { todo, relation: 'returnedPullRequest' };
                     }
                 }

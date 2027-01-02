@@ -79,7 +79,7 @@ export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId
         const apply = (value: Omit<NonNullable<typeof opened>, 'subject'>) => {
             if (!controller.signal.aborted && lifetime.isCurrent()) setOpened({ subject, ...value });
         };
-        void readTaskForReview({ lifetime, task: target, reviewId, signal: controller.signal }).then(read => {
+        void readTaskForReview({ lifetime, task: target, reviewId, roundOrdinal, signal: controller.signal }).then(read => {
             if ('errorCode' in read) return apply({ errorCode: read.errorCode });
             const sender = { accountId: ownerAccountId, name: read.todo.ownerDisplayName
                 ?? resolveAccountActorName({ profile: getAdmittedAccountProfile(lifetime, ownerAccountId) ?? null }, false) };
@@ -93,7 +93,7 @@ export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId
             retirement.dispose();
             controller.abort();
         };
-    }, [lifetime, ownerAccountId, readRetry, reviewId, subject, target]);
+    }, [lifetime, ownerAccountId, readRetry, reviewId, roundOrdinal, subject, target]);
     React.useEffect(() => {
         setFailure(null);
         setIsSending(false);

@@ -1,4 +1,6 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { createInMemoryReviewRecordPortV1 } from '../../../../protocol/src/reviews/reviewArtifactV1.testkit.js';
 import {
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
 } from '@happier-dev/plugin-sdk/collections';
@@ -318,6 +320,107 @@ describe('the entry detail read', () => {
         expect(await read([{ ordinal: 2, reviewedHead: head }, { ordinal: 3, reviewedHead: 'b'.repeat(40) }]))
             .not.toHaveProperty('admittedReview');
         expect(await read([])).not.toHaveProperty('admittedReview');
+    });
+
+    it.each([
+        { providerId: 'github', url: 'https://github.com/example/repository/pull/17',
+            repository: 'example/repository', otherRepository: 'example/other' },
+        { providerId: 'gitlab', url: 'https://gitlab.com/Example/Repository/-/merge_requests/17',
+            repository: 'https://gitlab.com/example/repository', otherRepository: 'https://gitlab.com/example/other' },
+    ])('reads the addressed returned Review after the $providerId pull request mark moves', async ({
+        providerId, url, repository, otherRepository,
+    }) => {
+        const { collections } = await seedTwoConnections();
+        const head = 'a'.repeat(40);
+        const pushedHead = 'b'.repeat(40);
+        const first = { reviewId: 'review-h1', roundOrdinal: 1 };
+        const later = { reviewId: 'review-h2', roundOrdinal: 1 };
+        const other = { reviewId: 'review-other-pr', roundOrdinal: 1 };
+        const attempt = { sessionId: 'worker-session', runId: 'worker-run' };
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const taskId = 'returned-task';
+        const taskVersion = 4;
+        const rows = new Map<string, { value: unknown; version: number }>([[`todo.${taskId}`, { value: {
+            id: taskId, title: 'Returned change', createdAt: 1, updatedAt: 1, state: 'started', done: false,
+            owner: scope.accountId, attemptBinding: attempt,
+        }, version: taskVersion }]]);
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async () => [],
+            mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+                rows.set(key, { value, version: version + 1 });
+                return { key, version: version + 1 };
+            }) }),
+        };
+        const taskAction = { scope, port, requireCurrent() {}, createId: () => taskId };
+        let forgeHead = head;
+        await expect(executeInternalTaskAction({
+            ...taskAction, actionId: 'tasks.internal.transition', claimant: attempt,
+            input: { taskId, expectedVersion: taskVersion, state: 'ready_for_review',
+                claim: { kind: 'result', report: 'Changed the implementation', finish: { prRef: { url, headSha: head } } } },
+            linkedEvidence: {
+                readPullRequest: async () => ({ url, headSha: forgeHead, headBranch: 'feature', state: 'open' }),
+                compareCommit: async () => undefined,
+                readDeployment: async () => null,
+            },
+        })).resolves.toMatchObject({ status: 'applied' });
+
+        const records = createInMemoryReviewRecordPortV1();
+        const completedReview = async (address: typeof first, repository: string) => {
+            await records.start({ reviewId: address.reviewId, title: 'Review', subjectKind: 'repository',
+                sourceKind: 'direct', reviewedHead: forgeHead, startedAt: 1, reviewerIds: [],
+                comparisonCapture: { target: { kind: 'machine', machineId: 'test-machine' }, input: {
+                    cwd: '/repo', comparisonId: 'c'.repeat(64), source: {
+                        kind: 'pullRequest', locator: { providerId, repository, number: 17 },
+                    },
+                } },
+            });
+            await records.settle({ ...address, outcome: 'completed', finishedAt: 2, runs: [] });
+        };
+        const markReview = (admittedReview: typeof first) => setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview,
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        await completedReview(first, repository);
+        await markReview(first);
+        await completedReview(other, otherRepository);
+        forgeHead = pushedHead;
+        await completedReview(later, repository);
+        await markReview(later);
+        const returned = await executeInternalTaskAction({ ...taskAction, actionId: 'tasks.internal.read',
+            input: { taskId, ownerAccountId: scope.accountId } });
+        expect(returned).toMatchObject({ status: 'applied', todo: { handoff: { prRef: { url, headSha: head } } } });
+        if (returned.status !== 'applied' || !('todo' in returned) || !returned.todo.handoff?.prRef.headSha) {
+            throw new Error('Missing returned PR head');
+        }
+        const pr = returned.todo.handoff.prRef;
+        const read = (address?: typeof first, refused = false) => {
+            const boundary = vi.fn(async (id: string, input: unknown) => {
+                if (id === 'review.get' && isRecord(input) && typeof input.reviewId === 'string') {
+                    if (refused) throw new PluginError({ code: 'review_not_found' });
+                    return { review: { reviewId: input.reviewId } };
+                }
+                if (id === 'artifact.get' && isRecord(input) && typeof input.artifactId === 'string') {
+                    const record = await records.read(input.artifactId);
+                    if (record === null) throw new Error('Missing fixture Review');
+                    const { rounds, ...header } = record;
+                    return { artifact: { artifactId: input.artifactId, header, body: JSON.stringify({ v: 1, rounds }) } };
+                }
+                throw new Error('Unexpected Action');
+            });
+            const context = createContext({ collections, hostSurface: 'ui', executeAction: boundary });
+            const request = TriageReadEntryDetailInputV1Schema.parse({ ...detailInput(INSTANCE_A), ...(address === undefined ? {} : {
+                returnedReviewHead: pr.headSha, returnedReview: { ...address, pullRequestUrl: pr.url },
+            }) });
+            return { result: createTriageReadEntryDetailActionHandler()(request, context), boundary };
+        };
+
+        await expect(read(first).result).resolves.toMatchObject({ kind: 'read', admittedReview: first });
+        expect(await read(later).result).not.toHaveProperty('admittedReview');
+        expect(await read(other).result).not.toHaveProperty('admittedReview');
+        expect(await read({ ...first, roundOrdinal: 2 }).result).not.toHaveProperty('admittedReview');
+        const denied = read(first, true);
+        await expect(denied.result).rejects.toMatchObject({ code: 'review_not_found' });
+        expect(denied.boundary.mock.calls.map(([id]) => id)).toEqual(['review.get']);
+        await expect(read().result).resolves.toMatchObject({ kind: 'read', admittedReview: later });
     });
 
     it('carries the entry\'s skipped Review only while it judged the observed head', async () => {

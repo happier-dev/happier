@@ -2,6 +2,7 @@ import {
     ProtocolCollectionOpaqueCursorV1Schema,
     defineProtocolArray,
     defineProtocolLiteral,
+    defineProtocolNumber,
     defineProtocolObject,
     defineProtocolUnion,
     TriageIdentifierV1ProtocolSchema,
@@ -44,6 +45,12 @@ export const TriageReadEntryDetailInputV1Schema = defineProtocolObject({
     linkedSessionsCursor: ProtocolCollectionOpaqueCursorV1Schema.optional(),
     /** For a returned Task’s handover, admit only the Review round for the returned PR head. */
     returnedReviewHead: TriageIdentifierV1ProtocolSchema.optional(),
+    /** The Review and round addressed by the reader of a returned Task's pull request. */
+    returnedReview: defineProtocolObject({
+        reviewId: TriageIdentifierV1ProtocolSchema,
+        roundOrdinal: defineProtocolNumber({ integer: true, minimum: 1 }),
+        pullRequestUrl: TriageIdentifierV1ProtocolSchema,
+    }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export type TriageReadEntryDetailInputV1 = ReturnType<
     typeof TriageReadEntryDetailInputV1Schema.parse
@@ -78,7 +85,7 @@ export const TriageReadEntryDetailResultV1Schema = defineProtocolUnion([
         linkedSessionsAttention: defineProtocolLiteral(true).optional(),
         /** The Collection owner's opaque continuation for the next page. */
         linkedSessionsNextCursor: ProtocolCollectionOpaqueCursorV1Schema.optional(),
-        /** The entry's latest admitted PR Review and round; absent when none was admitted through Triage. */
+        /** The admitted addressed round, or the entry's current PR mark for a read without an address. */
         admittedReview: TriageAdmittedReviewV1Schema.optional(),
         /** The entry's latest skipped Review, recorded from Prepare's typed result; absent when none or a Review was admitted since. */
         reviewSkip: TriageReviewSkipV1Schema.optional(),
