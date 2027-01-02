@@ -150,6 +150,7 @@ function storedSession(dataDir: string, sessionId: string) {
 
 describe('one message from the person who asks to the Agent and back', () => {
   let fixture: ProjectDaemonFixture;
+  let otherEncryptedGuest: Person;
   let computers: Record<typeof modes[number], Awaited<ReturnType<typeof startComputer>>>;
   const ownerWork = new Map<string, Work>();
   const ownerSessionAnswers = new Map<string, string>();
@@ -165,6 +166,7 @@ describe('one message from the person who asks to the Agent and back', () => {
     fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
       serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_API_RATE_LIMITS_ENABLED: '0' } });
     const encrypted = { owner: await fixture.createAccount('encrypted-owner'), member: await fixture.createAccount('encrypted-member') };
+    otherEncryptedGuest = await fixture.createAccount('kept-run-outsider');
     await fixture.claimHomeOwner(encrypted.owner);
     // The Home owner's recommendation decides whether the next new Accounts are encrypted.
     const home = HomeGovernanceProjectionV1Schema.parse(await accept(encrypted.owner, 'home.governance.get', {}));
@@ -175,7 +177,7 @@ describe('one message from the person who asks to the Agent and back', () => {
       member: await fixture.createAccount('plain-member', { encryptionMode: 'plain' }) };
     const team = TeamSummaryV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Agent path',
       initialOwnerAccountId: accountIdOf(encrypted.owner), requestKey: randomUUID() }));
-    for (const person of [encrypted.member, plain.owner, plain.member]) {
+    for (const person of [encrypted.member, otherEncryptedGuest, plain.owner, plain.member]) {
       await accept(encrypted.owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(person),
         role: 'member', historyAccess: 'all_existing' });
     }
@@ -486,7 +488,6 @@ describe('one message from the person who asks to the Agent and back', () => {
     const { askers, machine, agent } = computers.encrypted;
     const { person, selectedKey } = askers['another person'];
     const owner = askers.owner.person;
-    const stranger = await fixture.createAccount('kept-run-outsider', { encryptionMode: 'plain' });
     const testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-kept-run-${randomUUID()}`);
     const enrolled = await fixture.enrollDaemon(person, { env: FEATURES });
     const cli = await person.actionsFromEnrolledCli(enrolled);
@@ -530,11 +531,11 @@ describe('one message from the person who asks to the Agent and back', () => {
     await stop();
     const resumed = await command('stopped-ensure', [...ensure, '--resume']);
     expect.soft(resumed, resumed.ok ? undefined : JSON.stringify(resumed.error)).toMatchObject({ ok: true });
+    const afterEnsure = `path-message-${randomUUID()}`;
     if (resumed.ok) {
       expect.soft(ExecutionRunGetResponseSchema.parse(await accept(person, ...read)).run).toMatchObject({ runId, status: 'running' });
-      const next = `path-message-${randomUUID()}`;
-      expect(await command('send-after-ensure', ['send', sessionId, next, '--run', runId])).toMatchObject({ ok: true });
-      await verifySelectedKey(read, person, next, key);
+      expect(await command('send-after-ensure', ['send', sessionId, afterEnsure, '--run', runId])).toMatchObject({ ok: true });
+      await verifySelectedKey(read, person, afterEnsure, key);
     }
 
     await stop();
@@ -556,8 +557,17 @@ describe('one message from the person who asks to the Agent and back', () => {
     await stop();
 
     const afterRunStop = `path-message-${randomUUID()}`;
-    const continued = await command('send-to-stopped-run', ['send', sessionId, afterRunStop, '--run', runId]);
-    expect(continued).toMatchObject({ ok: true });
+    const refusedAfterRunStop = await command('send-to-stopped-run', ['send', sessionId, afterRunStop, '--run', runId]);
+    expect(refusedAfterRunStop, refusedAfterRunStop.ok ? undefined : JSON.stringify(refusedAfterRunStop.error)).toMatchObject({
+      ok: false, error: {
+        code: 'session_input_target_unavailable',
+        details: { failureCause: { errorCode: 'execution_run_resume_required' } },
+      },
+    });
+    const reopened = await command('ensure-after-run-stop', [...ensure, '--resume']);
+    expect(reopened, reopened.ok ? undefined : JSON.stringify(reopened.error)).toMatchObject({ ok: true });
+    const continued = await command('send-after-run-reopened', ['send', sessionId, afterRunStop, '--run', runId]);
+    expect(continued, continued.ok ? undefined : JSON.stringify(continued.error)).toMatchObject({ ok: true });
     await verifySelectedKey(read, person, afterRunStop, key);
     expect(ExecutionRunGetResponseSchema.parse(await accept(person, ...read)).run).toMatchObject({ runId });
     await stop();
@@ -576,11 +586,20 @@ describe('one message from the person who asks to the Agent and back', () => {
     expect.soft(await cli.execute('execution.run.ensure', { sessionId, runId, resume: true })).toMatchObject({
       ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
     });
-    const outsider = await stranger.actionsFromAccountCli();
-    expect(await outsider.execute('execution.run.ensure', { sessionId, runId, resume: true })).toMatchObject({ ok: false });
+    const outsiderInstallation = await fixture.enrollDaemon(otherEncryptedGuest, { env: FEATURES });
+    const outsiderGrant = await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+      principal: { kind: 'account', accountId: accountIdOf(otherEncryptedGuest) },
+    });
+    expect(outsiderGrant, JSON.stringify(outsiderGrant)).toMatchObject({ kind: 'saved' });
+    const outsider = await otherEncryptedGuest.actionsFromEnrolledCli(outsiderInstallation);
+    const onMachine = { executionRunTargetMachineId: machine.target.machineId,
+      externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+        project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } } as const;
+    expect(await outsider.execute('execution.run.get', { sessionId, runId }, onMachine)).toMatchObject({ ok: false });
+    expect(await outsider.execute('execution.run.ensure', { sessionId, runId, resume: true }, onMachine)).toMatchObject({ ok: false });
     expect(await active()).toBe(false);
     const events = await readFakeClaudeLogEvents(agent.logPath);
-    for (const message of [next, afterRunStop]) {
+    for (const message of [afterEnsure, next, afterRunStop]) {
       expect(events.filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(message))).toHaveLength(1);
     }
   }, 600_000);

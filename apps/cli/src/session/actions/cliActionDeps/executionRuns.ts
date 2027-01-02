@@ -413,13 +413,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const binding = opts?.externalActionExecutionAuthorization?.binding;
     const guestWorkKey = method === SESSION_RPC_METHODS.EXECUTION_RUN_START
       ? readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.guestWorkKey : undefined;
+    // The local Session already handles this terminal start. Keep the work
+    // key opened for that exact request on the same private start handoff.
+    const terminalStartWithWorkKey = guestWorkKey && binding && !binding.restrictedTarget && !binding.sessionActionSource
+      && startsEncryptedForeignRunV1(binding) && opts?.runtimeAccountContext
+      && isTypedTerminalCommand(opts.runtimeAccountContext, EXECUTION_RUN_START_ACTION_ID_V1)
+      && !opts.runtimeAccountContext.actionRequestAttributionV1 && opts.workDepth === undefined;
     const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
       && binding?.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     const admitted: LocalSessionRpcActionContext | undefined = review ?? (binding && isKeptRunContinuationActionIdV1(binding.actionId)
       ? readAdmittedResumeContext(sessionId, opts) : {
         ...projectExecutionRunContext(opts),
         ...((method === SESSION_RPC_METHODS.EXECUTION_RUN_START || waitsForAdmittedStart)
-          && binding && isAdmittedGuestRunStart(opts)
+          && binding && (isAdmittedGuestRunStart(opts) || terminalStartWithWorkKey)
           ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId, guestWorkKey } } : {}),
       });
     const route = admitted && resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
