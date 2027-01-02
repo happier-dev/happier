@@ -334,14 +334,13 @@ export function createPluginSurfaceDesignBuildsService(
             const { open } = await openParent(account, design);
             return Promise.all(builds.map(async build => ({ ...build, manifest: await open(build.manifest) })));
         }),
-        readPicture: (design, reference) => withAccount(design, async account => {
-            const { artifact } = await openParent(account, design);
-            return account.readArtifactBinary(design.artifactId, reference, signal, artifact);
-        }),
         read: (design, number, selectPicture, options) => withAccount(design, async account => {
+            const parent = openParent(account, design);
+            // Both are asked for together. The Build's own refusal is told first.
+            parent.catch(() => undefined);
             const stored = ArtifactDesignBuildStoredV1AnswerSchema.parse(
                 await readData(account, design, number, options));
-            const { artifact, open } = await openParent(account, design);
+            const { artifact, open } = await parent;
             const manifest = await open(stored.manifest);
             const build = { number: stored.number, createdAt: stored.createdAt, bytes: stored.bytes, manifest };
             if (!selectPicture) return { ...build, ...await openArtifactDesignBuildDecisionData(stored, async content => {

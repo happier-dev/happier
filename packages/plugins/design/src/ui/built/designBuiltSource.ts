@@ -1,6 +1,6 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DesignBuildFailedLookV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -11,7 +11,7 @@ import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifest
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
 import type { SavedDesignBuildRequest } from './savedDesignBuildHandoff.js';
-import { designBuiltScreen, designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltPictureReference, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
+import { designBuiltScreen, designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
 
 const ListedSchema = z.object({ builds: z.array(z.object({
     number: z.number(), createdAt: z.number(), bytes: z.number(),
@@ -34,7 +34,6 @@ const ReadSchema = z.object({
     rightSinceIncomplete: z.literal(true).optional(),
 });
 const PictureSchema = z.object({ picture: z.object({ data: z.string(), mime: z.string() }) });
-const PictureReferenceSchema = z.object(ArtifactBlobReferenceV1Schema.shape);
 
 type Size = Readonly<{ width: number; height: number }>;
 type Author = Readonly<{ kind: 'person' | 'agent'; accountId: string; sessionId?: string }>;
@@ -80,7 +79,7 @@ export type DesignBuiltRequest = WithoutDesign<SavedDesignBuildRequest>;
 export type DesignBuiltActions = Readonly<{
     list(signal: AbortSignal, options?: { includeAuthors: true }): Promise<z.infer<typeof ListedSchema>['builds']>;
     read(number: number, signal: AbortSignal): Promise<SavedDesignBuild>;
-    picture(number: number, viewId: string, kind: 'reference' | 'built', signal: AbortSignal, reference?: DesignBuiltPictureReference): Promise<Readonly<{ data: string; mime: string }>>;
+    picture(number: number, viewId: string, kind: 'reference' | 'built', signal: AbortSignal): Promise<Readonly<{ data: string; mime: string }>>;
     delete?(number: number): Promise<void>;
     accept?(number: number, observationId: string, accepted: boolean): Promise<void>;
     recordChange?(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
@@ -116,8 +115,8 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
             const { manifest, ...said } = ReadSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number }, { signal }));
             return { ...manifest, ...said };
         },
-        picture: async (number, viewId, kind, signal, reference) => PictureSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead,
-            { designArtifactRef, number, picture: { viewId, kind, ...(reference ? { reference } : {}) } }, { signal })).picture,
+        picture: async (number, viewId, kind, signal) => PictureSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead,
+            { designArtifactRef, number, picture: { viewId, kind } }, { signal })).picture,
         ...(may.mayDelete ? { delete: (number) => carry(DESIGN_ACTION_IDS.builtDelete, { designArtifactRef, number }) } : {}),
         ...(may.mayAnswer ? {
             accept: (number, observationId, accepted) => decide({ number, observationId, accepted }),
@@ -191,11 +190,9 @@ const AROUND_IT: DesignBuiltDrawing = [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]
 
 /** A picture as an address the page can show. */
 export function designBuiltPictures(actions: DesignBuiltActions): DesignBuiltControls['picture'] {
-    return async (number, viewId, side, stop, reference) => {
+    return async (number, viewId, side, stop) => {
         const kind = side === 'design' ? 'reference' : 'built';
-        const { data, mime } = await (reference
-            ? actions.picture(number, viewId, kind, stop, reference)
-            : actions.picture(number, viewId, kind, stop));
+        const { data, mime } = await actions.picture(number, viewId, kind, stop);
         return `data:${mime};base64,${data}`;
     };
 }
@@ -453,10 +450,6 @@ function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly Des
                 id: view.id, frameId: view.frameId, viewportId: view.viewportId, modeId: view.modeId,
                 label: view.label ?? (titles.size > 1 && view.frameTitle ? `${view.frameTitle}, ${size}` : size),
                 screen,
-                references: {
-                    design: PictureReferenceSchema.safeParse(view.reference).data,
-                    built: PictureReferenceSchema.safeParse(built).data,
-                },
                 ...(view.reference ? { design: { width: view.reference.width, height: view.reference.height } } : {}),
                 ...(built ? { built: {
                     width: built.width, height: built.height, wholePage: built.wholePage ?? false,

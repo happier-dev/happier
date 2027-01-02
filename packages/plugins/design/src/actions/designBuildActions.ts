@@ -26,8 +26,12 @@ const listInput = DesignBuildAddressV1Schema.extend({ projection: z.literal('new
 const readInput = DesignBuildNumberAddressV1Schema.extend({
     projection: z.enum(['manifest', 'failedLook']).optional(),
     sourceInput: sourceInputSchema.optional(),
-    picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']),
-        reference: z.object(ArtifactBlobReferenceV1Schema.shape).optional() }).optional(),
+    picture: z.strictObject({
+        viewId: designId,
+        kind: z.enum(['reference', 'built']),
+        // Older open pages send a reference. Accept it for compatibility and discard it before lookup.
+        reference: z.object(ArtifactBlobReferenceV1Schema.shape).optional(),
+    }).transform(({ viewId, kind }) => ({ viewId, kind })).optional(),
 });
 
 const acceptInput = z.union([
@@ -36,7 +40,7 @@ const acceptInput = z.union([
     DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildChangeV1Schema }),
 ]);
 
-function fail(code: string): never { throw new PluginError({ code }); }
+function fail(code: string, message?: string): never { throw new PluginError({ code, ...(message === undefined ? {} : { message }) }); }
 
 type BuildHost = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
 
@@ -286,7 +290,7 @@ async function listDesignBuilds(
 export function selectDesignBuildPicture(manifest: z.output<typeof DesignBuildManifestV1Schema>,
     picture: NonNullable<z.output<typeof readInput>['picture']>) {
     return manifest.views.find(view => view.id === picture.viewId)?.[picture.kind]
-        ?? fail('artifact_design_build_picture_not_found');
+        ?? fail('artifact_design_build_picture_not_found', 'This Build has no picture for that view and side.');
 }
 
 type OpenedBuild = Awaited<ReturnType<BuildHost['read']>>;
@@ -461,15 +465,8 @@ export const designBuildActions = {
     [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', listInput, false, listDesignBuilds,
         { invalidInput: invalidDesignBuildSchema, returnsContent: 'files' }),
     [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,
-        async (input, context) => {
-            const { picture, designArtifactRef, number } = input;
-            const host = buildHost(context);
-            if (picture?.reference && host.readPicture) {
-                const bytes = await host.readPicture(designArtifactRef, picture.reference);
-                return { number, picture: { data: encodeBase64(bytes), mime: 'image/png' as const } };
-            }
-            return readDesignBuild(input, context, input.projection === undefined);
-        }, { invalidInput: invalidDesignBuildSchema, returnsContent: 'files' }),
+        (input, context) => readDesignBuild(input, context, input.projection === undefined),
+        { invalidInput: invalidDesignBuildSchema, returnsContent: 'files' }),
     [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, (input, context) => writeDesignBuildDecision(input, context),
         { invalidInput: invalidDesignBuildSchema, changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
     [ids.builtDelete]: defineDesignAccountAction(ids.builtDelete, 'Delete Build', DesignBuildNumberAddressV1Schema, true,

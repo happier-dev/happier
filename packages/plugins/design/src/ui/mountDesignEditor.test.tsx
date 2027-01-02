@@ -5036,8 +5036,8 @@ describe('Studio tools on a brand-new Work', () => {
         expect(page.textContent).toContain('The shop has a fifth colour');
         const desktop = views[0]!;
         expect(built).toEqual([3,
-            { viewId: desktop.id, kind: 'reference', reference: desktop.reference },
-            { viewId: desktop.id, kind: 'built', reference: desktop.built },
+            { viewId: desktop.id, kind: 'reference' },
+            { viewId: desktop.id, kind: 'built' },
         ]);
     });
 

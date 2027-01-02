@@ -1,4 +1,3 @@
-import type { ArtifactBlobReferenceV1Schema } from '@happier-dev/plugin-sdk/resources';
 import type { HappierPictureComparisonProps } from '@happier-dev/plugin-ui/components';
 
 /** A place in a picture, in shares of it (0 to 1). */
@@ -21,7 +20,6 @@ export type DesignBuiltVersion = Readonly<{
     added?: boolean;
 }>;
 
-export type DesignBuiltPictureReference = ReturnType<typeof ArtifactBlobReferenceV1Schema.parse>;
 export type DesignBuiltPicture = Readonly<{ width: number; height: number }>;
 export type DesignBuiltPictureTarget = Readonly<{ number: number; viewId: string }>
     | Readonly<{ frameId: string; viewportId?: string; modeId?: string }>;
@@ -54,7 +52,6 @@ export type DesignBuiltPair = Readonly<{
         /** Where it was taken. An agent may not say; `added` is a person's own picture. */
         source?: Readonly<{ kind: 'browser' | 'simulator' | 'computer' | 'added'; name?: string }> | undefined;
     }>;
-    references?: Readonly<Partial<Record<DesignBuiltSide, DesignBuiltPictureReference>>>;
     /** Why there is no picture of a side. */
     missing?: Readonly<{ design?: string; built?: string }>;
 }>;
@@ -104,7 +101,7 @@ export type DesignBuiltControls = Readonly<{
     /** Follows the built versions; a new one or an answer calls back. */
     open(number: number, signal: AbortSignal): Promise<DesignBuiltOpened>;
     /** An address the page can show, for one picture of the opened pair. */
-    picture(number: number, viewId: string, side: DesignBuiltSide, signal: AbortSignal, reference?: DesignBuiltPictureReference): Promise<string>;
+    picture(number: number, viewId: string, side: DesignBuiltSide, signal: AbortSignal): Promise<string>;
     /** Who changed the design after the newest version was built, and when. `takenOver`: it only took over what was built, so there is nothing to build again. */
     designChanged?: Readonly<{ at: number; by?: Readonly<{ name: string; you?: boolean }>; takenOver?: true }>;
     /** The name of the part of the design at a place: “Basket”. */

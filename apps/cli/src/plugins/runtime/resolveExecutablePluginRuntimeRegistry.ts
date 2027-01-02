@@ -6100,7 +6100,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     return run(service => service.save(input));
                 },
                 newestNumber: design => run(service => service.newestNumber(design)),
-                readPicture: (design, reference) => run(service => service.readPicture(design, reference)),
                 list: design => run(service => service.list(design)),
                 read: (design, number, selectPicture, options) => run(service => service.read(design, number, selectPicture, options)),
                 putDecisions: input => run(service => service.putDecisions(input)),

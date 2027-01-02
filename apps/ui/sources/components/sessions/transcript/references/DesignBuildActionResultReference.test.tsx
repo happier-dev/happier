@@ -109,11 +109,9 @@ it('stands as one pair under the save, and opens the comparison at that build an
     builds = { 1: build(1), 2: build(2, [{ id: 'gap', number: 1, viewId: 'phone', text: 'The gap is wider' }]) };
     await serveSavedBuildReads();
     const screen = await renderCard({ number: 2 });
-    const { blobId, sha256, sizeBytes, mime } = picture;
-    const reference = { blobId, sha256, sizeBytes, mime };
     await vi.waitFor(() => expect(reads.filter(read => read.picture)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'reference', reference } }),
-        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'built', reference } }),
+        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'reference' } }),
+        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'built' } }),
     ])));
     expect(reads.filter(read => read.action === 'builtRead' && read.number === 2 && !read.picture)).toHaveLength(1);
     expect(reads.filter(read => read.picture)).toHaveLength(2);

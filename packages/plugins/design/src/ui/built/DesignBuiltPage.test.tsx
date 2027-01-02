@@ -56,16 +56,11 @@ it('keeps the Not seen reason after a missing reference is drawn for a saved Bui
 });
 
 it('drops late pictures after switching pairs and shows only the final pair', async () => {
-    const reference = (blobId: string) => ({ blobId, mime: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 3 });
-    const selections = pairs.map(item => ({ ...item, references: {
-        design: reference(`${item.id}-design`), built: reference(`${item.id}-built`),
-    } }));
     const done = new Map<string, () => void>();
-    const picture = vi.fn<DesignBuiltControls['picture']>((_number, id, side, _signal, ref) => new Promise(resolve => {
-        expect(ref?.blobId).toBe(`${id}-${side}`);
+    const picture = vi.fn<DesignBuiltControls['picture']>((_number, id, side) => new Promise(resolve => {
         done.set(`${id}-${side}`, () => resolve(`blob:${id}-${side}`));
     }));
-    const page = await open({ open: async () => ({ pairs: selections, observations: [] }), picture }, { initialBuilt: 3 });
+    const page = await open({ open: async () => ({ pairs, observations: [] }), picture }, { initialBuilt: 3 });
     await page.press('Phone');
     await act(async () => {
         done.get('phone-built')!();

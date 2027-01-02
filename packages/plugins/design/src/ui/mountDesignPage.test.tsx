@@ -256,7 +256,6 @@ it.each([
     const views = ['desktop', 'phone'].map(id => ({
         id, frameId: id === 'phone' ? 'judged-frame' : frameId, viewportId: id, modeId: 'light', label: id, reference: stored(), built: stored(),
     }));
-    const selected = views.find(view => view.id === viewId)!;
     await act(() => mountDesignPageFixture({
         ...context,
         subPath, launchInput,
@@ -285,8 +284,8 @@ it.each([
         expect(readResource).toHaveBeenCalledTimes(1);
         expect(reads).toEqual([
             [number, undefined],
-            [number, { viewId, kind: 'reference', reference: selected.reference }],
-            [number, { viewId, kind: 'built', reference: selected.built }],
+            [number, { viewId, kind: 'reference' }],
+            [number, { viewId, kind: 'built' }],
         ]);
     }));
 });

@@ -291,7 +291,8 @@ it('measures a cold Built pair through the App action, Home routes and SQLite', 
                 homes: [{ key: 'built', currentAccount: true, accountId: account.id, serverUrl: 'https://built-cost.test' }],
                 route: async request => {
                     const { method, path } = request;
-                    if (!(method === 'GET' && path.startsWith(base)) && !(method === 'POST' && path === '/v1/artifacts/read')) return undefined;
+                    const artifactRoute = path.startsWith(base) && (method === 'GET' || method === 'DELETE');
+                    if (!artifactRoute && !(method === 'POST' && path === '/v1/artifacts/read')) return undefined;
                     const reads = observation;
                     const start = performance.now();
                     const reply = await app.inject({
@@ -315,23 +316,31 @@ it('measures a cold Built pair through the App action, Home routes and SQLite', 
                     body: stored({ body: 'Design' }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
                 })).toMatchObject({ ok: true });
                 const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
-                const reference = { blobId: randomUUID(), width: 1, height: 1, mime: 'image/png', sizeBytes: bytes.length,
-                    sha256: createHash('sha256').update(bytes).digest('hex') };
-                const built = { ...reference, blobId: randomUUID() };
+                const captureBytes = Buffer.concat([bytes, Buffer.from('phone capture')]);
+                const pictureRef = (content: Buffer) => ({ blobId: randomUUID(), width: 1, height: 1, mime: 'image/png',
+                    sizeBytes: content.length, sha256: createHash('sha256').update(content).digest('hex') });
+                const reference = pictureRef(bytes);
+                const built = pictureRef(captureBytes);
                 const work = createPricingWork();
                 const manifest = { v: 1, design: designArtifactRef, author: { kind: 'person', accountId: account.id },
                     selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [{
                         id: 'phone', frameId: Object.keys(work.frames)[0]!, viewportId: 'narrow', modeId: 'light', reference, built,
                     }] };
-                const chunks = [];
-                for await (const chunk of iterateBinaryUploadFrameV1({
-                    requestId: randomUUID(), manifest: { t: 'plain', v: manifest },
-                    blobs: [reference, built].map(({ blobId }) => ({ blobId, upload: { t: 'plain', storedSizeBytes: bytes.length } })),
-                }, [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
-                const saved = await app.inject({ method: 'POST', url: `${base}/design-builds`, payload: Buffer.concat(chunks),
-                    headers: { 'x-test-user-id': account.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 } });
-                expect(saved.statusCode, saved.body).toBe(200);
-                expect(saved.json()).toEqual({ number: 1 });
+                type BuildView = Omit<(typeof manifest.views)[number], 'reference'> & { reference?: typeof reference };
+                const saveBuild = async (number: number, views: readonly BuildView[], uploads: readonly (readonly [string, Buffer])[],
+                    retained: readonly string[] = []) => {
+                    const chunks = [];
+                    for await (const chunk of iterateBinaryUploadFrameV1({
+                        requestId: randomUUID(), manifest: { t: 'plain', v: { ...manifest, views } },
+                        blobs: [...uploads.map(([blobId, content]) => ({ blobId, upload: { t: 'plain', storedSizeBytes: content.length } })),
+                            ...retained.map(blobId => ({ blobId }))],
+                    }, uploads.map(([, content]) => ({ bytes: content, storedSizeBytes: content.length })))) chunks.push(chunk);
+                    const saved = await app.inject({ method: 'POST', url: `${base}/design-builds`, payload: Buffer.concat(chunks),
+                        headers: { 'x-test-user-id': account.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 } });
+                    expect(saved.statusCode, saved.body).toBe(200);
+                    expect(saved.json()).toEqual({ number });
+                };
+                await saveBuild(1, manifest.views, [[reference.blobId, bytes], [built.blobId, captureBytes]]);
                 const signal = new AbortController().signal;
                 const service = createPluginSurfaceDesignBuildsService({ serverId: home.serverId, accountId: account.id }, signal);
                 const context = { services: { designBuilds: service }, signal } as import('@happier-dev/plugin-sdk/actions').PluginAccountActionContext;
@@ -351,7 +360,7 @@ it('measures a cold Built pair through the App action, Home routes and SQLite', 
                             const opened = await controls.open(1, signal);
                             const pair = opened.pairs[0]!;
                             return Promise.all((['design', 'built'] as const).map(side => controls.picture(1, pair.id,
-                                side, signal, pair.references?.[side])));
+                                side, signal)));
                         }
                         const model = await loadDesignBuildPairModel({ designArtifactRef, number: 1 }, {
                             readBuild: input => Promise.resolve(action.run(input, context)), canOpenDesign: async () => true,
@@ -360,7 +369,7 @@ it('measures a cold Built pair through the App action, Home routes and SQLite', 
                         if (model.kind !== 'ready' || !model.build) throw Error('Card unavailable');
                         const pair = designBuiltPairPicture(model.build)!;
                         return Promise.all((['reference', 'built'] as const).map(kind => action.run({
-                            designArtifactRef, number: 1, picture: { viewId: pair.viewId, kind, reference: pair.references?.[kind] },
+                            designArtifactRef, number: 1, picture: { viewId: pair.viewId, kind },
                         }, context)));
                     };
                     const samples = [];
@@ -372,20 +381,22 @@ it('measures a cold Built pair through the App action, Home routes and SQLite', 
                         const start = performance.now();
                         const pictures = await openPair();
                         expect(pictures).toHaveLength(2);
-                        const data = bytes.toString('base64');
-                        for (const picture of pictures) {
-                            if (surface === 'page') expect(picture).toBe(`data:image/png;base64,${data}`);
-                            else expect(picture).toMatchObject({ picture: { data, mime: 'image/png' } });
+                        for (const [index, content] of [bytes, captureBytes].entries()) {
+                            const data = content.toString('base64');
+                            if (surface === 'page') expect(pictures[index]).toBe(`data:image/png;base64,${data}`);
+                            else expect(pictures[index]).toMatchObject({ picture: { data, mime: 'image/png' } });
                         }
                         const wallMs = performance.now() - start;
                         observation = undefined;
                         activeStatements = undefined;
-                        expect.soft(requests).toHaveLength(5);
+                        expect.soft(requests).toHaveLength(7);
                         expect.soft(requests.filter(({ route }) => route === '')).toHaveLength(2);
                         expect.soft(requests.reduce((sum, item) => sum + item.sql, 0)).toBe(statements.length);
                         expect.soft(statements.filter(sql => /ArtifactDesignBuild/.test(sql)
-                            && /SELECT/i.test(sql) && /manifest/i.test(sql))).toHaveLength(surface === 'page' ? 3 : 1);
-                        expect.soft(requests.filter(({ route }) => /^\/design-builds\/1(?:$|\?includeDecisions)/.test(route))).toHaveLength(1);
+                            && /SELECT/i.test(sql) && /manifest/i.test(sql))).toHaveLength(surface === 'page' ? 5 : 3);
+                        expect.soft(requests.filter(({ route }) => route === '/design-builds/1')).toHaveLength(surface === 'page' ? 2 : 3);
+                        expect.soft(requests.filter(({ route }) => route === '/design-builds/1?includeDecisions=withLaterBuilds'))
+                            .toHaveLength(surface === 'page' ? 1 : 0);
                         expect.soft(requests.filter(({ route }) => route.startsWith('/blobs/'))).toHaveLength(2);
                         expect.soft(requests.every(({ status }) => status === 200)).toBe(true);
                         samples.push(Number(wallMs.toFixed(2)));
@@ -397,6 +408,41 @@ it('measures a cold Built pair through the App action, Home routes and SQLite', 
                     }
                     console.info('BUILT_PAIR_TIMES', JSON.stringify({ surface, samples }));
                 }
+
+                const desktopReferenceBytes = Buffer.concat([bytes, Buffer.from('desktop reference')]);
+                const desktopBuiltBytes = Buffer.concat([bytes, Buffer.from('desktop capture')]);
+                const unrelatedBytes = Buffer.concat([bytes, Buffer.from('unrelated view')]);
+                const desktopReference = pictureRef(desktopReferenceBytes);
+                const desktopBuilt = pictureRef(desktopBuiltBytes);
+                const unrelated = pictureRef(unrelatedBytes);
+                const { frameId, modeId } = manifest.views[0]!;
+                const view = (id: string, picture: typeof built, designPicture?: typeof reference) => ({
+                    id, frameId, viewportId: id, modeId, built: picture, ...(designPicture ? { reference: designPicture } : {}),
+                });
+                await saveBuild(2, [view('desktop', desktopBuilt, desktopReference), view('unrelated', unrelated), view('retained', built)], [
+                    [desktopReference.blobId, desktopReferenceBytes], [desktopBuilt.blobId, desktopBuiltBytes], [unrelated.blobId, unrelatedBytes],
+                ], [built.blobId]);
+                const legacyReference = ({ blobId, sha256, sizeBytes, mime }: typeof built) => ({ blobId, sha256, sizeBytes, mime });
+                const read = async (number: number, viewId: string, kind: 'reference' | 'built', reference?: typeof built) =>
+                    action.run({ designArtifactRef, number, picture: { viewId, kind, ...(reference ? { reference: legacyReference(reference) } : {}) } }, context);
+                const picture = (content: Buffer) => ({ picture: { data: content.toString('base64'), mime: 'image/png' } });
+                await expect(read(2, 'desktop', 'reference')).resolves.toMatchObject(picture(desktopReferenceBytes));
+                await expect(read(2, 'desktop', 'built')).resolves.toMatchObject(picture(desktopBuiltBytes));
+                await expect.soft(read(1, 'phone', 'built', unrelated)).resolves.toMatchObject(picture(captureBytes));
+                await expect.soft(read(1, 'desktop', 'built', unrelated)).rejects.toMatchObject({ code: 'artifact_design_build_picture_not_found' });
+                await expect.soft(read(2, 'unrelated', 'reference', unrelated)).rejects.toMatchObject({ code: 'artifact_design_build_picture_not_found' });
+                await expect(service.delete(designArtifactRef, 1)).resolves.toEqual({ number: 1 });
+                await expect.soft(read(1, 'phone', 'built', built)).rejects.toMatchObject({ code: 'artifact_design_build_deleted' });
+                await expect(read(2, 'unrelated', 'built')).resolves.toMatchObject(picture(unrelatedBytes));
+                await expect(read(2, 'retained', 'built')).resolves.toMatchObject(picture(captureBytes));
+
+                const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await home.switchAccount('built', stranger.id);
+                const strangerService = createPluginSurfaceDesignBuildsService({ serverId: home.serverId, accountId: stranger.id }, signal);
+                await expect(Promise.resolve().then(() => action.run({ designArtifactRef, number: 2,
+                    picture: { viewId: 'desktop', kind: 'built', reference: legacyReference(unrelated) } },
+                { ...context, services: { ...context.services, designBuilds: strangerService } })))
+                    .rejects.toMatchObject({ code: 'artifact_not_found' });
             } finally { await home.dispose(); }
         });
     } finally { await harness.close(); spy.mockRestore(); }

@@ -3045,15 +3045,13 @@ export function createAccountArtifactStore(params: Readonly<{
           const codec = await openBuildCodec(design.artifactId);
           return builds.map(build => openBuild(codec, build));
         },
-        async readPicture(design, reference) {
-          await options.verifyHome(design.serverId);
-          const codec = await openBuildCodec(design.artifactId);
-          return openArtifactBinary(design.artifactId, reference, codec, options);
-        },
         async read(design, number, selectPicture, readOptions) {
           await options.verifyHome(design.serverId);
+          const opening = openBuildCodec(design.artifactId);
+          // Both are asked for together. The Build's own refusal is told first.
+          opening.catch(() => undefined);
           const stored = ArtifactDesignBuildStoredV1AnswerSchema.parse(await readBuildData(design.artifactId, number, readOptions));
-          const codec = await openBuildCodec(design.artifactId);
+          const codec = await opening;
           const build = openBuild(codec, stored);
           if (!selectPicture) return { ...build, ...await openArtifactDesignBuildDecisionData(stored, content => {
             try { return openArtifactAssociatedContent(codec, content); }

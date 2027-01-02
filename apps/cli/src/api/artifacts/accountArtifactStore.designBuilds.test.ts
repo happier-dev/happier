@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 
 import { x25519 } from '@noble/curves/ed25519';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_ACTION_IDS } from '@happier-dev/plugins-design/action-ids';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -12,8 +14,11 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { decodeBinaryUploadMetadataV1, readBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import { z } from 'zod/mini';
 
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
+import { designBuildActions } from '../../../../../packages/plugins/design/src/actions/designBuildActions';
+import { DesignBuildManifestV1Schema } from '../../../../../packages/plugins/design/src/artifacts/designBuildManifestV1';
 import { createAccountArtifactStore } from './accountArtifactStore';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -32,6 +37,7 @@ function buildHome(options?: Readonly<{ extraReplyFields: boolean }>) {
     };
     const parentPath = `/v1/artifacts/${design.artifactId}`;
     const uploads: ReturnType<typeof ArtifactDesignBuildUploadV1Schema.parse>[] = [];
+    const deleted = new Set<number>();
     const blobs = new Map<string, Uint8Array>();
     const parentReads: string[] = [];
     const buildsPath = `${parentPath}/design-builds`;
@@ -46,8 +52,11 @@ function buildHome(options?: Readonly<{ extraReplyFields: boolean }>) {
         }
         if (path === buildsPath) return { status: 200, data: { builds: uploads.map(project).reverse() } };
         if (path.startsWith(`${buildsPath}/`)) {
-            const index = Number(path.slice(buildsPath.length + 1)) - 1;
-            return { status: 200, data: project(uploads[index]!, index) };
+            const number = Number(path.slice(buildsPath.length + 1));
+            if (deleted.has(number)) return { status: 410, data: { error: 'artifact_design_build_deleted' } };
+            const upload = uploads[number - 1];
+            return upload ? { status: 200, data: project(upload, number - 1) }
+                : { status: 404, data: { error: 'artifact_design_build_not_found' } };
         }
         const blobId = path.slice(`${parentPath}/blobs/`.length);
         const bytes = blobs.get(blobId);
@@ -79,7 +88,7 @@ function buildHome(options?: Readonly<{ extraReplyFields: boolean }>) {
         uploads.push(upload);
         return { status: 200, data: { number: uploads.length, ...(options?.extraReplyFields ? { futureField: true } : {}) } };
     });
-    return { uploads, blobs, parentReads };
+    return { uploads, blobs, parentReads, deleted };
 }
 
 const image = (path: string, bytes: Uint8Array) => ({
@@ -171,7 +180,59 @@ it.each([
     expect(post).not.toHaveBeenCalled();
 });
 
-it.each(['plain', 'e2ee'] as const)('opens a %s picture by reference without reading the numbered Build', async mode => {
+it('reads the CLI Build picture by number, view and side even when old input names another kept blob', async () => {
+    const { deleted } = buildHome();
+    const first = Buffer.from('Reference from the first Build');
+    const firstBuilt = Buffer.from('Capture from the first Build');
+    const second = Buffer.from('Reference from the second Build');
+    const secondBuilt = Buffer.from('Capture from the second Build');
+    const kept = Buffer.from('Picture of an unrelated view');
+    const images = new Map([['first.png', first], ['first-built.png', firstBuilt], ['second.png', second],
+        ['second-built.png', secondBuilt], ['kept.png', kept]]);
+    const service = buildService(images);
+    const saveBuild = (viewId: string, paths: readonly string[], retained?: z.infer<typeof ArtifactDesignBuildPictureV1Schema>) => service.save({
+        design, requestId: randomUUID(), sessionId,
+        images: paths.map(path => image(path, images.get(path)!)),
+        ...(retained ? { reusableReferences: () => [undefined, undefined, undefined, retained] } : {}),
+        manifest: (author, [reference, built, other, reused]) => ({
+            v: 1, design, author, selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+            views: [
+                { id: viewId, frameId: 'ledger', viewportId: viewId, modeId: 'light', reference: reference!, built: built! },
+                ...[other].flatMap(built => built ? [{ id: 'unrelated', frameId: 'ledger', viewportId: 'other', modeId: 'light', built: { ...built } }] : []),
+                ...[reused].flatMap(built => built ? [{ id: 'retained', frameId: 'ledger', viewportId: 'retained', modeId: 'light', built: { ...built } }] : []),
+            ],
+        }),
+    });
+    await expect(saveBuild('phone', ['first.png', 'first-built.png'])).resolves.toEqual({ number: 1 });
+    const retained = DesignBuildManifestV1Schema.parse((await service.read(design, 1)).manifest).views[0]!.built!;
+    await expect(saveBuild('desktop', ['second.png', 'second-built.png', 'kept.png', 'first-built.png'], retained)).resolves.toEqual({ number: 2 });
+
+    const context = { services: { designBuilds: service } } as unknown as PluginAccountActionContext;
+    const action = designBuildActions[DESIGN_ACTION_IDS.builtRead];
+    const read = async (number: number, viewId: string, kind: 'reference' | 'built', legacy?: z.infer<typeof ArtifactBlobReferenceV1Schema>) => {
+        const reference = legacy && { blobId: legacy.blobId, sha256: legacy.sha256, sizeBytes: legacy.sizeBytes, mime: legacy.mime };
+        return action.run({ designArtifactRef: design, number, picture: { viewId, kind, ...(reference ? { reference } : {}) } }, context);
+    };
+    const picture = (bytes: Buffer) => ({ picture: { data: bytes.toString('base64'), mime: 'image/png' } });
+    for (const [number, viewId, reference, built] of [[1, 'phone', first, firstBuilt], [2, 'desktop', second, secondBuilt]] as const) {
+        await expect(read(number, viewId, 'reference')).resolves.toMatchObject(picture(reference));
+        await expect(read(number, viewId, 'built')).resolves.toMatchObject(picture(built));
+    }
+    const secondManifest = DesignBuildManifestV1Schema.parse((await service.read(design, 2)).manifest);
+    const foreign = secondManifest.views[1]!.built!;
+    await expect.soft(read(1, 'phone', 'built', foreign)).resolves.toMatchObject(picture(firstBuilt));
+    await expect.soft(read(1, 'desktop', 'built', foreign)).rejects.toMatchObject({ code: 'artifact_design_build_picture_not_found' });
+    await expect.soft(read(2, 'unrelated', 'reference', foreign)).rejects.toMatchObject({ code: 'artifact_design_build_picture_not_found' });
+    deleted.add(1);
+    await expect.soft(read(1, 'phone', 'built', retained)).rejects.toMatchObject({ code: 'artifact_design_build_deleted' });
+    await expect(read(2, 'unrelated', 'built')).resolves.toMatchObject(picture(kept));
+    await expect(read(2, 'retained', 'built')).resolves.toMatchObject(picture(firstBuilt));
+
+    vi.mocked(axios.get).mockResolvedValueOnce({ status: 403, data: { error: 'artifact_access_forbidden' } });
+    await expect(read(2, 'desktop', 'built', foreign)).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
+});
+
+it.each(['plain', 'e2ee'] as const)('verifies a %s picture selected from the numbered Build', async mode => {
     const machineKey = mode === 'e2ee' ? randomBytes(32) : null;
     const credentials = { token: 'owner', encryption: machineKey
         ? { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) }
@@ -181,11 +242,19 @@ it.each(['plain', 'e2ee'] as const)('opens a %s picture by reference without rea
     const reference = ArtifactBlobReferenceV1Schema.parse({
         blobId: randomUUID(), mime: 'image/png', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
     });
+    const buildPath = `/v1/artifacts/${design.artifactId}/design-builds/1`;
     const blobPath = `/v1/artifacts/${design.artifactId}/blobs/${reference.blobId}`;
     const content = await sealResourceBinaryContent({ mode, dataKey }, bytes);
+    let storedReference = reference;
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
-        if (new URL(url).pathname !== blobPath) throw new Error(`Unexpected GET ${url}`);
-        return { status: 200, data: { blobId: reference.blobId, content } };
+        const path = new URL(url).pathname;
+        if (path === buildPath) {
+            const manifest = dataKey ? { t: 'encrypted', c: encodeBase64(encryptWithDataKey(storedReference, dataKey), 'base64') }
+                : { t: 'plain', v: storedReference };
+            return { status: 200, data: { number: 1, bytes: bytes.length, createdAt: 1, manifest } };
+        }
+        if (path === blobPath) return { status: 200, data: { blobId: reference.blobId, content } };
+        throw new Error(`Unexpected GET ${url}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
         if (new URL(url).pathname !== '/v1/artifacts/read') throw new Error(`Unexpected POST ${url}`);
@@ -197,10 +266,11 @@ it.each(['plain', 'e2ee'] as const)('opens a %s picture by reference without rea
         async readOriginalImage() { throw new Error('Expected only a stored picture'); },
     });
 
-    await expect(service.readPicture(design, reference)).resolves.toEqual(bytes);
-    expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([blobPath]);
-    await expect(service.readPicture(design, { ...reference, sizeBytes: bytes.length + 1 }))
-        .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
-    await expect(service.readPicture(design, { ...reference, sha256: '0'.repeat(64) }))
-        .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    const read = () => service.read(design, 1, manifest => ArtifactBlobReferenceV1Schema.parse(manifest));
+    await expect(read()).resolves.toMatchObject({ picture: bytes });
+    expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([buildPath, blobPath]);
+    storedReference = { ...reference, sizeBytes: bytes.length + 1 };
+    await expect(read()).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    storedReference = { ...reference, sha256: '0'.repeat(64) };
+    await expect(read()).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
 });

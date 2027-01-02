@@ -61,7 +61,6 @@ export type ArtifactDesignBuildsService = Readonly<{
     }>): Promise<Readonly<{ number: number }>>;
     newestNumber?(design: ArtifactDesignBuildAddress): Promise<number | undefined>;
     list(design: ArtifactDesignBuildAddress): Promise<readonly OpenedArtifactDesignBuild[]>;
-    readPicture?(design: ArtifactDesignBuildAddress, reference: ArtifactBlobReferenceV1): Promise<Uint8Array>;
     read(design: ArtifactDesignBuildAddress, number: number,
         selectPicture?: (manifest: unknown) => ArtifactBlobReferenceV1,
         options?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>): Promise<OpenedArtifactDesignBuild & Readonly<{ picture?: Uint8Array }>>;
