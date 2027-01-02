@@ -610,6 +610,8 @@ export const claimedPendingInputOriginal = Symbol('claimedPendingInputOriginal')
 export const quietClaimedFollowReport = Symbol('quietClaimedFollowReport');
 export type ClaimedPendingInputOriginal = Readonly<{
   localId: string;
+  /** Keep the claim’s cancellation through local staging and prompt intake. */
+  admissionSignal?: AbortSignal;
   readOriginal: (socket: unknown) => import('./session/pendingQueueV2Transport').PendingQueueMaterializedMessage | undefined;
 }>;
 

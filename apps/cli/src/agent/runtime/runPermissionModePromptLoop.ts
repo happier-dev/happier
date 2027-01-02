@@ -65,7 +65,8 @@ import {
 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
-import { INPUT_STOPPED_PREVIEW, SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
+import { SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
+import { foregroundInputStop, stoppedProviderInputRejection } from '@/agent/runtime/session/input/foregroundInputStop';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { isConnectedServicePoolAdmissionPending, isDirectCredentialWithdrawalAdmissionRefusal, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
@@ -103,7 +104,7 @@ import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications
 import { SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 export type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -1154,11 +1155,14 @@ export async function runPermissionModePromptLoop(opts: {
       await observePreTurnFailureSettlement({
         session: opts.session,
         message: stopped.opener ?? stopped.message,
-        error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
-          reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
+        error: { ...stoppedProviderInputRejection.diagnostic, retryable: stoppedProviderInputRejection.retryable,
+          reason: stoppedProviderInputRejection.reason },
       });
     };
-    if (inputAbortSignal.aborted) {
+    const opener = message.opener ?? message.message;
+    const stoppedClaim = opener[claimedPendingInputOriginal]?.some(original =>
+      original.localId === opener.localId && original.admissionSignal?.reason === foregroundInputStop);
+    if (inputAbortSignal.aborted || stoppedClaim) {
       await settleStoppedInput(message);
       continue;
     }

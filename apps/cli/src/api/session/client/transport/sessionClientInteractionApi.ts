@@ -1,4 +1,5 @@
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { foregroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { logger } from '@/ui/logger';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -653,7 +654,7 @@ export function createSessionClientInteractionApi(
         clearPendingMaterializedState: () => void;
         getPendingQueueMaterializedLocalIdsSize: () => number;
         markPendingQueueMaterializedLocalId: (localId: string, providerAction?: PendingQueueMaterializedMessage['providerAction'] | null) => void;
-        retireClaimedProviderInputIfClosing?: (localId: string) => Promise<boolean> | undefined;
+        settleUndispatchedPendingClaim?: (localId: string, signal?: AbortSignal) => Promise<boolean> | undefined;
         shouldAttemptPendingMaterialization: () => boolean;
         getPendingClaimForegroundState: () => PendingClaimForegroundState;
         allowTogetherPendingDrain?: () => boolean;
@@ -842,6 +843,7 @@ export function createSessionClientInteractionApi(
                         targetAuthorAccountId = result.authorAccountId;
                         return result;
                     }
+                    if (opts.admissionSignal?.reason === foregroundInputStop) return null;
                     const foregroundState = deps.getPendingClaimForegroundState();
                     // The terminal projection can become ready before the restart boundary receives
                     // its receipt. A pass admitted for the current turn cannot open another one.
@@ -976,11 +978,11 @@ export function createSessionClientInteractionApi(
             || !target && deps.hasPendingProviderInput(materializedLocalId))) {
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
-        const settleRetiringClaim = !target && materializedLocalId
-            ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
-        if (settleRetiringClaim) {
+        const settleUndispatchedClaim = !target && materializedLocalId
+            ? deps.settleUndispatchedPendingClaim?.(materializedLocalId, opts.admissionSignal) : undefined;
+        if (settleUndispatchedClaim) {
             if (materializedLocalId) unstagedPendingClaimLocalIds.delete(materializedLocalId);
-            await settleRetiringClaim;
+            await settleUndispatchedClaim;
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         if (!target && materializedLocalId && isContinuationLocalId(materializedLocalId) && deps.getStartedByDaemonProcess()) {
@@ -1093,6 +1095,7 @@ export function createSessionClientInteractionApi(
                 const original = materializedMessage;
                 claimedOriginal = {
                     localId,
+                    admissionSignal: opts.admissionSignal,
                     readOriginal: (currentSocket) => currentSocket === socket && hasCurrentContractAuthority() ? original : undefined,
                 };
             }
@@ -1100,10 +1103,9 @@ export function createSessionClientInteractionApi(
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
-        // Admission can finish while the native runtime is retiring. Use the same
-        // hand-back before this claim reaches the local consumer.
+        // Stop or retirement can arrive during admission, while this claim still has no native work.
         const settleAfterAdmission = !target && materializedLocalId
-            ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
+            ? deps.settleUndispatchedPendingClaim?.(materializedLocalId, opts.admissionSignal) : undefined;
         if (settleAfterAdmission) {
             if (materializedLocalId) unstagedPendingClaimLocalIds.delete(materializedLocalId);
             await settleAfterAdmission;
@@ -1615,6 +1617,7 @@ export function createSessionClientInteractionApi(
                 }
             }
             const materializeOpts = {
+                admissionSignal: opts.admissionSignal,
                 deliveryTiming: opts.deliveryTiming,
                 expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision,
                 collectAfterMinutes: opts.collectAfterMinutes,
