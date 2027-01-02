@@ -16154,7 +16154,8 @@ In unreleased 0.3, a Machine refusing Agent isolation Apply can return
 status field and the Tailscale containment reason. An earlier strict reader
 rejects the new field as invalid Action output. Existing failures may omit it.
 Setup failure details can carry optional `missingPrograms` with the executable
-names identified by native setup. The manager's ready Preview and accepted
+names identified by native setup. `managedBootstrap` failure details can carry
+that typed setup `failure` too; an earlier strict reader rejects the new field. The manager's ready Preview and accepted
 Apply can carry optional `workspacePath` when native readiness finds an
 inaccessible Workspace. The daemon keeps that field on the operation response.
 Machine metadata and the stored policy keep their formats.
