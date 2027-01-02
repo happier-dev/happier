@@ -67,7 +67,7 @@ type ScmHostingProviderRuntimeRegistryInput = Readonly<{
         // Optional: a host that cannot list accounts recognizes no configured deployment, which
         // is exactly what an absent projection should mean.
         & Partial<Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materializeScmHostingAccount'>>
-        & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'resolveCurrentSessionPurposeBindingSnapshot'>>
+        & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'prepareOperationSelection' | 'resolveCurrentSessionPurposeBindingSnapshot'>>
     ) | null;
 }>;
 

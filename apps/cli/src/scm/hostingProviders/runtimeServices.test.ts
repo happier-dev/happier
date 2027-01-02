@@ -37,7 +37,7 @@ import { resolveScmHostingRepositoryAddress } from './resolveAddress';
 import { createGitRepositoryCloneOperation } from '../../../../../packages/plugins/scm-git/src/operations/repositoryCloneOperations';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { runWithHostingProviderExecutionAuthority } from './executionAuthority';
-import { readGithubPullRequestFromRuntime } from './readGithubPullRequestForAdmission';
+import { readGithubPullRequestChangedFilesFromRuntime, readGithubPullRequestFromRuntime } from './readGithubPullRequestForAdmission';
 import { createHostScmHostingProviderRuntimeServices, runWithGitHubAppCloneToken } from './runtimeServices';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { readCurrentHostingProviderRuntimeServices, runWithHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
@@ -630,6 +630,64 @@ describe('createHostScmHostingProviderRuntimeServices', () => {
     })).resolves.toBeUndefined();
     expect(materializeNative).toHaveBeenCalledOnce();
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('uses the saved trigger account for the admitted pull request head and file inventory, with no fallback after removal', async () => {
+    const service = { pluginId: GITHUB_PLUGIN_MANIFEST.id, localId: 'github-account' };
+    const account = { service, accountId: 'trigger-account' };
+    let connected = true;
+    const owner = createAuthenticationBindingOwner(async ({ account }) => ({
+      kind: 'httpHeaders', headers: { Authorization: `Bearer fixture-${account.accountId}` },
+    }), async ({ target }) => ({ status: 'complete', accounts: target.kind === 'account'
+      && (target.account.accountId !== account.accountId || connected)
+      ? [createListedDeploymentAccount(service, target.account.accountId, 'https://github.com')] : [] }));
+    const headSha = 'a'.repeat(40);
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      const requestAccount = new Headers(init?.headers).get('authorization');
+      const request = new URL(url);
+      if (request.pathname === '/repos/acme/repo/pulls/12/files') {
+        return Response.json([{ filename: 'src/selected.ts', status: 'modified', additions: 1, deletions: 1, changes: 2 }]);
+      }
+      expect(request.origin + request.pathname).toBe('https://api.github.com/repos/acme/repo/pulls/12');
+      return Response.json({ number: 12, state: 'open', title: 'Review', html_url: 'https://github.com/acme/repo/pull/12',
+        created_at: '2026-12-29T00:00:00Z', updated_at: '2026-12-29T00:00:00Z', changed_files: 1,
+        base: { ref: 'main', sha: 'c'.repeat(40), repo: { id: 77, name: 'repo', owner: { login: 'acme' }, full_name: 'acme/repo' } },
+        head: { ref: 'feature', sha: requestAccount === 'Bearer fixture-trigger-account' ? headSha : 'b'.repeat(40) },
+        user: { id: 99, login: 'fixture', type: 'User' } });
+    });
+    const runtime = createRuntimeInput();
+    const registration = runtime.scmHostingProvidersById.get(GITHUB_SCM_HOSTING_PROVIDER_ID)!;
+    const selectedRuntime = {
+      ...runtime,
+      scmHostingProvidersById: new Map([[GITHUB_SCM_HOSTING_PROVIDER_ID, {
+        ...registration,
+        registration: { ...registration.registration, adapter: {
+          routing: githubHostingProviderAdapter,
+          pullRequests: createGithubPullRequestAdapter({ restAdapter: createGithubRestAdapter({ fetcher }) }),
+        } },
+      }]]),
+      resolveConnectedAccountPurposeBindingOwner: () => owner,
+    };
+    const read = {
+      repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/repo' }, number: 12,
+      accountSelection: { account, operationId: 'workflow-run' },
+    };
+    await expect(readGithubPullRequestFromRuntime(read, selectedRuntime)).resolves.toMatchObject({ headSha });
+    expect(fetcher).toHaveBeenCalledOnce();
+    const vendor = vi.spyOn(globalThis, 'fetch').mockImplementation((request, init) => fetcher(String(request), init));
+    try {
+      fetcher.mockClear();
+      await expect(readGithubPullRequestChangedFilesFromRuntime({ ...read, headSha }, selectedRuntime)).resolves.toEqual({
+        complete: true, paths: ['src/selected.ts'],
+      });
+      expect(fetcher).toHaveBeenCalledTimes(3); // Check the head, read the files, then verify the head stayed put.
+      expect(fetcher.mock.calls.every(([, init]) => new Headers(init?.headers).get('authorization') === 'Bearer fixture-trigger-account')).toBe(true);
+      connected = false;
+      fetcher.mockClear();
+      await expect(readGithubPullRequestFromRuntime(read, selectedRuntime)).resolves.toBeNull();
+      await expect(readGithubPullRequestChangedFilesFromRuntime({ ...read, headSha }, selectedRuntime)).resolves.toBeNull();
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally { vendor.mockRestore(); }
   });
 
   it.each([

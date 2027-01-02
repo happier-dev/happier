@@ -3329,7 +3329,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
  * this daemon opens the admitted snapshot/evidence, owns root/checkpoint and
  * row sealing, and delegates every leaf effect to the Session executor.
  */
-async function readTriggerPublicationAccount(trigger: ReturnType<typeof readBoundPluginEventTrigger>) {
+async function readTriggerGithubAccount(trigger: ReturnType<typeof readBoundPluginEventTrigger>) {
   if (trigger?.kind !== 'available' || !isWorkflowJsonObject(trigger.definition)) return undefined;
   const { readGithubCredentialRef } = await import('@happier-dev/plugins-scm-github/daemon');
   const credential = readGithubCredentialRef(asRecord(trigger.definition.sourceConfig).credentialRef);
@@ -4030,9 +4030,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
           const shouldConfirmHead = !recorded?.invocation && !needsReview && params.readGithubPullRequestForAdmission !== undefined;
           const shouldReadChangedFiles = savedTestSelection?.kind === 'changed_files';
+          const githubEvent = cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId;
+          const preferredAccount = githubEvent ? await readTriggerGithubAccount(openedPluginTrigger) : undefined;
+          const accountSelection = preferredAccount ? { account: preferredAccount, operationId: claim.runId } : undefined;
           let githubRepository: ScmHostingRepositoryIdentityV1<'github'> | null = null;
           if (!restricted && (shouldConfirmHead || shouldReadChangedFiles) && openedPluginTrigger?.kind === 'available'
-            && cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
+            && githubEvent) {
             try {
               const sourceConfig = asRecord(asRecord(openedPluginTrigger.definition).sourceConfig);
               const repository = parseGithubRepositorySourceConfig(sourceConfig.repository).nameWithOwner;
@@ -4077,7 +4080,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             let checksAllowAutomaticLocatorRepair = false;
             if (shouldConfirmHead && githubRepository && params.readGithubPullRequestForAdmission) {
               const current = await params.readGithubPullRequestForAdmission({
-                repository: githubRepository, number: admissionFacts.data.number, ...(claim.signal ? { signal: claim.signal } : {}),
+                repository: githubRepository, number: admissionFacts.data.number,
+                ...(accountSelection ? { accountSelection } : {}), ...(claim.signal ? { signal: claim.signal } : {}),
               }).catch(() => {
                 claim.signal?.throwIfAborted();
                 return null;
@@ -4147,7 +4151,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             if (comparisonHead) {
               const inventory = await params.readGithubPullRequestChangedFilesForAdmission({
                 repository: githubRepository, number: admissionFacts.data.number, headSha: comparisonHead,
-                ...(claim.signal ? { signal: claim.signal } : {}),
+                ...(accountSelection ? { accountSelection } : {}), ...(claim.signal ? { signal: claim.signal } : {}),
               }).catch(() => {
                 claim.signal?.throwIfAborted();
                 return undefined;
@@ -4158,13 +4162,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               };
             }
           }
-          if (cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
+          if (githubEvent) {
             // Any fork review has released this exact occurrence and head. A merge already names
             // the landed commit, and the repository Workflow still comes from the approved base.
             ownerPullRequest = params.machineOwnRuntime === true && repositoryBaseCommit !== undefined
               && (id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
                 || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened);
-            const preferredAccount = await readTriggerPublicationAccount(openedPluginTrigger);
             admittedPullRequest = {
               repository: admissionFacts.data.repository, number: admissionFacts.data.number, headSha: expectedHeadSha,
               ...(preferredAccount ? { preferredAccount } : {}),
@@ -5203,7 +5206,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             const reader = createAutomationStoredContentReader(accountEncryption, claim.storageSignal);
             try {
               const payload = await reader.open(claim.triggerDefinitionEnvelope, 'automation_trigger_definition');
-              const preferredAccount = await readTriggerPublicationAccount(
+              const preferredAccount = await readTriggerGithubAccount(
                 readBoundPluginEventTrigger(automationOrigin.automationId, pullRequestCause, payload),
               );
               if (preferredAccount) admittedPullRequest = { ...facts.data, preferredAccount };
@@ -6464,7 +6467,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 || (pr.data.baseRepositoryId !== undefined && pr.data.baseRepositoryId !== saved.repositoryId)) return null;
 
               const credentialRef = QualifiedConnectedAccountRefSchema.safeParse(config.credentialRef);
-              const account = provider === 'github' ? await readTriggerPublicationAccount(trigger)
+              const account = provider === 'github' ? await readTriggerGithubAccount(trigger)
                 : credentialRef.success ? credentialRef.data : null;
               if (!account) return null;
               const providerId = provider === 'github'

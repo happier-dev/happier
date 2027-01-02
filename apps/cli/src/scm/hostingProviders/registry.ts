@@ -39,6 +39,14 @@ export type ScmHostingProviderRuntimeBinding = Readonly<{
     registration: ScmHostingProviderRuntimeRegistration;
 }>;
 
+export function runWithScmHostingProviderBinding<T>(binding: ScmHostingProviderRuntimeBinding, run: () => T): T {
+    return runWithHostingProviderExecutionAuthority({
+        pluginId: binding.pluginId,
+        occurrenceId: binding.occurrenceId,
+        contributionId: binding.registration.id,
+    }, run);
+}
+
 type ScmHostingProviderRegistryDiagnostic = HostingProviderRegistryDiagnostic;
 
 type ResolvedScmHostingProvider = ScmHostingProviderDescriptor & Readonly<{
@@ -239,12 +247,8 @@ function bindRuntimeCapability<TCapability extends object>(
             const method = value as (...args: readonly unknown[]) => unknown;
             const cached = boundMethods.get(property);
             if (cached) return cached;
-            const bound = Object.freeze((...args: readonly unknown[]) => runWithHostingProviderExecutionAuthority(
-                {
-                    pluginId: binding.pluginId,
-                    occurrenceId: binding.occurrenceId,
-                    contributionId: binding.registration.id,
-                },
+            const bound = Object.freeze((...args: readonly unknown[]) => runWithScmHostingProviderBinding(
+                binding,
                 () => {
                     const invokeLocal = () => Reflect.apply(method, target, runtimeServices
                         ? [{ ...readRecord(args[0]), runtimeServices: readRecord(args[0]).runtimeServices ?? runtimeServices }, ...args.slice(1)]

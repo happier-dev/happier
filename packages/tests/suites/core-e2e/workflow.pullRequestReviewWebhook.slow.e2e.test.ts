@@ -23,7 +23,8 @@ import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountStatusR
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema,
+  type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createPullRequestReviewWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isWorkflowAdmissionReviewInvocationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -545,8 +546,9 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
     assert(started);
     return started;
   });
-  const settle = async (runId: string) => WorkflowRunWaitResultV1Schema.parse(result('observe the Review starter Run',
-    await actor.execute('workflow.run.wait', { runId, conditions: ['terminal', 'attention'], timeoutSeconds: 180 })));
+  const settle = async (runId: string, conditions: readonly WorkflowRunWaitConditionV1[] = ['terminal', 'attention']) =>
+    WorkflowRunWaitResultV1Schema.parse(result('observe the Review starter Run',
+      await actor.execute('workflow.run.wait', { runId, conditions, timeoutSeconds: 180 })));
   const invocations = async (runId: string) => WorkflowInvocationListResultV1Schema.parse(result('read the starter invocation result',
     await actor.execute('workflow.run.invocations.list', { runId, includeContent: true })));
   const deliveryId = randomUUID();
@@ -613,7 +615,8 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
 
   await deliver(provider.body('moved'));
   const moved = await observeNextRun([started.id]);
-  const movedOutcome = await settle(moved.id);
+  // An unseen failure can also need attention; this case requires the terminal refusal.
+  const movedOutcome = await settle(moved.id, ['terminal']);
   expect(movedOutcome.observation).toBe('terminal');
   if (forge === 'github' && movedOutcome.run.errorCode === WORKFLOW_PR_HEAD_UNAVAILABLE_V1) {
     expect(movedOutcome.run.state).toBe('failed');
