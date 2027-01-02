@@ -17,7 +17,7 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
  */
 export function useSessionPendingActivationPresentation(input: Readonly<{
     sessionId: string;
-    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'modelModeUpdatedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement' | 'replacementContinuation'>;
+    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'modelModeUpdatedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement' | 'replacementContinuation' | 'ownerAccountId'>;
     /** The Session's owner metadata view (explicit stop lives there); null when unreadable. */
     ownerMetadata: unknown;
     /** Canonical Machine reachability; `null` while unknown. */
@@ -59,8 +59,9 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         ? null : session.pendingActivationAuthorization;
     const presentation = React.useMemo(() => (suppressed && !input.startingInput && authorization?.status !== 'waiting') || continuesInNewSession ? null : resolvePendingActivationBanner({
         authorization, activeAt: session.activeAt, active: session.active, startingInput: input.startingInput,
+        ownerAccountId: session.ownerAccountId,
         machineReachable, canWrite, canStart, viewerRentsMachine, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
     }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, continuesInNewSession, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
-        session.active, session.activeAt, authorization, suppressed, input.startingInput]);
+        session.active, session.activeAt, session.ownerAccountId, authorization, suppressed, input.startingInput]);
     return { presentation, deliveryFailure, deliveryFailureMessage, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

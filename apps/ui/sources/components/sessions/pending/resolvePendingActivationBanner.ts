@@ -4,6 +4,7 @@ import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/ses
 import type { SessionAutoResumeAdmissionV1, SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import { isNextTurnHostInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 
 export type PendingActivationBannerPresentation = Readonly<{
@@ -76,6 +77,7 @@ export function resolvePendingActivationBanner(input: Readonly<{
     resumingAt?: number | null;
     startingInput?: boolean;
     pendingMessages: readonly PendingMessage[];
+    ownerAccountId?: string;
     managedWakeProjection?: ManagedWakeProjection | null;
     autoResumeAdmission?: SessionAutoResumeAdmissionV1;
     holdCause?: SessionInputHeldCauseV1 | null;
@@ -86,7 +88,9 @@ export function resolvePendingActivationBanner(input: Readonly<{
     }
     const canStart = input.canStart !== false;
     const managedWakeProjection = input.managedWakeProjection;
-    const rows = input.pendingMessages.filter(isEligiblePendingUserRow).sort(comparePendingRows);
+    const rows = input.pendingMessages
+        .filter(row => isEligiblePendingUserRow(row) && !isNextTurnHostInput(row, input.ownerAccountId))
+        .sort(comparePendingRows);
     // Home says this only to an Embed's visitor. It is all they learn, whatever else is known about the computer.
     const waitsForPerson = input.active ? undefined : rows.find(row => row.pendingActivationHoldReason === 'waits_for_person');
     if (waitsForPerson) return { kind: 'waiting_for_owner', row: waitsForPerson, holdReason: 'waits_for_person',
@@ -118,8 +122,7 @@ export function resolvePendingActivationBanner(input: Readonly<{
     if (managedWakeProjection) {
         // The managed badge owns observed native stages, including runtime resume,
         // absence and uncertain custody; the generic banner must not reinterpret them.
-        const row = input.pendingMessages.filter(isEligiblePendingUserRow)
-            .find(candidate => candidate.localId === input.authorization?.requestId) ?? null;
+        const row = rows.find(candidate => candidate.localId === input.authorization?.requestId) ?? null;
         // Stopped input needs the same recovery as before its first wake
         // attempt. Keep native progress in the badge; rearming uses the existing
         // queue status line and its Process when online control.

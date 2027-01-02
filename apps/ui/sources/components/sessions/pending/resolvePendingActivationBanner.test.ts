@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+
 import { resolvePendingActivationBanner } from './resolvePendingActivationBanner';
 import { deriveManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 import { PendingActivationAuthorizationV1Schema, type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -16,6 +18,20 @@ const rows = [
 ];
 
 describe('resolvePendingActivationBanner', () => {
+    it('offers no resume for a quiet Follow note, and offers it for the person’s queued message', () => {
+        const note = {
+            ...rows[0],
+            pendingHostFollowInput: SessionFollowInputV1Schema.parse({
+                v: 1, delivery: 'next_turn', event: { kind: 'finished' },
+                original: { sourceSessionId: 'source', sourceTurn: { id: 'turn-first', status: 'completed' } },
+            }),
+        };
+        const stopped = { activeAt: 100, active: false, machineReachable: true, canWrite: true };
+        expect(resolvePendingActivationBanner({ ...stopped, pendingMessages: [note] })).toBeNull();
+        expect(resolvePendingActivationBanner({ ...stopped, pendingMessages: [note, rows[1]] }))
+            .toMatchObject({ kind: 'queued', row: { localId: 'p2' }, primaryAction: 'resume' });
+    });
+
     it('says the failed activation cause once, for its own blocked input only; the row repeats nothing', () => {
         const session = { activeAt: 100, pendingActivationAuthorization: failed,
             pendingActivationFailureDetails: { reason: 'spawn-rejected' as const,
