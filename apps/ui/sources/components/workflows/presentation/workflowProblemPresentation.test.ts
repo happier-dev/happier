@@ -922,6 +922,11 @@ describe('workflowProblemPresentation', () => {
         expect(describeKnownWorkflowRunFailure('selectionRequired')).toMatchObject({ message: 'workflows.problem.preExecution.engineUnavailable' });
     });
 
+    it('says to turn off the PDF when a scheduled digest went to a destination that only takes text', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'notification_attachments_unsupported' }))
+            .toMatchObject({ message: 'boards.digest.pdfUnsupported' });
+    });
+
     it('tells a person which working copy to choose when a start by itself was refused', () => {
         expect(describeKnownWorkflowRunFailure('session_checkout_choice_required')).toMatchObject({ message: 'profiles.launchCheckout.askRefused' });
         expect(describeKnownWorkflowRunFailure('session_checkout_choice_unavailable')).toMatchObject({ message: 'profiles.launchCheckout.unreadable' });

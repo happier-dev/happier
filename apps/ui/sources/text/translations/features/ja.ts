@@ -5319,6 +5319,7 @@ const ja: BoardsTranslations = {
         testSentIncomplete: "テストダイジェストを送信しましたが、一部のウィジェットを読み取れませんでした",
         testFailed: "テストを送信できませんでした",
         testSettingsWithheld: "このコンピューターでは通知設定を開けないため、ダイジェストの送信には自分のコンピューターを選んでください。",
+        pdfUnsupported: "この送信先は PDF を受け取れません。テキストを送るには「PDF を添付」をオフにしてください。",
         saveFailed: "ダイジェストを保存できませんでした",
         attachPdf: "PDF を添付",
         downloadPdf: "PDF をダウンロード",

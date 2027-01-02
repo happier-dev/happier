@@ -261,7 +261,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
             const message = failure?.rawCode === 'notification_delivery_unavailable' || !(error instanceof Error)
                 ? t('boards.digest.testFailed')
                 : error.message;
-            const recovery = failure?.rawCode === 'requester_account_material_unavailable'
+            const recovery = failure && failure.rawCode !== 'notification_delivery_unavailable'
                 ? resolveActionExecutionFailureMessage(failure.actionFailure, message, { boardDigestTest: true })
                 : null;
             setStatus(withMissedRecipients(recovery ?? message, delivery?.data?.notReached));

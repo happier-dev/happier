@@ -108,6 +108,7 @@ export type BoardsTranslations = Readonly<{
         testSentIncomplete: string;
         testFailed: string;
         testSettingsWithheld: string;
+        pdfUnsupported: string;
         saveFailed: string;
         attachPdf: string;
         downloadPdf: string;
@@ -289,6 +290,7 @@ export const en: BoardsTranslations = {
         testSentIncomplete: "Test digest sent, but not every widget could be read",
         testFailed: "Couldn't send the test",
         testSettingsWithheld: "This computer can’t open your notification settings, so choose one of your own computers to send the digest.",
+        pdfUnsupported: "This destination can’t take a PDF. Turn off Attach a PDF to send the text.",
         saveFailed: "Couldn't save the digest",
         attachPdf: "Attach a PDF",
         downloadPdf: "Download PDF",

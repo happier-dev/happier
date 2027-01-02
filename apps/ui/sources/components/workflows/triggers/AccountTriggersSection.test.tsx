@@ -5257,6 +5257,24 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
+    it('says to turn off the PDF when the chosen destination only takes text', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const refusal = 'notification_attachments_unsupported';
+        // The receiving Machine's refusal is the boundary: a text-only destination answers with its code alone.
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0,
+            execute: () => ({ refused: true }), failure: () => ({ errorCode: refusal, error: refusal }) });
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            await screen.pressByTestIdAsync('board-digest.test');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.pdfUnsupported')));
+            expect(screen.getTextContent()).not.toContain(refusal);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('explains a refused Board digest test and names its recipient in German', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const refusal = 'No notification destination confirmed delivery.';

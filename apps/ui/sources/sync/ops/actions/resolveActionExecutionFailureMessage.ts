@@ -355,6 +355,11 @@ export function describeQuestionAnswerRefusal(code: unknown): string | null {
     return refusal.success ? t(questionAnswerRefusalKeys[refusal.data]) : null;
 }
 
+/** A digest's destination only takes text. Its window and a scheduled digest's Run say the same. */
+export function describeNotificationAttachmentRefusal(code: unknown): string | null {
+    return code === 'notification_attachments_unsupported' ? t('boards.digest.pdfUnsupported') : null;
+}
+
 const savedKeyRefusalKeys = {
     plain_broker_signer_on_another_device: 'errors.sharedAccountOtherDevice',
     plain_broker_signer_changed: 'errors.sharedAccountDeviceChanged',
@@ -978,6 +983,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The refusal's cause names the question; its wrapper below is also what an API token or a plugin gets.
     const questionAnswerRefusal = describeQuestionAnswerRefusal(code);
     if (questionAnswerRefusal) return questionAnswerRefusal;
+    const attachmentRefusal = describeNotificationAttachmentRefusal(code);
+    if (attachmentRefusal) return attachmentRefusal;
     if (code === 'present_user_required') return t('askSomebody.needsPerson.action');
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
     if (teamAuthentication) return teamAuthentication;

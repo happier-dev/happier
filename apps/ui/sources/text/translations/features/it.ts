@@ -5368,6 +5368,7 @@ const it: BoardsTranslations = {
         testSentIncomplete: "Riepilogo di prova inviato, ma non è stato possibile leggere tutti i widget",
         testFailed: "Impossibile inviare la prova",
         testSettingsWithheld: "Questo computer non può aprire le tue impostazioni di notifica, quindi scegli uno dei tuoi computer per inviare il riepilogo.",
+        pdfUnsupported: "Questa destinazione non accetta PDF. Disattiva «Allega un PDF» per inviare il testo.",
         saveFailed: "Impossibile salvare il riepilogo",
         attachPdf: "Allega un PDF",
         downloadPdf: "Scarica PDF",

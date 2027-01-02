@@ -85,7 +85,7 @@ import { describeLeveledSettingPlace, isOwnLeveledSettingSource } from '@/compon
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import {
-    describeActionExecutionPrerequisite, describeConnectedAccountPoolRefusal, describeQuestionAnswerRefusal, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
+    describeActionExecutionPrerequisite, describeConnectedAccountPoolRefusal, describeNotificationAttachmentRefusal, describeQuestionAnswerRefusal, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
     describeTaskActionRefusal, presentActionExecutionFailure, resolveActionExecutionFailureMessage,
 } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -1116,7 +1116,7 @@ export function describeKnownWorkflowRunFailure(
     });
     const cause = formatApprovalDecisionFailureLabel(code) ?? describeMachinePoolRefusal(code)
         ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
-        ?? describeComputerNotReady(code);
+        ?? describeComputerNotReady(code) ?? describeNotificationAttachmentRefusal(code);
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
 }
 
