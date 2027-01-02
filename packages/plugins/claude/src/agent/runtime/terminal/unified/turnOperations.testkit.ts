@@ -2,7 +2,6 @@ import {
   adaptClaudeProviderOperationsForTest,
   createClaudeTestSessionRuntime,
   type ClaudeTestSessionRuntime,
-  type ClaudeRuntimeTurnOperations,
 } from '../../sessionRuntime.testkit.js';
 import {
   createClaudeUnifiedTerminalTurnOperations as createClaudeUnifiedTerminalProviderOperations,
@@ -11,7 +10,7 @@ import {
 } from './turnOperations.js';
 
 type ClaudeUnifiedTerminalTestOperations =
-  ClaudeUnifiedTerminalNativeRuntime & ClaudeRuntimeTurnOperations;
+  ReturnType<typeof adaptClaudeProviderOperationsForTest<ClaudeUnifiedTerminalNativeRuntime>>;
 
 export function createClaudeUnifiedTerminalTurnOperations(
   params: ClaudeUnifiedTerminalTurnOperationsParams & Readonly<{ nativeOperationsOnly: true }>,

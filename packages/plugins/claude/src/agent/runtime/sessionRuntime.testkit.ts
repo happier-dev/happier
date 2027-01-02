@@ -34,7 +34,7 @@ type ClaudeTestPermissionDecision = Readonly<{
 }>;
 export type ClaudeRuntimePromptSendMeta = ClaudeProviderPromptSendMeta;
 
-export type ClaudeRuntimeTurnOperations = Readonly<{
+type ClaudeTestTurnMethods = Readonly<{
     beginTurnLifecycle(): void;
     startProviderSession(opts?: Readonly<Record<string, unknown>>): Promise<string | null | Readonly<Record<string, unknown>>>;
     sendTurnPrompt(prompt: string, meta?: ClaudeRuntimePromptSendMeta): Promise<ClaudeRuntimePromptSubmissionOutcome>;
@@ -50,17 +50,19 @@ export type ClaudeRuntimeTurnOperations = Readonly<{
     updateSessionRuntimeConfig(
         update: ClaudeProviderConfigurationUpdate,
     ): Promise<ClaudeProviderConfigurationOutcome | void>;
-    setOnPromptDeliveryOutcome(handler: ClaudeProviderPromptDeliveryOutcomeCallback | null): void;
     resetOrDisposeRuntime(
         reason?: ClaudeProviderDisposeReason | Readonly<{ reason?: ClaudeProviderDisposeReason }>,
     ): Promise<void>;
 }>;
 
-export function adaptClaudeProviderOperationsForTest<
-    TOperations extends ClaudeProviderOperations & Pick<ClaudeRuntimeTurnOperations, 'setOnPromptDeliveryOutcome'>,
->(
+export type ClaudeRuntimeTurnOperations<TDeliveryHandler = ClaudeProviderPromptDeliveryOutcomeCallback> =
+    ClaudeTestTurnMethods & Readonly<{
+        setOnPromptDeliveryOutcome(handler: TDeliveryHandler | null): void;
+    }>;
+
+export function adaptClaudeProviderOperationsForTest<TOperations extends ClaudeProviderOperations>(
     operations: TOperations,
-): TOperations & ClaudeRuntimeTurnOperations {
+): TOperations & ClaudeTestTurnMethods {
     return Object.freeze({
         ...operations,
         beginTurnLifecycle: () => operations.beginProviderTurn(),
@@ -80,7 +82,9 @@ export function adaptClaudeProviderOperationsForTest<
     });
 }
 
-export type ClaudeTestSessionRuntime<TOperations extends ClaudeRuntimeTurnOperations = ClaudeRuntimeTurnOperations> =
+export type ClaudeTestSessionRuntime<
+    TOperations extends ClaudeRuntimeTurnOperations<null> = ClaudeRuntimeTurnOperations,
+> =
     TOperations & Readonly<{
         identity: Readonly<{
             read(): Readonly<{ providerSessionId: string | null }>;
@@ -102,7 +106,6 @@ export type ClaudeTestSessionRuntime<TOperations extends ClaudeRuntimeTurnOperat
         updateConfig(
             update: ClaudeProviderConfigurationUpdate,
         ): Promise<ClaudeProviderConfigurationOutcome | void>;
-        setOnPromptDeliveryOutcome(handler: ClaudeProviderPromptDeliveryOutcomeCallback | null): void;
         dispose(reason?: ClaudeProviderDisposeReason): Promise<void>;
     }>;
 
@@ -179,7 +182,7 @@ function normalizeDisposeReason(
     return reason;
 }
 
-export function createClaudeTestSessionRuntime<TOperations extends ClaudeRuntimeTurnOperations>(
+export function createClaudeTestSessionRuntime<TOperations extends ClaudeRuntimeTurnOperations<null>>(
     operations: TOperations,
 ): ClaudeTestSessionRuntime<TOperations> {
     const subscribers = new Set<(event: ClaudeProviderEvent) => void>();
@@ -243,14 +246,11 @@ export function createClaudeTestSessionRuntime<TOperations extends ClaudeRuntime
                 await operations.respondToPermission(decision.requestId, decision.approved),
         }),
         updateConfig: async (update) => await operations.updateSessionRuntimeConfig(update),
-        setOnPromptDeliveryOutcome(handler) {
-            operations.setOnPromptDeliveryOutcome(handler);
-        },
         dispose: async (reason) => {
             operations.setOnPromptDeliveryOutcome(null);
             unsubscribeOperations();
             subscribers.clear();
             await operations.resetOrDisposeRuntime(normalizeDisposeReason(reason));
         },
-    }) as ClaudeTestSessionRuntime<TOperations>;
+    });
 }

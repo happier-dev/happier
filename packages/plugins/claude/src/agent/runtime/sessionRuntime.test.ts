@@ -4,14 +4,12 @@ import {
     createClaudeTestSessionRuntime,
     type ClaudeRuntimeTurnOperations,
 } from './sessionRuntime.testkit.js';
-import type {
-    ClaudeProviderPromptDeliveryOutcome,
-    ClaudeProviderPromptDeliveryOutcomeCallback,
-} from './providerOperations.js';
+import type { ClaudeProviderPromptDeliveryOutcome } from './providerOperations.js';
 import type { ClaudeProviderEvent } from './providerEvents.js';
+import type { ClaudeUnifiedPromptDeliveryOutcome } from './terminal/unified/turnOperations.js';
 
-function createRecordingOperations(): Readonly<{
-    operations: ClaudeRuntimeTurnOperations;
+function createRecordingOperations<TOutcome = ClaudeProviderPromptDeliveryOutcome>(): Readonly<{
+    operations: ClaudeRuntimeTurnOperations<(outcome: TOutcome) => void>;
     normalPrompts: Array<Readonly<{
         prompt: string;
         meta?: Readonly<{
@@ -26,7 +24,7 @@ function createRecordingOperations(): Readonly<{
             userMessageSeqs?: readonly number[];
         }>;
     }>>;
-    emitDeliveryOutcome(outcome: ClaudeProviderPromptDeliveryOutcome): void;
+    emitDeliveryOutcome(outcome: TOutcome): void;
 }> {
     const normalPrompts: Array<Readonly<{
         prompt: string;
@@ -43,8 +41,8 @@ function createRecordingOperations(): Readonly<{
         }>;
     }>> = [];
     const eventHandlers = new Set<(event: ClaudeProviderEvent) => void>();
-    let deliveryOutcomeHandler: ClaudeProviderPromptDeliveryOutcomeCallback | null = null;
-    const operations: ClaudeRuntimeTurnOperations = {
+    let deliveryOutcomeHandler: ((outcome: TOutcome) => void) | null = null;
+    const operations: ClaudeRuntimeTurnOperations<(outcome: TOutcome) => void> = {
         beginTurnLifecycle() {},
         async startProviderSession() {
             return null;
@@ -136,5 +134,29 @@ describe('createClaudeTestSessionRuntime', () => {
             userMessageSeq: 45,
             userMessageSeqs: [45],
         }]);
+    });
+
+    it('forwards a native queued steer refusal and unsubscribes on disposal', async () => {
+        const { operations, emitDeliveryOutcome } = createRecordingOperations<ClaudeUnifiedPromptDeliveryOutcome>();
+        const runtime = createClaudeTestSessionRuntime(operations);
+        const outcomes: ClaudeUnifiedPromptDeliveryOutcome[] = [];
+        runtime.setOnPromptDeliveryOutcome((outcome) => outcomes.push(outcome));
+
+        const refusal = {
+            type: 'steer_not_received',
+            code: 'conditional_steer_unavailable',
+            localIds: ['local-steer'],
+            userMessageSeq: 46,
+            userMessageSeqs: [46],
+            retryable: true,
+            reason: 'Claude exited before consuming the queued steer.',
+        } satisfies ClaudeUnifiedPromptDeliveryOutcome;
+
+        emitDeliveryOutcome(refusal);
+        expect(outcomes).toEqual([refusal]);
+
+        await runtime.dispose();
+        emitDeliveryOutcome(refusal);
+        expect(outcomes).toEqual([refusal]);
     });
 });
