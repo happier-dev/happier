@@ -81,6 +81,7 @@ const SESSION_PAGE = defineSettingsPage({
             settings: {
                 suggestCompaction: {},
                 planStepsGuidance: {},
+                workingWithHelpersGuidance: {},
                 visualSuggestions: {},
                 sessionStatusGuidance: {},
                 decisionRequests: {},

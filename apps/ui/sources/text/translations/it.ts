@@ -16819,6 +16819,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "Consenti all’agente di compattare la conversazione dopo una parte importante del lavoro in una sessione lunga.",
               planStepsGuidanceTitle: "Chiedi agli agenti di tenere un piano",
               planStepsGuidanceDescription: "Gli agenti elencano i passaggi dei lavori più lunghi e segnano i progressi, così puoi seguirli.",
+              workingWithHelpersGuidanceTitle: "Chiedi agli agenti di lavorare con assistenti",
+              workingWithHelpersGuidanceDescription: "Gli agenti ricevono consigli su quando coinvolgere assistenti e come riferire. Disattivato: possono farlo comunque.",
               visualSuggestionsTitle: "Suggerisci elementi visivi",
               visualSuggestionsDescription: "Gli agenti possono rispondere con un grafico, una tabella o un diagramma quando spiega più del testo. Puoi sempre chiederne uno quando vuoi.",
               sessionStatusGuidanceTitle: "Mantieni aggiornato lo stato della sessione",

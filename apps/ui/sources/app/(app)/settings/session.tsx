@@ -558,6 +558,20 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                         onPress={() => { void setSetting(SESSION_SETTINGS.settings.planStepsGuidance, !normalizedCodingPromptBehavior.planStepsGuidance); }}
                     />
                 </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.workingWithHelpersGuidance}>
+                    <Item
+                        testID="settings-session-working-with-helpers"
+                        title={t(SESSION_SETTINGS.settings.workingWithHelpersGuidance.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.workingWithHelpersGuidanceDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-working-with-helpers-switch"
+                            value={normalizedCodingPromptBehavior.workingWithHelpersGuidance}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.workingWithHelpersGuidance, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.workingWithHelpersGuidance, !normalizedCodingPromptBehavior.workingWithHelpersGuidance); }}
+                    />
+                </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.visualSuggestions}>
                     <Item
                         testID="settings-session-visual-suggestions"

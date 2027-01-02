@@ -90,7 +90,7 @@ describe('Session settings (prompt personalization)', () => {
             compaction()!.props.rightElement.props.onValueChange(true);
             await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toEqual({
                 v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'disabled', sessionCompactionNudge: true,
-                planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true,
+                planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true,
             }));
         });
         await act(async () => {
@@ -103,6 +103,7 @@ describe('Session settings (prompt personalization)', () => {
 
     it.each([
         ['planStepsGuidance', 'settings-session-plan-steps-guidance'],
+        ['workingWithHelpersGuidance', 'settings-session-working-with-helpers'],
         ['visualSuggestions', 'settings-session-visual-suggestions'],
         ['sessionStatusGuidance', 'settings-session-status-guidance'],
         ['decisionRequests', 'settings-session-decision-requests'],

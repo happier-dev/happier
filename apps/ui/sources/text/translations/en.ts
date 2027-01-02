@@ -18144,6 +18144,8 @@ const enSettingsSession = {
     sessionCompactionNudgeDescription: "Let the agent compact after a large piece of work in a long session.",
     planStepsGuidanceTitle: "Ask agents to keep a plan",
     planStepsGuidanceDescription: "Agents list the steps of longer work and mark progress, so you can follow it.",
+    workingWithHelpersGuidanceTitle: "Ask agents to work with helpers",
+    workingWithHelpersGuidanceDescription: "Agents get advice on when to bring in helpers and how to report back. Off: they can still do it.",
     visualSuggestionsTitle: "Suggest visuals",
     visualSuggestionsDescription: "Agents may answer with a chart, table or diagram when it explains more than text. You can still ask for one anytime.",
     sessionStatusGuidanceTitle: "Keep session status up to date",

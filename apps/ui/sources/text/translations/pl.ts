@@ -16422,6 +16422,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "Pozwól agentowi skrócić rozmowę po ukończeniu dużej części pracy w długiej sesji.",
               planStepsGuidanceTitle: "Proś agentów o prowadzenie planu",
               planStepsGuidanceDescription: "Agenci wypisują kroki dłuższej pracy i oznaczają postęp, aby można go było śledzić.",
+              workingWithHelpersGuidanceTitle: "Proś agentów o pracę z pomocnikami",
+              workingWithHelpersGuidanceDescription: "Agenci dostają wskazówki, kiedy włączyć pomocników i jak zdawać relację. Wyłączone: nadal mogą to robić.",
               visualSuggestionsTitle: "Sugeruj wizualizacje",
               visualSuggestionsDescription: "Agenci mogą odpowiedzieć wykresem, tabelą lub diagramem, gdy wyjaśnia to więcej niż tekst. Zawsze możesz też sam o to poprosić.",
               sessionStatusGuidanceTitle: "Aktualizuj status sesji",

@@ -138,6 +138,7 @@ describe('settings', () => {
                 sessionTitleUpdates: 'background',
                 sessionCompactionNudge: false,
                 planStepsGuidance: true,
+                workingWithHelpersGuidance: true,
                 visualSuggestions: true,
                 sessionStatusGuidance: true,
                 decisionRequests: true,

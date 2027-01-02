@@ -16581,6 +16581,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "Lass den Agenten nach einem großen Arbeitsschritt in einer langen Session das Gespräch zusammenfassen.",
               planStepsGuidanceTitle: "Agenten einen Plan führen lassen",
               planStepsGuidanceDescription: "Agenten listen die Schritte längerer Arbeit auf und markieren den Fortschritt, damit du ihn verfolgen kannst.",
+              workingWithHelpersGuidanceTitle: "Agenten mit Helfern arbeiten lassen",
+              workingWithHelpersGuidanceDescription: "Agenten bekommen Rat, wann sie Helfer dazuholen und wie sie zurückmelden. Aus: Sie können es trotzdem.",
               visualSuggestionsTitle: "Visualisierungen vorschlagen",
               visualSuggestionsDescription: "Agenten können mit einem Diagramm, einer Tabelle oder einer Grafik antworten, wenn das mehr erklärt als Text. Du kannst jederzeit selbst danach fragen.",
               sessionStatusGuidanceTitle: "Session-Status aktuell halten",

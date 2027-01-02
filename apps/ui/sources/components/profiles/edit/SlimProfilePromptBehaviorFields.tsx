@@ -21,7 +21,7 @@ export function SlimProfilePromptBehaviorFields(props: Readonly<{
     const accountBehavior = resolveCodingPromptBehaviorV1({
         codingPromptBehaviorV1: useScopedAccountSetting(props.scope, 'codingPromptBehaviorV1'),
     });
-    const [openMenu, setOpenMenu] = React.useState<'title' | 'responses' | null>(null);
+    const [openMenu, setOpenMenu] = React.useState<'title' | 'responses' | 'helpers' | null>(null);
 
     const update = React.useCallback((patch: Partial<CodingPromptBehaviorOverridesV1>) => {
         const next = { ...props.value, ...patch };
@@ -39,6 +39,8 @@ export function SlimProfilePromptBehaviorFields(props: Readonly<{
             ? t('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingTitle')
             : null;
     const responseOverride = props.value?.responseOptions;
+    const helpersOverride = props.value?.workingWithHelpersGuidance;
+    const accountHelpersLabel = t(accountBehavior.workingWithHelpersGuidance ? 'common.enabled' : 'common.disabled');
 
     return <ItemGroup
         title={t('settingsSession.promptPersonalization.title')}
@@ -120,6 +122,38 @@ export function SlimProfilePromptBehaviorFields(props: Readonly<{
             ]}
             onSelect={(id) => {
                 update({ responseOptions: id === INHERIT ? undefined : id as 'agent' | 'disabled' });
+                setOpenMenu(null);
+            }}
+        />
+        <DropdownMenu
+            open={openMenu === 'helpers'}
+            onOpenChange={(open) => setOpenMenu(open ? 'helpers' : null)}
+            variant="selectable"
+            search={false}
+            showCategoryTitles={false}
+            matchTriggerWidth
+            connectToTrigger
+            rowKind="item"
+            selectedId={helpersOverride === undefined ? INHERIT : helpersOverride ? 'on' : 'off'}
+            itemTrigger={{
+                title: t('settingsSession.promptPersonalization.workingWithHelpersGuidanceTitle'),
+                subtitle: helpersOverride === undefined
+                    ? t('profiles.defaultPermissions.accountDefaultSubtitle', { label: accountHelpersLabel })
+                    : t('settingsSession.promptPersonalization.workingWithHelpersGuidanceDescription'),
+                showSelectedSubtitle: false,
+                itemProps: { testID: 'profile-prompt-working-with-helpers-trigger' },
+            }}
+            items={[
+                {
+                    id: INHERIT,
+                    title: t('profiles.defaultPermissions.useAccountDefault'),
+                    subtitle: t('profiles.defaultPermissions.currently', { label: accountHelpersLabel }),
+                },
+                { id: 'on', title: t('common.enabled') },
+                { id: 'off', title: t('common.disabled') },
+            ]}
+            onSelect={(id) => {
+                update({ workingWithHelpersGuidance: id === INHERIT ? undefined : id === 'on' });
                 setOpenMenu(null);
             }}
         />

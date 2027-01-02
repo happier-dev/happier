@@ -15842,6 +15842,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "Permet que l’agent compacti la conversa després d’una part important de la feina en una sessió llarga.",
               planStepsGuidanceTitle: "Demana als agents que mantinguin un pla",
               planStepsGuidanceDescription: "Els agents enumeren els passos de les feines llargues i marquen el progrés perquè el puguis seguir.",
+              workingWithHelpersGuidanceTitle: "Demana als agents que treballin amb ajudants",
+              workingWithHelpersGuidanceDescription: "Els agents reben consells sobre quan fer venir ajudants i com informar-ne. Desactivat: encara ho poden fer.",
               visualSuggestionsTitle: "Suggereix elements visuals",
               visualSuggestionsDescription: "Els agents poden respondre amb un gràfic, una taula o un diagrama quan expliqui més que el text. Sempre pots demanar-ne un.",
               sessionStatusGuidanceTitle: "Mantén l’estat de la sessió al dia",

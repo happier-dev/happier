@@ -364,6 +364,15 @@ describe('SearchSettingsView', () => {
         expect(onChange).toHaveBeenCalledWith({ sessionTitleUpdates: 'session_agent' });
     });
 
+    it('keeps the advice to work with helpers on or off in a Profile', async () => {
+        const { SlimProfilePromptBehaviorFields } = await import('@/components/profiles/edit/SlimProfilePromptBehaviorFields');
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const onChange = vi.fn();
+        const screen = await renderScreen(<SlimProfilePromptBehaviorFields value={{ sessionTitleUpdates: 'initial' }} onChange={onChange} />);
+        await chooseDropdownMenuItem(screen, 'profile-prompt-working-with-helpers-trigger', 'off');
+        expect(onChange).toHaveBeenCalledWith({ sessionTitleUpdates: 'initial', workingWithHelpersGuidance: false });
+    });
+
     it('shows the selected Machine’s saved Off choice when Background tasks opens with the Summarizer collapsed', async () => {
         installDaemons({}, { second: { hints: { summarizerRunner: null } } });
         await account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory);

@@ -16892,6 +16892,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "長いセッションで大きな作業を終えた後に、エージェントが会話を圧縮できるようにします。",
               planStepsGuidanceTitle: "エージェントに計画を立てさせる",
               planStepsGuidanceDescription: "長めの作業では、エージェントが手順を一覧にして進捗を記録するので、流れを追えます。",
+              workingWithHelpersGuidanceTitle: "エージェントにヘルパーと作業させる",
+              workingWithHelpersGuidanceDescription: "ヘルパーを呼ぶタイミングと報告のしかたをエージェントに助言します。オフでも、ヘルパーは使えます。",
               visualSuggestionsTitle: "ビジュアルを提案する",
               visualSuggestionsDescription: "文章より伝わるときは、エージェントがグラフ・表・図で回答することがあります。いつでも自分から依頼することもできます。",
               sessionStatusGuidanceTitle: "セッションの状況を最新に保つ",

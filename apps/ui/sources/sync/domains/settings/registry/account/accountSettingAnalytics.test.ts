@@ -16,7 +16,7 @@ describe('Account setting analytics presentation', () => {
         expect(ACCOUNT_SETTING_ANALYTICS.codingPromptBehaviorV1?.serializeCurrentProperties?.({
             sessionCompactionNudge: true, privateText: 'not telemetry',
         })).toEqual({ sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: true,
-            planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+            planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
     });
 
     it('attaches metadata to Protocol definitions without rebuilding persistence artifacts', () => {
@@ -37,7 +37,7 @@ describe('Account setting analytics presentation', () => {
         expect(ACCOUNT_SETTING_DEFINITIONS.codingPromptBehaviorV1.analytics?.serializeCurrentProperties?.({
             sessionCompactionNudge: true, privateText: 'not telemetry',
         })).toEqual({ sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: true,
-            planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+            planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
     });
 
     it('keeps non-Voice account presentation modules free of schema/default constructors', () => {

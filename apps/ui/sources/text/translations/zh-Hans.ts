@@ -16194,6 +16194,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "允许代理在长会话中完成一大段工作后压缩对话。",
               planStepsGuidanceTitle: "让代理维护计划",
               planStepsGuidanceDescription: "代理会列出较长工作的步骤并标记进度，方便你跟进。",
+              workingWithHelpersGuidanceTitle: "让代理与助手协作",
+              workingWithHelpersGuidanceDescription: "代理会得到建议：何时请助手参与，以及如何汇报。关闭后，它们仍可以这样做。",
               visualSuggestionsTitle: "建议使用可视化内容",
               visualSuggestionsDescription: "当图表、表格或示意图比文字更清楚时，代理可能会以此回答。你随时都可以主动要求。",
               sessionStatusGuidanceTitle: "保持会话状态更新",

@@ -16444,6 +16444,8 @@ settingsSession: {
               sessionCompactionNudgeDescription: "Разрешить агенту сжимать беседу после завершения крупной части работы в долгом сеансе.",
               planStepsGuidanceTitle: "Просить агентов вести план",
               planStepsGuidanceDescription: "Агенты перечисляют шаги долгой работы и отмечают прогресс, чтобы вы могли за ним следить.",
+              workingWithHelpersGuidanceTitle: "Просить агентов работать с помощниками",
+              workingWithHelpersGuidanceDescription: "Агенты получают советы, когда привлекать помощников и как отчитываться. Выключено: они всё равно могут это делать.",
               visualSuggestionsTitle: "Предлагать визуализации",
               visualSuggestionsDescription: "Агенты могут ответить графиком, таблицей или диаграммой, если это нагляднее текста. Вы всегда можете попросить об этом сами.",
               sessionStatusGuidanceTitle: "Обновлять статус сеанса",
