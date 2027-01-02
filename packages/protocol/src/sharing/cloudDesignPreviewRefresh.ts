@@ -22,11 +22,16 @@ type DesignPublicationCodec = Readonly<{
 type DesignPublicationFailure = (code: string) => Error;
 type PublicationTarget = Readonly<{ artifactId: string; shareId: string }>;
 
+/** The public Cloud copy never carries where the owner listed the preview: that address can belong to a private service. */
+function publicCloudHeader({ publishedAs: _publishedAs, ...header }: FrozenCloudDesign['header']): FrozenCloudDesign['header'] {
+    return header;
+}
+
 export async function sealFrozenCloudDesign(source: FrozenCloudDesign, codec: DesignPublicationCodec,
     randomBlobId: () => string, failure: DesignPublicationFailure,
 ): Promise<Pick<CloudDesignPreviewPublicationCreateV1, 'header' | 'body' | 'blob'>> {
     if (source.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) throw failure('artifact_kind_not_shareable');
-    const header = await codec.encryptHeader(source.header);
+    const header = await codec.encryptHeader(publicCloudHeader(source.header));
     if (typeof source.body === 'string') return { header, body: await codec.encryptBody({ body: source.body }) };
     if (!source.binary) throw failure('artifact_content_unavailable');
     // The destination owns its own immutable blob IDs, including on an explicit re-publish of the same source revision.
@@ -68,7 +73,7 @@ export async function refreshFrozenCloudDesign({ artifactId, shareId, source, si
         const capturedBody = typeof source.body === 'object' && bodyContent.body !== null && typeof bodyContent.body === 'object'
             ? { ...source.body, blobId: bodyContent.body.blobId } : source.body;
         signal?.throwIfAborted();
-        if (pluginJsonValuesEqual(headerContent, source.header) && pluginJsonValuesEqual(bodyContent.body, capturedBody)) return current;
+        if (pluginJsonValuesEqual(headerContent, publicCloudHeader(source.header)) && pluginJsonValuesEqual(bodyContent.body, capturedBody)) return current;
         const { header, body, blob } = await sealFrozenCloudDesign(source, codec, randomBlobId, failure);
         signal?.throwIfAborted();
         return await update({ artifactId, shareId }, {

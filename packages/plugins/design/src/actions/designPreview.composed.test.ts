@@ -17,7 +17,7 @@ import { createArtifactPublicLinkActionsV1 } from '../../../../protocol/src/acti
 import { createActionExecuteFailureError } from '../../../../protocol/src/actions/actionExecutionResult.js';
 import { readDesignPreviewFrozenV1 } from '../../../../protocol/src/artifacts/artifactKindV1.js';
 import { StorePublishedAsV1Schema, type StorePublishedAsV1 } from '../../../../protocol/src/registries/registryCopyLineageSchemasV1.js';
-import { refreshFrozenCloudDesign } from '../../../../protocol/src/sharing/cloudDesignPreviewRefresh.js';
+import { refreshFrozenCloudDesign, sealFrozenCloudDesign } from '../../../../protocol/src/sharing/cloudDesignPreviewRefresh.js';
 import { CloudDesignPreviewPublicationV1Schema, type CloudDesignPreviewPublicationV1 } from '../../../../protocol/src/sharing/storedContentPublicShareV1.js';
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
@@ -1283,13 +1283,20 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
     }
 });
 
-it('leaves Home and Cloud unchanged when a listed Preview matches the Cloud copy', async () => {
+it('keeps a Preview’s Store listing on Home and out of its Cloud copy', async () => {
     const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
     const cloudShareId = 'captured-share';
     let captured: CloudDesignPreviewPublicationV1 | undefined;
     let cloudWrites = 0;
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
     const decode = (value: string): unknown => JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
+    const codec: ReturnType<Parameters<typeof refreshFrozenCloudDesign>[0]['createCodec']> = {
+        decryptHeaderRaw: async value => z.record(z.string(), z.unknown()).parse(decode(value)),
+        decryptBody: async value => z.object({ body: z.string() }).parse(decode(value)),
+        encryptHeader: async value => encode(value),
+        encryptBody: async value => encode(value),
+        sealBinary: async () => { throw new Error('Unexpected binary Preview'); },
+    };
     const { kit, created, recordPreviewListing } = await setup({ async refreshCloud(input): Promise<JsonValue> {
         const request = ArtifactActionInputSchemasV1['artifact.public_link.update'].parse(input);
         expect(request).toMatchObject({ shareId: cloudShareId, cloudDestination, refreshContent: true });
@@ -1299,13 +1306,7 @@ it('leaves Home and Cloud unchanged when a listed Preview matches the Cloud copy
             artifactId: request.artifactId, shareId: request.shareId, source: { header: home.header, body: home.body },
             read: async () => captured ?? null,
             openDataKey: async () => new Uint8Array(32),
-            createCodec: () => ({
-                decryptHeaderRaw: async value => z.record(z.string(), z.unknown()).parse(decode(value)),
-                decryptBody: async value => z.object({ body: z.string() }).parse(decode(value)),
-                encryptHeader: async value => encode(value),
-                encryptBody: async value => encode(value),
-                sealBinary: async () => { throw new Error('Unexpected binary Preview'); },
-            }),
+            createCodec: () => codec,
             randomBlobId: () => { throw new Error('Unexpected binary Preview'); },
             failure: code => new Error(code),
             update: async (_target, changes) => {
@@ -1325,12 +1326,18 @@ it('leaves Home and Cloud unchanged when a listed Preview matches the Cloud copy
         const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination }, caller) as { ref: typeof ref };
         const { artifactId } = published.ref;
         const listed = recordPreviewListing(artifactId);
+        if (typeof listed.body !== 'string') throw new Error('Expected the inline Preview');
+        const first = await sealFrozenCloudDesign({ header: listed.header, body: listed.body }, codec,
+            () => { throw new Error('Unexpected binary Preview'); }, code => new Error(code));
+        const { publishedAs: listing, ...publicHeader } = listed.header;
+        expect(listing).toBeDefined();
+        expect(decode(first.header)).toEqual(publicHeader);
         captured = CloudDesignPreviewPublicationV1Schema.parse({
             publicShare: {
                 id: cloudShareId, subject: { kind: 'artifact', id: artifactId }, useCount: 0,
                 expiresAt: null, maxUses: null, isConsentRequired: false, keyDerivation: 'fragment_v1', createdAt: 1, updatedAt: 1,
             },
-            viewerOrigin: cloudDestination.endpoint, header: encode(listed.header), body: encode({ body: listed.body }),
+            viewerOrigin: cloudDestination.endpoint, header: first.header, body: first.body,
             headerVersion: 8, bodyVersion: 9, dataEncryptionKey: 'AA==', sealedDiscussionKey: null, discussionDataEncryptionKey: null,
         });
 
@@ -1343,6 +1350,17 @@ it('leaves Home and Cloud unchanged when a listed Preview matches the Cloud copy
             ref: published.ref, revision: listed.revision, publishedVersion: { kind: 'cloud', bodyVersion: 9 },
             frozen: { at: readDesignPreviewFrozenV1(listed.header)!.at, version: expectedRevision.bodyVersion },
         });
+
+        // A Cloud copy that already carries the listing loses it once, then stays as it is.
+        captured = { ...captured, header: encode(listed.header) };
+        for (let time = 0; time < 2; time += 1) {
+            await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
+                existingPreviewRef: published.ref, cloudDestination, cloudShareId,
+            }, caller);
+            expect(cloudWrites).toBe(1);
+            expect(decode(captured.header!)).toEqual(publicHeader);
+            expect(created.get(artifactId)).toBe(listed);
+        }
     } finally { await kit.dispose(); }
 });
 
