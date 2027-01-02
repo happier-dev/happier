@@ -1,3 +1,4 @@
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -16,13 +17,13 @@ export function useOpenedWorkflowRunDetail(
         reportFailure: (error: unknown) => void;
         enabled?: boolean;
     }>,
-) {
+): WorkflowRunGetResultV1 | undefined {
     const detail = useRetainedWorkflowRunDetail(runId, lifetime);
     useRefreshWorkflowRunDetail(runId, lifetime, detail, { attempt, reportFailure, enabled });
     return detail;
 }
 
-export function useRetainedWorkflowRunDetail(runId: string | null, lifetime: ServerAccountScopeLifetime | null) {
+export function useRetainedWorkflowRunDetail(runId: string | null, lifetime: ServerAccountScopeLifetime | null): WorkflowRunGetResultV1 | undefined {
     const runStoreKey = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
     const runScope = React.useMemo(
         () => ({ workflowRunDetailsById: runStoreKey ? [runStoreKey] as const : [] as readonly string[] }),
