@@ -4,11 +4,13 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
     InternalTaskCreateOutputSchema,
     InternalTaskListOutputSchema,
+    InternalTaskMutationOutputSchema,
     InternalTaskReadOutputSchema,
     type InternalTaskPlanChangedSchema,
     type InternalTaskPlanCreateAppliedSchema,
     type InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readTodoClaimedSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -19,6 +21,7 @@ import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { Modal } from '@/modal';
 import { registerActivePluginAccountDataChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -98,7 +101,10 @@ function presentReply(reply: ActionReply | null, operation: Operation, prior = U
     if (reply?.status === 'plan_applied') {
         const { jobTaskId, tasks, alreadySaved } = reply;
         const openTaskId = jobTaskId ?? tasks[0]?.taskId;
-        return { state: { kind: 'saved', count: tasks.length }, saved: { jobTaskId, tasks, ...(operation !== 'check' && alreadySaved ? { alreadySaved } : {}) }, openTaskId };
+        const savedAssignments = new Map<string, SavedPlanStepAssignment>(tasks.flatMap(({ planTaskId, botId }) =>
+            botId === undefined ? [] : [[planTaskId, { kind: 'bot', sessionId: botId }]]));
+        return { state: { kind: 'saved', count: tasks.length }, savedAssignments,
+            saved: { jobTaskId, tasks, ...(operation !== 'check' && alreadySaved ? { alreadySaved } : {}) }, openTaskId };
     }
     if (reply?.status === 'refused') {
         if (reply.reason === 'task_plan_changed' && 'jobTaskId' in reply) {
@@ -622,6 +628,62 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         publish(request.prior);
     }, [isCurrent, offer, publish]);
 
+    const chooseSavedStepAgent = React.useCallback(async (
+        planTaskId: string, agent: NonNullable<PlanInput['tasks'][number]['agent']>,
+    ): Promise<boolean> => {
+        const prior = offer.presented;
+        const saved = prior.saved;
+        const task = saved?.tasks.find(row => row.planTaskId === planTaskId);
+        const shown = prior.savedAssignments?.get(planTaskId);
+        if (!binding || !task || !saved || !isCurrent() || offer.pending || prior.state.kind !== 'saved'
+            || shown?.kind !== 'bot') return false;
+        const account = readServerAccountScopeOwnerLifetime(binding);
+        const { taskId } = task;
+        const choose = async () => {
+            try {
+                const found = await executeCaptured(account, 'tasks.internal.read', { taskId });
+                requireActionSuccess(found);
+                const row = InternalTaskReadOutputSchema.parse(found.result);
+                if (row.status !== 'applied') throw taskFailure('reason' in row ? row.reason : 'task_read_unavailable');
+                if (row.todo.assignee?.kind !== 'bot' || row.todo.assignee.botId !== shown.sessionId) {
+                    throw taskFailure('task_version_conflict');
+                }
+                const expectedVersion = row.todo.version;
+                if (expectedVersion === undefined) throw taskFailure('task_version_unavailable');
+                const changed = await executeCaptured(account, INTERNAL_TASK_EDIT_ACTION_ID_V1, {
+                    taskId, expectedVersion, fields: { planAgent: agent },
+                }, { confirmed: true, retainEffectResult: true });
+                requireActionSuccess(changed);
+                const { clearedHold: _clearedHold, ...mutation } = readRecord(changed.result);
+                const edited = InternalTaskMutationOutputSchema.safeParse(mutation);
+                if (!edited.success) throw taskFailure('task_write_unconfirmed');
+                if (edited.data.status !== 'applied') throw taskFailure('reason' in edited.data ? edited.data.reason : 'task_write_unavailable');
+                if (!account.isCurrent() || (active.current && active.current !== offer)) return null;
+                const current = offer.presented;
+                const savedAssignments = new Map(current.savedAssignments);
+                savedAssignments.delete(planTaskId);
+                const stepAssignments = new Map(current.stepAssignments);
+                stepAssignments.delete(planTaskId);
+                const pressedAssignments = new Map(offer.pressedAssignments);
+                pressedAssignments.delete(planTaskId);
+                offer.pressedAssignments = pressedAssignments;
+                const savedAgent = edited.data.todo.planWorker?.agent;
+                const retained = { ...saved, tasks: saved.tasks.map(row => row === task
+                    ? { planTaskId, taskId, agent: savedAgent } : row) };
+                publish({ ...current, saved: retained, savedAssignments, stepAssignments });
+                return retained;
+            } catch (error) {
+                if (account.isCurrent() && active.current === offer) {
+                    const reason = readActionErrorCodeV1(error) ?? 'task_write_unconfirmed';
+                    Modal.alert(taskFailure(reason).message, reason);
+                }
+                return null;
+            }
+        };
+        offer.pending = choose().finally(() => { offer.pending = undefined; });
+        return await offer.pending !== null;
+    }, [binding, executeCaptured, isCurrent, offer, publish]);
+
     const runPlanTakes = React.useCallback(async (
         account: ServerAccountScopeLifetime, ownsSession: boolean, rows: SavedPlanTasks['tasks'],
         select: (outside: ReadonlySet<string>, settled: ReadonlySet<string>, otherClaim: boolean) => ReadonlySet<string> | undefined,
@@ -891,6 +953,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         ready,
         draftAddress: JSON.stringify([sessionId, kind, id]),
         prepareStart,
+        chooseSavedStepAgent,
         openHref,
         taskHref,
         /** Its own page says what a new version does to the saved job. */

@@ -1100,7 +1100,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         return { ok: true as const, todo: { ...existing, about: entryRef, updatedAt: now } };
       }
       if (editFields) {
-        if (editFields.assignee?.kind === 'bot' && args.scope.accountId !== ownerAccountId) {
+        if ((editFields.assignee?.kind === 'bot' || editFields.planAgent !== undefined) && args.scope.accountId !== ownerAccountId) {
           return { ok: false as const, reason: 'task_not_found' };
         }
         if (holdEdit === null && args.scope.accountId !== ownerAccountId

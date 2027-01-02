@@ -11,7 +11,7 @@ import type { TaskResourceAddressV1 } from './taskResourceV1.js';
 import { findTodoJobIssueMatchesV1 } from './todoReadinessGraphV1.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import type { AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
-import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, sameTodoAttempt, selectTodoOutsideTakeV1, transitionTodoItemV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
+import { bindTodoClaimV1, canChooseTodoPlanAgentV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, sameTodoAttempt, selectTodoOutsideTakeV1, transitionTodoItemV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
 
 type SessionPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
 type TodoPlan = Omit<SessionPlan, 'sessionId' | 'source'> & (
@@ -221,9 +221,12 @@ function openPlanKvRow(id: string, row: { value: unknown; version: number }): Pl
   return parsed.success && parsed.data.id === id ? { todo: parsed.data, storedTodo: row.value, version: row.version } : null;
 }
 
-function adoptPlanTask(current: TodoItemV1, proposed: TodoItemV1, now: number, parts?: readonly string[]): TodoItemV1 {
-  const notes = appendStepParts(current.notes, parts);
+function adoptPlanTask(current: TodoItemV1, proposed: TodoItemV1, now: number, step?: TodoPlan['tasks'][number]): TodoItemV1 {
+  const notes = appendStepParts(current.notes, step?.parts);
+  const bot = step?.botId !== undefined && proposed.assignee?.kind === 'bot' && canChooseTodoPlanAgentV1(current)
+    ? proposed.assignee : undefined;
   return { ...current, parentId: proposed.parentId, updatedAt: now,
+    ...(bot === undefined ? {} : { assignee: bot }),
     ...(notes === current.notes ? {} : { notes }),
     ...(proposed.blockedBy === undefined ? {} : { blockedBy: [...(current.blockedBy ?? []), ...proposed.blockedBy.filter(blocker => !current.blockedBy?.includes(blocker))] }),
     // An Agent chosen on the Task before stays; the plan's own base replaces the former one.
@@ -249,14 +252,14 @@ function compareTodoPlan(plan: TodoPlan, draft: ReturnType<typeof buildParts>, s
       if (!row) changed.push(part.todo);
       else {
         // Previously adopted Tasks keep their own description on later plan revisions.
-        const stepParts = savedIds.has(part.id) ? undefined : plan.tasks[position - (plan.milestones?.length ?? 0)]?.parts;
-        const next = adoptPlanTask(row.todo, { ...part.todo, parentId: row.todo.parentId ?? part.todo.parentId }, now, stepParts);
+        const newStep = savedIds.has(part.id) ? undefined : plan.tasks[position - (plan.milestones?.length ?? 0)];
+        const next = adoptPlanTask(row.todo, { ...part.todo, parentId: row.todo.parentId ?? part.todo.parentId }, now, newStep);
         const changesBlockers = dependencySignature(next) !== dependencySignature(row.todo);
         const changesNotes = next.notes !== row.todo.notes;
         if (next.parentId !== row.todo.parentId) moved.push(part.id);
         if (changesBlockers) dependenciesChanged.push(part.id);
         if (changesNotes) detailsChanged.push(part.id);
-        if (next.parentId !== row.todo.parentId || changesBlockers || changesNotes) changed.push(next);
+        if (next.parentId !== row.todo.parentId || changesBlockers || changesNotes || next.assignee !== row.todo.assignee) changed.push(next);
       }
     } else if (row) {
       const current = row.todo;
@@ -388,7 +391,8 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       const taskId = ids[phaseCount + position]!;
       const todo = read(taskId);
       const agent = todo?.planWorker?.agent;
-      return todo ? [{ planTaskId: id, taskId, ...(agent === undefined ? {} : { agent }) }] : [];
+      return todo ? [{ planTaskId: id, taskId, ...(agent === undefined ? {} : { agent }),
+        ...(todo.assignee?.kind === 'bot' ? { botId: todo.assignee.botId } : {}) }] : [];
     }),
   });
   const readRows = async (ids: readonly string[]): Promise<ReadonlyMap<string, PlanRow | null | 'deleted'>> => {
@@ -455,8 +459,8 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const partsToSave = initial.parts.map((part, position) => {
       const previous = adopted?.get(part.id)?.todo;
       if (!previous) return part;
-      const stepParts = draft.tasks[position - (draft.milestones?.length ?? 0)]?.parts;
-      return { ...part, todo: adoptPlanTask(previous, part.todo, now, stepParts) };
+      const step = draft.tasks[position - (draft.milestones?.length ?? 0)];
+      return { ...part, todo: adoptPlanTask(previous, part.todo, now, step) };
     });
     const rows = partsToSave.map(part => part.todo);
     if (jobTaskId !== undefined) rows.unshift(existingJob?.todo ?? createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title

@@ -132,11 +132,11 @@ export function usePlanStepAgents(
         const savedBot = saved?.kind === 'bot' ? saved.sessionId : undefined;
         const editingSavedBot = !!taskSave?.saved && !canCopyPlanTasks(taskSave.state);
         // Where the plan itself says this chat there is nothing to choose.
-        return task && scope && !begunTaskIds?.has(task.id) && !(planned === 'lead' && task.agent === 'lead')
+        return task && scope && !begunTaskIds?.has(task.id) && (savedBot !== undefined || !(planned === 'lead' && task.agent === 'lead'))
             && (!editingSavedBot || savedBot !== undefined) ? (
             <StepAgentPicker taskId={task.id} title={task.title} planned={planned} label={label} mark={mark}
                 picked={assignments.get(task.id) ?? (savedBot ? { kind: 'bot', id: savedBot, name: titlesBySession.get(savedBot) ?? label } : task.agent)}
-                botsOnly={editingSavedBot} scope={scope} sessionId={sessionId}
+                editingSavedBot={editingSavedBot} scope={scope} sessionId={sessionId}
                 canOfferTask={!task.about && taskSave !== null && (canCopyPlanTasks(taskSave.state) || !taskSave.saved)} onChoose={onChoose} />
         ) : null;
     } : undefined;
@@ -163,7 +163,19 @@ export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, ed
         .some(assignment => assignment.kind === 'bot');
     const choose: PlanStepAgentChoice | undefined = account && taskSave && editable
         && (canSavePlanTasks(taskSave.state) || copying || canEditSavedBot)
-        ? (taskId, agent) => setSelected(previous => new Map(previous).set(taskId, agent))
+        ? (taskId, agent) => {
+            if (!isAssignment(agent) && !copying && taskSave.savedAssignments?.get(taskId)?.kind === 'bot') {
+                void taskSave.chooseSavedStepAgent(taskId, agent).then(changed => {
+                    if (changed) setSelected(previous => {
+                        const next = new Map(previous);
+                        next.delete(taskId);
+                        return next;
+                    });
+                });
+                return;
+            }
+            setSelected(previous => new Map(previous).set(taskId, agent));
+        }
         : undefined;
     const draftTasks = React.useMemo(() => selected && tasks ? tasks.map(task => {
         const agent = selected.get(task.id);
@@ -189,7 +201,7 @@ export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, ed
 
 const agentKey = (agent: PlanStepAgentV1 | undefined) => agent === undefined || typeof agent === 'string' ? agent ?? 'at_start' : formatBackendTargetKeyV2(agent);
 
-function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, sessionId, botsOnly, canOfferTask, onChoose }: Readonly<{
+function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, sessionId, editingSavedBot, canOfferTask, onChoose }: Readonly<{
     taskId: string;
     title: string;
     planned?: PlanStepAgentV1;
@@ -198,7 +210,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     picked?: StepPick;
     scope: ServerAccountScope;
     sessionId: string;
-    botsOnly: boolean;
+    editingSavedBot: boolean;
     canOfferTask: boolean;
     onChoose: PlanStepAgentChoice;
 }>) {
@@ -206,7 +218,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     const [open, setOpen] = React.useState(false);
     const quiet = theme.colors.text.secondary;
     const pickedId = isAssignment(picked) ? `${picked.kind}:${picked.id}` : agentKey(picked);
-    const { options, status, refresh } = usePlanMachineAgentOptions(scope, sessionId, pickedId, open && !botsOnly);
+    const { options, status, refresh } = usePlanMachineAgentOptions(scope, sessionId, pickedId, open);
     const appScope = useActiveServerAccountScope(undefined, open);
     const showBots = open && areServerAccountScopesEqual(appScope, scope);
     useAccountInventoryDemand(['sessions'], showBots);
@@ -226,7 +238,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     });
     const bots = useOrderedBots(showBots, true);
     const botNames = useOrderedBotNames(bots);
-    const people = usePluginUiPeopleDirectory({ scope, enabled: open && !botsOnly });
+    const people = usePluginUiPeopleDirectory({ scope, enabled: open && !editingSavedBot });
     // The plan goes to this chat's Agent, which decides who does a step nobody was named for.
     const leadName = useSessionSelector(open ? sessionId : '', scope.serverId, session => session ? getSessionWorkContextParts(session, scope.serverId).agentLabel : null);
     const categoryTitles = {
@@ -285,7 +297,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
         }] : [];
         // What the plan says leads the menu.
         const planFirst = [...choices.filter(({ id }) => id === byPlan), ...choices.filter(({ id }) => id !== byPlan)];
-        return (botsOnly ? botItems : [...planFirst, ...statusRow, ...botItems, ...personItems, ...peopleControls])
+        return [...planFirst, ...statusRow, ...botItems, ...(editingSavedBot ? [] : [...personItems, ...peopleControls])]
             .map(choice => ({ ...choice, testID: `plan-step-agent-option:${choice.id}`, checked: choice.id === pickedId }));
     };
     return (

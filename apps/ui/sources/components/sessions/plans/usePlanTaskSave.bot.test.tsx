@@ -74,7 +74,7 @@ const trackerWrite = { v: 1, workspaceMode: 'reference_only', ...trackerEntry, d
     delivery: { kind: 'send', configuredText: true, idempotencyKey: 'tracker-write', returnResult: true, attachments: [{ ...trackerEntry, title: 'Issue' }] }, finalOpen: 'suppressed' };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
-it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker', 'restored offer', 'card refusal and reload', 'card retry refused during delivery', 'card saved Bot choice', 'card unknown acknowledgement', 'card success', 'card reopened finished', 'card reopened returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
+it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker', 'restored offer', 'card refusal and reload', 'card retry refused during delivery', 'card saved Bot choice', 'card changes a saved Bot to this chat', 'card changes a just-saved Bot to this chat', 'card unknown acknowledgement', 'card success', 'card reopened finished', 'card reopened returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
     const cardScenario = scenario.startsWith('card ');
     const reopenedTaskId = scenario.startsWith('card reopened ') ? 'reopened-build' : undefined;
     const offerId = scenario.replaceAll(' ', '-');
@@ -314,16 +314,32 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         await vi.waitFor(() => expect(screen.findByTestId('plan-step-agent-option:bot:shop-bot')).toBeTruthy());
         await screen.pressByTestIdAsync('plan-step-agent-option:bot:shop-bot');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shop Bot'));
-        if (scenario === 'card saved Bot choice') {
+        const changesJustSavedBot = scenario === 'card changes a just-saved Bot to this chat';
+        const changesSavedBot = changesJustSavedBot || scenario === 'card changes a saved Bot to this chat';
+        if (scenario === 'card saved Bot choice' || changesSavedBot) {
             await screen.pressByTestIdAsync('plan-card-save');
             await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
             const stored = home.taskIds().find(id => home.task(id).title === 'Build')!;
             expect.soft(home.task(stored)).toMatchObject({ assignee: { kind: 'bot', botId }, state: 'unstarted' });
             expect(daemonInvocations).toEqual([]);
 
-            await reloadCard('waiting');
+            if (!changesJustSavedBot) await reloadCard('waiting');
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shop Bot'));
             expect(screen.findByTestId('plan-step-agent:build')).toBeTruthy();
+            if (changesSavedBot) {
+                await screen.pressByTestIdAsync('plan-step-agent:build');
+                await vi.waitFor(() => expect(screen.findByTestId('plan-step-agent-option:lead')).toBeTruthy());
+                await screen.pressByTestIdAsync('plan-step-agent-option:lead');
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.thisChat')));
+                expect(home.task(stored)).toMatchObject({ state: 'unstarted', planWorker: { agent: 'lead' } });
+                expect(home.task(stored).assignee).toBeUndefined();
+                if (!changesJustSavedBot) await reloadCard('waiting');
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.thisChat')));
+                await screen.pressByTestIdAsync('plan-card-start');
+                await vi.waitFor(() => expect(home.task(stored)).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'lead' } }));
+                expect(sends).toEqual([]);
+                return;
+            }
             await screen.pressByTestIdAsync('plan-card-start');
             await vi.waitFor(() => expect(sends).toHaveLength(1));
             expect(home.task(stored)).toMatchObject({ state: 'started', attemptBinding: { sessionId: botId } });
@@ -383,7 +399,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
             expect(daemonInvocations).toHaveLength(1);
         } else {
             await vi.waitFor(() => expect(sends).toHaveLength(1));
-            expect(screen.findByTestId(retry)).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId(retry)).toBeNull());
             if (reopenedTaskId) {
                 await reloadCard();
                 const open = screen.find(node => node.props.expanded === false && typeof node.props.onPress === 'function');

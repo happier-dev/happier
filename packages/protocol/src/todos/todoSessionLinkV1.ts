@@ -288,6 +288,7 @@ export const TodoCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
 export type TodoCreateInputV1 = z.infer<typeof TodoCreateInputV1Schema>;
 export const TodoItemPatchV1Schema = lazyZodSchema(() => z.strictObject({
   title: z.optional(z.string()),
+  planAgent: z.optional(PlanStepAgentV1Schema),
   ...Object.fromEntries(Object.entries(taskFields).map(([key, schema]) => [key, z.nullable(schema)])) as {
     [K in keyof typeof taskFields]: z.ZodMiniNullable<(typeof taskFields)[K]>
   },
@@ -789,6 +790,15 @@ export function isSupersededTodoClaimV1(todo: TodoItemV1, claimant: TodoClaimAtt
   return !sameTodoAttempt(claimant, todo.attemptBinding ?? todo.settledClaim?.attempt);
 }
 
+/** A new Agent choice must leave a Task's existing work and agreements intact. */
+export function canChooseTodoPlanAgentV1(todo: TodoItemV1): boolean {
+  const state = resolveTodoStateV1(todo);
+  return (state === 'unstarted' || state === 'backlog') && !todo.group && !todo.attemptBinding
+    && !hasTodoEarlierWorkV1(todo) && Object.keys(todo.linkedSessions ?? {}).length === 0
+    && todo.assignee?.kind !== 'session' && readTodoResponsibleAccountIdV1(todo) === undefined
+    && !(todo.ask && todo.ask.answer === undefined);
+}
+
 function responsibleFromInput(assignee: TodoItemPatchV1['assignee'], owner: TodoItemPatchV1['owner']) {
   if (assignee && assignee.kind !== 'person') throw new TodoSessionLinkErrorV1('invalid_input');
   return assignee?.kind === 'person' ? assignee.accountId : owner === undefined && assignee === null ? null : owner;
@@ -853,7 +863,14 @@ export function createTodoItemV1(input: TodoCreateInputV1, now: number, complete
 }
 export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number, accountId?: string): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), updatedAt: now };
-  const { assignee, ...fields } = TodoItemPatchV1Schema.parse(patch);
+  const { assignee, planAgent, ...fields } = TodoItemPatchV1Schema.parse(patch);
+  if (planAgent !== undefined) {
+    if (assignee !== undefined || updated.assignee?.kind !== 'bot' || !canChooseTodoPlanAgentV1(updated)) {
+      throw new TodoSessionLinkErrorV1('invalid_input');
+    }
+    updated.planWorker = { ...updated.planWorker, agent: planAgent };
+    delete updated.assignee;
+  }
   if (assignee?.kind === 'bot') {
     const state = resolveTodoStateV1(updated);
     if ((updated.group && updated.assignee?.kind === 'session') || updated.attemptBinding !== undefined

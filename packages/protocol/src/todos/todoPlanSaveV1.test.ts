@@ -179,6 +179,16 @@ describe('Saving a plan about an outside issue', () => {
     expect(new Set(result.tasks.map(part => part.taskId)).size).toBe(3);
   });
 
+  it('saves the chosen Bot when adopting an existing unstarted Task', async () => {
+    const home = planHome({ ownKey: new Set() });
+    seed(home, 'loose');
+    const chosen = { ...first, botId: 'market-bot' };
+    const saved = await home.saved([chosen, { id: 'check', title: 'Check' }]);
+
+    expect(saved.tasks[0]?.taskId).toBe('loose');
+    expect(home.todo('loose')).toMatchObject({ assignee: { kind: 'bot', botId: 'market-bot' }, state: 'unstarted' });
+  });
+
   it('appends step parts to a newly adopted issue Task without replacing its notes', async () => {
     const home = planHome({ ownKey: new Set() });
     seed(home, 'loose');

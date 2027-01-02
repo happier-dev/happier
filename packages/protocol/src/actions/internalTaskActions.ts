@@ -144,7 +144,10 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strict
   expectedVersion, ask: z.optional(TodoAskChangeV1Schema), fields: z.optional(z.extend(TodoItemPatchV1Schema, {
     parentId: z.optional(z.nullable(taskParent)),
     hold: z.optional(z.nullable(z.strictObject({ reason: z.optional(z.string()) }))),
-  })) }).check(z.refine(({ fields, ask }) => fields !== undefined || ask !== undefined)), z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
+  })) }).check(
+    z.refine(({ fields, ask }) => fields !== undefined || ask !== undefined),
+    z.refine(({ fields, expectedVersion }) => fields?.planAgent === undefined || expectedVersion !== undefined),
+  ), z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion: TaskResourceV1Schema.shape.version,
   expectedLeadSessionId: z.nullable(asProtocolZod(SessionIdSchema)),
   fields: z.strictObject({ assignee: z.strictObject({ kind: z.literal('session'), sessionId: asProtocolZod(SessionIdSchema) }) }),
@@ -254,7 +257,10 @@ export const InternalTaskPlanCreateAppliedSchema = createAnswerReadSchema(lazyZo
   trackerCopyTasks: z.optional(z.array(z.strictObject({
     taskId: taskAddress.taskId, title: TodoItemV1Schema.shape.title, notes: TodoItemV1Schema.shape.notes,
   }))),
-  tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId, agent: z.optional(PlanStepAgentV1Schema) })),
+  tasks: z.array(z.strictObject({
+    planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId,
+    agent: z.optional(PlanStepAgentV1Schema), botId: z.optional(asProtocolZod(SessionIdSchema)),
+  })),
 })));
 export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObject({
   review: z.string(),
