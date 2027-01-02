@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readPlatformResourceName, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -41,7 +41,7 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
-import { databaseEngineTitle } from './databasePresentation';
+import { targetLinkDisplayName } from './deploymentTargetLinkName';
 import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { ENVIRONMENT_APPROVAL_AUDIENCE, environmentApprovalScopes } from './environmentAgentApproval';
 import { DeploymentPlatformAccess } from './DeploymentPlatformAccess';
@@ -327,30 +327,6 @@ function roleLabel(
     case 'manager':
       return t('projects.deployments.roleManager');
   }
-}
-
-function targetLinkDisplayName(
-  row: DeploymentEnvironmentReadDetailV1['targetLinks'][number],
-  content: DeploymentEnvironmentReadDetailV1['targetLinks'][number]['content'],
-  platformTitle: string | null,
-  environmentName: string,
-  machineName: (machineId: string) => string,
-): string {
-  const resource = readPlatformResourceName(content);
-  if (resource) return resource;
-  if (row.targetLink.role === 'data') {
-    if (content?.data) return databaseEngineTitle(content.data);
-    const providerResource = content?.providerIdentity?.providerResourceId?.trim();
-    if (providerResource) return providerResource;
-    if (platformTitle) return platformTitle;
-    return row.targetLink.targetKind;
-  }
-  if (row.targetLink.source.kind === 'host' && row.targetLink.machines.length > 0) {
-    return machineName(row.targetLink.machines[0]);
-  }
-  const providerResource = content?.providerIdentity?.providerResourceId?.trim();
-  if (providerResource) return providerResource;
-  return platformTitle ?? (environmentName || row.targetLink.targetKind);
 }
 
 /**

@@ -43,6 +43,7 @@ export const en = {
         required: 'Required',
         noFields: 'Nothing to set for this action.',
         oneValueOnly: 'This field takes one value, but this result holds several. Choose one part of it.',
+        appGone: 'This app may have been removed, or you can’t open it any more. Choose another app.',
         asksLabel: 'Asks when it runs',
         asksWhenItRuns: ({ names }: { names: string }) => `Asks for ${names} when it runs`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 more setting' : `${count} more settings`),

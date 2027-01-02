@@ -5,10 +5,14 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useDeploymentAccountController } from './useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 
+/** The Home's own answers that this Account has no such Environment, or may not see it. */
+const MISSING_CODES: ReadonlySet<string> = new Set(['deployment_unavailable', 'deployment_access_denied']);
+
 /**
  * One known Environment's record on a server, read through the Account's shared deployment owner while a surface
  * shows it (an API token grant, a check's facts line, an Environment update's approval). `value` is null until read
- * and when it is gone or hidden; `settled` tells the two apart.
+ * and when it is gone or hidden; `settled` tells the two apart. `missing` is the Home's answer that this Account has
+ * no such Environment, never a read that failed; `refresh` asks again after one.
  */
 export function useEnvironmentRecord(serverId: string | null, environmentId: string | null) {
     const { binding } = useServerCredentialAccountScopeBinding(environmentId ? serverId : null);
@@ -18,7 +22,9 @@ export function useEnvironmentRecord(serverId: string | null, environmentId: str
     const read = useDeploymentEnvironmentRecord(controller, environmentId, demand);
     const value = read.snapshot.value ?? null;
     const settled = read.snapshot.status === 'ready' || read.snapshot.status === 'unavailable';
-    return React.useMemo(() => ({ value, settled }), [value, settled]);
+    const missing = value === null && read.snapshot.status === 'unavailable' && MISSING_CODES.has(read.snapshot.failure?.code ?? '');
+    const { refresh } = read;
+    return React.useMemo(() => ({ value, settled, missing, refresh }), [value, settled, missing, refresh]);
 }
 
 /** The name of one known Environment on a server (see `useEnvironmentRecord`). */

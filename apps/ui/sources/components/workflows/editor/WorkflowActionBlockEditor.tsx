@@ -66,6 +66,7 @@ import { formatNotificationSendTo, useNotificationSendToChoice } from '../trigge
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 import { WorkflowDataViewValue } from './WorkflowDataViewValue';
 import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
+import { asksWorkflowDeploymentTarget, choosesWorkflowDeploymentApp, useWorkflowDeploymentApp, WORKFLOW_DEPLOYMENT_APP_FIELDS, WorkflowDeploymentAppField, WorkflowDeploymentTargetField } from './WorkflowDeploymentAppValue';
 import { WorkflowCheckoutField, WorkflowCheckoutValue } from './WorkflowCheckoutValue';
 import { WorkflowProjectScriptValue } from './WorkflowProjectScriptValue';
 import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
@@ -308,6 +309,10 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         : { kind: 'literal', value: sendTo.map(({ channelId }) => channelId) }, [sendTo]);
     const choosesSeriesView = choosesWorkflowSeriesView(block);
     const readsSavedView = spec !== null && block.actionId === readDataViewActionId && block.input.definition === undefined;
+    const appFields = React.useMemo<ReadonlySet<string>>(() => new Set(isPluginAction ? [] : spec?.inputHints?.fields.map(({ path }) => path)), [isPluginAction, spec]);
+    const choosesApp = choosesWorkflowDeploymentApp(block, appFields);
+    const app = useWorkflowDeploymentApp(block, choosesApp);
+    const asksTarget = asksWorkflowDeploymentTarget(app, block.input.targetLinkId, spec?.inputHints?.fields.some(field => field.path === 'targetLinkId' && field.required === true) === true);
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints)
@@ -325,6 +330,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         const rows = readsSavedView ? [viewRow, ...allRows.filter(row => row.key !== viewRow.key)]
             : statementTyped ? allRows.filter(row => row.key !== 'savedQuery')
             : choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
+            // The app brings its Home and, unless it has several, its target.
+            : choosesApp ? allRows.filter(row => row.key !== 'serverId' && (row.key !== 'targetLinkId' || asksTarget))
+                .map(row => row.key === 'environmentId' ? { ...row, label: t('workflows.triggers.card.subjectKinds.app.label') } : row)
             : sendTo !== null ? allRows.filter(row => row.key !== 'channelDestinations') : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {
             if (!row.nestedFields) return [row.key];
@@ -333,7 +341,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 .map(field => field.path);
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
-    }, [block, choosesSeriesView, namesNoFields, readsSavedView, sendTo, spec, props.fieldIssues, props.selected, shownInput]);
+    }, [asksTarget, block, choosesApp, choosesSeriesView, namesNoFields, readsSavedView, sendTo, spec, props.fieldIssues, props.selected, shownInput]);
     const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
@@ -372,16 +380,20 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
     const isDatabaseTargetField = (row: ActionFieldRow) => row.key === 'target' && isDatabaseActionIdV1(block.actionId);
     const isSavedQueryField = (key: string) => key === 'savedQuery' && block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1;
+    // What is wrong with a value the app brings shows on the app, the one field that changes it.
+    const readFieldIssue = (key: string): string | undefined => props.fieldIssues?.[key]
+        ?? (choosesApp && key === 'environmentId' ? WORKFLOW_DEPLOYMENT_APP_FIELDS.filter(field => !rows.some(row => row.key === field))
+            .map(field => props.fieldIssues?.[field]).find(issue => issue !== undefined) : undefined);
     const [allSettingsShown, setAllSettingsShown] = React.useState(false);
     const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
         !isSavedQueryField(row.key) &&
         shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required
-        && !isDatabaseTargetField(row) && props.fieldIssues?.[row.key] === undefined
-        || isFilledByTrigger(block, row.key) && props.fieldIssues?.[row.key] === undefined);
+        && !isDatabaseTargetField(row) && readFieldIssue(row.key) === undefined
+        || isFilledByTrigger(block, row.key) && readFieldIssue(row.key) === undefined);
     const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
     const moreSettingsShown = quietRows.length > 0 && props.selected === true;
     // Taking focus leads to the first field to fix; a step with none takes it on its name.
-    const issueFieldKey = shownRows.find((row) => props.fieldIssues?.[row.key] !== undefined)?.key;
+    const issueFieldKey = shownRows.find((row) => readFieldIssue(row.key) !== undefined)?.key;
     const issueFieldRef = React.useRef<WorkflowBindingRowHandle>(null);
     const { focusRegistration } = props;
     const registerFocus = React.useMemo(() => focusRegistration === undefined ? undefined : (focusName: (() => void) | null) =>
@@ -389,7 +401,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
 
     const setBinding = (key: string, binding: WorkflowActionFieldBindingV1 | undefined) => {
         // Send to is one field over two inputs: clearing or binding it leaves no recipients of an earlier choice behind.
-        const replaced = key === 'channels' && sendTo !== null ? [key, 'channelDestinations'] : [key];
+        // An app taken from elsewhere leaves no target of the one chosen before; a cleared app takes its Home along.
+        const replaced: readonly string[] = key === 'channels' && sendTo !== null ? [key, 'channelDestinations']
+            : key === 'environmentId' && choosesApp ? binding === undefined ? WORKFLOW_DEPLOYMENT_APP_FIELDS : [key, 'targetLinkId'] : [key];
         const rest = Object.fromEntries(Object.entries(block.input).filter(([name]) => !replaced.includes(name)));
         if (isSavedQueryField(key)) {
             const { parameters, ...input } = rest;
@@ -476,6 +490,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const choosesSavedView = readsSavedView && row.key === 'artifactId';
                 const choosesScript = block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.key === 'selection';
                 const choosesCheckout = spec?.checkoutFields?.has(row.key) === true;
+                const choosesAppHere = choosesApp && row.key === 'environmentId';
+                const choosesTarget = choosesApp && row.key === 'targetLinkId' && app !== null;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const databaseTarget = isDatabaseTargetField(row);
                 const digestInput = readBoardDigestNamedInput(block.actionId, row.key);
@@ -483,13 +499,13 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     && DatabaseConnectionTargetV1Schema.safeParse(binding.value).success;
                 const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
                     || (binding.kind === 'literal' && binding.value === ''));
-                const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
+                const typed = !choosesConnection && !choosesAppHere && !choosesTarget && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
                 const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined
                     && (ONE_VALUE_WIDGETS.has(row.hint.widget) || row.hint.widget === 'textarea'
                         && (isPluginAction || spec?.stringTextareaFields?.has(row.key) === true));
                 const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
                     && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
-                const unsetLabel = (choosesConnection || choosesCheckout || choosesSavedView || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
+                const unsetLabel = (choosesConnection || choosesCheckout || choosesSavedView || choosesAppHere || choosesTarget || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 // A switch that can only be on is no longer set once it is off.
                 const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, row.hint?.widget === 'boolean' && next === undefined || unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
@@ -512,6 +528,13 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     if (choosesScript) return (value: unknown) => (
                         <WorkflowProjectScriptValue value={value} checkout={block.input.workspace} composerScope={props.composerScope}
                             label={row.label} onChange={patchLiterals} testID={fieldId} />
+                    );
+                    if (choosesAppHere) return () => (
+                        <WorkflowDeploymentAppField app={app} label={row.label} testID={`${fieldId}-app`}
+                            onChange={next => patchLiterals(appFields.has('targetLinkId') ? next : { serverId: next.serverId, environmentId: next.environmentId })} />
+                    );
+                    if (choosesTarget) return (value: unknown, onChange: (next: unknown) => void) => (
+                        <WorkflowDeploymentTargetField app={app} value={value} label={row.label} testID={`${fieldId}-target`} onChange={onChange} />
                     );
                     if (choosesCheckout) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowCheckoutField value={value as JsonValue} label={row.label} onChange={onChange} testID={fieldId} />
@@ -561,11 +584,14 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         editing={props.selected === true}
                         onEdit={props.onSelect}
                         {...(choosesSendTo && sendToChoice.recipientsUnavailable ? { issue: t('workflows.bi.scheduledDestinationUnavailable') }
-                            : props.fieldIssues?.[row.key] !== undefined ? { issue: props.fieldIssues[row.key] }
+                            : choosesAppHere && app?.gone ? { issue: t('workflows.page.blocks.appGone') }
+                                : readFieldIssue(row.key) !== undefined ? { issue: readFieldIssue(row.key) }
                                 : holdsSeveral ? { issue: t('workflows.page.blocks.oneValueOnly') } : {})}
                         formatLiteral={(value) => {
                             if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             if (choosesSavedView && typeof value === 'string') return <WorkflowDataViewValue artifactId={value} />;
+                            if (choosesAppHere && app !== null) return [app.title, app.project].filter(Boolean).join(' · ');
+                            if (choosesTarget) return app.targets.find(({ id }) => id === value)?.title ?? t('common.unavailable');
                             if (choosesScript) return readProjectScriptName(value);
                             if (choosesCheckout) return <WorkflowCheckoutValue value={value} />;
                             if (digestInput !== null) return <BoardDigestInputText name={digestInput} input={literalInput} />;

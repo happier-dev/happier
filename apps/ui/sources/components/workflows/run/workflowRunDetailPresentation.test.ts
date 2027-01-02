@@ -653,13 +653,13 @@ describe('managed workflow Run presentation', () => {
         const step = projectWorkflowInvocationRecovery({ ...params, machineName });
         const message = resolveWorkflowRunProblemPresentation(run, undefined, machineName)?.message;
         expect(message).toContain(machineName);
-        expect(message).toMatch(/environment.*deploy/i);
+        expect(message).toMatch(/app.*deployed.*choose another app/i);
         expect(step).toMatchObject({ failureCause: { kind: 'reported_failure', code, headline: message, message: null }, repairGuidance: null });
         expect(message).not.toMatch(/private|uncertain|check/i);
 
         const unnamed = projectWorkflowInvocationRecovery({ ...params, machine: { name: run.machineId!, reachable: true } });
         const generic = resolveWorkflowRunProblemPresentation(run)?.message;
-        expect(generic).toMatch(/environment.*deploy/i);
+        expect(generic).toMatch(/app.*deployed.*choose another app/i);
         expect(generic).not.toMatch(/opaque-runner|private|check/i);
         expect(unnamed.failureCause).toMatchObject({ headline: generic });
     });
