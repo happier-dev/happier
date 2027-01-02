@@ -9,7 +9,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SystemPermissionRow, type SystemPermissionRowState } from '@/components/systemPermissions/SystemPermissionRow';
-import type { NativeCaptureBindingKey, NativeCapturePermissionState, NativeWindowShadowPreference } from '@/desktop/capture/nativeCapture';
+import type { NativeCapturePermissionState, NativeWindowShadowPreference } from '@/desktop/capture/nativeCapture';
 import { t } from '@/text';
 
 import { DESKTOP_SETTINGS } from './desktopSettings';
@@ -17,7 +17,8 @@ import { DesktopShortcutRow, type DesktopShortcutRowState } from './DesktopShort
 
 const ACTION_HEIGHT = 32;
 
-export type CaptureShortcutKey = Exclude<NativeCaptureBindingKey, 'mainWindowShortcut'>;
+const captureShortcutKeys = ['captureShortcut', 'instantWindowShortcut', 'recordingShortcut', 'voiceShortcut'] as const;
+export type CaptureShortcutKey = (typeof captureShortcutKeys)[number];
 export type CaptureShortcutRow = DesktopShortcutRowState & Readonly<{ removable?: boolean }>;
 
 /** The Screen capture section (lab has no frame; the reference is this page). */
@@ -43,6 +44,7 @@ export function ScreenCaptureSettingsRows(props: Readonly<{
     const { settings } = DESKTOP_SETTINGS;
     const shortcut = (key: CaptureShortcutKey) => (
         <DesktopShortcutRow
+            key={key}
             setting={settings[key]}
             row={props.shortcuts[key]}
             onRecord={() => props.onRecordShortcut(key)}
@@ -56,10 +58,7 @@ export function ScreenCaptureSettingsRows(props: Readonly<{
             <SettingSection section={DESKTOP_SETTINGS.sectionRefs.screenCapture}>
                 <ItemGroup title={t('screenCapture.settings.title')} description={t(props.desktopShortcutSettings
                     ? 'screenCapture.settings.voiceShortcutSystemSettings' : 'screenCapture.settings.description')}>
-                    {shortcut('captureShortcut')}
-                    {shortcut('instantWindowShortcut')}
-                    {shortcut('recordingShortcut')}
-                    {shortcut('voiceShortcut')}
+                    {captureShortcutKeys.map(shortcut)}
                     <SettingRow
                         setting={settings.captureSound}
                         subtitle={t('screenCapture.settings.soundDescription')}
