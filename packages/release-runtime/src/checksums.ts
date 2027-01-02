@@ -1,3 +1,5 @@
+import { ReleaseAssetError } from './assets.js';
+
 export function findSha256(params: Readonly<{ checksumsText: string; filename: string }>): string | null {
   const target = String(params.filename ?? '').trim();
   if (!target) throw new Error('[checksums] filename is required');
@@ -19,7 +21,7 @@ export function findSha256(params: Readonly<{ checksumsText: string; filename: s
 export function lookupSha256(params: Readonly<{ checksumsText: string; filename: string }>): string {
   const found = findSha256(params);
   if (found == null) {
-    throw new Error(`[checksums] sha256 not found for ${String(params.filename ?? '').trim()}`);
+    throw new ReleaseAssetError('release_checksum_missing', `[checksums] sha256 not found for ${String(params.filename ?? '').trim()}`);
   }
   return found;
 }

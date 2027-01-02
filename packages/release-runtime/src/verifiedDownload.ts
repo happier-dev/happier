@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { ReleaseAsset } from './assets.js';
+import { ReleaseAssetError, type ReleaseAsset } from './assets.js';
 import { requestBytes, requestText, type DownloadProgress } from './http.js';
 import {
   resolveVerifiedReleaseArtifactDigest,
@@ -78,9 +78,9 @@ export async function downloadVerifiedReleaseAssetBundle(params: Readonly<{
   });
   if (!resolved.ok) {
     if (resolved.reason === 'checksums_signature_invalid') {
-      throw new Error('[download] signature verification failed for checksums file');
+      throw new ReleaseAssetError('release_signature_invalid', '[download] signature verification failed for checksums file');
     }
-    throw new Error(`[checksums] sha256 not found for ${resolved.artifactName}`);
+    throw new ReleaseAssetError('release_checksum_missing', `[checksums] sha256 not found for ${resolved.artifactName}`);
   }
 
   params.onProgress?.({ phase: 'downloading' });
@@ -97,7 +97,7 @@ export async function downloadVerifiedReleaseAssetBundle(params: Readonly<{
     computeSha256Hex: sha256Hex,
   });
   if (!verified.ok) {
-    throw new Error(`[download] checksum verification failed for ${verified.artifactName}`);
+    throw new ReleaseAssetError('release_checksum_mismatch', `[download] checksum verification failed for ${verified.artifactName}`);
   }
 
   const archivePath = join(destDir, bundle.archive.name);

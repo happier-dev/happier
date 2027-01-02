@@ -84,7 +84,7 @@ test('downloadVerifiedReleaseAssetBundle never fetches the archive for an untrus
 
     await assert.rejects(
       () => downloadVerifiedReleaseAssetBundle({ bundle, destDir: tmp, pubkeyFile }),
-      /signature verification failed for checksums file/,
+      { code: 'release_signature_invalid', message: /signature verification failed for checksums file/ },
     );
     assert.deepEqual(fetched, []);
   } finally {
@@ -118,7 +118,7 @@ test('downloadVerifiedReleaseAssetBundle reports a signed checksums file that om
 
     await assert.rejects(
       () => downloadVerifiedReleaseAssetBundle({ bundle, destDir: tmp, pubkeyFile }),
-      /sha256 not found for happier-server-v1\.2\.3-linux-x64\.tar\.gz/,
+      { code: 'release_checksum_missing', message: /sha256 not found for happier-server-v1\.2\.3-linux-x64\.tar\.gz/ },
     );
     assert.deepEqual(fetched, []);
   } finally {
@@ -145,7 +145,7 @@ test('downloadVerifiedReleaseAssetBundle rejects checksum mismatches', async () 
 
     await assert.rejects(
       () => downloadVerifiedReleaseAssetBundle({ bundle, destDir: tmp, pubkeyFile }),
-      /checksum/i,
+      { code: 'release_checksum_mismatch', message: /checksum/i },
     );
   } finally {
     await rm(tmp, { recursive: true, force: true });

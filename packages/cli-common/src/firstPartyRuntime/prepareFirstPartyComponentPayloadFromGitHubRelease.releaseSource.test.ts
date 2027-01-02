@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as tar from 'tar';
 
 import { prepareFirstPartyComponentPayloadFromGitHubRelease, resolveFirstPartyComponentRelease } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
-import { ensureLocalFirstPartyComponentCommand, ensureLocalRelayServerInstallCommand, resolveInstalledLocalFirstPartyCommand } from '../systemTasks/executors/happierJsonExecutor.js';
+import { ensureLocalFirstPartyComponentCommand, ensureLocalRelayServerInstallCommand, resolveInstalledLocalFirstPartyCommand, updateManagedLocalFirstPartyComponent } from '../systemTasks/executors/happierJsonExecutor.js';
 import { installVersionedPayload, readInstalledVersionMarkersSync, resolveFirstPartyInstallLayout } from './index.js';
 import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
@@ -25,7 +25,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function mirror() {
+async function mirror({ withSignature = true } = {}) {
   let baseUrl = '';
   let authorization: string | undefined;
   const server = http.createServer((req, res) => {
@@ -33,7 +33,8 @@ async function mirror() {
     if (req.url === '/repos/happier-dev/happier/releases/tags/cli-stable') {
       const archive = `happier-v99.0.0-${process.platform}-${process.arch}.${process.platform === 'win32' ? 'zip' : 'tar.gz'}`;
       res.end(JSON.stringify({ assets: [...new Set([
-        'happier-v99.0.0-darwin-arm64.tar.gz', archive, 'checksums-happier-v99.0.0.txt', 'checksums-happier-v99.0.0.txt.minisig2',
+        'happier-v99.0.0-darwin-arm64.tar.gz', archive, 'checksums-happier-v99.0.0.txt',
+        ...(withSignature ? ['checksums-happier-v99.0.0.txt.minisig2'] : []),
       ])].map((name) => ({ name, browser_download_url: `${baseUrl}/${name}` })) }));
     } else {
       res.end('not signed by the official publisher');
@@ -236,6 +237,32 @@ describe('development first-party release mirror', () => {
     }).then(() => null, (error: unknown) => error);
     expect(failure, failure instanceof Error ? failure.message : 'Missing acquisition failure').toMatchObject({ code: 'cli_acquisition_verifying_failed' });
     expect(existsSync(join(home, 'cli/current'))).toBe(false);
+  });
+
+  it.each([
+    { withSignature: false, problem: 'signature is missing' },
+    { withSignature: true, problem: "signature doesn't match" },
+  ])('says plainly that the $problem, and names a kept version only to an update', async ({ withSignature, problem }) => {
+    const fixture = await mirror({ withSignature });
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv(override, fixture.baseUrl);
+    const install = await prepareFirstPartyComponentPayloadFromGitHubRelease(params).then(() => null, (error: unknown) => error);
+    expect(install).toMatchObject({
+      message: expect.stringMatching(new RegExp(`^This release's ${problem}, so nothing was installed\\. Try again later\\..*\\nDetails: `, 'u')),
+    });
+
+    const home = await mkdtemp(join(tmpdir(), 'first-party-refused-update-'));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    const processEnv = { HAPPIER_HOME_DIR: home, HAPPIER_STACK_REPO_DIR: home, PATH: '' };
+    const payloadRoot = join(home, 'payload');
+    await mkdir(payloadRoot);
+    await writeFile(join(payloadRoot, process.platform === 'win32' ? 'happier.exe' : 'happier'), 'installed CLI');
+    await installVersionedPayload({ componentId: 'happier-cli', channel: 'stable', versionId: '98.0.0', payloadRoot, processEnv });
+    await expect(updateManagedLocalFirstPartyComponent({ componentId: 'happier-cli', releaseRing: 'stable', processEnv })).rejects.toMatchObject({
+      // The App puts "couldn't verify the download" in the place of this code, not "couldn't find the release".
+      code: 'cli_acquisition_verifying_failed',
+      message: expect.stringContaining(`This update's ${problem}, so nothing was installed and the version you have keeps running.`),
+    });
   });
 
   it.each(['production', 'test', undefined])('rejects the override outside development (%s)', async (mode) => {

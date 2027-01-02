@@ -6,8 +6,15 @@ type RawAsset = {
   url?: unknown;
 };
 
-class ReleaseArchiveMissingError extends Error {
-  readonly code = 'release_archive_missing';
+/** Why a release can't be used. Readers go by the code; the message is the technical detail. */
+export class ReleaseAssetError extends Error {
+  constructor(
+    readonly code: 'release_archive_missing' | 'release_signature_missing' | 'release_signature_invalid'
+      | 'release_checksum_missing' | 'release_checksum_mismatch',
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 function normalizeAsset(asset: RawAsset) {
@@ -77,7 +84,7 @@ export function resolveReleaseAssetBundle({
   const checksumsRe = new RegExp(`^checksums-${product}-v(${VERSION_RE})\\.txt$`);
   const checksumsName = [...byName.keys()].find((name) => checksumsRe.test(name)) ?? '';
   if (!checksumsName) {
-    throw new Error(`[release-assets] missing checksums-${product}-v<version>.txt asset`);
+    throw new ReleaseAssetError('release_checksum_missing', `[release-assets] missing checksums-${product}-v<version>.txt asset`);
   }
   const versionMatch = checksumsRe.exec(checksumsName);
   const version = versionMatch?.[1] ?? '';
@@ -102,9 +109,9 @@ export function resolveReleaseAssetBundle({
 
   if (!checksums) throw new Error(`[release-assets] missing release asset: ${checksumsName}`);
   if (requireChecksumsSignature && !checksumsSig) {
-    throw new Error(`[release-assets] missing release asset: ${checksumsSigName}`);
+    throw new ReleaseAssetError('release_signature_missing', `[release-assets] missing release asset: ${checksumsSigName}`);
   }
-  if (!archive) throw new ReleaseArchiveMissingError(`[release-assets] missing release asset: ${archiveName}`);
+  if (!archive) throw new ReleaseAssetError('release_archive_missing', `[release-assets] missing release asset: ${archiveName}`);
 
   return { version, archive, checksums, checksumsSig };
 }

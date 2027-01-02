@@ -13,7 +13,7 @@ import {
   resolveFirstPartyComponentPublicReleaseVariant,
 } from './componentCatalog.js';
 import { extractReleasePayloadRootFromArchive } from './extractReleasePayloadRootFromArchive.js';
-import { FirstPartyAcquisitionError, readAcquisitionFailureCause, type FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
+import { describeReleaseCheckFailure, FirstPartyAcquisitionError, readAcquisitionFailureCause, type FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import type { CliAcquisitionProgress } from '@happier-dev/protocol';
 import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import { prepareMutagenEnginePayloadFromGitHubRelease } from './prepareMutagenEnginePayloadFromGitHubRelease.js';
@@ -68,6 +68,7 @@ export async function resolveFirstPartyComponentRelease(params: Readonly<{
   githubToken?: string;
   userAgent?: string;
   signal?: AbortSignal;
+  keepsInstalledVersion?: boolean;
 }>): Promise<ResolvedFirstPartyComponentRelease> {
   const component = getFirstPartyComponentCatalogEntry(params.componentId);
   const variant = resolveFirstPartyComponentPublicReleaseVariant({
@@ -123,6 +124,7 @@ export async function resolveFirstPartyComponentRelease(params: Readonly<{
       releaseTag,
       githubToken,
       error,
+      keepsInstalledVersion: params.keepsInstalledVersion,
     });
   });
   if (versionId && bundle.version !== versionId) {
@@ -193,6 +195,7 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
         releaseTag,
         githubToken,
         error,
+        keepsInstalledVersion: params.keepsInstalledVersion,
       });
     });
     report({ phase: 'unpacking' });
@@ -238,11 +241,18 @@ function wrapFirstPartyReleaseSourceError(params: Readonly<{
   releaseTag: string;
   githubToken: string;
   error: unknown;
+  keepsInstalledVersion?: boolean;
 }>): Error {
   const status = readHttpStatus(params.error);
   const rawMessage = params.error instanceof Error && params.error.message.trim()
     ? params.error.message.trim()
     : String(params.error ?? '').trim();
+  const checkFailure = describeReleaseCheckFailure({
+    cause: readAcquisitionFailureCause(params.error),
+    details: `${params.componentId} (${params.channel}) from ${params.githubRepo}@${params.releaseTag}: ${rawMessage}`,
+    keepsInstalledVersion: params.keepsInstalledVersion,
+  });
+  if (checkFailure) return new Error(checkFailure, { cause: params.error });
   const shouldSuggestToken = !params.githubToken && (
     status === 401
     || status === 403

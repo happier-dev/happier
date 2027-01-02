@@ -1140,7 +1140,7 @@ exec "${nativeRm}" "$@"
           expect(branches).toEqual([scenario === 'fresh' ? 'shell' : 'embedded']);
         } else {
           await expect(install).rejects.toMatchObject({ code: 'remote_command_failed',
-            message: scenario === 'corrupt' ? expect.stringContaining('checksum verification failed') : expect.stringContaining('exit 41') });
+            message: scenario === 'corrupt' ? expect.stringContaining("This release's download doesn't match its checksum, so nothing was installed.") : expect.stringContaining('exit 41') });
           expect(await readdir(installRoot)).toEqual([]);
           await expect(readFile(boots, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
           expect(branches).toEqual([]);

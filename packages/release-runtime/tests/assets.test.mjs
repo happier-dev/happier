@@ -38,7 +38,7 @@ test('a release that has only the .minisig file for 0.2 is refused', () => {
     .map((asset) => ({ name: asset, browser_download_url: `https://example/${asset}` }));
   assert.throws(
     () => resolveReleaseAssetBundle({ assets, product: 'happier-server', os: 'linux', arch: 'x64' }),
-    /missing release asset: checksums-happier-server-v1\.2\.3\.txt\.minisig2/,
+    { code: 'release_signature_missing', message: /missing release asset: checksums-happier-server-v1\.2\.3\.txt\.minisig2$/ },
   );
 });
 

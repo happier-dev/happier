@@ -9,6 +9,7 @@ import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 
 import {
   FirstPartyAcquisitionError,
+  isReleaseCheckFailure,
   readAcquisitionFailureCause,
   redactAcquisitionDiagnostic,
   type FirstPartyAcquisitionOptions,
@@ -508,8 +509,10 @@ export async function updateManagedLocalFirstPartyComponent(params: FirstPartyAc
     const message = error instanceof Error && error.message.trim()
       ? error.message.trim()
       : `Failed to update ${params.componentId}.`;
-    const failurePhase = error instanceof FirstPartyAcquisitionError ? error.phase : phase;
-    const failureCause = error instanceof FirstPartyAcquisitionError ? error.failureCause : readAcquisitionFailureCause(error);
+    const failureCause = readAcquisitionFailureCause(error);
+    // A missing signature is noticed while the release is looked up, yet the release was found: it failed its check.
+    const failurePhase = isReleaseCheckFailure(failureCause) ? 'verifying'
+      : error instanceof FirstPartyAcquisitionError ? error.phase : phase;
     onProgress({ phase: failurePhase, failure: { cause: failureCause } });
     throw new SystemTaskExecutionError(`cli_acquisition_${failurePhase}_failed`, redactAcquisitionDiagnostic(message));
   }

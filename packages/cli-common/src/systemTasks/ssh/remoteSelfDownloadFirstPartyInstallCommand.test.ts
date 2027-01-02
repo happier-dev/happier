@@ -521,15 +521,21 @@ exit 2
       } satisfies Pick<Response, 'ok' | 'status' | 'json'> as Response;
     });
 
-    await expect(resolveRemoteSelfDownloadFirstPartyInstallPlan({
+    const refusal = (fetchRelease: typeof fetch) => resolveRemoteSelfDownloadFirstPartyInstallPlan({
       componentId: 'happier-cli',
       channel: 'stable',
       os: 'linux',
       arch: 'x64',
-      fetchImpl,
+      fetchImpl: fetchRelease,
       runRemoteText: async command => ({ status: 0, stdout: command.includes('.minisig2')
         ? 'invalid minisign payload' : `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`, stderr: '' }),
-    })).rejects.toThrow('[native-ssh-bootstrap] release checksums signature verification failed');
+    }).then(() => '', (error: unknown) => error instanceof Error ? error.message : String(error));
+    const next = "so nothing was installed. Try again later. If it stays like this, tell us: https://github.com/happier-dev/happier/issues\nDetails: ";
+    expect(await refusal(fetchImpl))
+      .toBe(`This release's signature doesn't match, ${next}[native-ssh-bootstrap] release checksums signature verification failed`);
+    expect(await refusal(async () => Response.json({ assets: ['checksums-happier-v1.2.3.txt', 'happier-v1.2.3-linux-x64.tar.gz']
+      .map(name => ({ name, browser_download_url: `https://downloads.example.test/${name}` })) })))
+      .toBe(`This release's signature is missing, ${next}[release-assets] missing release asset: checksums-happier-v1.2.3.txt.minisig2`);
   });
 
   it.skipIf(process.platform === 'win32').each([

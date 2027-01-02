@@ -253,19 +253,23 @@ async function acquireActivateAndProve(params: ManagedCliUpdateParams, layout: F
     await record({
       targetVersion,
       outcome: 'failed',
-      message: /nothing was changed/iu.test(describeError(error)) ? describeError(error) : `${describeError(error)} Nothing was changed.`,
+      message: /nothing was (?:changed|installed)/iu.test(describeError(error)) ? describeError(error) : `${describeError(error)} Nothing was changed.`,
     });
   };
 
   let prepared: Pick<PreparedFirstPartyComponentPayload, 'versionId' | 'payloadRoot' | 'cleanup'> | null = null;
   try {
     params.signal?.throwIfAborted();
+    const installed = resolveInstalledFirstPartyComponentPaths({
+      componentId: COMPONENT_ID, channel: params.channel, processEnv: params.processEnv,
+    });
     prepared = await preparePayload({
       componentId: COMPONENT_ID,
       channel: params.channel,
       ...(params.targetVersion ? { versionId: params.targetVersion } : {}),
       signal: params.signal,
       onProgress: params.onProgress,
+      keepsInstalledVersion: existsSync(installed.resolvedBinaryPath ?? installed.binaryPath),
     });
     const targetVersion = prepared.versionId;
     if (!doesVersionMatchReleaseRing(targetVersion, params.channel)) {

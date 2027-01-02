@@ -1,4 +1,4 @@
-import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
+import { ReleaseAssetError, resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { lookupSha256 } from '@happier-dev/release-runtime/checksums';
 import { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from '@happier-dev/release-runtime/minisign';
@@ -12,6 +12,7 @@ import {
   resolveFirstPartyComponentPublicReleaseVariant,
   type FirstPartyComponentId,
 } from '../../firstPartyRuntime/componentCatalog.js';
+import { describeReleaseCheckFailure, readAcquisitionFailureCause } from '../../firstPartyRuntime/acquisitionProgress.js';
 import { resolveFirstPartyReleaseArtifactSource } from '../../firstPartyRuntime/releaseArtifactSource.js';
 import { warnFirstPartyRetentionAfterInstallFailed } from '../../firstPartyRuntime/retentionWarning.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
@@ -154,7 +155,8 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     ]),
     `expected_sha=${safeBashSingleQuote(expectedSha256)}`,
     'actual_sha="$(sha256_file "$archive_path")" || exit $?',
-    'if [ "$expected_sha" != "$actual_sha" ]; then echo "checksum verification failed" >&2; exit 1; fi',
+    'if [ "$expected_sha" != "$actual_sha" ]; then printf "%s\\n" '
+      + `${safeBashSingleQuote(describeReleaseCheckFailure({ cause: 'release_checksum_mismatch', details: 'checksum verification failed' }) ?? '')} >&2; exit 1; fi`,
     ...(params.archiveCacheDir ? [
       `cache_dir=${quoteRemotePathWithHomeExpansion(params.archiveCacheDir)}`,
       'mkdir -p -m 700 "$cache_dir" || exit $?',
@@ -189,7 +191,18 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
   ].join('; ');
 }
 
-export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(params: Readonly<{
+export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(
+  params: Parameters<typeof resolveCheckedInstallPlan>[0],
+): Promise<RemoteSelfDownloadFirstPartyInstallPlan> {
+  return await resolveCheckedInstallPlan(params).catch((error: unknown) => {
+    const message = describeReleaseCheckFailure({
+      cause: readAcquisitionFailureCause(error), details: error instanceof Error ? error.message : String(error),
+    });
+    throw message ? new Error(message, { cause: error }) : error;
+  });
+}
+
+async function resolveCheckedInstallPlan(params: Readonly<{
   componentId: FirstPartyComponentId;
   channel?: string;
   /** An admitted exact version uses its immutable component release tag. */
@@ -249,7 +262,7 @@ export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
     pubkeyFile: minisignPublicKey,
     sigFile: checksumsSig,
   })) {
-    throw new Error('[native-ssh-bootstrap] release checksums signature verification failed');
+    throw new ReleaseAssetError('release_signature_invalid', '[native-ssh-bootstrap] release checksums signature verification failed');
   }
   const expectedSha256 = lookupSha256({
     checksumsText,
