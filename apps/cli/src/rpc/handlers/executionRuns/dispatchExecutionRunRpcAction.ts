@@ -1485,6 +1485,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             runId: started.runId,
             callId: started.callId,
             sidechainId: started.sidechainId,
+            ...(started.createdByRequest ? { createdByRequest: started.createdByRequest } : {}),
             ...(started.startContentOmissions ? { startContentOmissions: started.startContentOmissions } : {}),
             ...(started.signIn ? { signIn: started.signIn } : {}),
             ...(started.workspace ? { workspace: started.workspace } : {}),
@@ -1698,7 +1699,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ...(ensured.details ? { details: ensured.details } : {}),
         };
       }
-      return { ok: true, ...(ensured.actionInvocation ? { actionInvocation: ensured.actionInvocation } : {}) };
+      return ensured;
     },
     executionRunEnsureOrStart: async (sessionId, request, actionOptions) => {
       const disabled = ensureEnabled();
@@ -1735,7 +1736,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             ...(ensured.details ? { details: ensured.details } : {}),
           };
         }
-        return { ok: true, runId, created: false, ...(ensured.actionInvocation ? { actionInvocation: ensured.actionInvocation } : {}) };
+        return { ...ensured, runId, created: false };
       }
 
       const started = await startAdmittedRun(parsed.start, sessionId, 'execution.run.ensure_or_start', actionOptions);

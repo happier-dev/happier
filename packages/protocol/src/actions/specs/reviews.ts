@@ -15,7 +15,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { describeEditedReviewApplyChild, ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
 import { projectSessionSpawnedEffectV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { projectSessionMessageSentEffectV1 } from '../../sessions/messages/sessionInputAdmission.js';
-import { reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
+import { projectSessionAllowedRunFanout, projectSessionAllowedRunStart, reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
 import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../../reviews/reviewEngines.js';
 import { ReviewWalkthroughInputSchema, ReviewExplainFindingsInputSchema } from '../../reviews/reviewNarration.js';
@@ -163,7 +163,7 @@ function createReviewActionSpecs(): readonly [
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'new-round'], visibility: 'canonical' }] },
     inputSchema: ReviewNewRoundInputV1Schema, outputSchema: ReviewNewRoundResultV1Schema,
     sessionAllowedOutcome: sessionAllowedReceipt(ReviewNewRoundResultV1Schema, receipt =>
-      'admission' in receipt ? projectSessionAllowedWorkflowStart(receipt) : undefined),
+      projectSessionAllowedWorkflowStart(receipt) ?? projectSessionAllowedRunStart(receipt)),
   } satisfies PreNormalizedActionSpec,
   {
     id: 'reviews.list', executionPlacement: 'account', requiredAuthority: 'account_automation',
@@ -262,7 +262,13 @@ function createReviewActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    sessionAllowedOutcome: sessionAllowedReceipt(StrictJsonValueSchema, receipt => projectSessionAllowedWorkflowStart(readRecord(receipt))),
+    sessionAllowedOutcome: sessionAllowedReceipt(StrictJsonValueSchema, receipt => {
+      const workflowOutcome = projectSessionAllowedWorkflowStart(receipt);
+      if (workflowOutcome) return workflowOutcome;
+      const nativeOutcome = projectSessionAllowedRunFanout(receipt, 'review');
+      const narration = readRecord(readRecord(receipt).narration);
+      return nativeOutcome === 'done' && narration.state === 'failed' ? 'partly' : nativeOutcome;
+    }),
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     executionChildEffects: [REVIEW_HUMAN_ACTION_IDS_V1.setReviewers],
     executionPlacements: ['session', 'machine'],

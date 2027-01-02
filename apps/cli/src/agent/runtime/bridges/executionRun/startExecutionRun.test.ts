@@ -227,7 +227,9 @@ describe('startExecutionRun', () => {
         send: async () => ({ ok: true as const }), voiceAgentManager,
       } satisfies StartExecutionRunArgs;
       const accepted = await runWithScmAccountScope('machine-account', () => startExecutionRun(args));
-      expect(await startExecutionRun(args)).toEqual(accepted);
+      expect(accepted.createdByRequest).toBe(true);
+      const { createdByRequest: _createdByRequest, ...replayReceipt } = accepted;
+      expect(await startExecutionRun(args)).toEqual(replayReceipt);
       expect(runtimeCreations).toBe(1);
       expect(sent.filter(body => body.type === 'tool-call')).toEqual(expectedMarkers ? [expect.objectContaining({
         type: 'tool-call', name: 'SubAgentRun', callId: accepted.callId,
@@ -1563,6 +1565,8 @@ describe('startExecutionRun', () => {
     try {
       const first = await start('First execution.', 'public-action-1');
       const second = await start('Second execution.', 'public-action-2');
+      expect(first.createdByRequest).toBe(true);
+      expect(second.createdByRequest).toBe(true);
       expect(second.runId).not.toBe(first.runId);
       expect(second.callId).not.toBe(first.callId);
       expect(captured.manager?.get(first.runId)?.instructions).toBe('First execution.');
@@ -1639,7 +1643,10 @@ describe('startExecutionRun', () => {
         : [await startExecutionRun(args), await startExecutionRun(args)];
       await Promise.all(occurrences.map(controller => controller.kind === 'backend' ? controller.provisioningPromise : undefined));
 
-      expect(second).toEqual(first);
+      const fresh = [first, second].filter(result => result.createdByRequest);
+      expect(fresh).toHaveLength(1);
+      const { createdByRequest: _createdByRequest, ...replayReceipt } = fresh[0]!;
+      expect([first, second].find(result => !result.createdByRequest)).toEqual(replayReceipt);
       expect(first.runId).toMatch(/^run_request_/);
       expect(runs.size).toBe(1);
       expect(saveAndTakeTask).toHaveBeenCalledExactlyOnceWith(first.runId);

@@ -13,6 +13,7 @@ import { reviewReviewerIdsForStartV1, type ReviewStartInput } from '../../review
 import { parseWorkflowRunStartActionResultReferenceV1, type WorkflowRunActionResultReferenceV1 } from '../../workflows/actionsV1.js';
 import { ActionExecuteResultSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { readActionFailureEnvelope } from '../executor/actionFailureEnvelope.js';
+import { projectSessionAllowedItems } from '../executor/sessionAllowedOutcome.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 
 import { SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
@@ -55,6 +56,19 @@ function projectFanoutLaunches(parsed: z.infer<typeof FanoutOutputSchema>) {
       runCreation: readExecutionRunStartRunCreation(item.details),
     }]),
   };
+}
+
+export function projectSessionAllowedRunFanout(receipt: unknown, intent: FanoutIntent) {
+  const parsed = FanoutOutputSchema.safeParse(receipt);
+  if (!parsed.success || parsed.data.intent !== intent) return;
+  return projectSessionAllowedItems(parsed.data.results, item => {
+    if (item.ok) return projectSessionAllowedRunStart(item.result);
+    if (readExecutionRunStartRunCreation(item.details) === 'outcomeUnknown') return 'unknown';
+  });
+}
+
+export function projectSessionAllowedRunStart(receipt: unknown) {
+  if (readRecord(receipt).createdByRequest === true) return 'done';
 }
 
 export type ReviewStartActionResultV1 =

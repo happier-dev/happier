@@ -268,6 +268,7 @@ export type ExecutionRunStartResult = Readonly<{
   runId: string;
   callId: string;
   sidechainId: string;
+  createdByRequest?: ExecutionRunStartResponse['createdByRequest'];
   workspace?: WorkspaceAddressV2;
   requestedConfiguration?: ExecutionRunRequestedConfiguration;
   resolvedSelection?: import('@happier-dev/protocol/execution/runs/requestedConfiguration').ExecutionRunResolvedSelection;

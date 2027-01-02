@@ -757,6 +757,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
     callId: z.ZodMiniString<string>;
     sidechainId: z.ZodMiniString<string>;
+    createdByRequest: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     workspace: z.ZodMiniOptional<typeof WorkspaceAddressV2Schema>;
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
@@ -777,6 +778,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   runId: z.string().check(z.minLength(1)),
   callId: z.string().check(z.minLength(1)),
   sidechainId: z.string().check(z.minLength(1)),
+  createdByRequest: z.optional(z.literal(true)),
   workspace: z.optional(WorkspaceAddressV2Schema),
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),

@@ -7,7 +7,8 @@ import type { PreNormalizedActionSpec } from '../definition.js';
 import { PlanStartInputSchema, DelegateStartInputSchema, VoiceAgentStartInputSchema } from '../executionRuns.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { delegateStartCompletion, planStartCompletion } from '../executionRunCompletion.js';
+import { delegateStartCompletion, planStartCompletion, projectSessionAllowedRunFanout, projectSessionAllowedRunStart } from '../executionRunCompletion.js';
+import { sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION, readOnlyExecutionRunPermissionFieldV1 } from '../../executionRunActionPermissionMode.js';
 import { SubagentLifecycleDetailV1Schema, SubagentRefInputV1Schema, SubagentRefV1Schema, SubagentStatusV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
@@ -116,6 +117,7 @@ function createSubagentActionSpecs() {
       question: z.string().check(z.trim(), z.minLength(1)),
     })),
     outputSchema: ExecutionRunStartResponseSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(ExecutionRunStartResponseSchema, projectSessionAllowedRunStart),
   } satisfies PreNormalizedActionSpec,
   {
     id: 'subagents.plan.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
@@ -214,6 +216,7 @@ function createSubagentActionSpecs() {
 	    outputSchema: StrictJsonValueSchema,
 	    inputSchema: PlanStartInputSchema,
 	    completion: planStartCompletion,
+	    sessionAllowedOutcome: sessionAllowedReceipt(StrictJsonValueSchema, receipt => projectSessionAllowedRunFanout(receipt, 'plan')),
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'subagents.delegate.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
@@ -327,6 +330,7 @@ function createSubagentActionSpecs() {
 	    outputSchema: StrictJsonValueSchema,
 	    inputSchema: DelegateStartInputSchema,
 	    completion: delegateStartCompletion,
+	    sessionAllowedOutcome: sessionAllowedReceipt(StrictJsonValueSchema, receipt => projectSessionAllowedRunFanout(receipt, 'delegate')),
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'voice_agent.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},

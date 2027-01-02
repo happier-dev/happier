@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { z } from '../../zodRuntimePolicy.js';
 import { createTodoItemV1 } from '../../todos/todoSessionLinkV1.js';
+import { withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
 import { WorkflowRunSummaryV1Schema } from '../../workflows/workflowProgressV1.js';
 import type { ActionId } from '../actionIds.js';
 import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '../actionIds.js';
@@ -10,6 +11,65 @@ import { projectDefaultSessionAllowedOutcome, projectSessionAllowedOutcome, read
 import { SESSION_ALLOWED_FLAG_BLOCKERS, SESSION_ALLOWED_OUTCOME_BY_WORD } from './sessionAllowedOutcomeWords.js';
 
 describe('the Session Allow outcome vocabulary', () => {
+  it.each([
+    ['execution.run.start', { runId: 'run', callId: 'call', sidechainId: 'side' }, undefined],
+    ['execution.run.start', { runId: 'run', callId: 'call', sidechainId: 'side', createdByRequest: true }, 'done'],
+    ['execution.run.ensure', { ok: true }, undefined],
+    ['execution.run.ensure', { ok: true, resumedByRequest: true }, 'done'],
+    ['execution.run.ensure_or_start', { ok: true, runId: 'run', created: true }, undefined],
+    ['execution.run.ensure_or_start', { ok: true, runId: 'run', created: true, createdByRequest: true }, 'done'],
+    ['execution.run.ensure_or_start', { ok: true, runId: 'run', created: false, resumedByRequest: true }, 'done'],
+  ] as const)('records %s only when this request started or resumed the Run (%j)', (id, result, outcome) => {
+    expect(projectSessionAllowedOutcome(getActionSpec(id), {
+      ok: true, allowedInSession: true, result,
+    })).toBe(outcome);
+  });
+
+  const nativeRun = { runId: 'run', callId: 'call', sidechainId: 'side' };
+  const started = { key: 'first', ok: true, result: { ...nativeRun, createdByRequest: true } };
+  const existing = { key: 'second', ok: true, result: nativeRun };
+  const refused = { key: 'second', ok: false, errorCode: 'permission_denied',
+    details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+  const unknown = { key: 'second', ok: false, errorCode: 'connection_closed',
+    details: withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown') };
+
+  it.each([
+    ['review.start', 'review', [started], 'done'],
+    ['review.start', 'review', [existing], undefined],
+    ['review.start', 'review', [refused], undefined],
+    ['review.start', 'review', [started, refused], 'partly'],
+    ['review.start', 'review', [unknown], 'unknown'],
+    ['subagents.plan.start', 'plan', [started, existing], 'partly'],
+    ['subagents.plan.start', 'plan', [refused], undefined],
+    ['subagents.delegate.start', 'delegate', [started, unknown], 'partly'],
+    ['subagents.delegate.start', 'delegate', [unknown], 'unknown'],
+  ] as const)('projects %s from individual launch receipts (%s, %j)', (id, intent, results, outcome) => {
+    expect(projectSessionAllowedOutcome(getActionSpec(id), {
+      ok: true, allowedInSession: true, result: { intent, sessionId: 'session', results },
+    })).toBe(outcome);
+  });
+
+  it.each([
+    [started, 'failed', 'partly'],
+    [started, 'collecting', 'done'],
+    [existing, 'failed', undefined],
+  ] as const)('includes the walkthrough outcome in a fresh native Review (%j, %s)', (launch, state, outcome) => {
+    expect(projectSessionAllowedOutcome(getActionSpec('review.start'), {
+      ok: true, allowedInSession: true,
+      result: { intent: 'review', sessionId: 'session', results: [launch], narration: { state } },
+    })).toBe(outcome);
+  });
+
+  it.each([
+    [nativeRun, undefined],
+    [{ ...nativeRun, createdByRequest: true }, 'done'],
+  ] as const)('records a new Review round only for a fresh native Run (%j)', (receipt, outcome) => {
+    expect(projectSessionAllowedOutcome(getActionSpec('review.new_round'), {
+      ok: true, allowedInSession: true,
+      result: { ...receipt, reviewRound: { reviewId: 'review', roundOrdinal: 2 } },
+    })).toBe(outcome);
+  });
+
   it('covers every typed effect discriminant in the agent Action catalog', () => {
     const unclassified: string[] = [];
     for (const spec of listActionSpecsForSurface('agent')) {

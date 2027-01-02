@@ -242,16 +242,23 @@ export function readExecutionRunAttentionRequestIds(attention: Readonly<{
   return attention.questionRequestIds ? attention.requestIds.filter(id => !attention.questionRequestIds?.includes(id)) : attention.requestIds;
 }
 
+const executionRunEnsureSuccessFields = () => ({
+  ok: z.literal(true),
+  resumedByRequest: z.optional(z.literal(true)),
+  actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
+});
+
 export const ExecutionRunEnsureResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({ ok: z.literal(true), actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema) }),
+  z.looseObject(executionRunEnsureSuccessFields()),
   z.looseObject({ ok: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: z.optional(z.string().check(z.minLength(1))) }),
 ]));
 export type ExecutionRunEnsureResponse = z.infer<typeof ExecutionRunEnsureResponseSchema>;
 
 export const ExecutionRunEnsureOrStartResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({ ok: z.literal(true), runId: z.string().check(z.minLength(1)), created: z.boolean(),
+  z.looseObject({ ...executionRunEnsureSuccessFields(), runId: z.string().check(z.minLength(1)), created: z.boolean(),
+    createdByRequest: z.optional(z.literal(true)),
     preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
-    actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema) }),
+  }),
   z.looseObject({ ok: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: z.optional(z.string().check(z.minLength(1))) }),
 ]));
 export type ExecutionRunEnsureOrStartResponse = z.infer<typeof ExecutionRunEnsureOrStartResponseSchema>;

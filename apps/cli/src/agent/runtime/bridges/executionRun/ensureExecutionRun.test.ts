@@ -54,7 +54,8 @@ describe('ExecutionRunHostBridge ensure-or-start response', () => {
             expect(retained).toMatchObject({ status: 'cancelled', callId: publishedCallId });
             if (!retained || !publishedCallId) throw new Error('Expected the retained and published creation identities');
             expect(created).toEqual({
-                ok: true, created: true, runId: retained.runId, callId: publishedCallId, sidechainId: retained.sidechainId,
+                ok: true, created: true, createdByRequest: true,
+                runId: retained.runId, callId: publishedCallId, sidechainId: retained.sidechainId,
                 requestedConfiguration: { modelId: 'selected-model', reasoningEffort: 'high' },
                 resolvedSelection: { source: 'explicit', modelId: 'selected-model', connectedServices: null },
                 signIn: [{ label: 'This computer’s own sign-in' }],
@@ -185,7 +186,7 @@ describe('Voice execution-run resume launch custody', () => {
                     status: 'cancelled', finishedAtMs: run.finishedAtMs, resumeHandle: run.resumeHandle,
                 });
                 expect(controllers.has(run.runId)).toBe(false);
-                await expect(resume()).resolves.toEqual({ ok: true });
+                await expect(resume()).resolves.toEqual({ ok: true, resumedByRequest: true });
                 expect(runs.get(run.runId)?.status).toBe('running');
                 expect(seen).toHaveLength(4);
                 return;
@@ -195,7 +196,7 @@ describe('Voice execution-run resume launch custody', () => {
                 expect(runs.get(run.runId)).toMatchObject({ status: 'cancelled' });
                 return;
             }
-            expect(result).toEqual({ ok: true });
+            expect(result).toEqual({ ok: true, resumedByRequest: true });
             expect(runs.get(run.runId)).toMatchObject({ status: 'running', resumeHandle: run.resumeHandle });
             expect(seen.map((options) => options.modelSelection)).toEqual([teamChat ? undefined : chatModelSelection, teamCommit ? undefined : commitModelSelection]);
             expect(seen.map((options) => options.teamCredentialModel)).toEqual([chatTeamCredentialModel, commitTeamCredentialModel]);

@@ -2991,6 +2991,12 @@ receipts that carry `createdByRequest`. When the Home does not confirm a new
 definition or trigger, the successful Action still returns its receipt without
 a Session Allow history entry.
 
+## Native Run receipts and Session history (unreleased 0.3)
+
+Native Run replies can carry optional `createdByRequest` or `resumedByRequest`
+markers. Older hosts still return their normal Run result, and Session Allow
+history omits an entry unless the host confirms this request made the change.
+
 ## Workflow trigger values in Run detail (unreleased 0.3)
 
 The existing `workflow.run.get` Action accepts optional

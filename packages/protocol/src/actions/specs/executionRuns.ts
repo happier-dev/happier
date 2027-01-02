@@ -8,7 +8,7 @@ import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './defin
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
 import { ExecutionRunListRequestSchema } from '../../execution/runs/listRequest.js';
-import { ExecutionRunSendDeliverySchema } from '../../execution/runs/runPrimitives.js';
+import { ExecutionRunEnsureOrStartResponseSchema, ExecutionRunEnsureResponseSchema, ExecutionRunSendDeliverySchema } from '../../execution/runs/runPrimitives.js';
 import { ExecutionRunCancelTurnRequestSchema, ExecutionRunCancelTurnResponseSchema } from '../../execution/runs/cancelTurn.js';
 import { ExecutionRunListResponseSchema, ExecutionRunSendResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '../../execution/runs/streaming.js';
@@ -38,6 +38,8 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/creden
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
+import { projectSessionAllowedRunStart } from './executionRunCompletion.js';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
 
 
@@ -551,6 +553,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       ],
     },
     outputSchema: ExecutionRunStartResponseSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(ExecutionRunStartResponseSchema, projectSessionAllowedRunStart),
     inputSchema: ExecutionRunStartInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -689,6 +692,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       ],
     },
     outputSchema: StrictJsonValueSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(ExecutionRunEnsureResponseSchema, receipt =>
+      receipt.ok && receipt.resumedByRequest ? 'done' : undefined),
     inputSchema: ExecutionRunEnsureInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -727,6 +732,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       ],
     },
     outputSchema: StrictJsonValueSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(ExecutionRunEnsureOrStartResponseSchema, receipt =>
+      receipt.ok ? receipt.resumedByRequest ? 'done' : projectSessionAllowedRunStart(receipt) : undefined),
     inputSchema: ExecutionRunEnsureOrStartInputSchema,
   } satisfies PreNormalizedActionSpec,
   {

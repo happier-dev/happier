@@ -12,6 +12,7 @@ import {
   type AcpConfigOptionOverridesV1,
   type BackendTargetRefV1,
   type ConnectedServiceBindingsV2,
+  type ExecutionRunEnsureResponse,
   type SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import { createExecutionRunResumeMaterialization, resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from './resumeBackendController';
@@ -35,7 +36,7 @@ export type ExecutionRunEnsureFailureDetails = AgentStartupFailureDetails
   | NonNullable<NonNullable<ExecutionRunState['error']>['details']>;
 
 export type ExecutionRunEnsureResult =
-  | Readonly<{ ok: true; actionInvocation?: ExecutionRunState['actionInvocation'] }>
+  | Readonly<{ ok: true; resumedByRequest?: Extract<ExecutionRunEnsureResponse, { ok: true }>['resumedByRequest']; actionInvocation?: ExecutionRunState['actionInvocation'] }>
   | Readonly<{
       ok: false;
       errorCode: string;
@@ -376,7 +377,7 @@ export async function ensureExecutionRun(args: Readonly<{
       delete voiceCtrl.resumeMaterialization;
     }
     args.onPublicStateUpdated?.(args.runId);
-    return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
+    return { ok: true, resumedByRequest: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
   }
 
   run = holdRequesterAdmission(run);
@@ -442,5 +443,5 @@ export async function ensureExecutionRun(args: Readonly<{
   ) {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
   }
-  return { ok: true };
+  return { ok: true, resumedByRequest: true };
 }

@@ -1221,6 +1221,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(signIn ? { signIn } : {}) });
   const startResult: ExecutionRunStartResult = {
     ...runStart,
+    createdByRequest: true,
     ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
     ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
     ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
