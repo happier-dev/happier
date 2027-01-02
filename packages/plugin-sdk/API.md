@@ -3243,6 +3243,7 @@
 | `./protocol` | `GithubStarResultV1` | type | any |
 | `./protocol` | `GithubStarStatusResultProtocolSchema` | value | any |
 | `./protocol` | `GithubStarStatusResultV1` | type | any |
+| `./protocol` | `GroupPrincipalRefV1ProtocolSchema` | value | any |
 | `./protocol` | `GrowthGscRowV1` | type | any |
 | `./protocol` | `GrowthGscWindow` | type | any |
 | `./protocol` | `GrowthIndexNowHostReceipt` | type | any |
@@ -3420,6 +3421,7 @@
 | `./protocol` | `TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1` | value | any |
+| `./protocol` | `TeamPrincipalRefV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoAcceptanceActorV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoAssigneeV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoBeforeTakeV1ProtocolSchema` | value | any |
@@ -3548,6 +3550,7 @@
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
 | `./protocol` | `revisionFromWorkspaceStat` | value | any |
 | `./protocol` | `sameTriageEntryReference` | value | any |
+| `./protocol` | `savedSecretGrantIdsFromPrincipals` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
 | `./protocol` | `selectTodoOutsideTakeV1` | value | any |

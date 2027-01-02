@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_01a041b4a8cbc176, ActionDtoShape_07c7efa4c3a3640d, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_14ca56260a37297b, ActionDtoShape_199474909c8e1a9a, ActionDtoShape_24cf89c2a31067a8, ActionDtoShape_2f63dc33bab2be5f, ActionDtoShape_33f0200aa9190579, ActionDtoShape_35f192e21deadec1, ActionDtoShape_3a313d5890c1003b, ActionDtoShape_4ecd2104c53228b2, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_61f0536b49aef100, ActionDtoShape_65e9cc7b47f05b76, ActionDtoShape_6cb4806b7c03b096, ActionDtoShape_78a89a18914fec14, ActionDtoShape_7a823e7db3c6c06e, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_850443d9e321ff0c, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_a62b75f93da7ba5c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b29c7c8468aa24e8, ActionDtoShape_b380b9a7967adb10, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_bf97e6390c5ffe70, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_da684a12beaf534f, ActionDtoShape_dbbf829b24609ec8, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_f731ef8d4e8a6647, ActionDtoShape_fed82f7a8bbc0d94, ActionDtoShape_ff8d9f6f80bdf734, ActionDtoShape_fff7e5f995f2ea8e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_01a041b4a8cbc176, ActionDtoShape_07c7efa4c3a3640d, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_14ca56260a37297b, ActionDtoShape_199474909c8e1a9a, ActionDtoShape_24cf89c2a31067a8, ActionDtoShape_2f63dc33bab2be5f, ActionDtoShape_33f0200aa9190579, ActionDtoShape_35f192e21deadec1, ActionDtoShape_3a313d5890c1003b, ActionDtoShape_4ecd2104c53228b2, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_61f0536b49aef100, ActionDtoShape_65e9cc7b47f05b76, ActionDtoShape_6cb4806b7c03b096, ActionDtoShape_6f651631c61871a8, ActionDtoShape_78a89a18914fec14, ActionDtoShape_7a823e7db3c6c06e, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_850443d9e321ff0c, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_a62b75f93da7ba5c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b29c7c8468aa24e8, ActionDtoShape_b380b9a7967adb10, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_bf97e6390c5ffe70, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_da684a12beaf534f, ActionDtoShape_dbbf829b24609ec8, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_f731ef8d4e8a6647, ActionDtoShape_fed82f7a8bbc0d94, ActionDtoShape_ff8d9f6f80bdf734 } from './pluginActionDtoShapes.generated.js';
 import type { PluginJsonSchemaV2 } from './pluginActionDtoSupport.generated.js';
 
 export type WorkflowAuthoringActionInputById = {
@@ -24,7 +24,7 @@ export type WorkflowAuthoringActionInputById = {
         expectedDraftRevision: number;
         scope: ActionDtoShape_e1f335a6ed747447;
         draftId: string;
-        ops?: (ActionDtoShape_fff7e5f995f2ea8e)[] | undefined;
+        ops?: (ActionDtoShape_6f651631c61871a8)[] | undefined;
         settings?: undefined | {
             description?: string | undefined;
             projectTarget?: null | undefined | ActionDtoShape_65e9cc7b47f05b76 | ActionDtoShape_f731ef8d4e8a6647;

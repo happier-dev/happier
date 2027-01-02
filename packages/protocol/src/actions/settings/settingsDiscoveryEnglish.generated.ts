@@ -586,5 +586,6 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "teams.authentication.policy.admissionProvisioned": "From the directory",
   "ui.resizableDockedPane.resizeA11y": "Resize panel",
   "usage.board.plans.alertUnusedTitle": "Unused allowance at reset",
-  "usage.cost": "Cost"
+  "usage.cost": "Cost",
+  "widgetFrame.surfaceCompanion": "Overview"
 };
