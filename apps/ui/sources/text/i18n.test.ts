@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from './translations/en';
 import { ru } from './translations/ru';
@@ -6,6 +6,7 @@ import { hasTranslation, setPreferredLanguageFromSettings, t, tLoose } from './i
 
 describe('text/i18n', () => {
     afterEach(() => {
+        vi.unstubAllGlobals();
         setPreferredLanguageFromSettings(null);
     });
 
@@ -45,5 +46,17 @@ describe('text/i18n', () => {
     it('ignores an unsupported preferred language instead of losing translations', () => {
         setPreferredLanguageFromSettings('kl');
         expect(t('tabs.inbox')).toBe(en.tabs.inbox);
+    });
+
+    it('tells the web document which language is shown', () => {
+        // Browsers uppercase headings by the document language: "Etkin" is "ETKİN" only in Turkish.
+        const documentElement = { lang: 'en' };
+        vi.stubGlobal('document', { documentElement });
+
+        setPreferredLanguageFromSettings('tr');
+        expect(documentElement.lang).toBe('tr');
+
+        setPreferredLanguageFromSettings(null);
+        expect(documentElement.lang).toBe('en');
     });
 });

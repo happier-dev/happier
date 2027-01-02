@@ -168,15 +168,25 @@ export function getTranslationValue(key: string): unknown {
     return resolveRawTranslationValue(key);
 }
 
+function resolvePreferredLanguageOverride(value: unknown): SupportedLanguage | null {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    return isSupportedLanguage(trimmed) ? trimmed : null;
+}
+
+/**
+ * Browsers apply language rules from the document language: uppercase headings need it for the
+ * Turkish dotted İ. Native platforms have no document.
+ */
+function syncDocumentLanguage(): void {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const language = getPreferredLanguage();
+    if (document.documentElement.lang !== language) document.documentElement.lang = language;
+}
+
 export function setPreferredLanguageFromSettings(value: unknown): void {
-    if (typeof value === 'string') {
-        const trimmed = value.trim();
-        if (trimmed && isSupportedLanguage(trimmed)) {
-            preferredLanguageOverride = trimmed;
-            return;
-        }
-    }
-    preferredLanguageOverride = null;
+    preferredLanguageOverride = resolvePreferredLanguageOverride(value);
+    syncDocumentLanguage();
 }
 
 export function t<K extends TranslationKey>(
