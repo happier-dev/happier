@@ -64,13 +64,13 @@ import {
 } from './nativeSessionInput.js';
 import { projectNativeSkillCatalog } from './nativeSkillCatalog.js';
 import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js';
-import type { NativeSessionGoalOptions, NativeSessionOperations, OnlyOwnerWorked, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause, UnattributedApproval } from './nativeSessionOperationTypes.js';
+import type { NativeSessionConfigOptionsSnapshot, NativeSessionGoalOptions, NativeSessionOperations, OnlyOwnerWorked, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause, UnattributedApproval } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentWriter, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
-import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
+import { projectSessionRuntimeConfigOptions, type SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
 
 type NativeRuntimeUsagePort = Readonly<{
@@ -377,6 +377,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (runtimeSteerSupport === undefined) return;
         publications?.publishRuntimeSteerStatus(readRuntimeSteerSupport(), isRuntimeSteerAvailable(), observedAt);
     };
+    let latestConfigOptions: NativeSessionConfigOptionsSnapshot | null = null;
     let lastProviderSessionEvent: Extract<AgentSessionRuntimeEvent, { kind: 'provider-session-id' }> | null = null;
     let deliveryOutcomeHandler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null = null;
     let providerNativeCommandNames = new Set<string>();
@@ -1147,18 +1148,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             });
             firstAssistantTextTiming = null;
         }
-        if (event.kind === 'config-options' && directFacets && interactionLifecycle?.publishControlsMetadata) {
-            void interactionLifecycle.publishControlsMetadata({
-                sessionConfigOptionsState: {
-                    v: 1, agentId: directFacets.context.agent.id, updatedAt: event.emittedAtMs,
-                    ...(event.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: event.modelConfigOptionId }),
-                    configOptions: event.configOptions.map(({ options, groups, overridesWhenOn, ...option }) => ({ ...option,
-                        ...(overridesWhenOn === undefined ? {} : { overridesWhenOn: { ...overridesWhenOn, optionIds: [...overridesWhenOn.optionIds] } }),
-                        ...(options === undefined ? {} : { options: [...options] }),
-                        ...(groups === undefined ? {} : { groups: groups.map(group => ({ ...group, options: [...group.options] })) }),
-                    })),
-                },
-            }).catch(error => { host.logger.debug('[NativeAgentSession] Config catalog publication failed', error); });
+        if (event.kind === 'config-options') {
+            latestConfigOptions = event;
+            if (directFacets && interactionLifecycle?.publishControlsMetadata) {
+                void interactionLifecycle.publishControlsMetadata({
+                    sessionConfigOptionsState: projectSessionRuntimeConfigOptions(directFacets.context.agent.id, event, event.emittedAtMs),
+                }).catch(error => { host.logger.debug('[NativeAgentSession] Config catalog publication failed', error); });
+            }
         }
         if (event.kind === 'catalog-changed') publications?.observeCatalogChange(event, runtimeIncarnationId);
         if (event.kind === 'available-commands') {
@@ -2176,6 +2172,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ...(manageSessionHooks ? { manageSessionHooks } : {}),
         ...(controlNativeSubagent ? { controlNativeSubagent } : {}),
         ...(session.runtimeAuth ? { runtimeAuth: session.runtimeAuth } : {}),
+        readConfigOptions: () => activeControlUnavailable() ? null : latestConfigOptions,
         admitAgentSessionRealtimeInput(input) {
             const caller = AgentStartSessionCallerV1Schema.safeParse(input.agentStartCaller);
             if (activeControlUnavailable() || input.signal.aborted || nativeRealtimeInput

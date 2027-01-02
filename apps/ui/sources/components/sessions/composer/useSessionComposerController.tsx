@@ -479,6 +479,7 @@ import { formatShortRelativeTimeAt } from "@/utils/time/formatShortRelativeTime"
 import { combineSessionViewExtraActionChips } from "@/components/sessions/shell/view/combineSessionViewExtraActionChips";
 import { resolveSessionViewModeOptionIds } from "@/components/sessions/shell/view/resolveSessionViewModeOptionIds";
 import { readSessionModelSelectionForComposer, readSessionModesState } from "@/sync/domains/sessionControl/readSessionControlMetadata";
+import { useRunningAgentControlCatalog } from '@/sync/domains/sessionControl/useRunningAgentControlCatalog';
 import { computeSessionModePickerControl } from "@/sync/domains/sessionControl/sessionModeControl";
 import { useSessionListRuntimeNowMs } from "@/hooks/session/sessionListRuntimeClock";
 import { type ServerCredentialAccountScopeBinding } from "@/sync/domains/scope/useServerCredentialAccountScopes";
@@ -896,7 +897,7 @@ export function useSessionComposerController({
     const homePicturesAvailable = homePictureMaxFileBytes !== undefined;
     const attachmentsUploadsEnabled = machineAttachmentsUploadsEnabled || homePicturesAvailable;
     const attachmentsUploadsAvailable = machineAttachmentsUploadsAvailable || homePicturesAvailable;
-    const composerOptionsInput = session.composerOptionsInput === undefined ? ownerMetadata : session.composerOptionsInput;
+    const retainedComposerOptions = session.composerOptionsInput === undefined ? ownerMetadata : session.composerOptionsInput;
     const externalSessionOperationPresentation = React.useMemo(
         () => readExternalSessionOperationPresentationFromMetadata(
             session.metadata,
@@ -1063,15 +1064,30 @@ export function useSessionComposerController({
     const lifecycleAgentId = metadataLifecycleAgentId
         ?? (agentId && isBundledAgentId(agentId) ? agentId : null);
     const agentCore = agentId ? getAgentCore(agentId) : null;
+    const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
+    const ownsSession = isSessionAccessOwner(session.access, session.accessLevel);
+    const sessionRuntimeStatusSource = useSessionRuntimeStatusSource(session, sessionAccountScope);
+    const turnInputId = useSessionSelector(sessionId, sessionRouteServerId, current => current?.latestTurnAuthorityInput?.localId);
+    const { composerOptionsInput, presentationMetadata, readOnlyConfigOptions, refreshOnControlOpen } = useRunningAgentControlCatalog({
+        scope: ownsSession && !embedded && !isEmbedWindowContext() && isMachineStartedByWaitingInput(sessionMachineRecord)
+            ? sessionAccountScope : null,
+        sessionId,
+        active: sessionRuntimeStatusSource.active === true,
+        turnStatus: sessionRuntimeStatusSource.latestTurnStatus,
+        turnStatusObservedAt: sessionRuntimeStatusSource.latestTurnStatusObservedAt,
+        turnInputId,
+        ownerMetadata,
+        composerOptionsInput: retainedComposerOptions,
+    });
     const sessionModeOptionIds = agentId
         ? resolveSessionViewModeOptionIds(
             agentId,
-            readSessionModesState(ownerMetadata),
+            readSessionModesState(presentationMetadata),
             agentCore?.sessionModes,
         )
         : [];
     const sessionModePickerControl = agentId
-        ? computeSessionModePickerControl({ agentId, metadata: ownerMetadata })
+        ? computeSessionModePickerControl({ agentId, metadata: presentationMetadata })
         : null;
     const enabledAgentIds = useEnabledAgentIds();
     const sessionActionDefaultBackend = React.useMemo(() => resolveSessionActionDefaultBackend({
@@ -1090,7 +1106,6 @@ export function useSessionComposerController({
     const isHiddenSystemSessionSession = isHiddenSystemSession({ metadata: ownerMetadata });
     const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);
     const modelMode = liveComposerState.modelMode;
-    const sessionRuntimeStatusSource = useSessionRuntimeStatusSource(session, sessionAccountScope);
     const sessionStatus = useSessionStatus(sessionRuntimeStatusSource, {
         subscribeToSession: false,
         subscribeToTranscript: false,
@@ -1858,7 +1873,6 @@ export function useSessionComposerController({
     // A visitor's own message starts the chat or waits with Home. A bare Resume fails after the owner stopped the
     // chat, which the frame can't see, so an embed window offers none.
     const offersResume = canOpenSession && !isEmbedWindowContext();
-    const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
     const machineAgent = useMachineAgent({
         machineId,
         agentId: agentId ?? '',
@@ -2391,7 +2405,6 @@ export function useSessionComposerController({
         ...normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1),
         preference: usageLimitPreference,
     }), [settings.usageLimitRecoverySettingsV1, usageLimitPreference]);
-    const ownsSession = isSessionAccessOwner(session.access, session.accessLevel);
     // The owner's metadata stays with the owner; a guest reads the wait the Session shares with them.
     const guestWithoutOwnerMetadata = !ownsSession && ownerMetadata == null;
     const scopedUsageLimitRecovery = !guestWithoutOwnerMetadata && isMachineStartedByWaitingInput(sessionMachineRecord);
@@ -8661,6 +8674,8 @@ export function useSessionComposerController({
                     engineLabel: t('session.modelTransitionFailure.choiceByOwner'),
                 } : {})}
                 onAgentPickerVisibilityChange={onAgentPickerVisibilityChange}
+                onAgentControlPickerOpen={refreshOnControlOpen}
+                readOnlyAcpConfigOptions={readOnlyConfigOptions}
                 agentPickerSelectedOptionId={inSessionAgentPicker.agentPickerSelectedOptionId}
                 onAttachmentsAdded={attachmentsUploadsAvailable && !pendingComposerDocument ? addAttachments : undefined}
                 expressionAccountLifetime={sessionAccountLifetime}
@@ -8696,7 +8711,7 @@ export function useSessionComposerController({
                 modelContentOverride={existingSessionModelPickerWithNativeSource}
                 openModelPickerRequestKey={sessionModelPickerRequestKey}
                 openActionChipRequest={composerActionChipOpenRequest}
-                metadata={ownerMetadata}
+                metadata={presentationMetadata}
                 composerOptionsInput={composerOptionsInput}
                 profileId={liveComposerState.profileId ?? undefined}
                 profileServerId={sessionRouteServerId}

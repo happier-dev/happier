@@ -1165,13 +1165,15 @@ it('runs the member\'s own Before check once, before the start reaches the Home,
 
 it.each(['encrypted after recovery-key replacement', 'encrypted Restricted', 'plain Restricted'] as const)('starts a member’s own Agent and launch profile on that Machine (%s)', async mode => {
   const plain = mode === 'plain Restricted';
+  const restricted = mode !== 'encrypted after recovery-key replacement';
   const { fixture, workspace, member, machine, accept, grantMachine, accountIdOf } = await shareMachineWithMember(undefined, { plain });
   const rotated = plain ? undefined : await rotateTestAccountRecoveryKey({ serverUrl: fixture.server.baseUrl, serverId: fixture.serverId,
     accountId: accountIdOf(member), token: member.auth.token, recoverySecret: member.auth.accountSigningSeed });
   await grantMachine(mode === 'encrypted after recovery-key replacement' ? 'full' : 'restricted');
 
-  const ui = await connectUiActionClient({ serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
-    credentials: rotated?.credentials ?? member.uiCredentials });
+  const uiInput = { serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
+    credentials: rotated?.credentials ?? member.uiCredentials };
+  let ui = await connectUiActionClient(uiInput);
   onTestFinished(() => ui.close());
   await waitFor(() => ui.isAccountReady() && ui.isMachineActive(machine.target.machineId), { context: 'rotated member sign-in' });
   const executeAsPerson = (actionId: ActionId, input: unknown) => ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
@@ -1185,7 +1187,8 @@ it.each(['encrypted after recovery-key replacement', 'encrypted Restricted', 'pl
   await saveSecret('Not selected', 'unselected-secret-value');
   const observedPath = join(workspace.path, 'agent-environment.json');
   const agentPath = join(workspace.path, 'member-agent.mjs');
-  const stubPath = fileURLToPath(new URL('../../fixtures/acp-stub-provider/acp-stub-provider.mjs', import.meta.url));
+  const stubPath = fileURLToPath(new URL(restricted
+    ? '../../fixtures/acp-stub-provider/private-controls.mjs' : '../../fixtures/acp-stub-provider/acp-stub-provider.mjs', import.meta.url));
   await writeFile(agentPath, `import { writeFileSync } from 'node:fs';
 writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({ mode: process.env.MEMBER_AGENT_MODE, region: process.env.MEMBER_REGION, token: process.env.MEMBER_AGENT_TOKEN }));
 await import(${JSON.stringify(pathToFileURL(stubPath).href)});
@@ -1212,6 +1215,63 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
   expect(await ui.submitSessionMessage(started.sessionId, 'hello')).not.toHaveProperty('errorCode');
   await waitFor(async () => Boolean(await readFile(observedPath, 'utf8').catch(() => null)), { context: 'the member Agent process' });
   expect(JSON.parse(await readFile(observedPath, 'utf8'))).toEqual({ mode: 'from-agent-entry', region: 'from-launch-profile', token: 'selected-secret-value' });
+
+  if (restricted) {
+    const { sessionId } = started;
+    const opened = await ui.openSession(sessionId);
+    let closeOpened = opened.close;
+    onTestFinished(() => closeOpened());
+    await waitFor(() => opened.text().includes('agent choices local-small/local-ask/summary'), { context: 'the first ACP reply' });
+    const controls = await opened.mountRunningAgentControls();
+    let closeControls = controls.close;
+    onTestFinished(() => closeControls());
+    await waitFor(() => controls.read().catalog?.sessionConfigOptionsV1 != null, { context: 'the first running Agent catalog in the App' });
+    const { catalog } = controls.read();
+    expect(catalog).toMatchObject({
+      sessionModelsV1: { currentModelId: 'local-small', availableModels: expect.arrayContaining([expect.objectContaining({ id: 'local-large', name: 'Private Large' })]) },
+      sessionModesV2: { currentModeId: 'local-ask', availableModes: expect.arrayContaining([expect.objectContaining({ id: 'local-write', name: 'Private Write' })]) },
+      sessionConfigOptionsV1: { configOptions: [expect.objectContaining({ id: 'detail', name: 'Private Detail', currentValue: 'summary' })] },
+    });
+    const model = catalog?.sessionModelsV1?.availableModels.find(row => row.name === 'Private Large');
+    const sessionMode = catalog?.sessionModesV2?.availableModes?.find(row => row.name === 'Private Write');
+    const option = catalog?.sessionConfigOptionsV1?.configOptions.find(row => row.name === 'Private Detail');
+    const choice = option?.options?.find(row => row.name === 'Verbose');
+    if (!model || !sessionMode || !option || !choice) throw new Error('Expected all three choices from the member Agent');
+    await act('session.model.set', { sessionId, modelId: model.id, providerConnectionId: null, applyTiming: 'next_prompt' });
+    await act('session.mode.set', { sessionId, modeId: sessionMode.id });
+    await act('session.config_option.set', { sessionId, configId: option.id, valueId: choice.value });
+    const sent = await ui.submitSessionMessage(sessionId, 'use my choices');
+    expect(sent).not.toHaveProperty('errorCode');
+    if (!sent.localId) throw new Error('Send did not return the member input ID');
+    await waitFor(() => {
+      const current = controls.read();
+      expect(current).toMatchObject({ status: 'in_progress', turnInputId: sent.localId });
+      return true;
+    }, { context: 'the running Agent begins the member’s Send' });
+    const expectedCurrent = {
+      sessionModelsV1: { currentModelId: 'local-large' },
+      sessionModesV2: { currentModeId: 'local-write' },
+      sessionConfigOptionsV1: { configOptions: [expect.objectContaining({ currentValue: 'verbose' })] },
+    };
+    await waitFor(() => {
+      expect(controls.read()).toMatchObject({ status: 'in_progress', turnInputId: sent.localId, catalog: expectedCurrent });
+      return true;
+    }, { context: 'the App shows all three values reported by the running Agent before the turn ends' });
+    await controls.close();
+    opened.close();
+    await ui.close();
+    ui = await connectUiActionClient(uiInput);
+    await waitFor(() => ui.isAccountReady(), { context: 'the reloaded member App' });
+    const reopened = await ui.openSession(sessionId);
+    closeOpened = reopened.close;
+    const reloadedControls = await reopened.mountRunningAgentControls();
+    closeControls = reloadedControls.close;
+    await waitFor(() => reloadedControls.read().catalog?.sessionConfigOptionsV1?.configOptions[0]?.currentValue === 'verbose',
+      { context: 'the reloaded App shows the applied catalog' });
+    expect(reloadedControls.read().catalog).toMatchObject(expectedCurrent);
+    await act('session.stop', { sessionId });
+    await waitFor(async () => !(await reopened.status()).active, { context: 'the stopped member Session' });
+  }
 
   // The packet this start sent through the Home opens only with the installation's post-quantum key.
   const sent = fixture.requestProxy?.entries().find(entry => entry.path === START_PATH && entry.body?.complete);

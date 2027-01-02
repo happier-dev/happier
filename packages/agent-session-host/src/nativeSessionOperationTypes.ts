@@ -94,6 +94,10 @@ export type NativeSessionGoalOptions = Readonly<{
     keepsFinishedGoal?: Readonly<Pick<SessionWorkStateItemV1, 'id' | 'title' | 'createdAt' | 'vendorRef'>>;
 }>;
 
+export type NativeSessionConfigOptionsSnapshot = Pick<
+    Extract<AgentSessionRuntimeEvent, { kind: 'config-options' }>, 'configOptions' | 'modelConfigOptionId'
+>;
+
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     runtimeAuth?: AgentSessionRuntimeAuthControl;
     /** The admitted native facet, withdrawn when this Session incarnation retires. */
@@ -111,6 +115,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     openedWithoutConnectedServices?: () => boolean;
     models?: AgentSessionModelsSource;
     modes?: AgentSessionModesSource;
+    readConfigOptions?: () => NativeSessionConfigOptionsSnapshot | null;
     supportsInFlightSteer?: () => boolean;
     isTurnInFlight?: () => boolean;
     readActiveTurnId: () => string | null;

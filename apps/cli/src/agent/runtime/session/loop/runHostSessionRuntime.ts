@@ -148,6 +148,7 @@ import { createPreparedDeferredStartupBootstrap } from '@/agent/runtime/startup/
 import { adaptAgentSessionRuntimeAuthControl } from './runtimeAuthControlAdapter';
 import type { DeferredStartupBootstrapResult } from '@/agent/runtime/startup/deferredStartupTypes';
 import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { NativeSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import { followCurrentSessionCommittedTranscriptLocalIds, getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import {
@@ -284,6 +285,7 @@ import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/conte
 import { resolveInitialHostSessionModelSelection } from '@/agent/runtime/session/loop/resolveInitialModelSelection';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { createSessionRuntimeModelsPublisher, readObservedRuntimeModelId } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
+import { readRunningAgentControlCatalog } from '@/agent/runtime/controls/readRunningAgentControlCatalog';
 import { applySessionRuntimeModes, createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { HostCurrentSessionPresentationService } from '@/agent/runtime/state/currentSessionUiTypes';
@@ -575,6 +577,7 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   connectedServiceApplicationSettled?: AgentSessionRuntime['connectedServiceApplicationSettled'];
   models?: AgentSessionModelsSource;
   modes?: AgentSessionModesSource;
+  readConfigOptions?: NativeSessionOperations['readConfigOptions'];
   supportsInFlightSteer?: () => boolean;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   isTurnInFlight?: () => boolean;
@@ -5414,6 +5417,9 @@ async function runHostedSessionRuntime(
         .catch(() => logger.warn(`${config.uiLogPrefix} Goal event publication failed`));
     };
     currentLifecycleSession.setSessionRuntimeControls({
+      ...(hookRuntime.models || hookRuntime.modes || hookRuntime.readConfigOptions ? {
+        readAgentControlCatalog: () => readRunningAgentControlCatalog(config.agentMessageType, hookRuntime),
+      } : {}),
       readToolNormalizationSource: () => toolNormalizationSource,
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
       managedHappierBinaryPath,

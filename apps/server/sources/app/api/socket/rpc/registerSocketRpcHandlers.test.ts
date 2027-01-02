@@ -4114,6 +4114,34 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             .resolves.toMatchObject({ status: 'unavailable' });
     });
 
+    it.each(["view", "edit"] as const)("forwards private ACP controls only for the Session owner with a %s share", async (accessLevel) => {
+        const sessionId = 'sess_1';
+        const method = `${sessionId}:${SESSION_RPC_METHODS.SESSION_AGENT_CONTROL_CATALOG_READ_V1}`;
+        const effect = vi.fn().mockResolvedValue('sealed-control-catalog');
+        const target = { id: 'runner', data: { clientType: 'session-scoped' },
+            timeout: () => ({ emitWithAck: effect }) };
+        const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
+        sessionFindUniqueMock.mockResolvedValue({ ...createOwnedSessionAccessRow(), accountId: 'session-owner' });
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: 'share-1', accountId: 'user-1',
+            accessLevel, canApprovePermissions: false }));
+        const request = { method, params: 'sealed-input', authorization: { kind: 'session.write', sessionId } };
+
+        const shared = createFakeSocket({ id: 'shared-editor' });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: shared as unknown as Socket, io });
+        const denied = vi.fn();
+        await triggerSocketHandler(shared, SOCKET_RPC_EVENTS.CALL, request, denied);
+        expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(effect).not.toHaveBeenCalled();
+
+        const owner = createFakeSocket({ id: 'session-owner-caller' });
+        registerSocketRpcHandlers({ userId: 'session-owner', socket: owner as unknown as Socket, io });
+        const accepted = vi.fn();
+        await triggerSocketHandler(owner, SOCKET_RPC_EVENTS.CALL, request, accepted);
+        expect(accepted).toHaveBeenCalledWith({ ok: true, result: 'sealed-control-catalog' });
+        expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({ method, params: 'sealed-input',
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } }));
+    });
+
     it("forwards a running Session directory read only for its owner", async () => {
         const sessionId = 'sess_1';
         const method = `${sessionId}:${SESSION_RPC_METHODS.SESSION_WORKING_DIRECTORY_GET_V1}`;

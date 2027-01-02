@@ -708,6 +708,43 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
                     },
+                    mountRunningAgentControls: async () => {
+                        const scope = getActiveServerAccountScope();
+                        if (!scope) throw new Error('The opened Session has no signed-in Account');
+                        const [{ useStorage }, { useRunningAgentControlCatalog }, { SessionAgentControlCatalogReadResponseV1Schema }] =
+                            await Promise.all([
+                                import('@/sync/domains/state/storage'),
+                                import('@/sync/domains/sessionControl/useRunningAgentControlCatalog'),
+                                import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
+                            ]);
+                        const controls = await renderHook(() => {
+                            const session = useStorage(state => state.sessions[sessionId], { sessions: [sessionId] });
+                            const ownerMetadata = session?.metadata ?? null;
+                            return useRunningAgentControlCatalog({
+                                sessionId, scope, active: session?.active === true, ownerMetadata,
+                                composerOptionsInput: session?.composerOptionsInput === undefined ? ownerMetadata : session.composerOptionsInput,
+                                turnStatus: session?.latestTurnStatus,
+                                turnStatusObservedAt: session?.latestTurnStatusObservedAt,
+                                turnInputId: session?.latestTurnAuthorityInput?.localId,
+                            });
+                        });
+                        return {
+                            close: controls.unmount,
+                            read: () => {
+                                const state = controls.getCurrent().presentationMetadata;
+                                const session = storage.getState().sessions[sessionId];
+                                const catalog = state && SessionAgentControlCatalogReadResponseV1Schema.parse({
+                                    sessionModelsV1: state.sessionModelsV1 ?? undefined,
+                                    sessionModesV2: state.sessionModesV2 ?? undefined,
+                                    sessionConfigOptionsV1: state.sessionConfigOptionsV1 ?? undefined,
+                                });
+                                return {
+                                    catalog, status: session?.latestTurnStatus,
+                                    turnInputId: session?.latestTurnAuthorityInput?.localId,
+                                };
+                            },
+                        };
+                    },
                     readPending: async () => {
                         const accountLifetime = captureActiveServerAccountScopeLifetime();
                         if (!accountLifetime) throw new Error('The opened Session has no signed-in Account');

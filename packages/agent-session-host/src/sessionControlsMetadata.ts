@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { AgentSessionModesSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionModelOption, AgentSessionModesSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import {
   projectSessionModesV1Compatibility,
@@ -30,6 +30,23 @@ export function projectSessionRuntimeModes(params: Readonly<{
 
 type SessionControlMetadataPatch = Pick<SessionOwnerCompatibilityViewV1,
   'sessionModesV1' | 'sessionModesV2' | 'acpSessionModesV1' | 'sessionModelsV1' | 'sessionConfigOptionsV1'>;
+
+export function projectSessionRuntimeConfigOptions(
+  agentId: string,
+  snapshot: Readonly<{ configOptions: readonly AgentSessionModelOption[]; modelConfigOptionId?: string }>,
+  updatedAt: number,
+): NonNullable<SessionControlMetadataPatch['sessionConfigOptionsV1']> {
+  const { configOptions, modelConfigOptionId } = snapshot;
+  return {
+    v: 1, agentId, updatedAt,
+    ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
+    configOptions: configOptions.map(({ options, groups, overridesWhenOn, ...option }) => ({ ...option,
+      ...(overridesWhenOn === undefined ? {} : { overridesWhenOn: { ...overridesWhenOn, optionIds: [...overridesWhenOn.optionIds] } }),
+      ...(options === undefined ? {} : { options: [...options] }),
+      ...(groups === undefined ? {} : { groups: groups.map(group => ({ ...group, options: [...group.options] })) }),
+    })),
+  };
+}
 
 export type SessionControlMetadataProjection = Readonly<{
   sessionModesState?: SessionControlMetadataPatch['sessionModesV1'] | null;

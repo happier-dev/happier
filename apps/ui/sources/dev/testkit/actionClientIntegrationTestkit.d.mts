@@ -312,6 +312,14 @@ export function connectUiActionClient(params: Readonly<{
         Promise<import('../../sync/domains/session/input/types.js').SubmitSessionUserMessageResult>;
     openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; runtimeIssue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
+        mountRunningAgentControls(): Promise<Readonly<{
+            close(): Promise<void>;
+            read(): Readonly<{
+                catalog: import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1').SessionAgentControlCatalogReadResponseV1;
+                status: unknown;
+                turnInputId: string | undefined;
+            }>;
+        }>>;
         readPending(): Promise<void>;
         keptAnswerId(request: Readonly<{ id: string; turnId?: string; createdAt: number }>): Promise<string | null>;
         renderKeptAnswer(request: Readonly<{ id: string; turnId?: string; createdAt: number }>): Promise<Readonly<{ text: string; waiting: boolean }>>;

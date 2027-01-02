@@ -48,7 +48,8 @@ export function AgentInputSessionConfigOptionsSection(props: AgentInputSessionCo
                 const option = control.option;
                 const effectiveValue = control.effectiveValue;
                 const isBool = isBooleanConfigOptionType(option.type);
-                const isDisabled = control.disabled === true;
+                const isOverridden = control.disabled === true;
+                const isDisabled = isOverridden || !props.onSelectValue;
 
                 if (isBool) {
                     const boolValue = resolveBooleanConfigOptionValue(option, effectiveValue);
@@ -124,7 +125,7 @@ export function AgentInputSessionConfigOptionsSection(props: AgentInputSessionCo
                 // While overridden, highlight what the agent is ACTUALLY running rather than the
                 // stored intent. With no matching choice, highlight nothing instead of pointing
                 // at a pill the forced value does not correspond to.
-                const highlightedValue = isDisabled
+                const highlightedValue = isOverridden
                     ? control.overriddenEffectiveValue ?? null
                     : effectiveValue;
                 const renderChoice = (choice: { value: string; name: string }, identity: string) => {

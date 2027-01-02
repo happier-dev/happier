@@ -83,7 +83,7 @@ function mergeOptions(
   return output.length > 0 ? output : undefined;
 }
 
-function projectRuntimeModel(model: AgentSessionModel): SessionModel {
+export function projectRuntimeModel(model: AgentSessionModel): SessionModel {
   const modelOptions = mergeOptions(model.modelOptions, undefined, model.suppressedModelOptionIds);
   return {
     id: model.id,

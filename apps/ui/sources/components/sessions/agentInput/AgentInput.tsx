@@ -563,6 +563,7 @@ interface AgentInputProps {
      * Optional: show a probe/loading state + refresh control in the ACP mode picker.
      */
     acpSessionModeOptionsOverrideProbe?: OptionPickerProbeState & Readonly<{ onOpen?: () => void }>;
+    readOnlyAcpConfigOptions?: boolean;
     acpConfigOptionsOverride?: ReadonlyArray<AcpConfigOption>;
     acpModelConfigOptionIdOverride?: string | null;
     acpConfigOptionsOverrideProbe?: OptionPickerProbeState;
@@ -743,6 +744,7 @@ interface AgentInputProps {
      * probe, for instance — instead of on every composer mount.
      */
     onAgentPickerVisibilityChange?: (visible: boolean) => void;
+    onAgentControlPickerOpen?: () => void;
     agentPickerSelectedOptionId?: string | null;
     onAgentPickerSelect?: (id: string) => void;
     agentPickerApplyLabel?: string;
@@ -3299,7 +3301,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             }
             configControls={acpConfigOptionControls}
             onSelectConfigValue={
-                props.onAcpConfigOptionChange
+                props.onAcpConfigOptionChange && !props.readOnlyAcpConfigOptions
                     ? (configId, valueId) => {
                         hapticsLight();
                         props.onAcpConfigOptionChange?.(configId, valueId);
@@ -3319,6 +3321,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         unifiedEnginePickerProbe,
         shouldShowModelOptionDescriptions,
         props.onAcpConfigOptionChange,
+        props.readOnlyAcpConfigOptions,
         props.modelContentOverride,
         props.modelRoutingHint,
         props.onModelModeChange,
@@ -3436,7 +3439,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const onSelectionOverlayOpen = React.useCallback((id: AgentInputSelectionOverlayId) => {
         if (id === 'machine') props.machinePopover?.onRequestOpen?.();
         if (id === 'profile') props.profilePopover?.onRequestOpen?.();
-    }, [props.machinePopover, props.profilePopover]);
+        if (id === 'agent' || id === 'sessionMode') props.onAgentControlPickerOpen?.();
+    }, [props.machinePopover, props.onAgentControlPickerOpen, props.profilePopover]);
     const resetStartAvailable = props.resetStartEnabled === true && submitEnabled
         && props.sessionId !== undefined && props.sessionAddress !== undefined
         && !props.armedContinuationTarget;

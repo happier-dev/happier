@@ -1099,6 +1099,15 @@ const SessionOwnerConfigCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   modelConfigOptionId: z.optional(SessionOwnerCatalogIdentifierV1Schema),
 }));
 
+/** An on-demand view of observed catalogs for the owner. It adds no stored metadata fields. */
+export const SessionAgentControlCatalogReadRequestV1Schema = lazyZodSchema(() => z.strictObject({}));
+export const SessionAgentControlCatalogReadResponseV1Schema = lazyZodSchema(() => z.nullable(z.strictObject({
+  sessionModelsV1: z.optional(z.omit(SessionOwnerModelCatalogV1Schema, { activeSelectionV1: true })),
+  sessionModesV2: z.optional(SessionOwnerModeCatalogV2Schema),
+  sessionConfigOptionsV1: z.optional(SessionOwnerConfigCatalogV1Schema),
+})));
+export type SessionAgentControlCatalogReadResponseV1 = z.infer<typeof SessionAgentControlCatalogReadResponseV1Schema>;
+
 const SessionOwnerModeOverrideV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   updatedAt: z.number(),

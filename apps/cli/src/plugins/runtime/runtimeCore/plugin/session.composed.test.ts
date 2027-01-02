@@ -7,6 +7,8 @@ import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../p
 import { createCodexAppServerRuntime, startCodexAppServerRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
+import { readRunningAgentControlCatalog } from '@/agent/runtime/controls/readRunningAgentControlCatalog';
 import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { RpcHandler } from '@/api/rpc/types';
 import type { Credentials, StoredCredentials } from '@/persistence';
@@ -544,6 +546,68 @@ describe('plugin session runtime adapters', () => {
       expect(mutations).toMatchObject([{ action: 'begin', startingInputId: localId },
         { action: 'touch_active', currentAuthorityInputId: 'later-steer' },
         { action: 'begin', turnId: 'successor-turn', startingInputId: 'successor-input', currentAuthorityInputId: 'successor-input' }]);
+    } finally { unsubscribe(); await runtime.resetOrDisposeRuntime(); }
+  });
+
+  it('reads private configuration from native open and replacement events, and serves models alone', async () => {
+    const host = createHostFactoryParams();
+    Object.assign(host.session, { canWriteOwnerMetadata: () => false });
+    const agentId = 'acme.sample.provider';
+    const streams: ReturnType<typeof createAgentSessionRuntimeEventStream>[] = [];
+    const plan = await createPublicPluginSessionRuntimePlan({
+      backend: createBackendFixture(), agent: createAgentFixture(), policyAgentId: agentId,
+      sessionInput: buildPluginSessionBindingInput({ credentials: tokenOnlyCredentials, startedBy: 'daemon', startingMode: 'remote' }),
+      createSessionRuntime: async () => {
+        const generation = streams.length;
+        const stream = createAgentSessionRuntimeEventStream();
+        streams.push(stream);
+        if (generation < 2) {
+          await stream.publish({
+            sessionId: host.session.sessionId, sequence: 1, emittedAtMs: 1, kind: 'config-options',
+            configOptions: [{ id: 'detail', name: 'Detail', type: 'select', currentValue: generation === 0 ? 'summary' : 'verbose' }],
+          });
+        }
+        const publications = createNativeAgentSessionPublications({ agentId, session: host.session,
+          signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+        publications.services.models.bind({
+          read: () => ({ models: [{ id: 'local', name: 'Local' }], currentModelId: 'local', observedAt: 1 }),
+          subscribe: () => ({ dispose() {} }),
+        });
+        const native: AgentSessionRuntime = {
+          send: async () => ({ status: 'admitted' }),
+          watch: stream.watch,
+          dispose: async () => { publications.dispose(); await stream.dispose(); },
+        };
+        return createNativeAgentSessionOperations(native, host.session.sessionId, undefined, undefined, undefined,
+          undefined, undefined, {
+            context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+            cwd: host.directory, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+          }, publications);
+      },
+    });
+    const runtime = (await plan.config.createSessionRuntime?.(host))?.nativeRuntime;
+    if (!runtime) throw new Error('Missing composed native runtime');
+    const unsubscribe = runtime.subscribeRuntimeEvents(() => {});
+    const readCatalog = () => readRunningAgentControlCatalog(agentId, runtime);
+    try {
+      await streams[0]!.whenIdle();
+      expect(readCatalog()).toMatchObject({
+        sessionConfigOptionsV1: { configOptions: [{ id: 'detail', currentValue: 'summary' }] },
+      });
+      await runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+      await streams[1]!.whenIdle();
+      expect(readCatalog()).toMatchObject({
+        sessionConfigOptionsV1: { configOptions: [{ id: 'detail', currentValue: 'verbose' }] },
+      });
+      await runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+      await streams[2]!.whenIdle();
+      expect(readCatalog()).toEqual({
+        sessionModelsV1: { v: 1, agentId, updatedAt: 1, currentModelId: 'local',
+          availableModels: [{ id: 'local', name: 'Local' }] },
+      });
+      await runtime.resetOrDisposeRuntime();
+      expect(readCatalog()).toBeNull();
     } finally { unsubscribe(); await runtime.resetOrDisposeRuntime(); }
   });
 

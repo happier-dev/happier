@@ -388,6 +388,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         },
         ...(stableModels ? { models: stableModels } : {}),
         ...(stableModes ? { modes: stableModes } : {}),
+        readConfigOptions: () => runtimeClosed ? null : currentOperations.readConfigOptions?.() ?? null,
         ...(currentOperations.runtimeAuth ? {
             runtimeAuth: {
                 async apply(request) {

@@ -1,3 +1,4 @@
+import { SessionAgentControlCatalogReadRequestV1Schema, SessionAgentControlCatalogReadResponseV1Schema, type SessionAgentControlCatalogReadResponseV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions/specs/accountChangingInput';
 import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
@@ -60,6 +61,7 @@ import {
 } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 
 export type SessionRuntimeControls = {
+  readAgentControlCatalog?: () => SessionAgentControlCatalogReadResponseV1;
   manageSessionHooks?: ReturnType<typeof import('@/session/actions/externalSessions/pluginSessionHookManagementHost').createManagedSessionHookControl>;
   controlNativeSubagent?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['controlNativeSubagent'];
   openAgentTerminalPresentation?: import('@/agent/runtime/session/loop/terminalRemoteModeRuntime').HostSessionTerminalRemoteModeLoop['openAgentTerminalPresentation'];
@@ -307,6 +309,10 @@ export function registerSessionControlHandlers(
       || !readRuntimeAuthUsageLimitRecoveryAttemptId(opts.getSessionMetadata?.() ?? null)) return own;
     return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon(operation, request), { sessionId: request.sessionId });
   };
+  if (opts.sessionId) rpc.registerHandler(SESSION_RPC_METHODS.SESSION_AGENT_CONTROL_CATALOG_READ_V1, async (raw: unknown) => {
+    if (!SessionAgentControlCatalogReadRequestV1Schema.safeParse(raw).success) return invalidInput();
+    return SessionAgentControlCatalogReadResponseV1Schema.parse(opts.sessionRuntimeControls?.readAgentControlCatalog?.() ?? null);
+  });
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, async (raw: unknown, context) => {
     const parsed = ManagedSessionHookRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
