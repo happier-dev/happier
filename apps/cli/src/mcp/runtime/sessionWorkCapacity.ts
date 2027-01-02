@@ -3,7 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { SessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import { normalizeSessionTargetV1, type SessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { forgetSessionWorkflowWorkCapacityV1, readSessionWorkCapacityV1, retainSessionWorkflowWorkCapacityApprovalV1, type SessionWorkCapacityAdmissionV1, type SessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
@@ -24,17 +24,19 @@ function exhaustedCapacity(workflowShares: SessionWorkCapacityAdmissionV1['workf
   return { freePlaces: 0, ...(held.length > 0 ? { workflowShares: Object.fromEntries(held) } : {}) };
 }
 
-/** The lead's own helpers this message names: by ID, by the start of one, as a list, or all of them. */
-function readNamedHelpers(places: Readonly<Record<string, boolean>>, target: SessionTargetV1, leadSessionId: string): readonly string[] {
+type Send = (capacity?: SessionWorkCapacityAdmissionV1) => Promise<ActionExecuteResult>;
+
+/** An undefined list leaves relationship and filter recipients to the Send executor. */
+function readNamedHelpers(places: Readonly<Record<string, boolean>>, target: SessionTargetV1, leadSessionId: string): readonly string[] | undefined {
   const ids = Object.keys(places);
-  if (target === 'workers') return ids;
   if (typeof target === 'string') {
     if (Object.hasOwn(places, target)) return [target];
     const started = ids.filter(id => id.startsWith(target));
     return started.length === 1 ? started : [];
   }
-  if (target.selector === 'workers') return target.of === undefined || target.of === leadSessionId ? ids : [];
-  if (target.selector !== 'sessions') return [];
+  if (target.selector === 'self') return target.of && Object.hasOwn(places, target.of) ? [target.of] : [];
+  if (target.selector === 'workers' && !target.recursive && (target.of === undefined || target.of === leadSessionId)) return ids;
+  if (target.selector !== 'sessions') return undefined;
   const named = new Set(target.addresses.map(({ sessionId }) => sessionId));
   return ids.filter(id => named.has(id));
 }
@@ -98,22 +100,32 @@ class SessionWorkCapacity {
     client: HappyMcpSessionClient,
     target: SessionTargetV1,
     signal: AbortSignal | undefined,
-    send: () => Promise<ActionExecuteResult>,
+    send: Send,
     readFinished: ReadFinishedWorkflowLoans,
   ): Promise<ActionExecuteResult> {
+    let normalizedTarget: SessionTargetV1;
+    try { normalizedTarget = normalizeSessionTargetV1(target); }
+    catch { return send(); } // The Send executor reports malformed selector shorthands.
     const admission = await this.serializeAdmission(async () => {
       const current = await this.readCurrentLimit(client, readFinished);
-      if (current?.limit == null) return { ok: true as const, helpers: [] };
+      if (current?.limit == null) return { ok: true as const, helpers: [], capacity: undefined };
       const unclaimed = this.unclaimedPlaces(current.limit, current.workflowShares);
       const projection = await this.readManagedPlaces(client, signal);
       if (signal?.aborted || !projection) return actionTargetUnavailable('work_capacity_unavailable');
       const { count, places, occupied } = projection;
-      const helpers = places ? readNamedHelpers(places, target, client.sessionId) : [];
-      const woken = helpers.filter(id => !occupied.has(id)).length;
-      if (woken > 0) {
+      const named = places ? readNamedHelpers(places, normalizedTarget, client.sessionId) : [];
+      const helpers = named ?? [];
+      const resting = (named ?? Object.keys(places ?? {})).filter(id => !occupied.has(id));
+      if (resting.length > 0) {
         const activeRuns = client.readActiveExecutionRunCount?.();
         if (count == null || activeRuns === undefined) return actionTargetUnavailable('work_capacity_unavailable');
-        if (unclaimed - count - activeRuns < woken) {
+        const freePlaces = Math.max(0, unclaimed - count - activeRuns);
+        if (named === undefined) {
+          return { ok: true as const, helpers, capacity: {
+            freePlaces, restingHelpers: { serverId: client.getServerBinding().serverId, sessionIds: resting },
+          } };
+        }
+        if (freePlaces < resting.length) {
           return { ok: false as const, effectAttempted: false, errorCode: 'work_capacity_exhausted',
             error: readWorkflowOperationProblemCopyV1('work_capacity_exhausted').text };
         }
@@ -123,11 +135,11 @@ class SessionWorkCapacity {
         this.sending.set(id, reservation);
         reservation.references++;
       }
-      return { ok: true as const, helpers };
+      return { ok: true as const, helpers, capacity: undefined };
     }).catch(() => actionTargetUnavailable('work_capacity_unavailable'));
     if (!admission.ok) return admission;
     try {
-      return await send();
+      return await send(admission.capacity);
     } finally {
       for (const id of admission.helpers) {
         const reservation = this.sending.get(id);
@@ -275,7 +287,7 @@ export function withManagedMessageWorkCapacity(
   client: HappyMcpSessionClient,
   target: SessionTargetV1,
   signal: AbortSignal | undefined,
-  send: () => Promise<ActionExecuteResult>,
+  send: Send,
   readFinished: ReadFinishedWorkflowLoans,
 ): Promise<ActionExecuteResult> {
   if (!client.readManagedSessionWorkCapacity || readSessionWorkCapacityV1(client.getMetadataSnapshot?.())?.limit == null) return send();

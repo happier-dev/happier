@@ -33,6 +33,7 @@ import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js'
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { readWorkflowRunRequesterStartV1 } from '../workflows/workflowDefinitionV1.js';
+import { readWorkflowOperationProblemCopyV1 } from '../workflows/workflowCopyV1.js';
 import { SessionWorkCapacityLimitV1Schema } from '../sessions/work/workCapacityV1.js';
 import { deriveActionActorV1, isFromAnotherPersonV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1, readOwnerAppRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
@@ -4703,6 +4704,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const targets = await resolveActionSessionTargets(deps, { actionId, declaration: sessionTarget,
           input: readRecord(admittedInput), context: ctx });
         if (targets && 'ok' in targets) return targets;
+        const capacity = ctx.agentStartWorkCapacityV1;
+        if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !options?.approvalReplay && targets && capacity?.restingHelpers) {
+          const { serverId, sessionIds } = capacity.restingHelpers;
+          const resting = new Set(sessionIds);
+          const woken = targets.targets.filter(target => resting.has(target.sessionId) && isSameHome(target.serverId, serverId, ctx));
+          if (woken.length > capacity.freePlaces) {
+            return { ok: false, effectAttempted: false, errorCode: 'work_capacity_exhausted',
+              error: readWorkflowOperationProblemCopyV1('work_capacity_exhausted').text };
+          }
+        }
         if (targets) ctx = { ...ctx, sessionTargetsV1: targets };
       }
       const snapshot = ctx.sessionTargetsV1;

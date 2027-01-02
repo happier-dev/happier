@@ -12,6 +12,11 @@ export const SessionWorkCapacityAdmissionV1Schema = lazyZodSchema(() => z.strict
   freePlaces: SessionWorkCapacityLimitV1Schema,
   requestedPlaces: z.optional(SessionWorkCapacityLimitV1Schema),
   workflowShares: z.optional(SessionWorkflowWorkCapacitySharesV1Schema),
+  /** The source Session's direct reports that could take a place in a selector Send. */
+  restingHelpers: z.optional(z.strictObject({
+    serverId: z.string().check(z.minLength(1)),
+    sessionIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+  })),
 }));
 
 export type SessionWorkCapacityAdmissionV1 = z.infer<typeof SessionWorkCapacityAdmissionV1Schema>;

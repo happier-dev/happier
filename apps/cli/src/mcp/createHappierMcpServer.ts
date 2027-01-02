@@ -1183,7 +1183,9 @@ function createHappierMcpToolRuntime(
           const admission = resolveInitiatingActionCaller(witness);
           if (!admission.ok) return admission.result;
           return withManagedMessageWorkCapacity(client, target.data, signal,
-            () => accountExecutor.execute(actionId, input, actionContext), readFinishedWorkflowLoans);
+            capacity => accountExecutor.execute(actionId, input, capacity ? {
+              ...actionContext, agentStartWorkCapacityV1: capacity,
+            } : actionContext), readFinishedWorkflowLoans);
         }
       }
       const kind = readAgentStartActionV1(actionId)?.kind;
