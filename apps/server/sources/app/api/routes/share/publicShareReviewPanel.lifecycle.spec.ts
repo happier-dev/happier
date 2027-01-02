@@ -2093,6 +2093,11 @@ describe.each(["read first", "write first"] as const)("guest review settling the
       } else if (change === "delete") {
         clickButton(row()!, "Delete");
         row()!.querySelector<HTMLButtonElement>("[data-danger]")!.click();
+        clickButton(row()!, "Cancel");
+        const edit = [...row()!.querySelectorAll<HTMLButtonElement>("button")]
+          .find(button => button.textContent === "Edit");
+        edit?.click();
+        expect.soft(row()!.querySelector("textarea")).toBeNull();
       } else if (change === "add reaction") chooseRocket();
       else pill()!.click();
       await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method !== "GET")).toBe(true));

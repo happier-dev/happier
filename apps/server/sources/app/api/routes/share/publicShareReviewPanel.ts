@@ -559,7 +559,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     return true;
                 });
             }, { 'data-danger': '' }));
-            row.append(listButton('Cancel', () => { deleting = null; render(); }));
+            row.append(writeButton('Cancel', () => { deleting = null; render(); }));
             node.append(row);
         } else if (canPost()) {
             const row = element('div', { 'data-comment-actions': '' });
