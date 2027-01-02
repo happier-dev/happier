@@ -39,6 +39,8 @@ export default function(pi) {
   const dispatch = new AsyncLocalStorage();
   const appMessages = new WeakSet();
   const steering = [];
+  let interactivePrompt;
+  let startsFromTerminal = false;
   let cancelled = false;
   const recordWriter = Symbol.for(${JSON.stringify(PI_TERMINAL_RECORD_WRITER)});
   globalThis[recordWriter] = () => {};
@@ -175,9 +177,13 @@ export default function(pi) {
   forward('agent_start', () => {
     finishCompaction();
     cancelled = false;
-    return { type: 'agent_start' };
+    const typedInTerminal = startsFromTerminal;
+    startsFromTerminal = false;
+    return { type: 'agent_start', typedInTerminal };
   });
   pi.on('input', (event, ctx) => {
+    // Only an interactive submission while idle can start a terminal-owned turn.
+    interactivePrompt = event.source === 'interactive' && ctx.isIdle() ? event.text : undefined;
     const submission = dispatch.getStore();
     if (!submission?.steer || event.source !== 'extension') return;
     if (event.streamingBehavior !== 'steer' || cancelled || (compactionSignal && !compactionSignal.aborted) || ctx.isIdle()) {
@@ -195,7 +201,10 @@ export default function(pi) {
   });
   pi.on('before_agent_start', event => {
     const submission = dispatch.getStore();
-    if (submission) submission.startsUserTurn = event.messageType === undefined || event.messageType === 'user';
+    const startsUserTurn = event.messageType === undefined || event.messageType === 'user';
+    if (submission) submission.startsUserTurn = startsUserTurn;
+    startsFromTerminal = !submission && startsUserTurn && interactivePrompt !== undefined && event.prompt === interactivePrompt;
+    interactivePrompt = undefined;
   });
   function matchesSteeringInput(submission, { content }) {
     return typeof content === 'string' ? content === submission.text

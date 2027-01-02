@@ -971,7 +971,11 @@ function createRuntimeOperations(params: Readonly<{
     }
     const agentTurnId = readPiProviderTurnId(record);
     if (type === 'turn_start' || type === 'agent_start') {
-      readOrBeginTurn(agentTurnId, undefined, 'provider', observedAtMs);
+      const typedInTerminal = !activeTurn && type === 'agent_start' && record.typedInTerminal === true && params.isTerminalConnected?.();
+      const turn = readOrBeginTurn(agentTurnId, undefined, 'provider', observedAtMs);
+      if (typedInTerminal) params.publishRuntimeEvent({
+        kind: 'turn-progress', emittedAtMs: observedAtMs, turnId: turn.turnId, typedInTerminal: true,
+      });
       if (!activeTurnStartObserved) activeTurn?.confirmNativeTools?.();
       activeTurnStartObserved = true;
       return;
