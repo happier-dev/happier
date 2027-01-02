@@ -1,5 +1,5 @@
 import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { readStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LocalServiceDatabaseFindingReplaceInputV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { getDaemonServiceDatabaseFindingReplacement } from '@/daemon/machineAdmissionTransport';
@@ -1045,8 +1045,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
 
   // The executor renames fields of the input it admits; what the person signed is read here, before that.
-  const sessionCopyScope = executionAuthorization?.success && readSessionCopyAdmissionV1(executionAuthorization.data.binding)
-    ? readSessionStartCopySourceV1(decodedInput, executionAuthorization.data.binding.requestId) : null;
+  const copyBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  const sessionCopyScope = copyBinding && readSessionCopyAdmissionV1(copyBinding)
+        && (copyBinding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1
+      || accountPrincipal?.authority === 'present_user' && readRecord(decodedInput).runId === copyBinding.requestId)
+    ? readStartCopySourceV1(copyBinding.actionId, decodedInput, copyBinding.requestId, copyBinding.target) : null;
 
   const ownAccountAdmission = await admitOwnAccountAction({
     binding: executionAuthorization?.success ? executionAuthorization.data.binding : undefined,

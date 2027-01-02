@@ -182,9 +182,10 @@ function readVerifiedPresentAccountCredential(
     requestPrincipal: ExternalActionServerPrincipalV1 | null,
     principal: ExternalActionServerPrincipalV1,
 ): true | undefined {
-    const ownAppStart = actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && !request.authOtherComputer
+    const appStart = (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1)
+        && !request.authOtherComputer
         && isNonMachinePresentUserSignIn(request);
-    return (ownAppStart || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
+    return (appStart || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
         && requestPrincipal === principal && 'authentication' in principal
         && isVerifiedPresentPersonRequest(request)
         ? true : undefined;
@@ -1731,7 +1732,7 @@ export function registerExternalActionRoutes(
                 const { envelope } = body.data;
                 if (envelope.v === 1 && envelope.workspaceSyncAdmission
                     && (!envelope.requestId || !sameStrictJsonValue(envelope.workspaceSyncAdmission,
-                        projectSessionStartCopyAdmissionInputV1(actionId.data, envelope.input, envelope.requestId)))) {
+                        projectSessionStartCopyAdmissionInputV1(actionId.data, envelope.input, envelope.requestId, envelope.target)))) {
                     return reply.code(400).send({ error: 'invalid-params' });
                 }
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;

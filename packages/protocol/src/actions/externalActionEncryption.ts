@@ -375,7 +375,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   // Agent instructions remain exclusively inside the sealed Action input.
   const managedAdmission = projectExternalActionManagedAdmissionV1(payload.actionId, payload.input);
   const workspaceSyncAdmission = projectWorkspaceSyncAdmissionInputV1(payload.actionId, payload.input)
-    ?? (params.sessionStartCopy ? projectSessionStartCopyAdmissionInputV1(payload.actionId, payload.input, payload.requestId) : undefined);
+    ?? (params.sessionStartCopy ? projectSessionStartCopyAdmissionInputV1(payload.actionId, payload.input, payload.requestId, payload.target) : undefined);
   const deploymentReadAdmission = projectDeploymentReadAdmissionV1(payload.actionId, payload.input);
   const deploymentLinkEnvironmentId = projectExternalActionDeploymentLinkEnvironmentIdV1(payload.actionId, payload.input);
   const deploymentLinkReplacement = projectExternalActionDeploymentLinkReplacementV1(payload.actionId, payload.input);
@@ -554,7 +554,7 @@ export function openExternalActionRequestV2(params: Readonly<{
       projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();
     const syncAdmission = projectWorkspaceSyncAdmissionInputV1(decoded.data.actionId, decoded.data.input)
       ?? (envelope.workspaceSyncAdmission ? projectSessionStartCopyAdmissionInputV1(decoded.data.actionId,
-        decoded.data.input, decoded.data.requestId) : undefined);
+        decoded.data.input, decoded.data.requestId, decoded.data.target) : undefined);
     if (!sameStrictJsonValue(syncAdmission, envelope.workspaceSyncAdmission)) return refused();
     phase = 'managed_admission';
     const managedAdmission = projectExternalActionManagedAdmissionV1(decoded.data.actionId, decoded.data.input);

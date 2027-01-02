@@ -14,10 +14,11 @@ import type { OpenProjectInputV1 } from '../projects/openProjectV1.js';
 import type { WorkspaceSyncRelationshipCreateActionInputV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import type { HandoffWorkspaceActionV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import type { ManagedWorkspaceRefV2, WorkspaceAddressV2 } from './workspaceRefV1.js';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { readExternalActionBindingAuthority } from '../actions/externalActionBindingAuthority.js';
+import type { ExternalActionTargetV1 } from '../actions/externalActionTargetV1.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isOriginalExternalActionCustody, readExternalActionBindingAuthority } from '../actions/externalActionBindingAuthority.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { readSessionStartCopySourceV1, type SessionStartCopySourceV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
+import { readStartCopySourceV1, type SessionStartCopySourceV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from './workspaceSyncTopology.js';
 
 export { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity.js';
@@ -52,8 +53,18 @@ export function readOwnedWorkflowSessionCopyRootV1(binding: ExternalActionExecut
     : undefined;
 }
 
+function readPresentWorkflowStartCopyScopeV1(binding: ExternalActionExecutionAuthorizationBindingV1): SessionStartCopySourceV1 | null {
+  if (binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || binding.restrictedTarget
+    || !('authentication' in binding) || binding.authentication.kind !== 'account'
+    || !isOriginalExternalActionCustody(binding) || binding.startedByApiTokenId || binding.homeMcp
+    || binding.nativeCredentialSpawnChild || binding.approvalDecisionAdmission) return null;
+  const scope = readStartCopySourceV1(binding.actionId, undefined, binding.requestId, binding.target);
+  return scope?.target.machineId === binding.machineId && scope.target.serverId === binding.serverIdentityId ? scope : null;
+}
+
 export function isSessionCopyRootV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return readOwnedWorkflowSessionCopyRootV1(binding) !== undefined
+  return readPresentWorkflowStartCopyScopeV1(binding) !== null
+    || readOwnedWorkflowSessionCopyRootV1(binding) !== undefined
     || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
       && binding.accountId !== binding.custodianAccountId && binding.target.kind === 'machine'
       && binding.machineId === binding.target.machineId && !binding.managedContinuation
@@ -65,8 +76,11 @@ export function readSessionCopyAdmissionV1(binding: ExternalActionExecutionAutho
   if (!binding) return undefined;
   const admission = binding.workspaceSyncAdmission;
   const workflow = readOwnedWorkflowSessionCopyRootV1(binding);
-  return admission && isSessionCopyRootV1(binding) && !admission.child
+  const pressed = readPresentWorkflowStartCopyScopeV1(binding);
+  return admission && (binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? pressed !== null : isSessionCopyRootV1(binding)) && !admission.child
     && (!workflow || admission.source.machineId === workflow.publisherMachineId)
+    && (!pressed || admission.source.machineId === resolveWorkspaceSyncExecutionMachineIdV1(pressed.source)
+      && admission.sourceWorkspaceRefId === pressed.source.workspaceId)
     && admission.source.role === 'manage' && admission.source.actorAccountId === binding.accountId
     && admission.source.custodianAccountId === binding.accountId
     && admission.source.machineId !== binding.machineId ? admission : undefined;
@@ -133,10 +147,9 @@ export function buildWorkspaceSyncMaterializationOpenInputV1(input: Readonly<{
 
 /** The caller first checks that the source computer, and a Full destination, publish their operation capabilities. */
 export function projectSessionStartCopyAdmissionInputV1(
-  actionId: string, input: unknown, requestId: string,
+  actionId: string, input: unknown, requestId: string, target?: ExternalActionTargetV1,
 ): WorkspaceSyncAdmissionInputV1 | undefined {
-  if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return undefined;
-  const scope = readSessionStartCopySourceV1(input, requestId);
+  const scope = readStartCopySourceV1(actionId, input, requestId, target);
   return scope ? { sourceMachineId: resolveWorkspaceSyncExecutionMachineIdV1(scope.source),
     sourceWorkspaceRefId: scope.source.workspaceId } : undefined;
 }

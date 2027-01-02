@@ -300,6 +300,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   readRepositoryWorkspaceRefs?: () => Promise<readonly WorkspaceRefV1[]>;
   resolveRequesterFolder?: ResolveWorkflowRequesterFolder;
   copyScheduledProjectFiles?: CopyScheduledProjectFiles;
+  copyPressedProjectFiles?: () => ReturnType<CopyScheduledProjectFiles>;
   prepareWorkflowStartRepository?: () => Promise<string>;
   /** Files from the preset which supplied this Run's computer, when the claim can open them. */
   presetClaim?: Readonly<{ projectFiles?: SessionProjectFilesV1 }>;
@@ -342,9 +343,10 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
     if (projectFilesSource.target.machineId === executionTarget.machineId) {
       projectTarget = { ...projectTarget, directory: projectFilesSource.directory };
     } else {
-      if (sandboxCopies || !input.copyScheduledProjectFiles) return unavailable;
-      const copied = await input.copyScheduledProjectFiles({ placement: requested,
-        projectFiles, executionTarget, signal: input.signal });
+      if (sandboxCopies) return unavailable;
+      const copied = input.copyPressedProjectFiles ? await input.copyPressedProjectFiles()
+        : await input.copyScheduledProjectFiles?.({ placement: requested, projectFiles, executionTarget, signal: input.signal });
+      if (!copied) return unavailable;
       if (!copied.ok) return copied;
       projectTarget = { machineId: executionTarget.machineId, directory: copied.directory, sessionPlacement: requested };
     }

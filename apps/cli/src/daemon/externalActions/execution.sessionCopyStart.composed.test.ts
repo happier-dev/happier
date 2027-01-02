@@ -1,6 +1,7 @@
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -14,11 +15,14 @@ import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } from '@happier-dev/protocol/m
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, deriveWorkspaceSyncRelationshipId, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionResponseV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { readSessionStartCopySourceV1, readStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { sealExternalActionRequesterAccountContextV1, sealSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSourceRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -38,7 +42,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
-import { encodeStoredCredentials, updateSettings } from '@/persistence';
+import { encodeRequesterCredentials, encodeStoredCredentials, updateSettings } from '@/persistence';
 import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
 import { createScmBackendRegistry } from '@/scm/registry';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
@@ -64,12 +68,12 @@ import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/m
 import { type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { dispatchInstalledWorkflowSessionStart } from '@/api/installedWorkflowActionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
+import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { matchesCommittedWorkflowSessionCopySource, resolveWorkflowSessionProjectCopyPlacement,
   type AdmitWorkflowSessionCopySource } from '@/daemon/workflows/workflowSessionProjectCopy';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH, type WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
@@ -105,16 +109,17 @@ const signIn = (sub: string) => ({ token: `e30.${Buffer.from(JSON.stringify({ su
  * computer's own receiver; the guest's computer answers through its own receiver. Home, the sockets, the copy engine
  * and the Agent's process are the boundaries.
  */
-async function createSharedComputer(kind: 'Project on a server' | 'folder', access: 'Full' | 'Restricted' = 'Full', workflow?: Readonly<{ mode: 'plain' | 'e2ee'; credentials: StoredCredentials }>) {
+async function createSharedComputer(kind: 'Project on a server' | 'folder', access: 'Full' | 'Restricted' = 'Full', workflow?: Readonly<{ mode: 'plain' | 'e2ee'; credentials: StoredCredentials; presentStart?: 'shared' | 'sameAccount' }>) {
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); boundary.control = null; installed.read = () => null; resetServerFeaturesClientForTests();
     resetInMemoryAccountSettingsContextForTests(); resetAccountEncryptionCurrentnessHttpCacheForTests(); });
   // Each case has its own Home address: the process keeps what it observed about an Account per Home.
   const serverUrl = `https://session-home-${++homes}.test`;
   const workflowCredentials = workflow?.credentials;
-  const owner = workflowCredentials ?? signIn('requester');
+  let beforeTransfer: ((directory: string) => void) | undefined;
+  const owner = workflow?.presentStart === 'shared' ? signIn('requester') : workflowCredentials ?? signIn('requester');
   const guest = workflowCredentials ?? signIn('member');
-  const sourceAccountId = workflowCredentials ? 'requester' : 'member';
-  const role = workflowCredentials ? 'manage' as const : 'use' as const;
+  const sourceAccountId = workflow?.presentStart === 'shared' ? 'member' : workflowCredentials ? 'requester' : 'member';
+  const role = workflowCredentials && workflow?.presentStart !== 'shared' ? 'manage' as const : 'use' as const;
   const mode = workflow?.mode ?? 'plain';
   const currentness = createAccountEncryptionCurrentnessRequestFixture(guest);
   const writePolicy = mode === 'e2ee'
@@ -159,7 +164,7 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
     additionalAccountCredentials: [guest],
     ...(workflowCredentials ? { accountActionCredentials: owner, accountActionEncryptionMode: mode, readAdditionalHttpResponse: async (url, config) => {
       const bearer = Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
-      if (bearer !== `Bearer ${owner.token}`) return undefined;
+      if (bearer !== `Bearer ${owner.token}` && (!workflow?.presentStart || bearer !== `Bearer ${guest.token}`)) return undefined;
       const path = new URL(url).pathname;
       if (path === '/v1/account/encryption/currentness') return currentness();
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
@@ -177,7 +182,8 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
   machine = h.machine;
   const homeFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(args[0] instanceof Request ? args[0].url : args[0]).pathname)
-    ? Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })) : homeFetch(...args));
+    ? Response.json(FeaturesResponseSchema.parse({ features: workflow?.presentStart
+      ? { workflows: { enabled: true }, automations: { enabled: true } } : {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })) : homeFetch(...args));
   resetServerFeaturesClientForTests();
   const serverId = configuration.activeServerId;
   await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [serverId]: {
@@ -211,6 +217,7 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
       return { ...request, nativeSync };
     },
     prepare: async request => {
+      beforeTransfer?.(request.targetRootPath);
       copied.push(request.targetRootPath);
       await mkdir(request.targetRootPath, { recursive: true });
       await writeFile(join(request.targetRootPath, 'notes.md'), await readFile(join(folder, 'notes.md'), 'utf8'));
@@ -248,7 +255,7 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
       externalActionExecution: packet.externalActionExecution });
     const routing = WorkspaceSyncSourceRoutingV1Schema.parse(packet.workspaceSyncSourceRouting);
     return { ok: true, result: await atSource.run(true, () => sourceDaemon.handleRequest({ method: execution.method, params: execution.params,
-      requestId: execution.requestId, callerAuthority: workflowCredentials ? 'account_automation' : 'present_user', machineAdmission: routing.sourceContext!.machineAdmission,
+      requestId: execution.requestId, callerAuthority: workflowCredentials && !workflow?.presentStart ? 'account_automation' : 'present_user', machineAdmission: routing.sourceContext!.machineAdmission,
       callerInputAuthorization: execution.externalActionExecution.authorization, workspaceSyncSourceRouting: routing,
       workspaceSyncSourceExecution: execution })) };
   } }));
@@ -270,7 +277,7 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
   // The same wiring as the daemon's own, with the copy engine at the boundary.
   const isolation = { enabled: false };
   registerProjectOpenRpcHandlers(manager, { serverId: homeId, machineId: 'machine', runtime: { serverId: homeId, serverHttpBaseUrl: serverUrl,
-    machineId: 'machine', accountId: 'requester', registry: createScmBackendRegistry([]), readCredentials: async () => workflowCredentials ?? null,
+    machineId: 'machine', accountId: 'requester', registry: createScmBackendRegistry([]), readCredentials: async () => workflow?.presentStart ? owner : workflowCredentials ?? null,
     readAgentIsolation: () => isolation, workspaceSyncAdapter: adapter as WorkspaceSyncHandoffAdapter,
     privateCheckout: { prepareNativeOperation: input => h.machine.prepareNativeOperation(input) },
     callWorkspaceSource: request => h.machine.callWorkspaceSyncProjectSource(request) } });
@@ -293,14 +300,14 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
     const path = new URL(String(args[0])).pathname;
     const asGuest = args[1]?.headers?.Authorization === `Bearer ${guest.token}`;
     if (path === '/v1/account/profile' && asGuest) return { status: 200, data: { id: sourceAccountId } };
-    if (path === '/v1/machines/machine' && asGuest && !workflowCredentials) return { status: 200, data: { machine: { id: 'machine', metadata: null, metadataVersion: 0,
+    if (path === '/v1/machines/machine' && asGuest && (!workflowCredentials || workflow?.presentStart)) return { status: 200, data: { machine: { id: 'machine', metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, storageMode: 'plain', ...installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId),
-      access: { custodian: { accountId: 'requester', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
+      access: { custodian: { accountId: 'requester', displayName: 'Owner' }, role, resourceMode: mode, accessState: 'ready' } } } };
     if (session && path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
     return get(...args);
   });
   const key = { kind: 'workspace-ref' as const, serverId: homeId, id: workspace.workspaceId };
-  const projectRows = createProjectAccountRowsHttpBoundary([{ key, revision: 1, content: createProjectAccountRowCipherV1({ mode: 'plain',
+  const projectRows = createProjectAccountRowsHttpBoundary(workflow?.presentStart ? [] : [{ key, revision: 1, content: createProjectAccountRowCipherV1({ mode: 'plain',
     material: null, randomBytes: nacl.randomBytes }).seal({ key, value: { v: 2, kind: 'managed', id: workspace.workspaceId, serverId: homeId,
     managedId: workspace.managedId, controller: workspace.controller, rootPath: workspace.rootPath, createdAtMs: 1 } }) }]);
   const { installationMlDsa65PublicKey: _verifier, ...sourceRecipient } = installationKeysAnswerFixture(keys, sourceInstallation.installationId);
@@ -365,7 +372,68 @@ async function createSharedComputer(kind: 'Project on a server' | 'folder', acce
     if (result.kind !== 'response' || !('execution' in result.response)) throw new Error(JSON.stringify(result));
     return result.response.execution;
   };
-  return { sign, start, prepareTarget: transport.prepare, currentness,
+  const signRun = async (runId: string, placement: 'direct' | 'pool') => {
+    const actionId = 'workflow.run.start';
+    const receiver = { serverId: homeId, machineId: 'machine' };
+    const source = { directory: folder, target: { serverId: homeId, machineId: sourceMachineId } };
+    const fileSelection = { projectFiles: { kind: 'copy_once' } as const, projectFilesSource: source };
+    const project = placement === 'pool' ? placeWorkflowPoolRunV1(receiver, fileSelection)
+      : { machineId: receiver.machineId, directory: folder, sessionPlacement: { kind: 'machine' as const, target: receiver, ...fileSelection } };
+    const target = { kind: 'machine' as const, machineId: receiver.machineId, project };
+    const input = { runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+    }, blocks: [
+      { kind: 'step', id: 'start', execution: { conversation: { kind: 'fresh' } },
+        document: { text: 'Start in the copied folder.', references: [], attachments: [] } },
+    ] } } };
+    const scope = readStartCopySourceV1(actionId, input, runId, target);
+    if (!scope) throw new Error('Missing copy source');
+    const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+    const binding = { serverIdentityId: homeId, accountId: sourceAccountId, authentication, actionId, requestId: runId, target };
+    const accountMaterial = resolveCliAccountScopedCryptoMaterial(guest);
+    const material = accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : null;
+    const envelope = material ? sealExternalActionRequestV2({
+      binding, input, material, writePolicy: 'invocation', sessionStartCopy: true,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes,
+    }) : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: runId, target, input,
+      workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(actionId, input, runId, target) });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `home-signed-${runId}`, binding: {
+      ...binding, custodianAccountId: 'requester', admittedMachineRole: role, accountEncryptionMode: mode,
+      machineId: 'machine', installationId: h.f.installation.installationId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      ...(envelope.v === 2 ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(runId), sourceWorkspaceRefId: scope.source.workspaceId,
+        source: { ...sourceInstallation, actorAccountId: sourceAccountId, custodianAccountId: sourceAccountId,
+          role: 'manage', encryptionMode: mode } } } });
+    const own = installationRecipientAnswerFixture(h.f.installation, h.f.installation.installationId);
+    const executorKeyPin = mode === 'e2ee' ? { machineId: 'machine',
+      ...installationKeyFingerprintsFixture(Buffer.from(h.f.installation.publicKey, 'base64url')) } : undefined;
+    const withSource = { ...root, sessionProjectFilesSource: sealSessionStartCopySourceV1({ authorization: root, scope,
+      receivingInstallation: { machineId: 'machine', ...own }, receiver: { ...ownRecipient, executorKeyPin },
+      source: { ...sourceInstallation, ...installationRecipientFixture(keys, sourceInstallation.installationId),
+        ...(mode === 'e2ee' ? { executorKeyPin: { machineId: sourceMachineId, ...installationKeyFingerprintsFixture(keys.publicKey) } } : {}) },
+      ...(mode === 'e2ee' ? { accountProofKeys: resolveAccountProofKeys(guest) } : {}), randomBytes: nacl.randomBytes }) };
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: withSource, credentials: await encodeRequesterCredentials(guest),
+      purpose: { kind: 'external_action' }, ...ownRecipient, executorKeyPin,
+      ...(mode === 'e2ee' ? { accountProofKeys: resolveAccountProofKeys(guest) } : {}), randomBytes: nacl.randomBytes,
+      invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
+        actionId, requestId: runId, accountId: sourceAccountId, serverId: homeId, target,
+        inputDigest: computeActionInputApprovalDigestV1(actionId, input) } } });
+    const execute = (signal?: AbortSignal) => executeExternalAction({ ...ingress, actionId, envelope,
+      executionAuthorization: authorization, principal: { accountId: sourceAccountId, authority: 'present_user', authentication },
+      currentMachineId: 'machine', currentAccountId: 'requester', currentInstallationId: h.f.installation.installationId,
+      externalActionMachineRequestPrivateKey: Buffer.from(h.f.installation.privateKey, 'base64url'),
+      verifyExecutionAuthorization: async () => true, machineAdmission: admission, signal: signal ?? h.signal });
+    return Object.assign(execute, {
+      readResponse(answer: Awaited<ReturnType<typeof execute>>) {
+        return answer.kind === 'response' && answer.response.v === 2 && envelope.v === 2 && material
+          ? openExternalActionResponseV2({ envelope: answer.response, request: envelope, binding, material }) : answer;
+      },
+    });
+  };
+  return { sign, start, signRun, prepareTarget: transport.prepare, currentness,
+    machine: h.machine,
+    setBeforeTransfer: (f: ((directory: string) => void) | undefined) => { beforeTransfer = f; },
     waitForOperation: h.machine.waitForActionOperationCompletion.bind(h.machine), launches, copied, packets, folder, serverUrl, serverId, ingress, admission, signal: h.signal,
     receiverInstallation: h.f.installation, sourceInstallation,
     sourceKeys: keys, setWorkflowSourceAdmission: (admit: AdmitWorkflowSessionCopySource) => { admitWorkflowSource = admit; },
@@ -601,4 +669,133 @@ it.each(['plain', 'e2ee'] as const)('opens a Workflow step’s own folder before
   expect(ctx.copied).toHaveLength(1);
   expect(ctx.launches).toHaveLength(1);
   expect(scopes).toHaveLength(1);
+}, 120_000);
+
+it.each(['direct', 'pool'] as const)('opens one folder per present %s Workflow start through receiver ingress', async placement => {
+  const accountId = 'member';
+  const ctx = await createSharedComputer('folder', 'Full', { mode: 'plain', credentials: signIn(accountId), presentStart: 'shared' });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  const runs = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
+  const makeStart = async () => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine', accountId, origin: { kind: 'direct' } });
+    runs.set(runId, storage);
+    return { start: await ctx.signRun(runId, placement), storage, runId };
+  };
+  vi.mocked(axios.post).mockImplementation(async (...args) => {
+    const path = new URL(String(args[0])).pathname;
+    if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('workflow.run.start')) return { status: 200, data: { ok: true } };
+    if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+      const body = args[1] as WorkflowRunStorageOperation;
+      const run = 'runId' in body && typeof body.runId === 'string' && runs.get(body.runId);
+      if (run) return { status: 200, data: await run.execute(body) };
+    }
+    return post(...args);
+  });
+  const first = await makeStart();
+  const firstAnswer = await first.start();
+  expect(first.storage.acceptedEnvelope(), JSON.stringify(firstAnswer)).not.toBeNull();
+  expect(ctx.copied).toHaveLength(1);
+  const retry = await first.start();
+  expect(retry).toMatchObject({ kind: 'response' });
+  expect(ctx.copied).toHaveLength(1);
+  const second = await makeStart();
+  const secondAnswer = await second.start();
+  expect(second.storage.acceptedEnvelope(), JSON.stringify(secondAnswer)).not.toBeNull();
+  expect(ctx.copied).toHaveLength(2);
+  expect(ctx.copied[0]).not.toBe(ctx.copied[1]);
+  for (const [press, directory] of [[first, ctx.copied[0]!], [second, ctx.copied[1]!]] as const) {
+    const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: press.runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(press.storage.acceptedEnvelope()),
+    });
+    expect(accepted).toMatchObject({ kind: 'available', content: { workspaceTarget: { project: { directory } } } });
+  }
+  await expect(readFile(join(ctx.copied[1]!, 'notes.md'), 'utf8')).resolves.toBe('first version');
+}, 120_000);
+
+it.each(['direct', 'pool'] as const)('copies a present encrypted %s Run’s folder before admission', async placement => {
+  const accountId = 'requester';
+  const secret = new Uint8Array(32).fill(7);
+  const credentials: StoredCredentials = { ...signIn(accountId), encryption: { type: 'legacy', secret } };
+  const ctx = await createSharedComputer('folder', 'Full', { mode: 'e2ee', credentials, presentStart: 'sameAccount' });
+  const runId = randomUUID();
+  const { data: currentness } = await ctx.currentness();
+  const witness = { mode: 'e2ee' as const, version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint! };
+  const keyCensus = await createEncryptedWorkflowRunKeyCensusFixture({
+    accountId, runId, witness, recoverySecret: secret, randomBytes: nacl.randomBytes,
+  });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine', accountId, origin: { kind: 'direct' }, keyCensus });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (...args) => {
+    const path = new URL(String(args[0])).pathname;
+    if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('workflow.run.start')) return { status: 200, data: { ok: true } };
+    if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+      const body = args[1] as WorkflowRunStorageOperation;
+      if (body.operation === 'admit') expect(ctx.copied).toHaveLength(1);
+      return { status: 200, data: await storage.execute(body) };
+    }
+    return post(...args);
+  });
+  const start = await ctx.signRun(runId, placement);
+  const answer = await start();
+  expect(storage.acceptedEnvelope(), JSON.stringify(start.readResponse(answer))).not.toBeNull();
+  expect(ctx.copied).toHaveLength(1);
+  await expect(readFile(join(ctx.copied[0]!, 'notes.md'), 'utf8')).resolves.toBe('first version');
+}, 120_000);
+
+it.each(['during copy', 'after transfer'] as const)('Stop %s leaves no Workflow Run or launch', async when => {
+  const accountId = 'member';
+  const ctx = await createSharedComputer('folder', 'Full', { mode: 'plain', credentials: signIn(accountId), presentStart: 'shared' });
+  const runId = randomUUID();
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine', accountId, origin: { kind: 'direct' } });
+  const stop = new AbortController();
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  let interruptedDirectory: string | undefined;
+  let completedTransfer = false;
+  if (when === 'during copy') ctx.setBeforeTransfer(directory => {
+    interruptedDirectory = directory;
+    stop.abort();
+  });
+  if (when === 'after transfer') {
+    const open = ctx.machine.callProjectOpen.bind(ctx.machine);
+    vi.spyOn(ctx.machine, 'callProjectOpen').mockImplementation(async request => {
+      const result = await open(request);
+      if (result.kind === 'opened' && !completedTransfer) {
+        completedTransfer = true;
+        stop.abort();
+      }
+      return result;
+    });
+  }
+  vi.mocked(axios.post).mockImplementation(async (...args) => {
+    const path = new URL(String(args[0])).pathname;
+    if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('workflow.run.start')) return { status: 200, data: { ok: true } };
+    if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+      const body = args[1] as WorkflowRunStorageOperation;
+      return { status: 200, data: await storage.execute(body) };
+    }
+    return post(...args);
+  });
+  const start = await ctx.signRun(runId, 'direct');
+  await start(stop.signal).catch(error => {
+    if (!stop.signal.aborted) throw error;
+  });
+  expect(stop.signal.aborted, JSON.stringify(storage.operations())).toBe(true);
+  expect(storage.operations()).not.toContain('admit');
+  expect(storage.rows()).toEqual([]);
+  expect(ctx.launches).toEqual([]);
+  if (when === 'during copy') {
+    expect(interruptedDirectory).toBeDefined();
+    await expect(stat(interruptedDirectory!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(ctx.copied).toEqual([interruptedDirectory]);
+  } else {
+    expect(completedTransfer).toBe(true);
+    expect(ctx.copied).toHaveLength(1);
+    await expect(stat(join(ctx.copied[0]!, 'notes.md'))).resolves.toBeDefined();
+    const replay = await start();
+    expect(replay).toMatchObject({ kind: 'response' });
+    expect(ctx.copied).toHaveLength(1);
+    expect(storage.acceptedEnvelope(), JSON.stringify(replay)).not.toBeNull();
+  }
 }, 120_000);

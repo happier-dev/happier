@@ -100,6 +100,8 @@ import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 import { isRestrictedWorkflowStartBindingV1, readAdmittedRequesterAccessClassV1, readsOnlyNamedContentV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 
 
@@ -681,7 +683,21 @@ export function createCliWorkflowFamily(
         const { admitWorkflowProjectWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
         const placement = projectTarget.sessionPlacement;
         if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place' && !repositorySource) {
+          const scope = args.context.sessionCopyScope;
+          const open = params.machineActionDirectTargetTransport?.openSessionCopy;
           return await admitWorkflowProjectWorkspace({ projectTarget, withoutFolder, executionTargetKind, signal,
+            ...(scope && binding && open ? { copyPressedProjectFiles: async () => {
+              const { prepareEnrolledSessionProjectFiles } = await import('@/session/creation/prepareEnrolledSessionProjectFiles');
+              const { directory: targetDirectory } = createManagedSessionDirectories().prepareForCreation({
+                sessionCreationTag: JSON.stringify(['workflow-project-files', binding.accountId, scope.creationKey]),
+              });
+              const result = await prepareEnrolledSessionProjectFiles({ executionTarget: scope.target, targetDirectory, signal,
+                sessionCopy: { scope, open: request => open(request, { ...args.context, signal }, scope) } });
+              signal?.throwIfAborted();
+              if (!result.ok && result.errorCode === 'agent_isolation_unavailable') return { ok: false, code: result.errorCode };
+              return result.ok ? { ok: true, directory: result.directory }
+                : { ok: false, code: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 };
+            } } : {}),
             currentServerProfileId: projectHomeId, resolveCurrentServerId: resolveProjectHomeIdentity, prepareWorkflowStartRepository,
             ...(params.resolveWorkflowRequesterFolder ? { resolveRequesterFolder: (work, scope) =>
               params.resolveWorkflowRequesterFolder!(encryptionCaller.context, work, scope) } : {}) });

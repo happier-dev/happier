@@ -40,7 +40,7 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { readSessionStopChildTargetV1 } from '../../actions/sessionFolderArchive.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
-  readManagedWorkflowProjectFilesPlacementV1, readSessionStartCopySourceV1, SessionStartCopySourceV1Schema, type SessionStartCopySourceV1 } from './sessionProjectFilesOpenV1.js';
+  readManagedWorkflowProjectFilesPlacementV1, readStartCopySourceV1, SessionStartCopySourceV1Schema, type SessionStartCopySourceV1 } from './sessionProjectFilesOpenV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
@@ -1826,7 +1826,7 @@ export function openSessionStartCopySourceV1(input: Omit<OpenManagedControllerAc
     if (binding.accountEncryptionMode === 'plain') {
       const envelope = input.originalEnvelope;
       if (accountKeyProof || envelope?.v !== 1 || computeExternalActionRequestEnvelopeDigestV1(envelope) !== binding.requestEnvelopeDigest
-        || !sameStrictJsonValue(scope, readSessionStartCopySourceV1(envelope.input, binding.requestId))) return null;
+        || !sameStrictJsonValue(scope, readStartCopySourceV1(binding.actionId, envelope.input, binding.requestId, envelope.target))) return null;
     } else if (binding.accountEncryptionMode !== 'e2ee' || !accountKeyProof) return null;
     return { accountId: binding.accountId, requestId: binding.requestId, scope, receivingInstallation,
       provenRequest: { request: sessionStartCopyProofRequest(binding, scope, receivingInstallation),

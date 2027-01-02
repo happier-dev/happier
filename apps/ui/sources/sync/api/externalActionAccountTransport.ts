@@ -4,7 +4,7 @@ import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protoc
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isInstallationKeyPinnedV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { readStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { projectSessionStartCopyAdmissionInputV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { sealSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
@@ -2887,11 +2887,21 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     try {
     if (sealedParticipantLaunch && !material) return failure('discussion_participant_launch_unavailable');
     if (custody && !codecMaterial && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
-    const copyScope = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && foreignGuest && custody?.accessClass !== undefined
+    const presentWorkflowCopy = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && custody?.accessClass === 'full'
+        && account.credentialAuthorityKind === 'account' && !params.workflowPlacement && !params.startsWithoutSignIn
+        && (params.requesterContext?.authority ?? params.authority ?? params.invocation?.authority) === 'present_user'
+        && (params.requesterContext?.actionCaller ?? params.invocation?.caller)?.kind === 'host'
+        && (params.requesterContext?.surface ?? params.invocation?.surface) === 'ui'
+        && !params.requesterContext?.externalActionExecutionAuthorization && !params.requesterContext?.externalActionCredential
+        && !params.requesterContext?.rpcSessionAuthorization && !params.invocation?.reviewedParent
+        && !params.invocation?.actionRequestAttributionV1;
+    const copyScope = (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && foreignGuest && custody?.accessClass !== undefined
+        || presentWorkflowCopy)
         && params.authority !== 'account_automation' && !params.movesSession && !params.copiesSession
         && !params.reviewedChild && !params.managedContinuation && !params.pluginInvocation
-        ? readSessionStartCopySourceV1(input, binding.requestId) : null;
-    const sourceMachineId = copyScope && resolveWorkspaceSyncExecutionMachineIdV1(copyScope.source);
+        ? readStartCopySourceV1(binding.actionId, input, binding.requestId, binding.target) : null;
+    const sourceMachineId = copyScope && (!presentWorkflowCopy || copyScope.target.serverId === binding.serverIdentityId)
+        && resolveWorkspaceSyncExecutionMachineIdV1(copyScope.source);
     const copySource = sourceMachineId ? await readPublishedMachineAtHome(account, sourceMachineId, params.signal) : undefined;
     const copyTarget = copySource && receivingMachineId && custody?.accessClass === 'full'
         ? await readPublishedMachineAtHome(account, receivingMachineId, params.signal) : undefined;
@@ -3025,7 +3035,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
         ...(restrictedWorkflowCandidate && custody?.accountMode === 'plain' && params.invocation?.defaultSessionId
             ? { workflowRunOriginSessionId: params.invocation.defaultSessionId } : {}),
-        ...(sessionStartCopy ? { workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(binding.actionId, input, binding.requestId)! } : {}),
+        ...(sessionStartCopy ? { workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(binding.actionId, input, binding.requestId, binding.target)! } : {}),
         ...(!encryptedRestrictedSpawn && (restrictedStartValues || helperLoans) ? { startValues: { ...restrictedStartValues,
             ...(helperLoans ? { ...helperLoans.startValues, accountMode: 'plain' as const } : {}) } } : {}),
         ...(custody?.accountMode === 'plain' && (runManagedDefaults ?? plainWorkflowSignIns?.managedDefaults)
@@ -4365,18 +4375,23 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         if (sessionStartCopy && copySource) {
             const admitted = readSessionCopyAdmissionV1(root);
-            if (!admitted || admitted.source.machineId !== sourceMachineId) return failure('admission_unavailable');
+            if (!admitted || admitted.source.machineId !== sourceMachineId
+                || presentWorkflowCopy && (!sameStrictJsonValue(root.target, binding.target)
+                    || root.machineId !== sessionStartCopy.target.machineId)) return failure('admission_unavailable');
             try {
                 const receiver = await readRecipient();
                 const source = await loadMachineRowRecipientV1(copySource);
                 if (!receiver || !source || source.installationId !== admitted.source.installationId) return failure('admission_unavailable');
                 const encrypted = root.accountEncryptionMode === 'e2ee';
                 const sourcePin = encrypted ? await readOwnSignInExecutorKeyPin(account, admitted.source.machineId, params.signal, copySource) : undefined;
+                const receiverPin = !encrypted ? undefined : presentWorkflowCopy && root.accountId === root.custodianAccountId
+                    ? await readSignInPin(root.machineId, true)
+                    : readOpenedExecutorKeyPin(account, root.machineId);
                 const seal = sealSessionStartCopySourceV1({ authorization: executionAuthorization, scope: sessionStartCopy,
                     receivingInstallation: { machineId: root.machineId, installationId: root.installationId,
                         installationMlDsa65PublicKey: encodeBase64(receiver.installationMlDsa65PublicKey, 'base64url'),
                         installationXWingPublicKey: encodeBase64(receiver.installationXWing.publicKey, 'base64url') },
-                    receiver: { ...receiver, executorKeyPin: encrypted ? readOpenedExecutorKeyPin(account, root.machineId) : undefined },
+                    receiver: { ...receiver, executorKeyPin: receiverPin },
                     source: { ...source, ...admitted.source, executorKeyPin: sourcePin },
                     ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}), randomBytes: getRandomBytes });
                 executionAuthorization = { ...executionAuthorization, sessionProjectFilesSource: seal };
@@ -4973,6 +4988,33 @@ async function executeOriginalAccountMachineActionWithAuthority(
     const requestedShellTarget = params.restrictedShellSessionId
         ? { kind: 'session' as const, sessionId: params.restrictedShellSessionId } : undefined;
     let target: ExternalActionEncryptionBindingV2['target'] = params.sessionTarget ?? params.machineTarget ?? { kind: 'machine', machineId: params.machineId };
+    // Pool placement can carry an App-local profile identifier. Make both addresses portable before signing the start.
+    const copyProject = target.kind === 'machine' ? target.project : undefined;
+    const placement = copyProject?.sessionPlacement;
+    const projectSource = placement?.kind === 'machine' ? placement.projectFilesSource : undefined;
+    if (params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowPlacement && target.kind === 'machine'
+        && copyProject && placement?.kind === 'machine' && placement.projectFiles?.kind === 'copy_once'
+        && projectSource && 'target' in projectSource) {
+        const executionTarget = MachineTargetV1Schema.parse(projectPortableActionHomeInput(placement.target, account));
+        const sourceTarget = MachineTargetV1Schema.parse(projectPortableActionHomeInput(projectSource.target, account));
+        const portableTarget = { ...target, project: { ...copyProject, sessionPlacement: { ...placement, target: executionTarget,
+            projectFilesSource: { ...projectSource, target: sourceTarget } } } };
+        const run = WorkflowRunStartRequestV1Schema.safeParse(params.input);
+        // The App retains the Run id across an uncertain reply. Keep the Project Open receipt on that same press.
+        const requestId = run.success && account.credentialAuthorityKind === 'account' && !pluginInvocation
+            && params.invocation?.authority === 'present_user' && params.invocation.surface === 'ui'
+            && params.invocation.caller.kind === 'host' && !params.invocation.reviewedParent
+            && !params.invocation.actionRequestAttributionV1 && !params.startsWithoutSignIn
+            && readStartCopySourceV1(params.actionId, params.input, run.data.runId, portableTarget)
+            ? run.data.runId : params.requestId;
+        const confirmation = params.invocation?.presentUserConfirmation;
+        const routedInvocation = params.invocation && confirmation?.actionId === params.actionId
+            && confirmation.requestId === params.requestId && sameStrictJsonValue(confirmation.target, target)
+            ? { ...params.invocation, presentUserConfirmation: { ...confirmation, requestId, target: portableTarget } }
+            : params.invocation;
+        params = { ...params, requestId, ...(routedInvocation ? { invocation: routedInvocation } : {}) };
+        target = portableTarget;
+    }
     const runtimeDemand = projectExternalActionMachineRuntimeDemandV1(params.actionId, params.input, target) === 'required';
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;

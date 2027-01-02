@@ -15,7 +15,8 @@ import { computeActionInputApprovalDigestV1 } from '../../actions/actionInputApp
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '../../projects/openProjectV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import type { ExternalActionTargetV1 } from '../../actions/externalActionTargetV1.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import type { WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { isResolvedSessionProjectFilesV1 } from '../../machines/machineIsolationV1.js';
 
@@ -153,6 +154,18 @@ export function readSessionStartCopySourceV1(input: unknown, requestId: string):
   if (managedTargetPlacement || !executionTarget || !sameStrictJsonValue(executionTarget, sessionPlacement?.kind === 'machine'
     ? sessionPlacement.target : undefined)) return null;
   return projectSessionStartCopyScopeV1(sessionPlacement, requestId, parsed.data.creationKey);
+}
+
+/** The Workflow selects both computers in its signed project placement. Its Run input cannot select either. */
+export function readStartCopySourceV1(actionId: string, input: unknown, requestId: string,
+  target?: ExternalActionTargetV1): SessionStartCopySourceV1 | null {
+  if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) return readSessionStartCopySourceV1(input, requestId);
+  if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || target?.kind !== 'machine'
+    || target.project?.machineId !== target.machineId || target.project.workspaceRefId) return null;
+  const placement = target.project.sessionPlacement;
+  if (placement?.kind !== 'machine' || placement.target.machineId !== target.machineId
+    || placement.configuredSandbox || !placement.projectFilesSource || 'workspace' in placement.projectFilesSource) return null;
+  return projectSessionStartCopyScopeV1(placement, requestId);
 }
 
 /** Project the already selected SOURCE for a Session's copy receipt or local Run admission. */

@@ -21656,6 +21656,99 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('admits only a present Workflow requester’s selected folder to the signed Full receiver', async () => {
+        const fixture = await createFixture({ qualifiedPat: true });
+        const foreign = await createFixture({ qualifiedPat: false });
+        const source = fixture.machine;
+        const homeId = await getOrCreateServerIdentityId();
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = installationKeyPairFixture();
+        const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
+            metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey, ...machineOperationSupportForTest(),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(recipient.publicKey),
+            installationXWingPublicKey: new Uint8Array(installationXWingPublicKeyFixture(recipient.publicKey)) } });
+        const access = (accessClass: 'full' | 'restricted') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: target.id, principal: { kind: 'account', accountId: fixture.account.id },
+            level: 'admin', accessClass,
+        }));
+        expect(await access('full')).toMatchObject({ kind: 'saved' });
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: foreign.account.id, machineId: foreign.machine.id,
+            principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin', accessClass: 'full',
+        }));
+        const actionId = 'workflow.run.start';
+        const { app } = await createApp(fixture.team.id, false);
+        try {
+            const present = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user',
+                signIn: 'new' });
+            const newToken = async () => ({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [source.id, target.id] } },
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Run Copy once') });
+            const embed = await auth.createApiToken({ ...await newToken(), embedConfig: { v: 1, ui: { attachments: false }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null } });
+            const visitor = await auth.createApiToken({ ...await newToken(), parentTokenId: embed.tokenId,
+                expiresAt: new Date(Date.now() + 600_000) });
+            const connectedToken = await newToken();
+            const connected = await auth.createApiToken({ ...connectedToken, grant: { ...connectedToken.grant,
+                oauth: { resource: 'https://copy.example/mcp', scope: 'mcp:tools' } } });
+            const request = (sourceId = source.id) => {
+                const requestId = crypto.randomUUID();
+                const runId = requestId;
+                const input = getActionSpec(actionId).inputSchema.parse({ runId, source: { kind: 'inline', definition: {
+                    version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }],
+                } } });
+                const receiver = { serverId: homeId, machineId: target.id };
+                const actionTarget = { kind: 'machine' as const, machineId: target.id, project: { machineId: target.id,
+                    directory: '/chosen', sessionPlacement: { kind: 'machine' as const, target: receiver,
+                        projectFiles: { kind: 'copy_once' as const }, projectFilesSource: {
+                            directory: '/chosen', target: { serverId: homeId, machineId: sourceId },
+                        } } } };
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: actionTarget, input,
+                    workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(actionId, input, requestId, actionTarget) });
+                return { runId, requestId, input, envelope, actionTarget };
+            };
+            const mint = (token: string, sourceId = source.id, machineId = target.id, headers: Record<string, string> = {}) => {
+                const { runId, input, envelope } = request(sourceId);
+                return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}`, ...headers }, payload: { v: 1, machineId, envelope,
+                        workflowRequesterConfirmation: { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                            requesterDisclosure: { custodianAccountId: owner.id, effectiveAccessClass: 'full' } },
+                    } });
+            };
+            const issued = await mint(present);
+            expect(issued.statusCode, issued.body).toBe(200);
+            expect(issued.json().binding).toMatchObject({ machineId: target.id, workspaceSyncAdmission: {
+                source: { machineId: source.id, actorAccountId: fixture.account.id, custodianAccountId: fixture.account.id, role: 'manage' },
+            } });
+            for (const [caller, denied] of [
+                ['Agent', await mint(present, source.id, target.id, { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' })],
+                ['token', await mint(fixture.pat.token)],
+                ['Embed visitor', await mint(visitor.token)],
+                ['foreign source', await mint(present, foreign.machine.id)],
+                ['other receiver', await mint(present, source.id, source.id)],
+            ] as const) {
+                expect(denied.json().binding?.workspaceSyncAdmission, `${caller}: ${denied.body}`).toBeUndefined();
+            }
+            const principal = (await auth.verifyTokenForRoute(connected.token))?.apiTokenPrincipal;
+            if (!principal) throw new Error('Missing connected assistant principal');
+            const { input, envelope, requestId, actionTarget } = request();
+            const assistant = await auth.mintExternalActionExecutionAuthorization({
+                homeMcp: true, serverIdentityId: homeId, machineId: target.id, actionId,
+                accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId,
+                grant: principal.grant, requestId, target: actionTarget,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            }, { input, requestEnvelope: envelope, workspaceSyncAdmission: envelope.workspaceSyncAdmission }).catch((error: unknown) => error);
+            if (assistant instanceof Error) {
+                expect(assistant).toHaveProperty('code');
+            } else {
+                expect(assistant).not.toHaveProperty('binding.workspaceSyncAdmission');
+            }
+            await access('restricted');
+            const restricted = await mint(present);
+            expect(restricted.json().binding?.workspaceSyncAdmission, restricted.body).toBeUndefined();
+        } finally { await app.close(); }
+    });
+
     it('retains installed target key custody for a Project seed after its requester loses access', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const source = fixture.machine;

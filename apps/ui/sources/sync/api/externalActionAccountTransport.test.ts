@@ -11296,13 +11296,17 @@ it.each([
 });
 
 
-it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source', 'Full computer', 'Full computer on 0.2'] as const)(
-    'seals the one folder of a Session Copy once for the guest\'s own computer (%s)', async compatibility => {
+it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source', 'Full computer', 'Full computer on 0.2',
+    'Workflow plain Full', 'Workflow encrypted Full', 'Workflow plain Restricted', 'Workflow plain without Copy once',
+    'Workflow plain foreign source', 'Workflow plain local folder', 'Workflow plain Agent', 'Workflow plain connected assistant',
+    'Workflow plain child', 'Workflow plain token', 'Workflow plain Embed', 'Workflow plain without receiver'] as const)(
+    'carries the source packet only for an eligible Copy once start (%s)', async compatibility => {
         if (!account) throw new Error('Expected captured Account');
         const { openSessionStartCopySourceV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const homeId = binding.serverIdentityId;
-        const mode = compatibility.startsWith('encrypted') ? 'e2ee' as const : 'plain' as const;
+        const workflow = compatibility.startsWith('Workflow');
+        const mode = compatibility.toLowerCase().includes('encrypted') ? 'e2ee' as const : 'plain' as const;
         const secret = new Uint8Array(32).fill(54);
         const captured = mode === 'e2ee' ? await captureEncryptedActionHome(secret) : account;
         if (mode === 'e2ee') {
@@ -11311,10 +11315,11 @@ it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', payload: {}, randomBytes: getRandomBytes,
                     writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: { type: 'legacy', secret } }) } } });
         }
-        const full = compatibility.startsWith('Full');
+        const full = compatibility.startsWith('Full') || workflow && compatibility !== 'Workflow plain Restricted';
         const accessClass = full ? 'full' as const : 'restricted' as const;
-        const seals = mode === 'e2ee' || compatibility === 'capable' || compatibility === 'Full computer';
-        const requestId = 'restricted-session-copy';
+        const seals = workflow ? compatibility.endsWith(' Full') :
+            mode === 'e2ee' || compatibility === 'capable' || compatibility === 'Full computer';
+        const requestId = workflow ? 'a84b8ac4-f4e2-4805-a26b-5dc65f08f5c1' : 'restricted-session-copy';
         const source = { machineId: 'guest-copy-source', installationId: 'copy-source-installation' };
         const target = { machineId: 'guest-copy-target', installationId: 'copy-target-installation' };
         const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(71));
@@ -11326,10 +11331,18 @@ it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source
         const sourceXWing = mode === 'plain' ? installationXWingFixture(sourceKeys.secretKey)
             : { recipient: await createXWingDraft11Recipient(new Uint8Array(32).fill(71)), kem: await loadXWingDraft11() };
         const targetKeys = installationKeyPairFixture(new Uint8Array(32).fill(72));
-        const recipient = installationRecipientAnswerFixture(targetKeys, target.installationId);
-        const custodian = { accountId: 'copy-target-owner', displayName: 'Copy target owner' };
-        // An encrypted start only goes to a computer its owner has signed for.
-        const signed = mode === 'plain' ? {} : await (async () => {
+        const ownReceiver = workflow && mode === 'e2ee' ? await createOwnMachineRowFixture({
+            homeId, accountId: captured.accountId, contentRoot: deriveAccountContentRootV2(secret), machineId: target.machineId, fill: 72,
+        }) : undefined;
+        if (ownReceiver) target.installationId = ownReceiver.installationId;
+        const recipient = ownReceiver ? {
+            installationId: ownReceiver.installationId, installationMlDsa65PublicKey: ownReceiver.installationMlDsa65PublicKey,
+            installationXWingPublicKey: ownReceiver.installationXWingPublicKey,
+            installationKeySelfBindingV1: ownReceiver.installationKeySelfBindingV1,
+        } : installationRecipientAnswerFixture(targetKeys, target.installationId);
+        const custodian = { accountId: ownReceiver ? captured.accountId : 'copy-target-owner', displayName: 'Copy target custodian' };
+        // A shared encrypted Session start uses its custodian's signed installation.
+        const signed = mode === 'plain' || ownReceiver ? {} : await (async () => {
             const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
             const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
             const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -11348,7 +11361,7 @@ it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source
         })();
         if (mode === 'e2ee') {
             // The key this person already knows from the shared computer's own encrypted record.
-            const known = compatibility === 'encrypted' ? targetKeys : installationKeyPairFixture(new Uint8Array(32).fill(74));
+            const known = compatibility === 'encrypted' || workflow ? targetKeys : installationKeyPairFixture(new Uint8Array(32).fill(74));
             const priorStorage = storage.getState();
             onTestFinished(() => storage.setState(priorStorage, true));
             storage.setState({ profileScope: captured.accountLifetime.scope });
@@ -11363,27 +11376,30 @@ it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source
         const sourceRow = { ...ownRow, access: { ...ownRow.access, resourceMode: mode },
             ...(compatibility === '0.2 source' ? {} : { operationProtocolCapabilities: {} }) };
         const targetRow = { ...createPlainMachineRowFixture({ id: target.machineId, accountId: custodian.accountId }),
-            ...recipient, accessClass, ...(compatibility === 'Full computer' ? { operationProtocolCapabilities: {} } : {}),
-            access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready', ...(full ? {} : { sessionStart: 'scoped' }) } };
+            ...recipient, accessClass, ...(compatibility === 'Full computer' || workflow ? { operationProtocolCapabilities: {} } : {}),
+            access: { custodian, role: ownReceiver ? 'manage' : 'use', resourceMode: mode, accessState: 'ready',
+                ...(full ? {} : { sessionStart: 'scoped' }) } };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
-            body: await createMachineReadBatchResponseFixture(body, id => id === source.machineId ? sourceRow
+            body: await createMachineReadBatchResponseFixture(body, id => id === source.machineId
+                ? compatibility === 'Workflow plain foreign source' ? { ...sourceRow, access: targetRow.access } : sourceRow
                 : id === target.machineId ? targetRow : null).json(),
         }) });
-        const actionId = 'session.spawn_new';
+        const actionId = workflow ? WORKFLOW_RUN_START_ACTION_ID_V1 : 'session.spawn_new';
         const actionPath = `/v1/actions/${actionId}`;
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const { envelope, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
-            expect(JSON.stringify(envelope).includes('/guest/source')).toBe(mode === 'plain');
+            // The Workflow's existing signed Project metadata contains its authored placement.
+            if (!workflow) expect(JSON.stringify(envelope).includes('/guest/source')).toBe(mode === 'plain');
             const projected = envelope.workspaceSyncAdmission;
             if (seals) expect(projected).toMatchObject({ sourceMachineId: source.machineId });
             else expect(projected).toBeUndefined();
             return { body: { v: 1, token: 'home-session-copy',
                 binding: { ...binding, ...target, actionId, requestId, target: envelope.target,
-                    custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: mode,
+                    custodianAccountId: custodian.accountId, admittedMachineRole: ownReceiver ? 'manage' : 'use', accountEncryptionMode: mode,
                     ...(full ? {} : { restrictedTarget: true as const }), requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                    ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection } : {}),
+                    ...(!workflow && mode === 'e2ee' ? { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection } : {}),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                     ...(projected ? { workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId),
                         sourceWorkspaceRefId: projected.sourceWorkspaceRefId, source: { ...source, actorAccountId: captured.accountId,
@@ -11408,6 +11424,7 @@ it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source
             } else expect(seal).toBeUndefined();
             const execution = { ok: false as const, errorCode: 'test_dispatch_observed', error: 'test_dispatch_observed' };
             if (envelope.v === 1) return { body: { v: 1, actionId, requestId, execution } };
+            if (workflow) return { status: 409, body: { code: 'target_unavailable', requestId } };
             const material = executionAuthorization && openManagedControllerActionCodecV1({ ...target, authorization: executionAuthorization,
                 serverIdentityId: homeId, installationXWing: installationXWingFixture(targetKeys.secretKey) });
             if (!material) throw new Error('Expected the invocation key sealed to the receiving computer');
@@ -11421,8 +11438,37 @@ it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source
             sessionPlacement: { kind: 'machine', target: destination, projectFiles: { kind: 'copy_once' },
                 projectFilesSource: { target: { serverId, machineId: source.machineId }, directory: '/guest/source' } },
         }));
-        const answer = await executeOriginalAccountMachineAction({ account: captured, actionId, requestId, input: sessionInput, machineId: target.machineId,
-            authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' } });
+        const authority = compatibility === 'Workflow plain Agent' ? 'account_automation' as const : 'present_user' as const;
+        const projectSource = { target: { serverId, machineId: compatibility === 'Workflow plain local folder' ? target.machineId : source.machineId },
+            directory: '/guest/source' };
+        const machineTarget = workflow && compatibility !== 'Workflow plain without receiver' ? { kind: 'machine' as const, machineId: target.machineId,
+            project: { machineId: target.machineId, directory: '/owner/folder', sessionPlacement: {
+                kind: 'machine' as const, target: destination,
+                projectFiles: { kind: compatibility === 'Workflow plain without Copy once' ? 'none' as const : 'copy_once' as const },
+                projectFilesSource: projectSource } } } : undefined;
+        const input = workflow ? { runId: requestId, source: { kind: 'inline', definition: {
+            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }],
+        } } } : sessionInput;
+        const surface = compatibility === 'Workflow plain connected assistant' ? 'mcp' as const : 'ui' as const;
+        const apiCredential = compatibility === 'Workflow plain token' || compatibility === 'Workflow plain Embed';
+        const actingAccount = apiCredential ? { ...captured, credentialAuthorityKind: 'api_token' as const } : captured;
+        const answer = await executeOriginalAccountMachineAction({ account: actingAccount, actionId,
+            requestId: workflow ? 'app-transport-attempt' : requestId, input, machineId: target.machineId,
+            ...(machineTarget ? { machineTarget } : {}), authority,
+            invocation: { caller: { kind: 'host' }, surface, authority },
+            ...(compatibility === 'Workflow plain child' ? { requesterContext: { actionCaller: { kind: 'workflowRun', runId: 'parent',
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+                surface: 'ui', authority } } : {}) });
+        if (workflow) {
+            const relays = homes.requestsFor(actionPath);
+            if (seals) expect(relays, JSON.stringify(answer)).toHaveLength(1);
+            for (const relay of relays) {
+                const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.parse(relay.input).executionAuthorization;
+                expect(authorization?.sessionProjectFilesSource !== undefined).toBe(seals);
+                if (seals) expect(authorization?.binding.requestId).toBe(requestId);
+            }
+            return;
+        }
         if (compatibility === 'encrypted, another receiving key') {
             expect(answer).toMatchObject({ ok: false, errorCode: 'installation_key_mismatch', effectAttempted: false });
             expect(homes.requestsFor(actionPath)).toHaveLength(0);

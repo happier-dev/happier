@@ -55,7 +55,7 @@ import { MACHINE_POOL_RESOLVE_ACTION_ID_V1, MACHINE_POOL_CREATE_ACTION_ID_V1, MA
 import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolResolveInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isReviewStartDefaultsReadEffectV1, isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkspaceSyncAdmissionSeedProofKindV1, readSessionCopyAdmissionV1, matchesSessionCopyMaterializationV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { readStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { HOME_GOVERNANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionSharingIds,
@@ -9086,7 +9086,7 @@ function matchesWorkspaceSyncProjectSourceInput(value: unknown,
     binding: ExternalActionExecutionAuthorizationBindingV1, routing: WorkspaceSyncSourceRoutingV1): boolean {
     const actionId = binding.actionId;
     if (readSessionCopyAdmissionV1(binding)) {
-        const scope = readSessionStartCopySourceV1(value, binding.requestId);
+        const scope = readStartCopySourceV1(actionId, value, binding.requestId, binding.target);
         return scope !== null && scope.target.machineId === binding.machineId && scope.target.serverId === binding.serverIdentityId
             && scope.source.rootPath === routing.sourceRootPath;
     }
@@ -9146,7 +9146,7 @@ async function verifyWorkspaceSyncProjectSourcePacket(
     // unchanged envelope and exact Source facts after D's verified decryption.
     if (typeof execution.params !== 'string') {
         if (readSessionCopyAdmissionV1(binding)) {
-            const scope = envelope.v === 1 ? readSessionStartCopySourceV1(envelope.input, binding.requestId) : null;
+            const scope = envelope.v === 1 ? readStartCopySourceV1(actionId, envelope.input, binding.requestId, envelope.target) : null;
             if (!scope || !matchesSessionCopyMaterializationV1(scope, execution.params)) return false;
         } else if (binding.actionId === 'projects.open') {
             if (!matchesWorkspaceSyncProjectSourceInput(execution.params, binding, routing)

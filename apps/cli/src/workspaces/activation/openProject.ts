@@ -24,6 +24,7 @@ import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceS
 import { resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type ManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2, type WorkspaceAddressV2, type WorkspaceProjectFactsV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1, workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -408,8 +409,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     const ownWorkOnDaemon = !agentCheckoutIdentity
       && isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation);
     const daemonSessionCopy = sessionCopy !== undefined && !agentCheckoutIdentity;
-    if (daemonSessionCopy && !ownWorkOnDaemon) return refused('agent_isolation_unavailable');
     const fullDaemonSessionCopy = daemonSessionCopy && !context.callerInputAuthorization?.binding.restrictedTarget;
+    const ownerWorkflowCopy = fullDaemonSessionCopy && executionIdentity.kind === 'owner_person'
+      && context.callerInputAuthorization?.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+    if (daemonSessionCopy && !ownWorkOnDaemon && !ownerWorkflowCopy) return refused('agent_isolation_unavailable');
     const daemonCopyRoot = requester.restrictedCopy && !fullDaemonSessionCopy && ownWorkOnDaemon
       ? normalize(projectCheckoutParentPath(resolveMachineRpcWorkingDirectory())) : undefined;
     if (daemonCopyRoot && daemonSessionCopy && input.materialization.kind === 'sync') {

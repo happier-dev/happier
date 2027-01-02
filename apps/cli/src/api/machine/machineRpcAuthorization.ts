@@ -1,7 +1,7 @@
 import { readWorkspaceSyncAdmissionSeedProofKindV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
-import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { readStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { matchesSessionCopyMaterializationV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -522,7 +522,7 @@ export function doesWorkspaceSyncProjectSourceRequestMatchRouting(
       || materialization.workspaceAction.kind !== 'copy_once') return false;
     const envelope = source.originalActionEnvelope!;
     if (envelope.v === 2) return true; // The source opens the Account proof against this transfer before reading files.
-    const scope = readSessionStartCopySourceV1(envelope.input, binding.requestId);
+    const scope = readStartCopySourceV1(binding.actionId, envelope.input, binding.requestId, envelope.target);
     return scope !== null && matchesSessionCopyMaterializationV1(scope, input.data);
   }
   if (

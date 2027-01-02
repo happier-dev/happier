@@ -99,7 +99,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
     const sync = envelope.v === 1
       ? projectWorkspaceSyncAdmissionInputV1(input.actionId, envelope.input)
         ?? (envelope.workspaceSyncAdmission && envelope.requestId
-          ? projectSessionStartCopyAdmissionInputV1(input.actionId, envelope.input, envelope.requestId) : undefined)
+          ? projectSessionStartCopyAdmissionInputV1(input.actionId, envelope.input, envelope.requestId, envelope.target) : undefined)
       : envelope.workspaceSyncAdmission;
     if (envelope.v === 1 && envelope.workspaceSyncAdmission
       && !sameStrictJsonValue(sync, envelope.workspaceSyncAdmission)) return false;

@@ -1497,7 +1497,8 @@ class AuthModule {
         const bindWorkspaceSyncSource = async (callerAuthority: import('@happier-dev/protocol/actions/metadata').ActionRequiredAuthority) => {
             if (!workspaceSyncRequest) return;
             const workspaceSyncAdmission = await readWorkspaceSyncAdmissionInTx(db, {
-                binding: supplied, request: workspaceSyncRequest, callerAuthority });
+                binding: supplied, request: workspaceSyncRequest, callerAuthority,
+                verifiedPresentAccountCredential: presentAccountInput });
             if (!workspaceSyncAdmission) throw refuse('workspace_sync_admission');
             supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...supplied, workspaceSyncAdmission });
         };

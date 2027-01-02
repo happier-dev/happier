@@ -2,6 +2,7 @@ import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId,
     type WorkspaceSyncAdmissionInputV1, type ExternalActionExecutionAuthorizationBindingV1,
     type WorkspaceSyncAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isSessionCopyRootV1, readOwnedWorkflowSessionCopyRootV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -15,11 +16,13 @@ export async function readWorkspaceSyncAdmissionInTx(tx: Tx, input: Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1;
     request: WorkspaceSyncAdmissionInputV1;
     callerAuthority: ActionRequiredAuthority;
+    verifiedPresentAccountCredential?: boolean;
 }>): Promise<WorkspaceSyncAdmissionV1 | null> {
     const { binding, request } = input;
     const sessionCopy = isSessionCopyRootV1(binding);
     if (!sessionCopy && !isProjectWorkspaceSyncOpenActionV1(binding.actionId)
         && !isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return null;
+    if (binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !input.verifiedPresentAccountCredential) return null;
     const workflow = readOwnedWorkflowSessionCopyRootV1(binding);
     if (sessionCopy && (input.callerAuthority !== (workflow ? 'account_automation' : 'present_user')
         || request.relationshipId !== undefined || request.sourceMachineId === binding.machineId)) return null;
