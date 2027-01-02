@@ -506,6 +506,7 @@ const baseExpoConfig = {
             require("./plugins/withAndroidReactNativeArchitectures.js"),
             ["./plugins/withReactNativeAndroidArtifact.js", reactNativeAndroidArtifact],
             require("./plugins/withAndroidRootBackToBackground.js"),
+            require("./plugins/withAndroidIncomingIntent.js"),
             require("./plugins/withAndroidLiveFontScale.js"),
             ...(terminalNativeRendererEnabled ? [[
                 "./plugins/withTerminalNativeBuildInputs.js",
