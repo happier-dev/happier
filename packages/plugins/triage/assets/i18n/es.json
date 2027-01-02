@@ -1265,7 +1265,6 @@
   "plugins.triage.tasks.job.startPhase": "Iniciar {name}",
   "plugins.triage.tasks.job.needs": "Necesita",
   "plugins.triage.tasks.job.addNeed": "Añadir lo que necesita",
-  "plugins.triage.tasks.job.needsNothing": "Nada. Puede empezar por sí sola.",
   "plugins.triage.tasks.job.thenNothing": "Nada la espera.",
   "plugins.triage.tasks.job.addNext": "Añadir lo que viene después",
   "plugins.triage.tasks.job.findOrWrite": "Busca una tarea o escribe una nueva",

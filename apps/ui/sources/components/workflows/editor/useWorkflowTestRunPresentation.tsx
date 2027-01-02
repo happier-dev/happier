@@ -26,7 +26,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { describeWorkflowActionInputFailure, describeWorkflowStepEnding, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowActionInputFailure, describeWorkflowStepEnding, describeWorkflowStepStop, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { WorkflowRunInvocationFact, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { findLast } from '@/utils/findLast';
@@ -238,7 +238,8 @@ function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string |
     if (!fact?.opened || fact.opened.index.contentRevision !== fact.contentRevision) return null;
     const progress = fact.opened.progress;
     const output = describeWorkflowStepEnding(progress) ?? (progress.result === undefined
-        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? describeWorkflowActionInputFailure(progress) ?? progress.reason?.message
+        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? describeWorkflowActionInputFailure(progress)
+            ?? (progress.reason && describeWorkflowStepStop(progress.reason, null))
         : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result));
     // The invocation index records creation and last update, not worker CPU
     // time. Say what is measured, including admission/waiting, without inventing

@@ -80,7 +80,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, trac
   const { text } = words;
   const phases = React.useMemo(() => new Map(model.phases.map(phase => [phase.key, phase.task?.title])), [model]);
   return React.useMemo(() => {
-    const line = (piece: TriageJobPiece) => [phases.get(piece.phaseKey), words.pieceLine(piece, doerOf?.(piece))]
+    const line = (piece: TriageJobPiece, includeStatus = true) => [phases.get(piece.phaseKey), words.pieceLine(piece, doerOf?.(piece), includeStatus)]
       .filter(part => part !== undefined && part !== '').join(' · ');
     const facts = (piece: TriageJobPieceRow, lines: number) => {
       const who = renderWho(piece);
@@ -108,7 +108,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, trac
       card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
         render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
-      accessibilityLabel: piece => [piece.title, piece.issue?.designation, words.group[piece.group], line(piece)].filter(Boolean).join(', '),
+      accessibilityLabel: piece => [piece.title, piece.issue?.designation, words.group[piece.group], line(piece, false)].filter(Boolean).join(', '),
     };
   }, [doerOf, model, onOpen, phases, renderWho, text, tracker, words]);
 }

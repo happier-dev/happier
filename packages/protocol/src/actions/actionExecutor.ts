@@ -10428,7 +10428,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return { ok: false, errorCode: reason, error: reason, ...(result.status === 'failed' ? {} : { effectAttempted: false }) };
             }
           }
-          if (!savesPlan && result.status === 'refused' && (result.reason === 'task_version_conflict'
+          // A rule's refused start ends its step with the Task's own reason, never as an ordinary result.
+          const ruleStartsTask = ctx.workflowAutomationCause?.kind === 'trigger'
+            && (readRecord(readRecord(admittedInput).claim).kind === 'take' || readRecord(admittedInput).start !== undefined);
+          if (!savesPlan && result.status === 'refused' && (ruleStartsTask || result.reason === 'task_version_conflict'
             || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')) {
             return { ok: false, errorCode: result.reason, error: result.reason };
           }

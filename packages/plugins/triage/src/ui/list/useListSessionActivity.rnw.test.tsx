@@ -192,6 +192,36 @@ describe('the list relationship join', () => {
         expect(reads).toBe(2);
     });
 
+    it('shows a real idle child worker and leaves an idle plan-writing Session off the job row', async () => {
+        const job = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+        const key = triageEntryRowKey(job);
+        const projection = (claims: { sessionId: string }[]) => ({
+            sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, entries: [{ entryRef: job, savedJobLeadSessionId: 'plan',
+                jobTasks: { total: 3, completed: 0, claims }, result: { kind: 'complete' as const, links: [], lanes: completeCoverage(job) } }],
+        }) satisfies InternalTaskListProjection;
+        const surface = defineUiSurface(() => {
+            const [taskProjection, setTaskProjection] = React.useState(() => projection([]));
+            const activity = useTriageListSessionActivityV1({ entryRefs: [job], acquisition: 1, active: true, taskProjection });
+            return <><Text value={activity.agentStates.get(key)?.map(state => state.agent?.displayName).join(', ') || 'No Task worker'} />
+                <Button title="Begin child" onPress={() => setTaskProjection(projection([{ sessionId: 'worker' }]))} /></>;
+        });
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({ identity: { instanceId: 'saved-job', mountNonce: 'saved-job-mount' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface, surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {
+                    readSession: ({ sessionId }) => ({ sessionId, lifecycle: 'active', runtime: 'idle',
+                        operational: 'ready', pendingPermissions: [], agent: { agentId: 'codex', displayName: sessionId },
+                        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' } }),
+                },
+            });
+        });
+        mounted.push(fixture);
+        await expect(fixture.getByText('No Task worker')).resolves.toBeDefined();
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Begin child' })); });
+        await expect(fixture.getByText('worker')).resolves.toBeDefined();
+    });
+
     it('only reads hidden claim Sessions when the list uses claim release', async () => {
         const entryRef = testkitEntryRef({ kindId: 'task' });
         const sessionId = 'hidden-claim-session';

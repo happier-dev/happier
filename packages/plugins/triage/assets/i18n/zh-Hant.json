@@ -1265,7 +1265,6 @@
   "plugins.triage.tasks.job.startPhase": "開始{name}",
   "plugins.triage.tasks.job.needs": "需要",
   "plugins.triage.tasks.job.addNeed": "新增它需要的任務",
-  "plugins.triage.tasks.job.needsNothing": "無。它可以直接開始。",
   "plugins.triage.tasks.job.thenNothing": "沒有任務在等它。",
   "plugins.triage.tasks.job.addNext": "新增之後的任務",
   "plugins.triage.tasks.job.findOrWrite": "尋找任務，或寫一個新的",

@@ -436,7 +436,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       if (!decision.readiness.ready && !(replaceAttempt && (decision.readiness.reason === 'task_claimed'
         || decision.readiness.reason === 'task_review_pending'))) return refused(decision.readiness.reason);
-      if (!permitsPickup(row.todo)) return refused('task_not_ready');
+      if (!permitsPickup(row.todo)) return refused('task_in_backlog');
       if (decision.missingBase) {
         return internalTaskBaseUnavailableV1(decision.missingBase.predecessor, decision.missingBase.title);
       }
@@ -1124,7 +1124,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       const claim = transition?.claim ?? initialTake ?? completionAcceptance(existing);
       if (claim?.kind === 'take' && !permitsPickup(existing)) {
-        return { ok: false as const, reason: 'task_not_ready' };
+        return { ok: false as const, reason: 'task_in_backlog' };
       }
       const state = initialTake ? 'started' : transition?.state;
       if (claim?.kind === 'release' && claim.beforeTake !== undefined
@@ -1174,7 +1174,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         : !state ? { ok: false as const, reason: 'invalid_input' as const }
           : claim ? transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now, args.scope.serverId, completedBy)
             : { ok: true as const, todo: transitionTodoItemV1(existing, state, now, completedBy) };
-      if (!result.ok) return result;
+      if (!result.ok) {
+        if (result.reason === 'task_not_ready' && readiness?.ready === false && args.workflowAutomationCause?.kind === 'trigger') {
+          return { ...result, reason: readiness.reason };
+        }
+        return result;
+      }
       const { todo } = result;
       const nextState = resolveTodoStateV1(todo);
       const accepted = todo.ask?.to === args.scope.accountId && todo.ask.answer === undefined

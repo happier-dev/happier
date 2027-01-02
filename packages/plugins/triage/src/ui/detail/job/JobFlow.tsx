@@ -87,7 +87,8 @@ export function TriageJobFlow(props: Readonly<{
     columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
     title: titleOf,
     titleMeta: item => item.kind !== 'phase' ? renderWho(item.task) : readTriageJobProgressPieces(item.phase).length === 0 ? null : <PhaseMini phase={item.phase} />,
-    accessibilityLabel: item => [item.task.title, item.issue?.designation, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
+    accessibilityLabel: item => [item.task.title, item.issue?.designation, ...(item.kind === 'phase'
+      ? [words.phaseCount(item.phase), noteOf(item, words)] : [words.group[item.task.group], words.pieceReason(item.task)])]
       .filter(Boolean).join(', '),
   }), [model, renderWho, text, words]);
   const connect = editing?.connect;

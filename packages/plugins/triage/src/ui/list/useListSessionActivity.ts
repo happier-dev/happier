@@ -571,9 +571,14 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     const previous = previousAgentStates.current;
     const byEntry = new Map<string, readonly AgentStateWithTaskFacts[]>();
     for (const [key, ids] of statusSessionIds) {
+      const facts = taskStatusFacts.get(key);
       const states = ids.flatMap((id) => {
         const state = sessions.get(id)?.state;
-        return state == null ? [] : [state];
+        if (state == null) return [];
+        // A saved plan's lead can be writing or asking about it without ever taking its work.
+        if (id === facts?.savedJobLeadSessionId && (state.workStatus.bucket === 'idle' || state.workStatus.bucket === 'finished')
+          && id !== facts.takenBySessionId && !facts.jobTasks?.claims.some(claim => claim.sessionId === id)) return [];
+        return [state];
       });
       if (states.length > 0) {
         const retained = previous.get(key);
@@ -584,7 +589,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     if (byEntry.size === previous.size && Array.from(byEntry).every(([key, states]) => previous.get(key) === states)) return previous;
     previousAgentStates.current = byEntry;
     return byEntry;
-  }, [statusSessionIds, sessions]);
+  }, [statusSessionIds, sessions, taskStatusFacts]);
   const readStoppedTaskWorker = useCallback((key: string, readiness: PieceGroupInput['readiness']) => {
     const facts = taskStatusFacts.get(key);
     if (facts?.jobTasks !== undefined) {

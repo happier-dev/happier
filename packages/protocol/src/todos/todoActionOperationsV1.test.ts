@@ -35,6 +35,32 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it('says why an automated Start or Take refuses, and still lets a person start Backlog work', async () => {
+    const { port, rows } = planGraphFixture();
+    for (const fields of [
+      { id: 'backlog', title: 'Backlog item', state: 'backlog' as const },
+      { id: 'waiting', title: 'Waiting item', blockedBy: ['backlog'] },
+    ]) {
+      const key = `todo.${fields.id}`;
+      rows.set(key, { key, version: 1, value: createTodoItemV1(fields, 1) });
+    }
+    const base = { scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {},
+      createId: () => 'unused', claimant: { sessionId: 'worker' } };
+    const cause = { kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
+      occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } } as const;
+    for (const [taskId, reason] of [['backlog', 'task_in_backlog'], ['waiting', 'blocker_not_terminal']] as const) {
+      expect.soft(await executeInternalTaskAction({ ...base, workflowAutomationCause: cause, actionId: 'tasks.internal.read',
+        input: { taskId, start: { expectedVersion: 1 } },
+      })).toEqual({ status: 'refused', reason });
+      expect.soft(await executeInternalTaskAction({ ...base, workflowAutomationCause: cause, actionId: 'tasks.internal.transition',
+        input: { taskId, expectedVersion: 1, state: 'started', claim: { kind: 'take' } },
+      })).toEqual({ status: 'refused', reason });
+    }
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
+      input: { taskId: 'backlog', expectedVersion: 1, state: 'started', claim: { kind: 'take' } },
+    })).toMatchObject({ status: 'applied', todo: { state: 'started' } });
+  });
+
   it.each([
     { title: 'App press', context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
       actor: { kind: 'person', accountId: 'owner' } },

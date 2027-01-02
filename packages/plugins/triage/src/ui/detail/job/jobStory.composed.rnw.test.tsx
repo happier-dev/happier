@@ -218,7 +218,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
-        relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />{needs?.create === undefined ? null
+        relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />
+          {relations?.blockedBy?.length || needs === undefined ? null : <Text value={needs.emptyLabel} />}{needs?.create === undefined ? null
           : <RelationList accessibilityLabel="Needs" entries={[]} add={{ label: needs.addLabel, choices: [], create: needs.create, onAdd() {} }} />}</> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
@@ -507,6 +508,26 @@ it('shows nested part progress in the job picture, phase rows, and Flow', async 
     expect(flowNode(nestedTask)).not.toBeNull();
     await act(async () => { flowNode(underway)!.click(); });
     expect(flowNode(nestedTask)).toBeNull();
+  } finally { await ui.dispose(); }
+});
+
+it('says there are no blockers on the page of a free Backlog Task', async () => {
+  const backlog = task('backlog', 'Paint the gate', { parentId: build.id, state: 'backlog' });
+  const ui = await openStory(backlog, [job, build, backlog]);
+  try {
+    expect(document.body.textContent).toContain('It waits for nothing');
+  } finally { await ui.dispose(); }
+});
+
+it('says Backlog once in a sub-task row and Flow node', async () => {
+  const backlog = task('backlog', 'Paint the gate', { parentId: build.id, state: 'backlog' });
+  const ui = await openStory(build, [job, build, backlog]);
+  const label = (id: string) => section(id).querySelector(`[aria-label^="${backlog.title},"]`)?.getAttribute('aria-label');
+  try {
+    expect.soft(label('triage-job-sub-tasks')?.split(', ').filter(part => part === 'Backlog')).toEqual(['Backlog']);
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    expect(label('collection-flow')).toBe('Paint the gate, Backlog');
   } finally { await ui.dispose(); }
 });
 

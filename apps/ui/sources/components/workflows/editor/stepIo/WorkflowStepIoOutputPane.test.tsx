@@ -355,6 +355,20 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(text).toContain(describeWorkflowInvocationLifecycle('cancelled', { blockKind: 'step' }).label);
   });
 
+  it.each([
+    ['task_in_backlog', 'inbox.actionOperations.taskInBacklog'],
+    ['blocker_not_terminal', 'inbox.actionOperations.taskWaitingForBlocker'],
+  ])('shows the Task refusal for %s in the editor', async (code, headline) => {
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'failed',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:01:25.100Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'action', reason: { code, message: code } } },
+    };
+    const text = (await renderPane()).getTextContent();
+    expect(text).toContain(headline);
+    expect(text).not.toContain(code);
+  });
+
   it('says a failure recorded only as a code through its lifecycle', async () => {
     const { describeWorkflowInvocationLifecycle } = await import('../../presentation/workflowLifecyclePresentation');
     mockFactRef.current = {

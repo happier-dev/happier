@@ -463,6 +463,10 @@ describe('managed workflow Run presentation', () => {
     it.each([
         { actionId: 'scm.pullRequest.openOrReuse', code: 'COMMAND_FAILED', message: 'GitHub answered: Validation Failed. base: invalid',
             says: 'GitHub answered: Validation Failed. base: invalid' },
+        { actionId: 'tasks.internal.transition', code: 'task_in_backlog', message: undefined,
+            says: 'A person needs to start this Backlog Task.' },
+        { actionId: 'tasks.internal.transition', code: 'blocker_not_terminal', message: undefined,
+            says: 'This Task is waiting for another Task to finish.' },
         { actionId: 'review.apply', code: 'session_input_permission_ceiling_rejected', message: undefined,
             says: t('session.pendingMessages.admissionRejected.permissionCeilingRejected') },
     ])('says why $actionId was refused instead of only that the step did not finish', ({ actionId, code, message, says }) => {

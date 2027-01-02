@@ -1265,7 +1265,6 @@
   "plugins.triage.tasks.job.startPhase": "{name}を開始",
   "plugins.triage.tasks.job.needs": "必要なもの",
   "plugins.triage.tasks.job.addNeed": "必要なものを追加",
-  "plugins.triage.tasks.job.needsNothing": "ありません。そのまま開始できます。",
   "plugins.triage.tasks.job.thenNothing": "これを待っているものはありません。",
   "plugins.triage.tasks.job.addNext": "次に来るものを追加",
   "plugins.triage.tasks.job.findOrWrite": "タスクを探すか、新しく書く",

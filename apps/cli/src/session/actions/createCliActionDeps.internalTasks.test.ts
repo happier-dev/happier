@@ -668,7 +668,7 @@ it('labels a new Backlog Task from its Created rule and keeps work for its Ready
       }).parse(current);
       return executor.execute('tasks.internal.transition', { ...task, expectedVersion, state: 'started', claim: { kind: 'take' } }, context);
     };
-    const refused = { ok: false, errorCode: 'task_not_ready' };
+    const refused = { ok: false, errorCode: 'task_in_backlog' };
     const planStart = await start();
     const directTake = await take(opening.context);
     expect([planStart, directTake]).toMatchObject([refused, refused]);

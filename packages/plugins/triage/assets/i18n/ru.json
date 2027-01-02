@@ -1267,7 +1267,6 @@
   "plugins.triage.tasks.job.startPhase": "Начать «{name}»",
   "plugins.triage.tasks.job.needs": "Нужно",
   "plugins.triage.tasks.job.addNeed": "Добавить, что ей нужно",
-  "plugins.triage.tasks.job.needsNothing": "Ничего. Её можно начать сразу.",
   "plugins.triage.tasks.job.thenNothing": "Её ничего не ждёт.",
   "plugins.triage.tasks.job.addNext": "Добавить, что идёт после",
   "plugins.triage.tasks.job.findOrWrite": "Найдите задачу или напишите новую",

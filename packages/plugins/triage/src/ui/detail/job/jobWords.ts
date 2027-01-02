@@ -33,7 +33,7 @@ export type TriageJobWords = Readonly<{
   /** Why it stands where it stands: what it waits for, or how many wait for it. */
   pieceReason: (piece: TriageJobPiece) => string | undefined;
   /** What stands under a Task's name in a row or on a card: always a reason, and who does it by name. */
-  pieceLine: (piece: TriageJobPiece, doer?: TriageJobDoer) => string | undefined;
+  pieceLine: (piece: TriageJobPiece, doer?: TriageJobDoer, includeStatus?: boolean) => string | undefined;
 }>;
 
 /** The Task's own status mark: a piece's group says more in words, never in a second mark. */
@@ -196,15 +196,15 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         return null;
       },
       pieceReason,
-      pieceLine: (piece, doer) => {
+      pieceLine: (piece, doer, includeStatus = true) => {
         switch (piece.group) {
           case 'needs_you': return text('plugins.triage.tasks.job.waitsForAnswer', 'Waits for your answer');
-          case 'ready_for_review': return group.ready_for_review;
+          case 'ready_for_review': return includeStatus ? group.ready_for_review : undefined;
           case 'working': return doer === undefined ? undefined : doer.you ? text('plugins.triage.tasks.job.youWork', 'You’re on it')
             : text('plugins.triage.tasks.job.works', '{name} works on it', { name: doer.name });
-          case 'can_start': return pieceReason(piece) ?? group.can_start;
+          case 'can_start': return pieceReason(piece) ?? (includeStatus ? group.can_start : undefined);
           case 'waiting': return pieceReason(piece);
-          case 'backlog': return [group.backlog, pieceReason(piece)].filter(Boolean).join(' · ');
+          case 'backlog': return includeStatus ? [group.backlog, pieceReason(piece)].filter(Boolean).join(' · ') : pieceReason(piece);
           default: return [
             ...(doer === undefined ? [] : [doer.you ? text('plugins.triage.surface.row.you', 'You') : doer.name]),
             ...(piece.completedAt === undefined ? [] : [formatTriageDateTime(locale, 'day-month', DONE_DAY, piece.completedAt)]),

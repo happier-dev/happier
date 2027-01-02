@@ -274,7 +274,7 @@ function JobStory(props: StoryProps & Readonly<{
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} tracker={props.read.tracker ?? null} editing={props.canEdit ? editing : null} />,
     subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
-      needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),
+      needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.reuseWaitsNothing', 'It waits for nothing'),
         addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs'), begun: order.begun, near: order.needable, never: order.neverNeeded,
         heading: text('plugins.triage.tasks.job.needs', 'Needs'), ...writeNew('before') },
       then: (

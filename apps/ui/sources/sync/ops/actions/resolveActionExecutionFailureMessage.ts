@@ -403,6 +403,39 @@ export function describeConnectedAccountPoolRefusal(value: unknown): string | nu
     return `“${pool}” · ${reason}`;
 }
 
+export function describeTaskActionRefusal(code: unknown, details?: unknown): string | null {
+    if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
+    if (code === 'task_claim_lost') return t('inbox.actionOperations.taskMovedOn');
+    if (code === 'task_choices') return t('plugins.triage.surface.actions.severalTasks');
+    if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');
+    if (code === 'task_base_unavailable') {
+        const name = asRecord(asRecord(details)?.baseUnavailable)?.title;
+        return typeof name === 'string' && name.trim() !== ''
+            ? t('inbox.actionOperations.taskBaseUnavailableNamed', { name }) : t('inbox.actionOperations.taskBaseUnavailable');
+    }
+    switch (code) {
+        case 'task_in_backlog': return t('inbox.actionOperations.taskInBacklog');
+        case 'blocker_not_terminal': return t('inbox.actionOperations.taskWaitingForBlocker');
+        case 'blocker_unreadable': return t('inbox.actionOperations.taskBlockerUnavailable');
+        case 'task_not_ready': return t('inbox.actionOperations.taskNotReady');
+        case 'task_group': return t('inbox.actionOperations.taskGroupCannotStart');
+        case 'task_terminal': return t('inbox.actionOperations.taskAlreadyClosed');
+        case 'task_review_pending': return t('inbox.actionOperations.taskReviewPending');
+        case 'task_deleted':
+        case 'task_not_found':
+        case 'task_unavailable': return t('inbox.actionOperations.taskUnavailable');
+        case 'task_access_forbidden': return t('errors.permissionDenied');
+        case 'task_conflict':
+        case 'task_version_conflict': return t('plugins.triage.tasks.write.versionConflict');
+        case 'task_lead_changed':
+        case 'task_graph_changed': return t('plugins.triage.tasks.write.graphChanged');
+        case 'task_content_invalid':
+        case 'task_content_unavailable':
+        case 'task_parent_unreadable': return t('plugins.triage.tasks.write.contentUnavailable');
+        default: return null;
+    }
+}
+
 function readFailureMessage(value: unknown, options?: FailureMessageOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
@@ -410,15 +443,8 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     const settingRefusal = options?.detailsAudience === 'recipient' ? null : describeLeveledSettingStartRefusal(code, record.details);
     if (settingRefusal) return settingRefusal;
-    if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
-    if (code === 'task_claim_lost') return t('inbox.actionOperations.taskMovedOn');
-    if (code === 'task_choices') return t('plugins.triage.surface.actions.severalTasks');
-    if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');
-    if (code === 'task_base_unavailable') {
-        const name = asRecord(asRecord(record.details)?.baseUnavailable)?.title;
-        return typeof name === 'string' && name.trim() !== ''
-            ? t('inbox.actionOperations.taskBaseUnavailableNamed', { name }) : t('inbox.actionOperations.taskBaseUnavailable');
-    }
+    const taskRefusal = describeTaskActionRefusal(code, record.details);
+    if (taskRefusal !== null) return taskRefusal;
     const archiveShareFailure = describePresetArchiveShareRecordFailure(code, record.details);
     if (archiveShareFailure) return archiveShareFailure;
     const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);

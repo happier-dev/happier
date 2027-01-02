@@ -233,7 +233,7 @@ export function WorkflowStepIoOutputPane(
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'
     ? run.lifecycle : null;
-  const shownReasonMessage = specificReason === null && reason?.message && reason.message !== knownReason ? reason.message : null;
+  const shownReasonMessage = specificReason === null && reason?.message && reason.message !== reason.code && reason.message !== knownReason ? reason.message : null;
   const failedWithReason = endedLifecycle === 'failed' && (knownReason !== null || shownReasonMessage !== null);
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
