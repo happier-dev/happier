@@ -13,7 +13,9 @@ const FOLDERS_OPTIONS_SOURCE_ID = inputTypeOptionsSourceId({ hostType: 'workspac
 export type OptionSourceEmptyState = Readonly<{
     message: string;
     /** Where the person makes the first choice exist; only a source whose prerequisite has a place names one. */
-    action?: Readonly<{ label: string; href: string }>;
+    action?: Readonly<{ label: string; href: string;
+        /** A form that must keep what it holds makes this in place instead of leaving for `href`. */
+        adds?: 'project' }>;
 }>;
 
 /**
@@ -48,6 +50,6 @@ export function readOptionSourceEmptyState(optionsSourceId: string | undefined):
     }
     if (optionsSourceId === DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1) return { message: t('widgetAdd.noChoices'), action: deployments };
     if (optionsSourceId === FOLDERS_OPTIONS_SOURCE_ID) return { message: t('widgetAdd.noChoices'),
-        action: { label: t('projects.actions.addProject'), href: '/projects' } };
+        action: { label: t('projects.actions.addProject'), href: '/projects', adds: 'project' } };
     return { message: t('widgetAdd.noChoices') };
 }

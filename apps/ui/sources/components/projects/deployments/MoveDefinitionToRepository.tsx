@@ -7,8 +7,7 @@ import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/host
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { ProjectSourceWorkspaceChoice, useProjectSourceWorkspaceChoice } from '@/components/projects/sources/ProjectSourceWorkspaceChoice';
-import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
-import { showProjectOpenDialog } from '@/components/projects/activation/projectOpenPresentation';
+import { addProjectFromFolder } from '@/components/projects/activation/addProjectFromFolder';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -17,7 +16,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { View } from 'react-native';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -133,17 +131,9 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
         if (busy.current || !destinationMachineId) return;
         busy.current = true; props.onRunning(true); setFailure(null);
         try {
-            const selected = await openMachinePathBrowserModal({ machineId: destinationMachineId,
-                serverId: props.lifetime.scope.serverId, title: t(`${COPY}.chooseDestination`),
-                selectionMode: 'directory', allowMachineChange: true });
-            if (!selected) return;
-            await seedAndOpenProjectDraft({ lifetime: props.lifetime,
-                selection: { serverId: props.lifetime.scope.serverId, machineId: selected.machineId,
-                    source: { kind: 'folder', path: selected.path }, materialization: { kind: 'attach' } },
-                navigate: route => showProjectOpenDialog(route, result => {
-                    if (props.lifetime.isCurrent()) setWorkspaceKey({ kind: 'workspace-ref',
-                        serverId: result.workspace.serverId, id: result.workspace.workspaceId });
-                }) });
+            await addProjectFromFolder({ lifetime: props.lifetime, machineId: destinationMachineId,
+                title: t(`${COPY}.chooseDestination`),
+                onAdded: workspace => setWorkspaceKey({ kind: 'workspace-ref', serverId: workspace.serverId, id: workspace.workspaceId }) });
         } catch (error) { setFailure(readDeploymentActionError(error)); }
         finally { busy.current = false; props.onRunning(false); }
     };

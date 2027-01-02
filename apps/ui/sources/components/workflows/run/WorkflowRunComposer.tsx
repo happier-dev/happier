@@ -57,6 +57,7 @@ import { createExecutionRunStartContentChip } from '@/components/sessions/runs/l
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { addProjectFromFolder } from '@/components/projects/activation/addProjectFromFolder';
 import { readOptionSourceEmptyState } from '@/components/widgets/add/optionSourceEmptyState';
 import { inputTypeOptionsSourceId } from '@happier-dev/protocol/inputs/inputTypes';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
@@ -91,6 +92,8 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t, tLoose } from '@/text';
 import { joinList } from '@/utils/text/joinList';
+import { sync } from '@/sync/sync';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
   buildWorkflowRunStartInputs,
   firstBlockingWorkflowIssue,
@@ -1995,6 +1998,28 @@ export function WorkflowRunInputs(
         field.definition.inputType !== undefined,
     ),
   });
+  // A folder added from its empty field: chosen once the field's own list offers it, unless something else was meanwhile.
+  const [addedFolder, setAddedFolder] = React.useState<Readonly<{ input: string; workspaceId: string }> | null>(null);
+  const addedIndex = addedFolder ? fields.findIndex((field) => field.definition.name === addedFolder.input) : -1;
+  const addedHint = requests[addedIndex]?.field;
+  const addedOption = addedFolder && addedHint ? resolveOptions(addedHint).find((option) =>
+    isJsonObject(option.value) && option.value.id === addedFolder.workspaceId) : undefined;
+  React.useEffect(() => {
+    if (!addedFolder || !addedOption) return;
+    setAddedFolder(null);
+    if (fields[addedIndex]?.value !== undefined) return;
+    const value = readWorkflowSelection(addedOption.value);
+    if (value !== undefined) props.onChangeValue(addedFolder.input, addedHint?.widget === 'multiselect' ? [value] : value);
+  }, [addedFolder, addedOption]);
+  const addFolder = (input: string) => {
+    if (!participantLifetime) return;
+    fireAndForget(addProjectFromFolder({ lifetime: participantLifetime, machineId: props.machineId, title: t('projects.open.aFolder'),
+      onAdded: (workspace) => {
+        setAddedFolder({ input, workspaceId: workspace.workspaceId });
+        // The Home's own push may come later than this answer.
+        fireAndForget(sync.refreshProjectAccountRows(undefined, { fresh: true }).finally(() => retry()), { tag: 'WorkflowRunInputs.addedFolder' });
+      } }), { tag: 'WorkflowRunInputs.addProject' });
+  };
   return (
     <InputTypePickerHostProvider
       enabled={fields.some((field) => field.definition.inputType !== undefined)}
@@ -2113,7 +2138,9 @@ export function WorkflowRunInputs(
                         optionsNotice={<ActionInputOptionsNotice state={optionState} retry={() => retry()} />}
                         optionsEmptyAction={emptyAction && <RoundButton testID={`${id}-empty`} size="small" display="secondary"
                           title={emptyAction.label}
-                          onPress={() => router.push(emptyAction.href as Parameters<typeof router.push>[0])} />}
+                          // Leaving for Projects would lose this unsaved form.
+                          onPress={() => emptyAction.adds === 'project' && participantLifetime ? addFolder(definition.name)
+                            : router.push(emptyAction.href as Parameters<typeof router.push>[0])} />}
                         isEqual={isSameActionInputOptionValue}
                         keyForOption={(option) =>
                           actionInputOptionValueKey(option.value)

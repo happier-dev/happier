@@ -27,13 +27,16 @@ import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttp
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { readWorkflowActionFieldRequests } from '../presentation/workflowActionFieldRequests';
 import type { WorkflowActionSpec } from '../presentation/workflowActionCatalog';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn(), action: vi.fn(),
     failure: vi.fn<() => { errorCode: string; error: string } | null>(), actionSignals: [] as Array<AbortSignal | null | undefined> }));
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 const nativeBoundary = vi.hoisted(() => ({ context: undefined as RenderContext | undefined }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: navigation.push } }).module);
 // Radix supplies the DOM portal primitives; modal custody and native plugin mounting stay real.
 vi.mock('@/utils/web/radixCjs', async () => {
     return (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock();
@@ -304,6 +307,41 @@ describe('Workflow inputs through real Action option resolution', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('adds the first folder over the form, chooses it and keeps what was typed', async () => {
+        const { serverId, homeFixtureId } = await connectHome();
+        const { Modal } = await import('@/modal');
+        const { act } = await import('react-test-renderer');
+        const shown = vi.spyOn(Modal, 'show').mockReturnValue('dialog');
+        onTestFinished(() => shown.mockRestore());
+        navigation.push.mockClear();
+        const typed: WorkflowInputDefinition[] = [{ name: 'note', valueType: 'string', required: true },
+            { name: 'folder', valueType: 'json', required: true, inputType: { hostType: 'workspace' } }];
+        let current: Readonly<Record<string, JsonValue | undefined>> = {};
+        function RunCard() {
+            const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({ note: 'Ship it' });
+            current = values;
+            return <WorkflowRunComposer inputs={typed} values={values} onChangeValues={setValues} onRun={() => {}} onCancel={() => {}}
+                machineId="input-relay" serverId={serverId} />;
+        }
+        const screen = await renderScreen(<RunCard />);
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-folder-empty')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-run-inputs-folder-empty');
+        expect(navigation.push).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(shown).toHaveBeenCalledTimes(1));
+        // The two dialogs have their own tests; here the person picks a folder and then opens it.
+        const dialog = (index: number) => shown.mock.calls[index]![0].props as Readonly<Record<string, (...args: unknown[]) => void>>;
+        await act(async () => { dialog(0).onResolve!('/work/lumen-lamps', 'input-relay'); });
+        await waitForHomeGovernance(() => expect(shown).toHaveBeenCalledTimes(2));
+        const folder = { id: 'folder-1', serverId: 'srv_inputs', machineId: 'input-relay', rootPath: '/work/lumen-lamps', createdAtMs: 1 };
+        harness.answer(homeFixtureId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [folder] }) });
+        await act(async () => { dialog(1).onSelected!({ kind: 'opened', directory: folder.rootPath, setup: 'notRequired',
+            workspace: { serverId: folder.serverId, workspaceId: folder.id, machineId: folder.machineId, rootPath: folder.rootPath } }); });
+        await waitForHomeGovernance(() => expect(current).toMatchObject({ note: 'Ship it', folder: { id: 'folder-1' } }));
+        expect(navigation.push).not.toHaveBeenCalled();
+        await screen.unmount();
     });
 
     async function mount() {
