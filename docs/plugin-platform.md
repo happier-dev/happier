@@ -13368,6 +13368,11 @@ than inventing an account id. See [Triage source ownership](triage-sources.md).
 
 ### GitHub App credentials for Channels (0.3 development)
 
+The GitHub plugin's authentication mode declares the Actions that can use an
+App installation for its Connected Account purpose. The shared purpose
+inventory and admission use this declaration. The Channel credential broker
+still authorizes the caller and repository at credential acquisition.
+
 `plugins.githubChannelsApp` defaults to off. A GitHub App Connected Account
 stores the Home installation record ID and the GitHub repository ID. The
 Channel owner's daemon carries the admitted requester to the existing Team

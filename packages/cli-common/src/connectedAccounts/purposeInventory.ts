@@ -1,6 +1,6 @@
-import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, readQualifiedConnectedAccountPurposeModeRefusal } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef,
-  QualifiedConnectedAccountGroupV4, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
+  QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountPurposeV1, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import { PluginError } from '../plugins/errors.js';
 import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, type ConnectedAccountActionFormOwnOrTeamSelectionV1, type ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -58,10 +58,14 @@ export function projectConnectedAccountPurposeInventory(input: Readonly<{
   service: QualifiedConnectedAccountRef['service'];
   authentication: PluginConnectedAccountAuthenticationV2;
   profiles: readonly QualifiedConnectedAccountProfileV4[];
+  purpose?: QualifiedConnectedAccountPurposeV1 | null;
 }>): Readonly<{ entries: readonly ConnectedAccountPurposeInventoryEntry[] }> {
   const entries = new Map<string, ConnectedAccountPurposeInventoryEntry>();
   for (const profile of input.profiles) {
     if (profile.ref.service.pluginId !== input.service.pluginId || profile.ref.service.localId !== input.service.localId) continue;
+    if (input.purpose !== undefined && readQualifiedConnectedAccountPurposeModeRefusal({
+      profile, authentication: input.authentication, purpose: input.purpose,
+    })) continue;
     const account = Object.freeze({ service: Object.freeze({ ...profile.ref.service }), accountId: profile.ref.accountId });
     entries.set(inventoryKey(account), Object.freeze({ account,
       displayName: boundedDisplayName(readConnectedAccountPurposeProfileLabel(profile), account.accountId),
@@ -74,7 +78,8 @@ export function projectConnectedAccountPurposeInventory(input: Readonly<{
 /** Metadata-only inventory; secret acquisition is not part of this owner. */
 export async function readConnectedAccountPurposeInventory(
   source: Pick<ConnectedAccountPurposeTargetSource, 'available' | 'resolveService' | 'listAccounts'>,
-  input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][]; signal: AbortSignal }>,
+  input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][];
+    purpose?: QualifiedConnectedAccountPurposeV1 | null; signal: AbortSignal }>,
 ): Promise<Readonly<{ entries: readonly ConnectedAccountPurposeInventoryEntry[] }>> {
   input.signal.throwIfAborted();
   const entries = new Map<string, ConnectedAccountPurposeInventoryEntry>();
@@ -85,7 +90,7 @@ export async function readConnectedAccountPurposeInventory(
         if (!service) return null;
         const accounts = await source.listAccounts(service.service, input.signal, true);
         input.signal.throwIfAborted();
-        return projectConnectedAccountPurposeInventory({ ...service, profiles: accounts }).entries;
+        return projectConnectedAccountPurposeInventory({ ...service, profiles: accounts, purpose: input.purpose }).entries;
       }),
     );
     for (const serviceEntries of serviceEntriesList) {
@@ -154,10 +159,11 @@ export function projectConnectedAccountActionFormOptions<Option extends Connecte
 /** Form discovery reads authorized metadata once, without acquiring a materializer. */
 export async function listConnectedAccountActionFormOptions(
   source: Pick<ConnectedAccountPurposeTargetSource, 'available' | 'resolveService' | 'listAccounts' | 'listTeamResources'>,
-  input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][]; signal: AbortSignal }>,
+  input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][];
+    purpose?: QualifiedConnectedAccountPurposeV1 | null; signal: AbortSignal }>,
 ): Promise<readonly ConnectedAccountFormOption<ConnectedAccountActionFormOwnOrTeamSelectionV1>[]> {
   const [inventory, teamResources] = await Promise.all([
-    readConnectedAccountPurposeInventory(source, input), source.listTeamResources?.(input.signal),
+    readConnectedAccountPurposeInventory(source, { ...input, purpose: input.purpose ?? null }), source.listTeamResources?.(input.signal),
   ]);
   input.signal.throwIfAborted();
   return projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs, teamResources,

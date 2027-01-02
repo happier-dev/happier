@@ -1146,6 +1146,17 @@ function createGithubPlugin(): GithubPlugin {
           }, {
             id: GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
             kind: 'manual',
+            purposeUse: {
+              purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+              actions: [...Object.values(GITHUB_CHANNEL_ACTION_IDS), GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID],
+              refusal: {
+                code: 'github_account_access_required',
+                message: {
+                  key: 'plugins.scm.forge.github.failure.github_account_access_required',
+                  fallback: 'Connect a GitHub account that can read this repository.',
+                },
+              },
+            },
             title: { key: 'plugins.scmGithub.text.githubAppInstallation', fallback: 'GitHub App installation' },
             outcomeReconciliation: 'none',
             fields: [{

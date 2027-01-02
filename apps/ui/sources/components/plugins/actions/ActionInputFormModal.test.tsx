@@ -564,7 +564,7 @@ describe('ActionInputFormModal', () => {
         },
     );
 
-    it('opens the Connect sheet on the service the host resolved for the empty Connected Account field', async () => {
+    it('opens the new-account flow for the service the host resolved for the empty Connected Account field', async () => {
         const { Modal } = await import('@/modal');
         const show = vi.spyOn(Modal, 'show').mockReturnValue('repair-connect');
         const setChrome = vi.fn();
@@ -586,7 +586,7 @@ describe('ActionInputFormModal', () => {
                     && child.props.testID === 'plugin-contributed-action-form-repair-connected-accounts'
                 ));
             await act(async () => { repair?.props.onPress?.(); });
-            expect(show.mock.calls[0]![0].props?.request.service).toEqual(service);
+            expect(show.mock.calls[0]![0].props?.request).toMatchObject({ intent: 'add', service });
             show.mock.calls[0]![0].onRequestClose?.();
         } finally { show.mockRestore(); }
     });

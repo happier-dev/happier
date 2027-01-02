@@ -676,6 +676,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     lease: DaemonConnectedAccountRegistryLease;
     serviceRefs: readonly PluginContributionRef[];
     requesterInventory?: RequesterActionFormConnectedAccountInventory;
+    purpose?: QualifiedConnectedAccountPurposeV1;
     signal: AbortSignal;
   }>): Promise<DaemonConnectedAccountInventory> => {
     const inventory = await readConnectedAccountPurposeInventory({
@@ -714,6 +715,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         const inventory = await readAuthorizedAccountInventory({
           lease,
           serviceRefs: input.serviceRefs,
+          purpose: input.purpose,
           requesterInventory,
           signal,
         });

@@ -18,6 +18,7 @@ import {
 } from '../plugins/contributions/publicTypes.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { ProviderAccountUsageRecordKeyV1Schema } from './providerAccountUsagePrimitives.js';
+import { ConnectedAccountPurposeIdSchema } from './connectedAccountPurposeIdentity.js';
 import { ConnectedServiceCredentialKindSchema, type ConnectedServiceCredentialKind } from './connectedServiceCredentialKind.js';
 import { QualifiedConnectedAccountCredentialKeyV1Schema } from './qualifiedConnectedAccountCredentialKeyV1.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from './qualifiedConnectedAccountContentEnvelope.js';
@@ -306,6 +307,15 @@ export const PluginConnectedAccountAuthenticationModeV2Schema =
       fields: PluginConnectedAccountAuthenticationFieldsV2Schema,
       setup: z.optional(PluginConnectedAccountSetupGuideV2Schema),
       machineSetup: z.optional(PluginConnectedAccountMachineSetupV1Schema),
+      /** A broker-backed mode can declare which of this plugin's Actions can use it for a purpose. */
+      purposeUse: z.optional(z.strictObject({
+        purpose: ConnectedAccountPurposeIdSchema,
+        actions: z.array(asProtocolZod(PluginContributionLocalIdSchema)).check(z.minLength(1)),
+        refusal: z.strictObject({
+          code: z.string().check(z.minLength(1)),
+          message: PluginLocalizedStringV2Schema,
+        }),
+      })),
       configuration: z.optional(PluginConnectedAccountConfigurationV2Schema),
       /** An import that can hold either kind declares both: a saved key travels by this one, a sign-in by the next. */
       directExport: z.optional(PluginConnectedAccountDirectExportV2Schema),

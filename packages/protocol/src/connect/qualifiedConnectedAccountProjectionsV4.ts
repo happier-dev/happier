@@ -34,6 +34,7 @@ import {
 } from './qualifiedConnectedAccountPersistence.js';
 import { ConnectedAccountDirectExportProjectionV1Schema, requiresConnectedAccountConfigurationRevisionV1 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import type { QualifiedConnectedAccountPurposeV1 } from './connectedAccountPurposeIdentity.js';
 import { readQuotaRefusal } from './connectedServiceComparableQuota.js';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from './qualifiedConnectedAccountsV4.js';
 
@@ -520,6 +521,19 @@ export function qualifiedConnectedAccountMayHoldOauthGrantV4(
   account: Pick<QualifiedConnectedAccountProfileV4, 'kind' | 'accessMode'>,
 ): boolean {
   return account.kind !== 'token' && account.accessMode !== 'apiKey';
+}
+
+/** A service-only chooser offers modes available for general-purpose use. */
+export function readQualifiedConnectedAccountPurposeModeRefusal(input: Readonly<{
+  profile: QualifiedConnectedAccountProfileV4;
+  authentication: PluginConnectedAccountAuthenticationV2;
+  purpose: QualifiedConnectedAccountPurposeV1 | null;
+}>) {
+  const mode = input.authentication.modes.find(candidate => candidate.id === input.profile.authenticationModeId);
+  if (mode?.kind !== 'manual' || !mode.purposeUse) return null;
+  const { purpose, actions, refusal } = mode.purposeUse;
+  return input.purpose?.purpose === purpose && input.purpose.consumer.pluginId === input.profile.ref.service.pluginId
+    && actions.includes(input.purpose.consumer.localId) ? null : refusal;
 }
 
 /**

@@ -6,7 +6,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { readInputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { readConnectedAccountPurposeBindingSelectors } from '@happier-dev/protocol/plugins/actions/connectedAccountPurposeBindingV2';
-import { isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isQualifiedConnectedAccountProfileUsableV4, readQualifiedConnectedAccountPurposeModeRefusal, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedAccountActionFormSharedSelectionV1Schema, type ConnectedAccountActionFormSharedSelectionV1, type ConnectedAccountActionFormOwnOrTeamSelectionV1, QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
@@ -43,6 +43,24 @@ export type ConnectedAccountPurposeResolvedTarget = Readonly<{
   /** The Account's kind as its owner's device sent it, where no inventory of theirs can be read. */
   credentialKind?: ConnectedServiceCredentialKind;
 }>;
+
+export function assertConnectedAccountPurposeMode(
+  binding: ConnectedAccountPurposeResolvedTarget,
+  purpose: QualifiedConnectedAccountPurposeV1,
+): void {
+  const observation = binding.observation;
+  if (!observation) return;
+  const profile = observation.profiles.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, binding.account));
+  if (!profile) return;
+  const refusal = readQualifiedConnectedAccountPurposeModeRefusal({ profile, authentication: observation.authentication, purpose });
+  if (refusal) {
+    throw new PluginError({
+      code: refusal.code,
+      message: typeof refusal.message === 'string' ? refusal.message : refusal.message.fallback,
+      remediation: { kind: 'selectAccount', service: binding.account.service },
+    });
+  }
+}
 
 /** A confirmed health fact, distinct from absent selection or unreadable inventory. */
 export class ConnectedAccountSourceReconnectRequiredError extends Error {
@@ -243,6 +261,7 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
       if (input.expectedAccount && !sameQualifiedConnectedAccountRef(input.expectedAccount, binding.account)) {
         throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
       }
+      assertConnectedAccountPurposeMode(binding, input.purpose);
       const listing = createConnectedAccountPurposeTargetAccountListing({
         readTargetAccountInventory: async request => projectConnectedAccountPurposeTargetInventory({
           target: request.target, observation: binding.observation }),
@@ -279,7 +298,7 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
       if (!service) return null;
       const profiles = await source.listAccounts(service.service, input.signal, true);
       input.signal.throwIfAborted();
-      const inventory = projectConnectedAccountPurposeInventory({ ...service, profiles });
+      const inventory = projectConnectedAccountPurposeInventory({ ...service, profiles, purpose: input.purpose });
       const listing = createConnectedAccountPurposeTargetAccountListing({
         readTargetAccountInventory: async () => inventory,
         resolveConnectedAccountEndpoints: source.resolveConnectedAccountEndpoints,

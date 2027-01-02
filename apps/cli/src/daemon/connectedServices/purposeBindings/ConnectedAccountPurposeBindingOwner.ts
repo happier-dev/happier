@@ -4,7 +4,7 @@ import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/execu
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import type { TeamCredentialDirectMaterialConsumerV1 } from '@happier-dev/protocol/teams';
 import { isDeepStrictEqual } from 'node:util';
-import { readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeResolvedTarget,
+import { assertConnectedAccountPurposeMode, readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeResolvedTarget,
   normalizeConnectedAccountConfiguredBase, type ConnectedAccountInvocationPurposeBinding, type ConnectedAccountConfiguredOriginAssertion } from '@happier-dev/cli-common/connectedAccounts';
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
@@ -1494,12 +1494,14 @@ export function createConnectedAccountPurposeBindingOwner(
       input.signal.throwIfAborted();
       if (revalidatedResolved) {
         assertResolvedTargetMatchesIntent(revalidatedTarget, revalidatedResolved);
+        assertConnectedAccountPurposeMode(revalidatedResolved, purpose);
         return { target: revalidatedTarget, resolved: revalidatedResolved, directMaterialOrigin: null };
       }
       // Unavailable credential truth does not clear the user's standing selection.
       return unavailableBinding(input, 'target_unavailable', target);
     }
     assertResolvedTargetMatchesIntent(target, resolved);
+    assertConnectedAccountPurposeMode(resolved, purpose);
     return { target, resolved, directMaterialOrigin: null };
   };
   const readObservation = async (input: Parameters<StablePluginConnectedAccountsOwner['getBinding']>[0]) => {
@@ -2148,6 +2150,7 @@ export function createConnectedAccountPurposeBindingOwner(
     input.signal.throwIfAborted();
     if (!resolved) throw resourceNotSelected(purpose);
     assertResolvedTargetMatchesIntent(target, resolved);
+    assertConnectedAccountPurposeMode(resolved, purpose);
     const binding = immutableBinding({ purpose, target });
     return Object.freeze({
       binding,

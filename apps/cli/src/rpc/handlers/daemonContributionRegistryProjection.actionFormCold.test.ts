@@ -1,5 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+    GITHUB_CHANNEL_ACTION_IDS,
+    GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+} from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/plugin-sdk/events';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND } from '@happier-dev/cli-common/connectedAccounts';
@@ -14,7 +20,10 @@ import { buildPluginContributionRegistry } from '@/plugins/projection/registry/n
 import { readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
-import { resolveRegistryConnectedAccountActionFormPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
+import {
+    resolveRegistryConnectedAccountActionFormPurposeAuthorization,
+    resolveRegistryConnectedAccountActionPurposeBindingSnapshot,
+} from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { registerDaemonContributionRegistryProjectionHandler } from './daemonContributionRegistryProjection';
 
 function resolveDeclaredActions(manifest: NonNullable<ReturnType<typeof readCanonicalPluginManifest>>, provenance: ResolvedActionContribution['provenance']) {
@@ -60,6 +69,102 @@ describe('cold installed plugin Action form admission', () => {
             action: { pluginId: manifest.id, localId: setup.id },
             serviceRefs: [expect.objectContaining({ pluginId: manifest.id })],
         });
+    });
+
+    it('offers GitHub App installations for Channels and keeps the ordinary Connect path for repository Triggers', async () => {
+        const { PLUGIN_MANIFEST } = await import(
+            '../../../../../packages/plugins/scm-github/src/manifest'
+        );
+        const { id: pluginId, contributes, hostAccess } = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
+        const required = hostAccess.required.filter(request =>
+            request.capability === 'connectedAccounts' || request.id === 'github-api',
+        ).map(request => request.capability === 'network'
+            ? { ...request, scope: { ...request.scope,
+                targets: request.scope.targets.filter(target => target.kind !== 'scmProviderOrigin'),
+            } }
+            : request);
+        const setupIds = [GITHUB_EVENT_SETUP_ACTIONS_V1.repository, GITHUB_CHANNEL_ACTION_IDS.setup];
+        const actions = (contributes.actions ?? []).filter(action => setupIds.some(id => id === action.id));
+        const descriptors = contributes.connectedAccountDescriptors ?? [];
+        const descriptor = descriptors.find(account => account.authentication?.modes.some(
+            mode => mode.id === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+        ));
+        if (!descriptor?.authentication) throw new Error('Expected GitHub authentication declaration');
+        const service = { pluginId, localId: descriptor.id };
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            coldStart: true,
+            plugins: [{ manifest: createPluginManifestV2Fixture({ id: pluginId, hostAccess: { required, optional: [] },
+                contributes: { actions, connectedAccountDescriptors: [descriptor] },
+            }), files: { 'daemon.mjs': 'export function activate() {}' } }],
+            runtimeOptions: { resolveCurrentMachineId: () => 'machine-1' },
+        });
+        try {
+            const profile: QualifiedConnectedAccountProfileV4 = {
+                ref: { service, accountId: 'personal-token' }, status: 'connected',
+                authenticationModeId: descriptor.authentication.defaultModeId,
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+                configurationRevision: null, configurationReady: true,
+                expiresAt: null, kind: 'token', displayName: 'Personal access token', scopes: [],
+            };
+            const app: QualifiedConnectedAccountProfileV4 = { ...profile,
+                ref: { service, accountId: 'app-installation' },
+                authenticationModeId: GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+                displayName: 'GitHub App installation',
+            };
+            let accounts = [profile, app];
+            const credentials = createDaemonConnectedAccountPurposeBindingRuntime({
+                reloadController: fixture.controller,
+                resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                establishedRuntimeOwner: {
+                    invokeWithReceipt: async () => { throw new Error('Unexpected credential disclosure'); },
+                    invokeDirectMaterial: async () => { throw new Error('Unexpected direct material'); },
+                },
+                qualifiedApi: {
+                    listAccountsForServices: async services => ({ services, accounts }),
+                    listAccounts: async () => ({ service, accounts }),
+                    listGroups: async () => ({ groups: [] }), readGroup: async () => null,
+                },
+                store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
+                    subscribe: () => ({ dispose() {} }) },
+            });
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => fixture.registry,
+                resolveConnectedAccountPurposeBindingRuntime: () => credentials,
+            });
+            const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE);
+            if (!handler) throw new Error('Expected real Action-form RPC');
+            const request = (localId: string) => handler({ machineId: 'machine-1',
+                expectedOccurrenceId: fixture.registry.readPluginOccurrenceId?.(pluginId),
+                qualifiedActionId: `${pluginId}/${localId}`, fieldPath: 'credentialRef',
+            });
+            const options = (profiles: QualifiedConnectedAccountProfileV4[]) => ({
+                ok: true, service, options: profiles.map(row => ({ value: row.ref, label: row.displayName })),
+            });
+            expect(await request(GITHUB_CHANNEL_ACTION_IDS.setup)).toEqual(options([app, profile]));
+            expect.soft(await request(GITHUB_EVENT_SETUP_ACTIONS_V1.repository)).toEqual(options([profile]));
+            accounts = [app];
+            expect.soft(await request(GITHUB_EVENT_SETUP_ACTIONS_V1.repository)).toEqual(options([]));
+
+            const submit = (localId: string, credentialRef: QualifiedConnectedAccountProfileV4['ref']) =>
+                resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
+                    registry: fixture.registry.contributes, qualifiedActionId: `${pluginId}/${localId}`,
+                    value: { credentialRef, repository: 'owner/repo' }, actionFormConnectedAccounts: credentials,
+                    signal: new AbortController().signal, isCurrent: () => true,
+                });
+            accounts = [profile, app];
+            await expect(submit(GITHUB_CHANNEL_ACTION_IDS.setup, app.ref)).resolves.toMatchObject({
+                bindings: [{ target: { kind: 'account', account: app.ref } }],
+            });
+            await expect(submit(GITHUB_EVENT_SETUP_ACTIONS_V1.repository, profile.ref)).resolves.toMatchObject({
+                bindings: [{ target: { kind: 'account', account: profile.ref } }],
+            });
+            await expect.soft(submit(GITHUB_EVENT_SETUP_ACTIONS_V1.repository, app.ref)).rejects.toMatchObject({
+                code: 'github_account_access_required',
+                message: expect.stringMatching(/connect a github account/i),
+                remediation: { kind: 'selectAccount', service },
+            });
+        } finally { await fixture.dispose(); }
     });
 
     it.each(['own', 'native', 'retained'] as const)('offers %s credentials before Action activation and refuses retirement', async kind => {
