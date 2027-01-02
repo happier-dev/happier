@@ -1779,7 +1779,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const layoutActive = useLayoutPresentationActive();
     const canvasAvailable = hasPageCommands && !suitePage && !phoneStepOpen && (canvasPage || (detailsPaneAvailable && flowOpen));
     const canvasShown = layoutActive && canvasAvailable;
-    const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
+    const testRunId = props.testRunId ?? null;
+    const explicitRunId = testRunId ?? props.debugRun?.runId ?? null;
     const repositoryCheckout = React.useMemo(() => readRepositoryWorkflowCheckout(props.repositoryWorkflowRef, props.repositoryBranch, props.projectTarget),
         [props.projectTarget, props.repositoryBranch, props.repositoryWorkflowRef]);
     const repositorySource = repositoryCheckout !== null;
@@ -1835,10 +1836,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         setPickedRun({ runId, context: pickContext });
     }, [pickContext]);
     const stepIoRunId = pickedRunId ?? explicitRunId ?? latestRunId;
-    const inspectedRun = useWorkflowEditorRun(
-        settingsPopoverShown || canvasShown || props.testRunId != null ? stepIoRunId : null,
+    const testRunSelected = testRunId !== null && testRunId === stepIoRunId;
+    const testRun = useWorkflowEditorRun(testRunId, props.accountLifetime);
+    const otherRun = useWorkflowEditorRun(
+        !testRunSelected && (settingsPopoverShown || canvasShown || testRunId !== null) ? stepIoRunId : null,
         props.accountLifetime,
     );
+    const inspectedRun = testRunSelected ? testRun : otherRun;
     // Newer Runs can push the picked one off the listed page. It has no place in that list any more, so its start names it.
     const pickedRunUnlisted = pickedRunId !== null && !listedRunChoices.some(run => run.id === pickedRunId);
     const unlistedRun = pickedRunUnlisted ? inspectedRun.run : undefined;
@@ -1857,7 +1861,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     React.useEffect(() => {
         if (pickedRunGone) setPickedRun(null);
     }, [pickedRunGone]);
-    const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const [runBarHeight, setRunBarHeight] = React.useState(0);
     const shownRun = explicitRunId !== null && explicitRunId === stepIoRunId ? inspectedRun.run : undefined;
     const unreachedLabel = shownRun === undefined || !isTerminalWorkflowRunState(shownRun.state) ? undefined
@@ -1874,12 +1877,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         : (invocationId: string, itemLabel: string | undefined) => <WorkflowStepAnswer key={invocationId} runId={stepIoRunId} invocationId={invocationId}
             lifetime={inspectedLifetime} history={{ attempt: runReadAttempt, retry: rereadRun, reportFailure: reportRunReadFailure }} itemLabel={itemLabel} />,
     [stepIoRunId, inspectedLifetime, reportRunReadFailure, rereadRun, runReadAttempt]);
-    const testRunBar = !testRunSelected || shownRun === undefined || inspectedLifetime === null ? null : (
-        <WorkflowTestRunBar key={shownRun.id} testID={`${testIDPrefix}-test-run-bar`} run={shownRun}
-            canEdit={inspectedRun.detail?.callerAccess.canEdit === true} accountLifetime={inspectedLifetime}
-            floats={desktopCanvasFullBleed} definition={inspectedRun.detail?.definition ?? null}
-            frozenChildren={inspectedRun.detail?.acceptedContext?.frozenChildren}
-            onOpenRun={() => router.pushRetainingCurrent(createWorkflowRunRoute(shownRun.id, inspectedLifetime.scope.serverId) as never)} />
+    const { run: testRunSummary, detail: testRunDetail, lifetime: testRunLifetime } = testRun;
+    const testRunBar = testRunSummary === undefined || testRunLifetime === null
+        || (!testRunSelected && isTerminalWorkflowRunState(testRunSummary.state)) ? null : (
+        <WorkflowTestRunBar key={testRunSummary.id} testID={`${testIDPrefix}-test-run-bar`} run={testRunSummary}
+            canEdit={testRunDetail?.callerAccess.canEdit === true} accountLifetime={testRunLifetime}
+            floats={desktopCanvasFullBleed} definition={testRunDetail?.definition ?? null}
+            frozenChildren={testRunDetail?.acceptedContext?.frozenChildren}
+            onOpenRun={() => router.pushRetainingCurrent(createWorkflowRunRoute(testRunSummary.id, testRunLifetime.scope.serverId) as never)} />
     );
     // The shown Run's bar floats over the wide Canvas and names the Run, so the zoom need not (lab `run-running`, `run-debug`).
     const debugNoticeFloats = desktopCanvasFullBleed && props.debugRun != null && props.reviewNotice != null;

@@ -488,6 +488,91 @@ async function renderBody(
     );
 }
 
+it('keeps Stop and the path to Answer on the active Test while inspecting an older Output', async () => {
+    viewport.window = { width: 1440, height: 900 };
+    const harness = await loadHarness();
+    const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const {
+        createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture,
+    } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { WORKFLOW_RUN_STORAGE_HTTP_PATH } = await import('@happier-dev/protocol/workflows/workflowRunStorageV1');
+    const { WorkflowRunSourceSummariesResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+    const sourceArtifactId = 'cbbcb168-dc5e-49fe-8d89-aa7be8e19a63';
+    const ownerAccountId = 'test-output-account';
+    const current = createWorkflowRunSummaryFixture({ id: 'active-test', sourceArtifactId, ownerAccountId,
+        state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true, origin: { kind: 'direct' } });
+    const earlier = createWorkflowRunSummaryFixture({ id: 'older-output', sourceArtifactId, ownerAccountId,
+        state: 'succeeded', origin: { kind: 'direct' } });
+    const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget: AGENT_TARGET } });
+    const snapshot = await createWorkflowRunListStorageFixture({ runs: [current, earlier], definition });
+    const lastRun = createWorkflowRunRecentSummaryFixture({ runId: earlier.id, state: earlier.state });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const features = createRootLayoutFeaturesResponse();
+    const home = await serveActionHomes({
+        homes: [{ key: 'output', serverUrl: 'https://workflow-test-output.test', accountId: ownerAccountId, currentAccount: true }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json({ ...features, features: { ...features.features, workflows: { enabled: true },
+                    automations: { ...features.features.automations, enabled: true } } });
+            }
+            if (request.path !== WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            }
+            const input = request.body as { operation?: string; runId?: string };
+            if (input.operation === 'summaries') return Response.json(WorkflowRunSourceSummariesResultV1Schema.parse({ summaries: [{
+                sourceArtifactId, lastRun: { ...lastRun, createdAt: earlier.createdAt, startedAt: earlier.createdAt,
+                    finishedAt: earlier.updatedAt, canEdit: true }, recent: [lastRun], needsYouCount: 0, needsYouRunId: null,
+            }], remainingSourceArtifactIds: [] }));
+            const run = snapshot.runs.find(candidate => candidate.id === input.runId);
+            if (run === undefined) return undefined;
+            const keyCensus = snapshot.keyCensusByRunId[run.id];
+            if (input.operation === 'run-key.census') return Response.json(keyCensus);
+            if (input.operation === 'get') return Response.json({ run, keyCensus,
+                displayEnvelope: snapshot.displayEnvelopesByRunId[run.id],
+                acceptedEnvelope: snapshot.acceptedEnvelopesByRunId[run.id], checkpointEnvelope: null, resultEnvelope: null });
+            if (input.operation === 'invocations.list') return Response.json({ invocations: [], parentRevision: run.revision, keyCensus,
+                progressEnvelopesByInvocationId: {} });
+            return undefined;
+        },
+    });
+    bindingBoundaries.push(() => home.dispose());
+    const draft = buildDraft(harness);
+    function Editor() {
+        const { binding } = useServerCredentialAccountScopeBinding(home.homes.output!.id);
+        return <harness.WorkflowEditorBody draft={draft} onChange={() => {}} machineName="Mac Studio"
+            composerScope={MACHINE_COMPOSER_SCOPE} view="steps" onChangeView={() => {}} onSave={() => {}}
+            selectedBlockId="analyze" onSelectBlock={() => {}} onCustomizeBlock={() => {}}
+            currentWorkflowRef={sourceArtifactId} accountLifetime={binding} testRunId={current.id} testRunDefinition={definition} />;
+    }
+    const browser = announcementDocument!.window.document.defaultView!;
+    vi.stubGlobal('Image', browser.Image);
+    vi.stubGlobal('MutationObserver', browser.MutationObserver);
+    const screen = await renderScreen(<Editor />, {
+        createNodeMock: node => {
+            if (node.type !== 'View' && node.type !== 'Pressable') return null;
+            const host = browser.document.createElement('div');
+            host.getBoundingClientRect = () => new browser.DOMRect(100, 100, 600, 40);
+            return host;
+        },
+    });
+    try {
+        const bar = 'workflow-editor-test-run-bar';
+        const picker = 'workflow-editor-step-io-select-run';
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(`${bar}-stop`)).not.toBeNull();
+            expect(screen.findByTestId(`${bar}-needs-you`)).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+        await chooseDropdownMenuItem(screen, picker, earlier.id);
+        expect(screen.findByTestId('workflow-editor-step-io-output-pane')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.run.stepIo.lastRun');
+        expect(screen.findByTestId(`${bar}-stop`)).not.toBeNull();
+        expect(screen.findByTestId(`${bar}-needs-you`)).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('names a saved cloud computer and the code it brings in the header, never the person\'s own computer', async () => {
     const harness = await loadHarness();
     const preset = { kind: 'preset' as const, homeId: 'home-cloud', presetId: 'cloud' };
