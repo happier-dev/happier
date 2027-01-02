@@ -7,7 +7,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import type { createDaemonLocalSessionControl } from './sessions/createDaemonLocalSessionControl';
 import { updateSessionMarkerHeldAgents } from './sessionRegistry';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionRpcTransportUnavailableError } from '@/session/services/resolveSessionTransportContext';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { parseSessionTrackingKey, type SessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 /**
@@ -4117,11 +4118,28 @@ export function createDaemonControlApp({
         childActionInvocation = typeof admission === 'object' ? admission.actionInvocation : undefined;
       } catch (error) {
         requestLifetime.signal.throwIfAborted();
-        // A refusal status would reach the runner as a generic transport miss.
+        const phase = 'execution_run.action.admission';
+        const outcome = parseActionExecuteFailure(error);
+        const pluginRefusal = isPluginError(error) ? error : null;
+        const rpcRefusal = isRpcError(error) ? error : null;
+        const transportRefusal = error instanceof SessionRpcTransportUnavailableError ? error : null;
+        const refusal = pluginRefusal ?? rpcRefusal ?? transportRefusal;
+        const code = pluginRefusal?.code ?? rpcRefusal?.rpcErrorCode ?? transportRefusal?.code
+          ?? 'agent_runtime_daemon_service_unavailable';
+        const failureCause = projectActionFailureCauseV1(error, phase);
+        logger.warnLocalFile('[CONTROL SERVER] Run Action admission refused', {
+          code: readActionErrorCodeV1({ code: outcome?.errorCode ?? (refusal ? code : failureCause.errorCode) }) ?? 'agent_runtime_daemon_service_unavailable',
+          phase,
+        });
+        // The runner needs the decided refusal in the response body.
+        if (outcome) {
+          return { ok: true as const, result: { kind: 'action.execution' as const, requestId: childAction.requestId, outcome } };
+        }
         return { ok: false as const, error: {
-          code: isPluginError(error) ? error.code : 'agent_runtime_daemon_service_unavailable',
-          message: isPluginError(error) ? error.message : 'The Run behind this Action could not be verified',
-          failureCause: projectActionFailureCauseV1(error, 'execution_run.action.admission'),
+          code,
+          message: refusal?.message ?? 'The Run behind this Action could not be verified',
+          ...(pluginRefusal ? { retryable: pluginRefusal.retryable } : {}),
+          failureCause,
         } };
       }
       requestLifetime.signal.throwIfAborted();

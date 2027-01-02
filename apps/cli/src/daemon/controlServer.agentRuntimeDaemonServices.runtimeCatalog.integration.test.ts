@@ -10,6 +10,8 @@ import { createInterface } from 'node:readline';
 
 import { configuration } from '@/configuration';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { ACCOUNT_KEY_NOT_HERE, assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { logger } from '@/ui/logger';
 import {
   AGENT_RUNTIME_DAEMON_SERVICES_PATH,
@@ -1730,11 +1732,38 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       const refusal = await childAction();
       expect(refusal.statusCode).toBe(200);
       expect(refusal.json()).toMatchObject({ ok: false, error: { code: 'execution_run_requester_refused', message: 'Not this person' } });
+      childFailure = null;
+      try {
+        assertAccountContentKeysAvailable({ encryptionUnavailable: ACCOUNT_KEY_NOT_HERE });
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        childFailure = error;
+      }
+      const missingKey = await childAction();
+      expect(missingKey.statusCode).toBe(200);
+      expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(missingKey.json())).toMatchObject({
+        ok: true,
+        result: { kind: 'action.execution', outcome: ACCOUNT_KEY_NOT_HERE },
+      });
+      childFailure = new RpcError('This Run is no longer current', RPC_ERROR_CODES.FORBIDDEN);
+      const rpcRefusal = await childAction();
+      expect(rpcRefusal.statusCode).toBe(200);
+      expect(rpcRefusal.json()).toMatchObject({ ok: false, error: {
+        code: RPC_ERROR_CODES.FORBIDDEN, message: 'This Run is no longer current',
+      } });
       childFailure = Object.assign(new Error('private detail'), { code: 'ECONNRESET' });
-      const unavailable = await childAction();
-      expect(unavailable.json()).toMatchObject({ ok: false, error: { code: 'agent_runtime_daemon_service_unavailable',
-        failureCause: { errorCode: 'ECONNRESET' } } });
-      expect(unavailable.body).not.toContain('private detail');
+      const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      try {
+        const unavailable = await childAction();
+        expect(unavailable.json()).toMatchObject({ ok: false, error: { code: 'agent_runtime_daemon_service_unavailable',
+          failureCause: { errorCode: 'ECONNRESET' } } });
+        expect(unavailable.body).not.toContain('private detail');
+        expect(log.mock.calls).toContainEqual(['[CONTROL SERVER] Run Action admission refused', {
+          code: 'ECONNRESET', phase: 'execution_run.action.admission',
+        }]);
+      } finally {
+        log.mockRestore();
+      }
       expect(dispatch.mock.calls).toHaveLength(dispatched);
       childFailure = null;
       childCurrent = false;
