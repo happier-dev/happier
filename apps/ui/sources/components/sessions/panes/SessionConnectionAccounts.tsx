@@ -21,6 +21,7 @@ import { workStatusWordStyle } from '@/components/work/status/workStatusTreatmen
 import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
+import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readConnectedBindingTargets } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -30,6 +31,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 export type SessionConnectionAccountRow = Readonly<{
     key: string;
@@ -89,6 +91,7 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
     const sameAccount = binding !== null && areServerAccountScopesEqual(binding.scope, activeScope);
     const quotas = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
     const provider = readSessionProviderBindingMetadataV1(metadata);
+    const now = Date.now();
     const accounts = targets.map(({ key, target }): SessionConnectionAccountRow => {
         const presentation = presentationsByKey[key];
         const account = target.kind === 'account' ? target.account : null;
@@ -98,6 +101,10 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
         const quota = sameAccount && account ? quotas.summaries.find(row => row.accountId === account.accountId
             && row.service.pluginId === account.service.pluginId && row.service.localId === account.service.localId) : undefined;
         const meter = quota?.primaryMeter;
+        const usage = meter?.utilizationPct != null
+            ? t('sessionWork.connections.usage', { meter: meter.label, percent: meter.utilizationPct })
+            : null;
+        const staleSince = usage ? presentConnectedServiceQuotaFreshness(quota, now).staleSince : null;
         const title = serviceTitleByKey[key] || t('common.unavailable');
         return {
             key, title,
@@ -106,7 +113,7 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
             attention: Boolean(signIn),
             subtitle: joinHappierFacts(presentation?.summaryLabel,
                 signedOut ? signedOut.retired ? signedOut.state : t('sessionWork.connections.signInRequired') : presentation?.unavailableReason,
-                meter?.utilizationPct != null ? t('sessionWork.connections.usage', { meter: meter.label, percent: meter.utilizationPct }) : null),
+                usage, staleSince === null ? null : t('settingsOverview.asOf', { time: formatAsOfTime(staleSince) })),
             onOpen: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices as never),
             ...(signedOut?.retired ? { signInLabel: signedOut.action } : {}),
             onSignIn: signIn && account && binding ? () => {

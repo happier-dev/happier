@@ -1,8 +1,11 @@
 import type { ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
+import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { DesktopActivityOverlayQuotaSummarySnapshot } from './desktopActivityOverlaySnapshotTypes';
 
-function formatRemainingSummary(summary: ConnectedServiceQuotaSummary): string | null {
+function formatRemainingSummary(summary: ConnectedServiceQuotaSummary, nowMs: number): string | null {
     const primaryMeter = summary.primaryMeter;
     if (!primaryMeter) {
         return summary.planLabel ? `${summary.planLabel}` : null;
@@ -17,7 +20,9 @@ function formatRemainingSummary(summary: ConnectedServiceQuotaSummary): string |
     const meterLabel = primaryMeter.label.trim();
     const remainingLabel = remaining == null ? null : `${remaining}% remaining`;
     const utilizationLabel = utilization == null ? null : `${utilization}% used`;
-    const detail = [remainingLabel, utilizationLabel].filter((value): value is string => Boolean(value)).join(' • ');
+    const { staleSince } = presentConnectedServiceQuotaFreshness(summary, nowMs);
+    const asOf = staleSince === null ? null : t('settingsOverview.asOf', { time: formatAsOfTime(staleSince) });
+    const detail = [remainingLabel, utilizationLabel, asOf].filter((value): value is string => Boolean(value)).join(' • ');
     if (meterLabel.length === 0) {
         return detail || null;
     }
@@ -26,10 +31,11 @@ function formatRemainingSummary(summary: ConnectedServiceQuotaSummary): string |
 
 export function buildDesktopActivityOverlayQuotaSummarySnapshots(
     summaries: ReadonlyArray<ConnectedServiceQuotaSummary>,
+    nowMs: number,
 ): readonly DesktopActivityOverlayQuotaSummarySnapshot[] {
     return summaries.slice(0, 3).map((summary) => ({
         id: summary.key,
         title: summary.profileLabel?.trim() || summary.serviceLabel,
-        summary: formatRemainingSummary(summary),
+        summary: formatRemainingSummary(summary, nowMs),
     }));
 }

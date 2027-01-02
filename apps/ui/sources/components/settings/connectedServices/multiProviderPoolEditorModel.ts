@@ -6,7 +6,7 @@ import { formatProviderReasoningEffortLevelLabel, ProviderReasoningEffortLevelV1
 import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { isConnectedAccountSignedOut, type SignedOutAccount } from './account/connectedAccountCredentialStatusLabel';
 import { projectIndexMeters } from './index/projectIndexMeters';
-import { projectPoolUsage, type PoolQuotaSnapshot } from './pools/derivePoolUsage';
+import { projectPoolUsage, type PoolQuotaSnapshot, type PoolUsageFreshness } from './pools/derivePoolUsage';
 import type { PoolMemberUsage } from './pools/PoolMemberRow';
 import type { PoolMemberQuota } from './pools/QualifiedPoolDetailView';
 
@@ -43,6 +43,7 @@ export type MultiProviderPoolLegMemberInput = Readonly<{
 export type MultiProviderPoolLegUsage = Readonly<{
     /** Every member that reports its limits has none left (the pool owner's "waiting"), so the next provider takes over. */
     quotaReached: boolean;
+    freshness: PoolUsageFreshness;
     members: readonly Readonly<{ accountId: string; title: string; identityLabel: string | null; active: boolean; enabled: boolean; usage: PoolMemberUsage }>[];
 }>;
 
@@ -53,7 +54,7 @@ export function projectMultiProviderPoolLegUsage(input: Readonly<{
     quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1;
     now: number;
 }>): MultiProviderPoolLegUsage {
-    const { usage } = projectPoolUsage({
+    const { usage, freshness } = projectPoolUsage({
         members: input.members.map(member => ({ accountId: member.accountId, enabled: member.enabled, credentialStatus: member.credentialStatus,
             snapshot: member.quota?.snapshot ?? null, failed: member.quota?.failed })),
         now: input.now,
@@ -62,6 +63,7 @@ export function projectMultiProviderPoolLegUsage(input: Readonly<{
     const { room } = usage;
     return {
         quotaReached: room.reporting > 0 && room.unreported === 0 && room.withRoom === 0,
+        freshness,
         members: input.members.map(member => {
             const state = usage.memberByAccountId[member.accountId];
             const memberUsage: PoolMemberUsage = !member.enabled ? { kind: 'off' }

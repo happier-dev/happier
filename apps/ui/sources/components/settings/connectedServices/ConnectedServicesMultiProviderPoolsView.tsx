@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { MultiProviderPoolLegV1, MultiProviderPoolModelV1, MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -47,6 +48,7 @@ import { useSettingsReady, useSettingsValues } from '@/sync/store/settingsReadHo
 import { t } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { ConnectedServiceMark } from './ConnectedServiceMark';
 import { buildMultiProviderPoolSettingsRoute, CONNECTED_SERVICES_COLLECTION_ROUTE } from './collection/connectedServicesCollectionRoutes';
 import { selectNewPoolServices } from './collection/NewPoolMenu';
@@ -461,7 +463,12 @@ function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorP
                             <ConnectedServiceMark legacyServiceId={group?.legacyServiceId ?? null} service={leg.group.service} size="inline" />
                         </View>}
                         title={provider}
-                        subtitle={[group?.title, usage ? t('connectedServicesSettings.accountCount', { count: usage.members.length }) : null].filter(Boolean).join(' · ') || undefined}
+                        subtitle={[group?.title, usage ? joinHappierFacts(
+                            t('connectedServicesSettings.accountCount', { count: usage.members.length }),
+                            usage.freshness.isStale && usage.freshness.asOf !== null
+                                ? t('settingsOverview.asOf', { time: formatAsOfTime(usage.freshness.asOf) })
+                                : null,
+                        ) : null].filter(Boolean).join(' · ') || undefined}
                         rightElement={<View style={styles.legEnd}>
                             {usage?.quotaReached ? <StatusPill testID={`multi-provider-pool:leg:${column}:quota-reached`} variant="warning"
                                 hideDot label={t('multiProviderPools.quotaReached')} /> : null}

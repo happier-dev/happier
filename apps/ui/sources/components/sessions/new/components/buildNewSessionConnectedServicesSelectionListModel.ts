@@ -12,6 +12,7 @@ import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/conn
 import { projectUsageAccountUnusedAllowance } from '@happier-dev/protocol/usage/coach/usageCoachUnusedAllowance';
 import { formatUsageSharePercent } from '@happier-dev/protocol/usage/usageFormatting';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import {
     type SelectionListOption,
@@ -34,6 +35,7 @@ import type { TranslationParams } from '@/text';
 import { derivePoolUsage, projectPoolUsage, type PoolMemberUsageInput, type PoolQuotaSnapshot, type PoolUsage, type PoolUsageFreshness } from '@/components/settings/connectedServices/pools/derivePoolUsage';
 import { ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER } from '@/components/settings/connectedServices/account/accountBlockFormatters';
 import { formatResetCountdown } from '@/sync/domains/connectedServices/formatResetCountdown';
+import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
 import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 import type {
@@ -75,6 +77,7 @@ export type ConnectedServicesSelectionListTranslationKey =
     | 'connectedServices.defaultAuth.warning.connected_service_unsupported'
     | 'connectedServices.detail.connectSetupTokenSubtitle'
     | 'usage.board.coach.pickerUnusedAllowance'
+    | 'settingsOverview.asOf'
     | 'common.unavailable';
 
 /**
@@ -583,7 +586,13 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
             const name = presentProfile(option, serviceTitle);
             const label = name.primaryLabel;
-            const pace = params.quotaPaceReadingsByKey?.[connectedServiceProfileKey({ serviceId, profileId })];
+            const profileKey = connectedServiceProfileKey({ serviceId, profileId });
+            const usage = usageSubtitle([profileId]);
+            const staleSince = usage
+                ? presentConnectedServiceQuotaFreshness(params.quotaSnapshotsByKey?.[profileKey], now).staleSince
+                : null;
+            const usageAsOf = staleSince === null ? null : params.translate('settingsOverview.asOf', { time: formatAsOfTime(staleSince) });
+            const pace = params.quotaPaceReadingsByKey?.[profileKey];
             const unused = pace ? projectUsageAccountUnusedAllowance(pace, now) : undefined;
             const allowance = unused && unused.unusedFraction > 0
                 ? params.translate('usage.board.coach.pickerUnusedAllowance', {
@@ -595,7 +604,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             options.push({
                 id: optionId,
                 label,
-                subtitle: [name.identityLabel, availability.subtitle, usageSubtitle([profileId]), allowance].filter(Boolean).join(' · ') || undefined,
+                subtitle: [name.identityLabel, availability.subtitle, joinHappierFacts(usage, usageAsOf), allowance].filter(Boolean).join(' · ') || undefined,
                 accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, name.identityLabel, availability.subtitle, allowance) }),
                 icon: params.renderRowIcon({ kind: 'account', variant: availability.disabled ? 'warning' : 'default' }),
                 selected,

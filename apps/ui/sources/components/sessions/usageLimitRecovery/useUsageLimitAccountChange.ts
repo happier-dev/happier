@@ -8,6 +8,7 @@ import type { WorkProjection } from '@/components/sessions/work/workProjection';
 import { useQualifiedConnectedAccountQuotaSnapshots } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectConnectedServiceQuotaSummaryMeters } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
+import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -16,13 +17,14 @@ import { t } from '@/text';
 import { changeUsageLimitAccounts, readUsageLimitAccountWindow, type UsageLimitAccountChoice, type UsageLimitAccountChange, type UsageLimitAccountWorker } from './usageLimitAccountWindow';
 import { readUsageLimitCrew } from './usageLimitCrew';
 import type { UsageLimitLinkedInput } from './usageLimitLinkedTurn';
+import type { UsageLimitOtherAccount } from './UsageLimitWays';
 
 const EMPTY_ACCOUNTS: readonly UsageLimitAccountChoice[] = [];
 
 export type UsageLimitAccountChangeRow = WorkWentOnRow & Readonly<{ linkedInput?: UsageLimitLinkedInput }>;
 
 export type UsageLimitAccountChangeState = Readonly<{
-    accounts: readonly Readonly<{ key: string; label: string; leftRatio: number | null }>[] | null;
+    accounts: readonly UsageLimitOtherAccount[] | null;
     change: (accountKey: string, memberKeys?: readonly string[]) => Promise<void>;
     rows: readonly UsageLimitAccountChangeRow[] | null;
     account: string | null;
@@ -110,13 +112,19 @@ export function useUsageLimitAccountChange({ projection, lead }: Readonly<{
     const quotaHomeIsActive = choices.length > 0 && areServerProfileIdentifiersEquivalent(activeServerId, serverId);
     const quotaRefs = quotaHomeIsActive ? choices.flatMap(choice => choice.accountRef ?? []) : [];
     const snapshots = useQualifiedConnectedAccountQuotaSnapshots(quotaRefs);
+    const now = Date.now();
     let quotaIndex = 0;
     const accounts = choices.map(({ key, label, accountRef }) => {
         const snapshot = accountRef && quotaHomeIsActive ? snapshots[quotaIndex++] : null;
         const meters = snapshot?.meters ?? [];
         const primary = selectConnectedServiceQuotaSummaryMeters({ meters, meterIds: meters.map(meter => meter.meterId), strategy: 'min_remaining' })[0];
         const percent = primary?.meter?.status === 'ok' ? primary.remainingPct : null;
-        return { key, label, leftRatio: percent === null ? null : percent / 100 };
+        return {
+            key,
+            label,
+            leftRatio: percent === null ? null : percent / 100,
+            staleSince: percent === null ? null : presentConnectedServiceQuotaFreshness(snapshot, now).staleSince,
+        };
     });
 
     const change = async (accountKey: string, memberKeys?: readonly string[]) => {

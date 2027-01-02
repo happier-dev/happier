@@ -239,7 +239,7 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         where,
         params.resolveCandidatePrivacyMode,
     );
-    const quotaSummaries = buildDesktopActivityOverlayQuotaSummarySnapshots(params.source.quotaSummaries);
+    const quotaSummaries = buildDesktopActivityOverlayQuotaSummarySnapshots(params.source.quotaSummaries, nowMs);
     const completionStates = buildDesktopActivityOverlayCompletionSnapshots({
         candidates: slots.selectedSessions,
         sessionViewModels: selectedSessions,

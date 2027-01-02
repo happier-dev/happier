@@ -5,6 +5,7 @@ import { buildSessionPermissionRespondRpcParamsV1, NativePermissionChoicesV1Sche
 import { SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { presentSessionAwarenessStateV1 } from '@/utils/sessions/sessionUtils';
@@ -1335,6 +1336,36 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
                 sticky: false,
             }),
         ]);
+    });
+
+    it('keeps the quota numbers and dates only the old numbered reading', () => {
+        const now = Date.now();
+        const oldAt = now - 600_000;
+        const meter = { meterId: 'requests', label: 'Requests', remainingPct: 32, utilizationPct: 68,
+            status: 'ok' as const, resetsAt: null };
+        const fresh: ConnectedServiceQuotaSummary = {
+            key: 'fresh', serviceGroupKey: 'happier.agent.claude/anthropic',
+            accountLabel: 'Fresh', accountEmail: null, accountId: 'fresh', recoveryCredits: null,
+            service: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
+            legacyServiceId: 'anthropic', serviceLabel: 'Anthropic', profileId: 'fresh', profileLabel: 'Fresh',
+            planLabel: 'Pro', fetchedAt: now, staleAfterMs: 300_000, primaryMeter: meter, meters: [meter],
+        };
+        const old = { ...fresh, key: 'old', accountId: 'old', profileId: 'old', fetchedAt: oldAt };
+        const planOnly = { ...old, key: 'plan-only', accountId: 'plan-only', profileId: 'plan-only',
+            primaryMeter: null, meters: [] };
+        const snapshot = buildDesktopActivityOverlaySnapshot({
+            source: createOverlaySource({ sessions: [], quotaSummaries: [old, fresh, planOnly] }),
+            activityPolicy: resolveActivitySurfacePolicy({}),
+            desktopPolicy: createDesktopPolicy({ visibilityMode: 'active_sessions' }),
+            nowMs: now,
+        });
+        const summary = (id: string) => snapshot.quotaSummaries.find(row => row.id === id)?.summary;
+        const usage = 'Requests: 32% remaining • 68% used';
+        const oldAsOf = t('settingsOverview.asOf', { time: formatAsOfTime(oldAt) });
+
+        expect(summary('fresh')).toBe(usage);
+        expect(summary('plan-only')).toBe('Pro');
+        expect(summary('old')).toBe(`${usage} • ${oldAsOf}`);
     });
 
     it('does not derive completion cards from stale completion timestamps or generic pending state', () => {

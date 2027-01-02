@@ -138,7 +138,7 @@ it('keeps an account change separate from going on and retries only the refused 
         useUsageLimitAccountChange({ projection: work, lead }), { initialProps: { work: projection } });
     try {
         await waitForHomeGovernance(() => expect(hook.getCurrent().accounts).toEqual([
-            { key: expect.any(String), label: 'alternate', leftRatio: null },
+            { key: expect.any(String), label: 'alternate', leftRatio: null, staleSince: null },
         ]));
         await act(async () => { await hook.getCurrent().change(hook.getCurrent().accounts?.[0]?.key ?? 'missing-account'); });
         expect(hook.getCurrent().rows).toMatchObject([

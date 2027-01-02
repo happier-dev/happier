@@ -188,8 +188,11 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
             </View> : null}
             {shows('ways') ? [FIXTURE_RESET_AT, null].map(resetAtMs => <View key={String(resetAtMs)} style={styles.scene}>
                 <UsageLimitWays projection={limitedWork.projection} leadAgentId="claude" nowMs={FIXTURE_NOW} resetAtMs={resetAtMs}
-                    accounts={resetAtMs ? [{ key: 'shop', label: 'shop@example.com', leftRatio: 0.64 }]
-                        : [{ key: 'shop', label: 'shop@example.com', leftRatio: 0.64 }, { key: 'own', label: 'nora@example.com', leftRatio: 0.2 }]} onUseAccount={noop} onWait={noop} />
+                    accounts={resetAtMs ? [{ key: 'shop', label: 'shop@example.com', leftRatio: 0.64, staleSince: null }]
+                        : [
+                            { key: 'shop', label: 'shop@example.com', leftRatio: 0.64, staleSince: FIXTURE_NOW - 600_000 },
+                            { key: 'own', label: 'nora@example.com', leftRatio: 0.2, staleSince: null },
+                        ]} onUseAccount={noop} onWait={noop} />
             </View>) : null}
             {shows('went-on') ? [wentOn,
                 wentOn.map((row): WorkWentOnRow => row.key === 'checkout' ? { ...row, changed: 'done', wentOn: 'not_seen' } : { ...row, wentOn: 'seen' }),
