@@ -19956,6 +19956,7 @@ const sessionRemotePermissionGrantTranslations = { ja: {
             browserTabsDescription: ({ agent }) => `${agent} は確認なしに、あなたのブラウザのタブを接続し、このセッションのブラウザでページを開き、クリックし、入力できます。セッション › 許可済み で変更できます。`,
             computerTargetsDescription: ({ agent }) => `${agent} は確認なしに、このセッションで使うウィンドウや画面を自由に選べます。デスクトップ全体も含まれます。セッション › 許可済み で変更できます。`,
             computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} は確認なしに、このセッションで使う ${target} のウィンドウや画面を自由に選べます。デスクトップ全体も含まれます。セッション › 許可済み で変更できます。`,
+            helperAnswersDescription: ({ agent }) => `${agent}は、このセッションのすべてのサブエージェントからの質問と許可リクエストに、確認なしで回答できます。セッション › 許可済み で変更できます。`,
             onTargetDescription: ({ agent, action, target }) => `${agent} はこのセッションで確認なしに ${target} で ${action} を実行できます。セッション › 許可済み で変更できます。`,
             approvedOnce: '今回のみ承認しました。このセッション用に保存できなかったため、次回も確認されます。',
             agentFallback: 'エージェント',

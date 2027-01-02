@@ -1424,6 +1424,107 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         ]);
     });
 
+    describe('an Agent asks to answer its own helper', () => {
+        const requestId = 'birch-permission';
+        const question = "printf 'two' > birch-2.txt";
+        const openQuestion = { kind: 'permission_required' as const, requestIds: [requestId] };
+        const helper = { display: { title: 'Birch helper' } };
+
+        async function askToAnswer(answer: Readonly<Record<string, unknown>>, surface: 'card' | 'page' = 'card') {
+            const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+            const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
+            const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+            const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+            const { buildApprovalPreviewSummary } = await import('@happier-dev/protocol/actions/actionExecutor');
+            const { createInboxApprovalArtifactFixture } = await import('@/dev/testkit/fixtures/inboxFixtures');
+            const actionId = 'execution.run.permission.respond';
+            const actionArgs = { runId: runState.runId, requestId, ...answer };
+            const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'session_agent', agentId: 'claude', sessionId: 's1' }, requestedSurface: 'agent',
+                actionId, actionArgs, summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs),
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+                    requestId: 'approval-invocation', serverId, serverIdentityId: 'srv_run_details_' + sequence, machineId: 'm1', sessionId: 's1',
+                    caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+                    target: { kind: 'machine', machineId: 'm1' } } });
+            const artifact = { ...createInboxApprovalArtifactFixture({ id: 'answer-helper', sourceServerId: serverId }),
+                header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval), title: approval.summary };
+            getStorage().setState({ artifacts: { [artifact.id]: artifact } });
+            screen = await renderScreen(surface === 'page' ? <ApprovalDetailScreen artifactId={artifact.id} />
+                : <AppSessionTranscriptSourceProvider sessionId="s1" serverId={serverId}>
+                    <ApprovalPromptCard artifact={artifact} approval={approval} sessionId="s1" chrome="inline" />
+                </AppSessionTranscriptSourceProvider>);
+        }
+
+        it.each([
+            { answer: { approved: true }, title: 'approvals.helperQuestion.allowTitle(agent=Claude,helper=Birch helper)' },
+            { answer: { approved: false }, title: 'approvals.helperQuestion.denyTitle(agent=Claude,helper=Birch helper)' },
+        ])('says who wants what for the open question ($answer.approved)', async ({ answer, title }) => {
+            runState = liveRun({ ...helper, attention: openQuestion });
+            getReply = async () => ({ ...wireResult(), permissionOffers: [
+                { requestId: 'other-permission', tool: 'Bash', arguments: { command: 'other command' }, createdAt: 1 },
+                { requestId, tool: 'Bash', arguments: { command: question }, createdAt: 2 },
+            ] });
+            await askToAnswer(answer);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
+            const text = screen.getTextContent();
+            expect(text).toContain(question);
+            expect(text).not.toContain('other command');
+            expect(text).not.toContain(requestId);
+            expect(text).not.toContain(runState.runId);
+            expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
+            // "Always" says it reaches every helper of this Session, before it is chosen.
+            await screen.pressByTestIdAsync('approvals.session-consent:always');
+            expect(screen.getTextContent()).toContain('sessionRemotePermissionGrants.consent.helperAnswersDescription(agent=Claude)');
+        });
+
+        it.each([
+            { closed: 'answered', run: () => liveRun(helper), message: 'approvals.helperQuestion.answered' },
+            { closed: 'ended', run: () => createRun({ ...helper, status: 'succeeded', finishedAtMs: 2 }), message: 'approvals.helperQuestion.ended' },
+        ])('offers only to close the card once the question is $closed', async ({ run, message }) => {
+            runState = run();
+            for (const surface of ['card', 'page'] as const) {
+                await askToAnswer({ approved: true }, surface);
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
+                const prefix = surface === 'card' ? 'approval-prompt-' : 'approvals.';
+                expect(screen.getTextContent()).toContain('approvals.helperQuestion.closedTitle(agent=Claude,helper=Birch helper)');
+                expect(screen.findByTestId(`${prefix}approve`)).toBeNull();
+                expect(screen.findByTestId('approvals.session-consent')).toBeNull();
+                expect(screen.findByTestId(`${prefix}reject`)).not.toBeNull();
+                expect(screen.getTextContent()).toContain('approvals.dismiss');
+                expect(screen.findByTestId('approvals.status'), 'no open approval beside "nothing is left to do"').toBeNull();
+                await screen.unmount();
+            }
+        });
+
+        it('closes the card when the person answers the question while it is open', async () => {
+            runState = liveRun({ ...helper, attention: openQuestion });
+            getReply = async () => ({ ...wireResult(), permissionOffers: runState.attention
+                ? [{ requestId, tool: 'Bash', arguments: { command: question }, createdAt: 2 }] : [] });
+            await askToAnswer({ approved: true });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(question));
+            runState = liveRun(helper);
+            await act(async () => notifyExecutionRunActivity({ machineId: 'm1', serverId }, { runId: 'run_1' }));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.helperQuestion.answered'));
+            expect(screen.getTextContent()).not.toContain(question);
+            expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+        });
+
+        it.each([
+            { unknown: 'cannot be read', run: () => liveRun(helper), reply: async () => ({ ok: false, error: 'host_unavailable' }) },
+            { unknown: 'is not live on its computer', run: () => liveRun({ ...helper, lifecycle: { v: 1, state: 'recovering' } }), reply: undefined },
+            { unknown: 'still waits without its details', run: () => liveRun({ ...helper, attention: openQuestion }), reply: undefined },
+        ])('keeps the request answerable while the helper $unknown', async ({ run, reply }) => {
+            runState = run();
+            if (reply) getReply = reply;
+            await askToAnswer({ approved: true });
+            await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length).toBeGreaterThan(0));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect(screen.getTextContent()).not.toContain('approvals.helperQuestion');
+            expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).not.toBe(true);
+            expect(screen.findByTestId('approval-prompt-reject')).not.toBeNull();
+        });
+    });
+
     it('receives each committed detached transcript row while its Run is still active', async () => {
         runState = liveRun({ turnInFlight: true });
         const messages = ['The first saved step'];

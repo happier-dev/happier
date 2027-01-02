@@ -19895,6 +19895,7 @@ const sessionRemotePermissionGrantTranslations = { 'zh-Hans': {
             browserTabsDescription: ({ agent }) => `${agent} 可以附加你自己浏览器中的标签页，并在此会话的浏览器中打开网页、点击和输入，无需询问。可在 会话 › 已允许 中更改。`,
             computerTargetsDescription: ({ agent }) => `${agent} 可以为此会话选择任意窗口或屏幕，包括整个桌面，无需询问。可在 会话 › 已允许 中更改。`,
             computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} 可以为此会话选择 ${target} 上的任意窗口或屏幕，包括整个桌面，无需询问。可在 会话 › 已允许 中更改。`,
+            helperAnswersDescription: ({ agent }) => `${agent} 可以直接答复此会话中其所有子代理的问题和权限请求，无需询问你。可在 会话 › 已允许 中更改。`,
             onTargetDescription: ({ agent, action, target }) => `${agent} 可以在此会话中无需询问在 ${target} 上运行 ${action}。可在 会话 › 已允许 中更改。`,
             approvedOnce: '已批准一次。无法为此会话保存；你下次仍会被询问。',
             agentFallback: '智能体',

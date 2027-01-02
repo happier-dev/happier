@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { allowsBrowserStepsV1, COMPUTER_TARGET_SELECT_ACTION_ID, isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { allowsBrowserStepsV1, COMPUTER_TARGET_SELECT_ACTION_ID, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import { isDiscussionTaskReturnApproval, type ApprovalExecutionV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -45,9 +45,9 @@ export type ApprovalSessionConsentChoice = Readonly<{
   /**
    * One yes covers the Browser's steps in this Session. For a step "Always" is the answer unless the person changes it;
    * attaching their own tabs stays "Ask again" until they choose. A yes to the Agent's choice on a computer covers
-   * every window and screen there, not only the one on this request.
+   * every window and screen there, not only the one on this request. Answering a helper reaches every helper of the Session.
    */
-  covers: 'action' | 'browser_steps' | 'browser_tabs' | 'computer_targets';
+  covers: 'action' | 'browser_steps' | 'browser_tabs' | 'computer_targets' | 'helper_answers';
   /** Saves the chosen rung with an Approve, or null when nothing is chosen. Never rejects: a failed save still lets the call be approved once. */
   saveChoice: () => Promise<void> | null;
   saveFailed: boolean;
@@ -140,6 +140,7 @@ export function useApprovalSessionConsentChoiceState(
     value: ApprovalSessionConsentChoiceValue;
   }> | null>(null);
   const covers = actionId === COMPUTER_TARGET_SELECT_ACTION_ID ? 'computer_targets'
+    : actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 ? 'helper_answers'
     : actionId === null || !allowsBrowserStepsV1(actionId) ? 'action'
     : isBrowserStepActionIdV1(actionId) ? 'browser_steps' : 'browser_tabs';
   const [failedKey, setFailedKey] = React.useState<string | null>(null);
@@ -232,6 +233,8 @@ export function ApprovalSessionConsentRow(
           ? t('sessionRemotePermissionGrants.consent.browserTabsDescription', { agent })
           : choice.covers === 'computer_targets'
           ? t('sessionRemotePermissionGrants.consent.computerTargetsDescription', { agent })
+          : choice.covers === 'helper_answers'
+          ? t('sessionRemotePermissionGrants.consent.helperAnswersDescription', { agent })
           : t(
             'sessionRemotePermissionGrants.consent.alwaysDescription',
             { agent, action: props.actionTitle },

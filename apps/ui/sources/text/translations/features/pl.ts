@@ -20042,6 +20042,7 @@ const sessionRemotePermissionGrantTranslations = { pl: {
             browserTabsDescription: ({ agent }) => `${agent} może bez pytania dołączać karty z twojej przeglądarki oraz otwierać strony, klikać i pisać w przeglądarce tej sesji. Zmień to w Sesja › Dozwolone.`,
             computerTargetsDescription: ({ agent }) => `${agent} może bez pytania wybrać dla tej sesji dowolne okno lub ekran, także cały pulpit. Zmień to w Sesja › Dozwolone.`,
             computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} może bez pytania wybrać dla tej sesji dowolne okno lub ekran na ${target}, także cały pulpit. Zmień to w Sesja › Dozwolone.`,
+            helperAnswersDescription: ({ agent }) => `${agent} może bez pytania odpowiadać na pytania i prośby o uprawnienia wszystkich swoich subagentów w tej sesji. Zmień to w Sesja › Dozwolone.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} może uruchamiać ${action} na ${target} w tej sesji bez pytania. Zmień to w Sesja › Dozwolone.`,
             approvedOnce: 'Zatwierdzono raz. Nie udało się zapisać dla tej sesji; zostaniesz zapytany ponownie.',
             agentFallback: 'Agent',

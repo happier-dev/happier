@@ -61,6 +61,7 @@ import { ApprovalLeftMachineRow } from './ApprovalLeftMachineRow';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { useHeldChannelAnswer } from '@/components/sessions/channelAnswers/useHeldChannelAnswer';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails, demoteAskingSessionTarget } from './ActionApprovalFieldsCard';
+import { demoteStatedValues } from './approvalFieldRows';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
 import { readDeploymentReviewApproval, useDeploymentReviewDecision } from './DeploymentReviewApprovalFacts';
 import {
@@ -74,6 +75,7 @@ import { WorkspaceSyncConflictDetailsView } from '@/components/workspaces/sync/W
 import { describeApprovalRequestFields, readDatabaseChangeApprovalTarget, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
 import { ApprovalPreviewSummary, ApprovalPreviewText } from './ApprovalPreviewCard';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { useSteadyHelperQuestion } from './useHelperQuestionApproval';
 import { HandoffTargetConsequencesCard, describeHandoffTargetApproval } from './HandoffTargetConsequencesCard';
 import { readComputerActLine } from './ComputerActionApprovalCard';
 import { CapabilityEnableDetailsDecisions } from '@/components/sessions/capabilities/CapabilityEnableApproval';
@@ -642,6 +644,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     viewerOwnsSession: session?.access?.role === 'owner',
   });
   const question = readApprovalQuestionKey(props.artifactId, automaticChecks);
+  const helperQuestion = useSteadyHelperQuestion(review?.helperQuestion ?? null, isDeciding || decidingHere || recordedAnswer?.question === question);
+  const helperQuestionClosed = helperQuestion?.closed === true;
   // A public link's approval holds the choice of its visuals' network access (owner ruling, 15 December).
   const heldByChecks = readApprovalAutomaticChecksDecision(automaticChecks);
   const publicLinkAsks = viewerMayDecide && !approvalRouteUnavailable && (!approvalWithheld || subjectResolving) && recordedAnswer?.question !== question
@@ -650,8 +654,11 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     request: publicLinkAsks && parsed?.kind === 'built_in' ? parsed.request : null });
   const publicLinkWithheld = publicLink !== null && publicLink.review === null;
   const holdsNetworkChoice = publicLink !== null;
-  const decidedFields = React.useMemo(() => holdsNetworkChoice && shownActionFields
-    ? withoutPublicLinkApprovalFacts(shownActionFields) : shownActionFields, [holdsNetworkChoice, shownActionFields]);
+  const statedByHelperQuestion = helperQuestion !== null;
+  const decidedFields = React.useMemo(() => !shownActionFields ? shownActionFields
+    : statedByHelperQuestion ? demoteStatedValues(shownActionFields)
+    : holdsNetworkChoice ? withoutPublicLinkApprovalFacts(shownActionFields) : shownActionFields,
+    [holdsNetworkChoice, shownActionFields, statedByHelperQuestion]);
   // An answer to somebody outside is read, changed and sent as the letter it is.
   const heldAnswer = useHeldChannelAnswer(parsed?.kind === 'target' ? parsed.request : null,
     isDeciding || !viewerMayDecide || approvalRouteUnavailable || computerDeleted);
@@ -886,11 +893,11 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const statusFollowsFacts = (deploymentDecision !== null || confidentialApproval !== null || confidentialInputs !== null)
     && parsed.request.status === 'open';
   const open = parsed.request.status === 'open' && !answeredWhileOpen;
-  const resultDestination = open ? openResultDestination : null;
+  const resultDestination = open && !helperQuestionClosed ? openResultDestination : null;
   const settingsRestoreConflict = parsed.kind === 'built_in' ? readAccountSettingsHistoryRestoreApprovalConflict(parsed.request) : undefined;
   const requestNotice = Boolean(settledStatement || runningStatement || fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
     || computerNotice || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable || resultDestination);
-  const previewShown = parsed.kind === 'built_in' && Boolean(previewSummary) && !deploymentDecision && !computerAction && !fileEditor;
+  const previewShown = parsed.kind === 'built_in' && Boolean(helperQuestion ?? previewSummary) && !deploymentDecision && !computerAction && !fileEditor;
   // A request with nothing else to say reads its status as one header fact, not a section of one row, while it waits and
   // after it settles, so Executed or Declined replaces Pending in place (DESIGN-ACCEPT-7 NF-24). A settled request whose
   // delivery or accepted operation has its own row keeps the section.
@@ -909,7 +916,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       {/* A family presenter (deploy, Computer) says what is asked; the Action's generic summary would lead with agent-facing text. */}
       {parsed.kind === 'built_in' && previewShown ? (
         <SectionContentRow testID="approvals.preview">
-          <ApprovalPreviewSummary preview={parsed.request.preview} request={parsed.request} serverId={approvalServerId} />
+          {helperQuestion ? <ApprovalPreviewText summary={helperQuestion.text} />
+            : <ApprovalPreviewSummary preview={parsed.request.preview} request={parsed.request} serverId={approvalServerId} />}
         </SectionContentRow>
       ) : null}
       {resultDestination ? (
@@ -927,7 +935,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
           showChevron={false}
         />
       ) : null}
-      <Item
+      {/* "Needs your approval" would contradict "nothing is left to do". */}
+      {open && helperQuestionClosed ? null : <Item
         testID="approvals.status"
         title={t('approvals.fieldStatus')}
         // Said once: the header carries it when it can.
@@ -941,7 +950,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         detailStyle={displayStatus === 'failed' ? { color: theme.colors.state.danger.textForeground } : undefined}
         mode="info"
         showChevron={false}
-      />
+      />}
       {deliveryReceipt ? (
         <Item testID="approvals.result-delivery" title={t('runs.delivery.title')}
           detail={deliveryReceipt.detail} subtitle={deliveryReceipt.subtitle}
@@ -1028,10 +1037,10 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       destructive={(targetPresentation.decision?.destructive === true || fileEditor?.destructive === true) && !consent && !checking}
       irreversible={(review?.irreversible === true || targetPresentation.irreversible) && !confidentialAction && !consent && !checking}
       // A name still loading is already said on its row; a line that comes and goes here would move the buttons.
-      note={!consent && !checking && approveDisabled && !subjectResolving ? approveWithheldReason : null}
+      note={!consent && !checking && !helperQuestionClosed && approveDisabled && !subjectResolving ? approveWithheldReason : null}
       noteTestID="approvals.approve-disabled-note"
       layout={compactViewport || handoffTargetPresentation ? 'stacked' : 'inline'}
-      approve={computerDeleted || editorApprovalUnavailable || invocationUnavailable || checking ? undefined : consent ? (canAllow ? {
+      approve={computerDeleted || helperQuestionClosed || editorApprovalUnavailable || invocationUnavailable || checking ? undefined : consent ? (canAllow ? {
         testID: 'approvals.approve', label: t('workflows.triggers.checks.allow'),
         disabled: isDeciding || approvalRouteUnavailable,
         onPress: () => { void checks.answerConsent('allow'); },
@@ -1052,7 +1061,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         disabled: isDeciding || approvalRouteUnavailable,
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
         onPress: () => { void checks.answerConsent('skip'); } } : { testID: 'approvals.reject',
-        label: override ? viewerDecision.label
+        label: helperQuestionClosed ? t('approvals.dismiss') : override ? viewerDecision.label
           : heldAnswer?.keepLabel ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject
             ?? (viewerDecision.decision === 'reject' ? viewerDecision.label : undefined),
         disabled: isDeciding || approvalRouteUnavailable,
@@ -1061,7 +1070,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   ) : null;
   // An Agent enable request answers "Always in <place>" through its own controller, so it offers no Session row.
   const sessionConsent = !approvedRun && !capabilityEnable && (decisionBar || sessionConsentChoice.saveFailed) ? (
-    <ApprovalSessionConsentRow choice={sessionConsentChoice} open={Boolean(decisionBar) && !consent && !checking && !override && !editorApprovalUnavailable}
+    <ApprovalSessionConsentRow choice={sessionConsentChoice} open={Boolean(decisionBar) && !consent && !checking && !override && !editorApprovalUnavailable && !helperQuestionClosed}
       agentLabel={describeApprovalAgent(parsed.request.createdBy.agentId)} actionTitle={actionValue}
       disabled={isDeciding || approveDisabled} />
   ) : null;
@@ -1199,9 +1208,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     kind: 'ready' as const,
     // A Computer ask is titled by its host-stamped act, never by the agent's own summary (lab computer CSp).
     // A reviewed deploy's decision is the request's own title (its tab and Inbox row read the same one).
-    title: projectCommandTitle ?? (computerAction ? readComputerActLine(computerAction) : null)
+    title: helperQuestion?.title ?? projectCommandTitle ?? (computerAction ? readComputerActLine(computerAction) : null)
       ?? targetPresentation.title ?? (requestTitle.title || t('approvals.untitled')),
-    description: (parsed.request.status === 'open' ? deploymentDecision?.description : undefined) ?? (fileEditor ? fileEditor.summary ?? undefined
+    description: (parsed.request.status === 'open' ? deploymentDecision?.description : undefined) ?? (helperQuestion ? undefined : fileEditor ? fileEditor.summary ?? undefined
       : targetPresentation.detail ?? (parsed.kind === 'target' && parsed.request.detail
       ? parsed.request.detail
       : requestTitle.detail ?? undefined)),
@@ -1229,9 +1238,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     displayStatus, executionFailure,
     pendingOverrideStatus: override ? pendingDecisionStatus : undefined,
     /** The host can offer ordinary one-press approval without answering a check. */
-    approvable: !computerDeleted && !approvedRun && Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
+    approvable: !computerDeleted && !helperQuestionClosed && !approvedRun && Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
     /** Why the host leaves ordinary approval for Review, if there is a reason to show. */
-    approveWithheldReason: approveWithheldReason ?? (override
+    approveWithheldReason: (helperQuestionClosed ? helperQuestion.text : approveWithheldReason) ?? (override
       ? t('workflows.triggers.checks.overrideTitle', { workflow: t('workflows.triggers.checks.aCheckLead') }) : null),
     /** Waits for the one person who asked (C7); a host deciding several requests at once leaves it out. */
     awaitsRequester: requesterConfirmation !== null,

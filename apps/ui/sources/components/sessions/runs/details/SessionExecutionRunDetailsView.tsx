@@ -4,7 +4,7 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStopResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStopResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunCancelTurnResponseSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
@@ -145,6 +145,7 @@ import { deriveTranscriptInteraction, isSessionWriteKnownDenied } from '@/utils/
 import { requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { readWorkspaceExecutionRun } from '@/components/sessions/runs/readWorkspaceExecutionRun';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useSetting } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -468,19 +469,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
-    const readWorkspaceRun = React.useCallback(async (request: ExecutionRunGetRequest, signal?: AbortSignal) => {
-        try {
-            if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
-            const result = await workspaceRunExecuteAction('execution.run.get', { sessionId: null, ...request }, { ...runOperation, signal });
-            if (!result.ok) return result;
-            const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(result.result);
-            return parsed.success ? { ok: true as const, ...parsed.data }
-                : { ok: false as const, error: t('runs.runDetails.failedToLoad'), errorCode: 'execution_run_invalid_response' };
-        } catch (error) {
-            return { ok: false as const, error: error instanceof Error ? error.message : t('runs.runDetails.failedToLoad'),
-                errorCode: 'execution_run_target_unavailable' };
-        }
-    }, [workspaceRunExecuteAction, runOperation]);
+    const readWorkspaceRun = React.useCallback((request: ExecutionRunGetRequest, signal?: AbortSignal) =>
+        readWorkspaceExecutionRun(workspaceRunExecuteAction, request, { ...runOperation, signal }), [workspaceRunExecuteAction, runOperation]);
 
     const readRun = React.useCallback(async (controller: AbortController, generation: number, reason?: 'prompt' | 'settled_turn' | 'refresh') => {
         const isCurrentRequest = () => !controller.signal.aborted && loadGenerationRef.current === generation;

@@ -81,6 +81,11 @@ export function demoteSelfReferences(presentation: ApprovalFieldsPresentation, a
     return { ...presentation, rows: presentation.rows.map(row => isSelf(row) ? { ...row, technical: true as const } : row) };
 }
 
+/** A request whose own words already say everything there is to judge keeps its operands' ids in Technical details. */
+export function demoteStatedValues(presentation: ApprovalFieldsPresentation): ApprovalFieldsPresentation {
+    return { ...presentation, rows: presentation.rows.map(row => row.kind === 'value' ? { ...row, technical: true as const } : row) };
+}
+
 /**
  * Two values no person reads are mechanism, not facts to judge: a stored envelope (a contributed Action's declared
  * field pointing at a versioned object, `{"v":1,"repositoryId":…}`) and a server-minted record id with no reference

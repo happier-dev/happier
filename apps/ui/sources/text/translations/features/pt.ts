@@ -20004,6 +20004,7 @@ const sessionRemotePermissionGrantTranslations = { pt: {
             browserTabsDescription: ({ agent }) => `${agent} pode anexar abas do seu navegador e abrir páginas, clicar e digitar no navegador desta sessão sem perguntar. Altere em Sessão › Permitido.`,
             computerTargetsDescription: ({ agent }) => `${agent} pode escolher qualquer janela ou tela para esta sessão, também a área de trabalho inteira, sem perguntar. Altere em Sessão › Permitido.`,
             computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} pode escolher qualquer janela ou tela em ${target} para esta sessão, também a área de trabalho inteira, sem perguntar. Altere em Sessão › Permitido.`,
+            helperAnswersDescription: ({ agent }) => `${agent} pode responder às perguntas e aos pedidos de permissão de todos os seus subagentes nesta sessão sem perguntar. Altere em Sessão › Permitido.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} pode executar ${action} em ${target} nesta sessão sem perguntar. Altere em Sessão › Permitido.`,
             approvedOnce: 'Aprovado uma vez. Não foi possível salvar para esta sessão; você será perguntado novamente.',
             agentFallback: 'O agente',

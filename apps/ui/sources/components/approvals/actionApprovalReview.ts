@@ -30,6 +30,7 @@ import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDe
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
 import { readActionApprovalConfirmLabel, readActionApprovalSubject, readTeamSeatApprovalWithheld } from './actionApprovalPresentation';
 import { useApprovalAccountSignInReading, useApprovalReferenceLookup } from './approvalReferenceReading';
+import { useHelperQuestionApproval, type HelperQuestionApproval } from './useHelperQuestionApproval';
 import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
@@ -95,6 +96,8 @@ export type ActionApprovalReview = Readonly<{
     /** Only an Action that declares it cannot be undone; never inferred from danger or policy. */
     irreversible: boolean;
     workspaceFileSource: ReturnType<typeof readApprovalFileSource>;
+    /** An Agent answering its own helper's question, read where the helper runs; null while that can't be read. */
+    helperQuestion: HelperQuestionApproval | null;
 }>;
 
 function readRetainedSetupRequest(request: ApprovalRequest | null) {
@@ -150,10 +153,14 @@ export function useActionApprovalReview(request: ApprovalRequest | null, serverI
         operationId: setup?.heldOperationId ?? '',
     });
     const effectiveRetained = setup ? retained : null;
-    return React.useMemo(
+    const review = React.useMemo(
         () => (request ? readActionApprovalReview(request, effectiveRetained, unnamedSubject, subjectResolving) : null),
         [request, effectiveRetained, language, unnamedSubject, subjectResolving],
     );
+    const helperQuestion = useHelperQuestionApproval(request, subjectServerId);
+    return React.useMemo(() => review && helperQuestion
+        // A question that is gone is no longer one quick Approve away.
+        ? { ...review, helperQuestion, simple: review.simple && !helperQuestion.closed } : review, [helperQuestion, review]);
 }
 
 /** The doc-edit family reads one resolved proposal for retained and immediate review. */
@@ -217,5 +224,5 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         experiment, approveVerb: experiment ? t('experiments.chooseHow') : petImport ? t('settingsPets.store.add')
             : describeDeploymentBackupConfigureDecision(request.actionId, request.actionArgs)?.approve
             ?? (spec ? readActionApprovalConfirmLabel(spec.id, display.preview) : null),
-        irreversible: spec?.irreversible === true };
+        irreversible: spec?.irreversible === true, helperQuestion: null };
 }

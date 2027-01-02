@@ -20013,6 +20013,7 @@ const sessionRemotePermissionGrantTranslations = { de: {
             browserTabsDescription: ({ agent }) => `${agent} kann ohne Rückfrage Tabs aus deinem eigenen Browser anhängen und im Browser dieser Session Seiten öffnen, klicken und tippen. Ändern unter Session › Erlaubt.`,
             computerTargetsDescription: ({ agent }) => `${agent} kann für diese Session ohne Rückfrage jedes Fenster und jeden Bildschirm wählen, auch den ganzen Desktop. Ändern unter Session › Erlaubt.`,
             computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} kann für diese Session ohne Rückfrage jedes Fenster und jeden Bildschirm auf ${target} wählen, auch den ganzen Desktop. Ändern unter Session › Erlaubt.`,
+            helperAnswersDescription: ({ agent }) => `${agent} darf Fragen und Berechtigungsanfragen aller eigenen Subagents in dieser Session beantworten, ohne dich zu fragen. Ändern unter Session › Erlaubt.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} kann ${action} auf ${target} in dieser Session ohne Rückfrage ausführen. Ändern unter Session › Erlaubt.`,
             approvedOnce: 'Einmal genehmigt. Für diese Session konnte es nicht gespeichert werden; du wirst erneut gefragt.',
             agentFallback: 'Der Agent',

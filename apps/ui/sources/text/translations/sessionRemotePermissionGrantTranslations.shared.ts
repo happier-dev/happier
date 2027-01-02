@@ -55,6 +55,7 @@ export type SessionRemotePermissionGrantTranslations = Readonly<{
         browserTabsDescription: (params: Readonly<{ agent: string }>) => string;
         computerTargetsDescription: (params: Readonly<{ agent: string }>) => string;
         computerTargetsOnTargetDescription: (params: Readonly<{ agent: string; target: string }>) => string;
+        helperAnswersDescription: (params: Readonly<{ agent: string }>) => string;
         onTargetDescription: (params: Readonly<{ agent: string; action: string; target: string }>) => string;
         approvedOnce: string;
         agentFallback: string;
@@ -114,6 +115,7 @@ export const sessionRemotePermissionGrantTranslationsEnglish = { en: {
             browserTabsDescription: ({ agent }) => `${agent} can attach tabs from your own browser, and open pages, click and type in this Session’s Browser without asking. Change it in Session › Allowed.`,
             computerTargetsDescription: ({ agent }) => `${agent} can choose any window or screen for this Session, also the whole desktop, without asking. Change it in Session › Allowed.`,
             computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} can choose any window or screen on ${target} for this Session, also the whole desktop, without asking. Change it in Session › Allowed.`,
+            helperAnswersDescription: ({ agent }) => `${agent} can answer questions and permission requests from all its subagents in this Session without asking you. Change it in Session › Allowed.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} can run ${action} on ${target} in this Session without asking. Change it in Session › Allowed.`,
             approvedOnce: 'Approved once. Couldn’t save it for this Session; you’ll be asked again.',
             agentFallback: 'The agent',
