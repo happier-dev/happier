@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "无法对提案做出决定。",
   "plugins.design.ui.theCopyCouldNotBeSaved": "无法将副本保存到 Happier Home。",
   "plugins.design.ui.copySavedToHappierHome": "副本已保存到 Happier Home。",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "副本已保存到 Happier Home，但不包含无法从检出目录读取的未使用上传。",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "批准请求以完成副本的保存。",
   "plugins.design.ui.sharingCouldNotBeOpened": "无法打开共享设置。",
   "plugins.design.ui.shareWork": "共享设计",

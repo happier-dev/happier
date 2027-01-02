@@ -5585,7 +5585,9 @@ describe('Studio tools on a brand-new Work', () => {
         onTestFinished(async () => { lifetime.abort(); await rm(directory, { recursive: true, force: true }); });
         const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
         if (!disk) throw new Error('Temporary checkout could not be opened.');
+        const readPaths: string[] = [];
         const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+            readPaths.push(...paths);
             return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
         } };
         const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/pricing/work.json' } as const;
@@ -5648,7 +5650,7 @@ describe('Studio tools on a brand-new Work', () => {
         const read = async () => DesignRepoWorkReadResultSchema.parse(
             await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
         );
-        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies, directory };
+        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies, directory, readPaths };
     }
 
     const checkoutPictures = [
@@ -6442,39 +6444,123 @@ describe('Studio tools on a brand-new Work', () => {
         expect(texts).toEqual(expect.arrayContaining(['My heading', 'My note']));
     });
 
-    it.each([true, false])('keeps already read checkout uploads in an offline recovery copy (%s)', async openUploads => {
-        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
-        const { opened, invoke, siblingId, copies } = await checkoutStudioFixture(image);
-        expect(opened.media?.assets.has(image.assetId) ?? false).toBe(false);
-        let offline = false;
-        let onlineUploadReads = 0;
-        const studio = await mountBlank({ opened, executeAction: async (id, value) => {
-            if (id === 'discussion.list') return emptyDiscussions;
-            if (offline && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.read)) {
-                throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
-            }
-            if (id === DESIGN_ACTION_IDS.read && (value as { includeAssets?: boolean }).includeAssets === true) onlineUploadReads++;
-            return invoke(id, value);
+    it('saves an unplaced checkout picture with the conflict draft and places it after reopening in Home', async () => {
+        const placed = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const unplaced = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        const { ref, directory, opened, invoke, editFrameFile, siblingId, copies, readPaths } = await checkoutStudioFixture(placed, undefined, unplaced);
+        const unplacedFile = opened.repoSaveBasis.assetFiles![unplaced.assetId]!;
+        const unplacedReads = () => readPaths.filter(path => path.endsWith(unplacedFile)).length;
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        let reopened: Awaited<ReturnType<typeof mountBlank>> | undefined;
+        let home: DesignArtifactEditorOpened | undefined;
+        const studio = await mountBlank({ opened, onStatus, executeAction: async (id, value) =>
+            id === 'discussion.list' ? emptyDiscussions : invoke(id, value),
+        openWork: async artifactId => {
+            home = { ...copies.get(artifactId)!, canEdit: true };
+            reopened = await mountBlank({ opened: home, reopen: async () => home!, executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id !== DESIGN_ACTION_IDS.edit) throw new Error('Checkout unavailable after reopening the Home copy.');
+                const edit = value as { frameId: string; operations: unknown; mutationId: string };
+                const operations = DesignLayerEditBatchV1Schema.parse(edit.operations);
+                const revision = { headerVersion: 1, bodyVersion: 2 };
+                const { work, inverse } = editDesignWorkLayers(home!.work, edit.frameId, operations, revision.bodyVersion);
+                home = { ...home!, work, revision };
+                return { verdict: 'committed', mutationId: edit.mutationId, revision, frameRevision: work.frames[edit.frameId]!.frameRevision,
+                    result: { inverse } };
+            } });
         } });
-        if (openUploads) {
-            const panel = await openInsertPanel(studio.host, 'uploads');
-            await vi.waitFor(() => expect(panel.querySelector('img')?.src).toMatch(/^data:image\/png/));
-            expect(onlineUploadReads).toBe(1);
-            await act(async () => panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-        }
-        offline = true;
-        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Offline draft');
+        expect(unplacedReads()).toBe(0);
+        await editFrameFile(siblingId, importDesignHtml('<h1 data-node-id="checkout-title">Peer checkout</h1>'));
+        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Local checkout draft');
         await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        expect(unplacedReads()).toBe(0);
+        const { writeFile } = await import('node:fs/promises');
+        const placedFile = opened.repoSaveBasis.assetFiles![placed.assetId]!;
+        await writeFile(resolve(directory, ref.path, '..', placedFile), unplaced.bytes);
         await act(async () => studio.button('Save copy to Happier Home').click());
-        await vi.waitFor(() => expect(copies.size).toBe(1));
+        await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith(
+            'Copy saved to Happier Home.', expect.objectContaining({ label: 'Open' }),
+        ));
         const copy = [...copies.values()][0]!;
-        expect(Object.values(copy.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
-            expect.objectContaining({ kind: 'text', text: 'Offline draft' }),
-        );
-        expect(copy.work.assets).toEqual(openUploads ? [image.assetId] : []);
-        expect(copy.media?.assets.get(image.assetId)?.bytes).toEqual(openUploads ? image.bytes : undefined);
-        expect(onlineUploadReads).toBe(openUploads ? 1 : 0);
+        expect(copy.work.assets).toEqual([placed.assetId, unplaced.assetId]);
+        expect([placed, unplaced].map(asset => copy.media?.assets.get(asset.assetId)?.bytes)).toEqual(checkoutPictures);
+        expect(unplacedReads()).toBe(1);
+
+        await act(async () => onStatus.mock.lastCall![1]!.run());
+        expect(checkoutLayer(reopened!.host, siblingId, 'h1').textContent).toBe('Local checkout draft');
+        const panel = await openInsertPanel(reopened!.host, 'uploads');
+        const source = `data:image/png;base64,${btoa(String.fromCharCode(...unplaced.bytes))}`;
+        const choice = await vi.waitFor(() => {
+            const found = [...panel.querySelectorAll<HTMLButtonElement>('button[aria-label="Image"]')]
+                .find(button => button.querySelector('img')?.src === source);
+            expect(found).toBeDefined();
+            return found!;
+        });
+        await act(async () => choice.click());
+        await vi.waitFor(() => expect(Object.values(home!.work.frames).flatMap(frame => Object.values(frame.layerTree.nodes)))
+            .toContainEqual(expect.objectContaining({ tag: 'img', assetId: unplaced.assetId })));
+        expect(unplacedReads()).toBe(1);
     });
+
+    it.each(['already read', 'checkout offline', 'removed from checkout'] as const)(
+        'saves a checkout recovery copy and reports missing unused uploads (%s)',
+        async recovery => {
+            const openUploads = recovery === 'already read';
+            const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+            const { ref, directory, opened, invoke, siblingId, copies } = await checkoutStudioFixture(image);
+            expect(opened.media?.assets.has(image.assetId) ?? false).toBe(false);
+            let offline = false;
+            let fullReads = 0;
+            let completedFullReads = 0;
+            const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+            const openWork = vi.fn(async (_artifactId: string) => {});
+            const studio = await mountBlank({ opened, onStatus, openWork, executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                const fullRead = id === DESIGN_ACTION_IDS.read && (value as { includeAssets?: boolean }).includeAssets === true;
+                if (fullRead) fullReads++;
+                if (offline && (id === DESIGN_ACTION_IDS.edit || (recovery === 'checkout offline' && id === DESIGN_ACTION_IDS.read))) {
+                    throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
+                }
+                const result = await invoke(id, value);
+                if (fullRead) completedFullReads++;
+                return result;
+            } });
+            if (openUploads) {
+                const panel = await openInsertPanel(studio.host, 'uploads');
+                await vi.waitFor(() => expect(panel.querySelector('img')?.src).toMatch(/^data:image\/png/));
+                expect(fullReads).toBe(1);
+                await act(async () => panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+            }
+            offline = true;
+            await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Offline draft');
+            await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+            if (recovery === 'removed from checkout') {
+                const { writeFile } = await import('node:fs/promises');
+                const { decodeDesignRepoManifest } = await import('../artifacts/designRepoFormat.js');
+                const file = resolve(directory, ref.path);
+                const manifest = decodeDesignRepoManifest(await readFile(file)).value;
+                delete manifest.assets[image.assetId];
+                await writeFile(file, JSON.stringify(manifest));
+            }
+            expect(fullReads).toBe(openUploads ? 1 : 0);
+            await act(async () => studio.button('Save copy to Happier Home').click());
+            await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith(
+                openUploads ? 'Copy saved to Happier Home.' : 'Copy saved to Happier Home without unused uploads that couldn’t be read from the checkout.',
+                expect.objectContaining({ label: 'Open' }),
+            ));
+            expect(copies.size).toBe(1);
+            const [artifactId, copy] = [...copies.entries()][0]!;
+            expect(Object.values(copy.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
+                expect.objectContaining({ kind: 'text', text: 'Offline draft' }),
+            );
+            expect(copy.work.assets).toEqual(openUploads ? [image.assetId] : []);
+            expect(copy.media?.assets.get(image.assetId)?.bytes).toEqual(openUploads ? image.bytes : undefined);
+            expect(fullReads).toBe(1);
+            expect(completedFullReads).toBe(recovery === 'checkout offline' ? 0 : 1);
+            await act(async () => onStatus.mock.lastCall![1]!.run());
+            expect(openWork).toHaveBeenCalledWith(artifactId);
+        },
+    );
 
     it.each(['Uploads', 'Refresh checkout'] as const)('pairs checkout picture bytes with their observations after %s', async route => {
         const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
@@ -6716,6 +6802,7 @@ describe('Studio tools on a brand-new Work', () => {
         expect.soft(source(), 'the refused draft').toBe(url(local));
 
         await press('Save copy to Happier Home');
+        await vi.waitFor(() => expect(copies.size).toBe(1));
         expect.soft([...copies.values()][0]?.media?.assets.get(local.assetId)?.bytes, 'the copied draft').toEqual(local.bytes);
         await press('Refresh');
         const pricing = [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-pg')]
@@ -6817,6 +6904,7 @@ describe('Studio tools on a brand-new Work', () => {
             const localUrl = 'data:image/png;base64,' + btoa(String.fromCharCode(...added.bytes));
             expect.soft(src(), 'the refused picture').toBe(localUrl);
             await act(async () => studio.button('Save copy to Happier Home').click());
+            await vi.waitFor(() => expect(copies.size).toBe(1));
             expect([...copies.values()][0]?.media?.assets.get(added.assetId)?.bytes).toEqual(added.bytes);
             await act(async () => studio.button('Refresh').click());
             await vi.waitFor(() => expect(src()).toBe('data:image/png;base64,' + btoa(String.fromCharCode(...peer.bytes))));

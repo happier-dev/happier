@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "Не удалось принять решение по предложению.",
   "plugins.design.ui.theCopyCouldNotBeSaved": "Не удалось сохранить копию в Happier Home.",
   "plugins.design.ui.copySavedToHappierHome": "Копия сохранена в Happier Home.",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "Копия сохранена в Happier Home без неиспользуемых загрузок, которые не удалось прочитать из рабочей копии.",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "Одобрите запрос, чтобы завершить сохранение копии.",
   "plugins.design.ui.sharingCouldNotBeOpened": "Не удалось открыть настройки доступа.",
   "plugins.design.ui.shareWork": "Поделиться дизайном",

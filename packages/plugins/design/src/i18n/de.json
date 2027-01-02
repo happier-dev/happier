@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "Über den Vorschlag konnte nicht entschieden werden.",
   "plugins.design.ui.theCopyCouldNotBeSaved": "Die Kopie konnte nicht im Happier Home gespeichert werden.",
   "plugins.design.ui.copySavedToHappierHome": "Kopie im Happier Home gespeichert.",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "Kopie im Happier Home gespeichert, ohne unbenutzte Uploads, die sich nicht aus dem Checkout lesen ließen.",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "Gib die Anfrage frei, um die Kopie fertig zu speichern.",
   "plugins.design.ui.sharingCouldNotBeOpened": "„Teilen“ konnte nicht geöffnet werden.",
   "plugins.design.ui.shareWork": "Design teilen",

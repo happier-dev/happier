@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "Impossibile decidere sulla proposta.",
   "plugins.design.ui.theCopyCouldNotBeSaved": "Impossibile salvare la copia in Happier Home.",
   "plugins.design.ui.copySavedToHappierHome": "Copia salvata in Happier Home.",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "Copia salvata in Happier Home senza i caricamenti inutilizzati che non è stato possibile leggere dalla copia di lavoro.",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "Approva la richiesta per finire di salvare la copia.",
   "plugins.design.ui.sharingCouldNotBeOpened": "Impossibile aprire la condivisione.",
   "plugins.design.ui.shareWork": "Condividi design",

@@ -2174,15 +2174,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       await pending;
       if (!root || input.signal.aborted) return;
-      const draft = Boolean(repo.failure || restoredCheckoutDraft());
+      const draft = repo.failure || restoredCheckoutDraft() ? { title, draft: work, repoTokenModes } : undefined;
+      let copyMedia = media;
+      let omittedUploads = false;
+      if (draft) {
+        const missingIds = new Set(draft.draft.assets.filter(id => !copyMedia?.assets.has(id)));
+        if (missingIds.size > 0) {
+          // A checkout read failure can still leave enough local media to save the draft.
+          const checkout = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal, true).catch(() => undefined);
+          if (!root || input.signal.aborted) return;
+          if (checkout?.media) {
+            copyMedia = mergeDesignPackageMedia(copyMedia, {
+              assets: [...checkout.media.assets.values()].filter(asset => missingIds.has(asset.assetId)),
+              faces: checkout.media.fontFaces.filter(face => missingIds.has(face.assetId)),
+            });
+          }
+          omittedUploads = [...missingIds].some(id => !copyMedia?.assets.has(id));
+        }
+      }
       const result = draft && input.binary
         ? await createHostedDesignWork(input.binary, input.executeAction,
-            prepareDesignRepoDraftCopy({ title, draft: work, repoTokenModes, media }), input.signal)
+            prepareDesignRepoDraftCopy({ ...draft, media: copyMedia }), input.signal)
         : await input.executeAction(DESIGN_ACTION_IDS.copyToAccount, {
             ref: repo.ref, ...(draft ? {
-              title, draft: work as unknown as JsonValue,
-              ...(repoTokenModes ? { repoTokenModes: repoTokenModes as unknown as JsonValue } : {}),
-              ...(media ? { media: encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
+              title: draft.title, draft: draft.draft as unknown as JsonValue,
+              ...(draft.repoTokenModes ? { repoTokenModes: draft.repoTokenModes as unknown as JsonValue } : {}),
+              ...(copyMedia ? { media: encodeDesignRepoActionMedia({ assets: copyMedia.assets.values(), fontFaces: copyMedia.fontFaces }) } : {}),
             } : {}),
           }, options);
       if (awaitingApproval(result, 'copy')) return;
@@ -2193,7 +2210,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const { artifactId } = ref;
       const openWork = input.openWork;
       if (root && !input.signal.aborted) {
-        input.onStatus(say('plugins.design.ui.copySavedToHappierHome', 'Copy saved to Happier Home.'), openWork ? { label: say('plugins.design.ui.open', 'Open'), run: () => openWork(artifactId) } : undefined);
+        const message = omittedUploads
+          ? say('plugins.design.ui.copySavedWithoutUnusedUploads', 'Copy saved to Happier Home without unused uploads that couldn’t be read from the checkout.')
+          : say('plugins.design.ui.copySavedToHappierHome', 'Copy saved to Happier Home.');
+        input.onStatus(message, openWork ? { label: say('plugins.design.ui.open', 'Open'), run: () => openWork(artifactId) } : undefined);
       }
     } finally {
       copyingToHome = false;

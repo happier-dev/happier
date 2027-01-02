@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "提案の判断を反映できませんでした。",
   "plugins.design.ui.theCopyCouldNotBeSaved": "コピーを Happier Home に保存できませんでした。",
   "plugins.design.ui.copySavedToHappierHome": "コピーを Happier Home に保存しました。",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "チェックアウトから読み込めなかった未使用のアップロードを除いて、コピーを Happier Home に保存しました。",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "コピーの保存を完了するには、リクエストを承認してください。",
   "plugins.design.ui.sharingCouldNotBeOpened": "共有を開けませんでした。",
   "plugins.design.ui.shareWork": "デザインを共有",

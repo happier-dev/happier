@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "No s’ha pogut decidir sobre la proposta.",
   "plugins.design.ui.theCopyCouldNotBeSaved": "No s’ha pogut desar la còpia a Happier Home.",
   "plugins.design.ui.copySavedToHappierHome": "La còpia s’ha desat a Happier Home.",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "La còpia s’ha desat a Happier Home sense les pujades no utilitzades que no s’han pogut llegir de la còpia local.",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "Aprova la sol·licitud per acabar de desar la còpia.",
   "plugins.design.ui.sharingCouldNotBeOpened": "No s’han pogut obrir les opcions de compartició.",
   "plugins.design.ui.shareWork": "Comparteix el disseny",

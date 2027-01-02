@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "Nie udało się rozstrzygnąć propozycji.",
   "plugins.design.ui.theCopyCouldNotBeSaved": "Nie udało się zapisać kopii w Happier Home.",
   "plugins.design.ui.copySavedToHappierHome": "Kopię zapisano w Happier Home.",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "Kopię zapisano w Happier Home bez nieużywanych przesłanych plików, których nie udało się odczytać z kopii roboczej.",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "Zatwierdź prośbę, aby dokończyć zapisywanie kopii.",
   "plugins.design.ui.sharingCouldNotBeOpened": "Nie udało się otworzyć udostępniania.",
   "plugins.design.ui.shareWork": "Udostępnij projekt",

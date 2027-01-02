@@ -1565,6 +1565,7 @@
   "plugins.design.ui.theProposalCouldNotBe": "Impossible de statuer sur la proposition.",
   "plugins.design.ui.theCopyCouldNotBeSaved": "Impossible d’enregistrer la copie dans Happier Home.",
   "plugins.design.ui.copySavedToHappierHome": "Copie enregistrée dans Happier Home.",
+  "plugins.design.ui.copySavedWithoutUnusedUploads": "Copie enregistrée dans Happier Home, sans les fichiers importés inutilisés qui n’ont pas pu être lus dans la copie locale.",
   "plugins.design.ui.approveTheRequestToFinishSavingTheCopy": "Approuve la demande pour finir d’enregistrer la copie.",
   "plugins.design.ui.sharingCouldNotBeOpened": "Impossible d’ouvrir le partage.",
   "plugins.design.ui.shareWork": "Partager le design",
