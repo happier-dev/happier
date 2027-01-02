@@ -90,6 +90,7 @@ const selectEntry = (entry: AccountPlanEntry) => entry;
 type VaultReceipt = Awaited<ReturnType<typeof checkCheckoutReceipt>>;
 type ReturnedVaultCheckout = Readonly<{
     checkoutId: string;
+    routeCheckoutId?: string;
     scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
 }>;
 
@@ -218,7 +219,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const hostedCheckout = supportsHostedCheckout();
     const vaultCheckoutId = hostedCheckout && BackupVaultCheckoutIdV1Schema.safeParse(props.vaultCheckoutId).success
         ? props.vaultCheckoutId : undefined;
-    const profileScope = useStorage(state => vaultCheckoutId ? state.profileScope : null, PROFILE_SCOPE_KEYS);
     const returnedVaultSheet = React.useRef<string | undefined>(undefined);
     React.useEffect(() => {
         if (!focused || !vaultCheckoutId) return;
@@ -230,6 +230,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const checkedVault = React.useRef<ReturnedVaultCheckout | null>(null);
     const [vaultReceipt, setVaultReceipt] = React.useState<{ checkout: ReturnedVaultCheckout; result: VaultReceipt } | null>(null);
+    const profileScope = useStorage(state => vaultCheckoutId || vaultReceipt ? state.profileScope : null, PROFILE_SCOPE_KEYS);
     const publishVaultReceipt = React.useCallback((checkout: ReturnedVaultCheckout, result: VaultReceipt) => {
         if (checkedVault.current === checkout && checkout.scope.isCurrent() && result.status !== 'stale') {
             setVaultReceipt({ checkout, result });
@@ -238,8 +239,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     React.useEffect(() => {
         if (!focused || !vaultCheckoutId || !profileScope) return;
         const scope = captureActiveServerAccountScopeLifetime();
-        if (!scope || (checkedVault.current?.checkoutId === vaultCheckoutId && checkedVault.current.scope === scope)) return;
-        const checkout = { checkoutId: vaultCheckoutId, scope };
+        if (!scope || (checkedVault.current?.routeCheckoutId === vaultCheckoutId && checkedVault.current.scope === scope)) return;
+        const checkout = { checkoutId: vaultCheckoutId, routeCheckoutId: vaultCheckoutId, scope };
         checkedVault.current = checkout;
         void checkCheckoutReceipt(actions, checkout, () => checkedVault.current === checkout)
             .then(result => publishVaultReceipt(checkout, result));
@@ -274,13 +275,27 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
     const data = entry.data;
-    const returnedVault = vaultReceipt && vaultReceipt.checkout.checkoutId === vaultCheckoutId && vaultReceipt.checkout.scope.isCurrent()
+    const returnedVault = vaultReceipt && vaultReceipt.checkout.routeCheckoutId === vaultCheckoutId && vaultReceipt.checkout.scope.isCurrent()
         ? vaultReceipt : null;
+    const vaultSubscription = data?.backupVaultSubscription;
+    React.useEffect(() => {
+        const checkout = vaultReceipt?.checkout;
+        if (!checkout || checkout !== checkedVault.current || checkout.checkoutId === checkout.routeCheckoutId
+            || (checkout.scope.isCurrent() && !vaultSubscription)) return;
+        checkedVault.current = null;
+        setVaultReceipt(null);
+    }, [profileScope, vaultReceipt, vaultSubscription]);
     const vaultReceiptStatus = returnedVault?.result.status;
-    const vaultWaiting = !!vaultCheckoutId && !data?.backupVaultSubscription
+    const vaultWaiting = Boolean(vaultCheckoutId || returnedVault) && !vaultSubscription
         && vaultReceiptStatus !== 'refused' && vaultReceiptStatus !== 'ended';
     const openVault = () => {
         let modalId: string | undefined;
+        const onCheckoutSettled = (opened: Pick<ReturnedVaultCheckout, 'checkoutId' | 'scope'>) => {
+            const checkout = { ...opened, routeCheckoutId: vaultCheckoutId };
+            checkedVault.current = checkout;
+            publishVaultReceipt(checkout, { status: 'settled' });
+            return (result: VaultReceipt) => publishVaultReceipt(checkout, result);
+        };
         if (vaultWaiting) {
             if (!returnedVault?.checkout.scope.isCurrent()) return;
             const { checkout, result } = returnedVault;
@@ -292,7 +307,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         } else {
             modalId = showBackupVaultSheet({
                 actions,
-                initialError: !data?.backupVaultSubscription && returnedVault?.result.status === 'refused'
+                onCheckoutSettled,
+                initialError: !vaultSubscription && returnedVault?.result.status === 'refused'
                     ? returnedVault.result.message : undefined,
             });
         }

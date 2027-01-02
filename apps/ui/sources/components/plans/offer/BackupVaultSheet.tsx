@@ -70,6 +70,7 @@ export type BackupVaultSheetProps = CustomModalInjectedProps & Readonly<{
   actions: Actions;
   scope: ServerAccountScopeLifetime;
   returnedCheckout?: ReturnedCheckout;
+  onCheckoutSettled?: (checkout: Readonly<{ checkoutId: string; scope: ServerAccountScopeLifetime }>) => ReturnedCheckout['onResult'];
   initialError?: string;
 }>;
 
@@ -211,7 +212,12 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     setError(null);
     const result = await checkCheckoutReceipt(actions, { ...pending, scope }, () => currentPending.current === pending);
     setBusy(null);
-    pending.onReturnReceipt?.(result);
+    if (result.status === 'settled' && pending.checkoutId && !pending.onReturnReceipt && props.onCheckoutSettled) {
+      const onReturnReceipt = props.onCheckoutSettled({ checkoutId: pending.checkoutId, scope });
+      setPending({ checkoutId: pending.checkoutId, onReturnReceipt });
+    } else {
+      pending.onReturnReceipt?.(result);
+    }
     if (result.status === 'refused' || result.status === 'ended') setPending(null);
     // A first Vault awaiting plan publication stays pending.
     if (result.status === 'refused' || result.status === 'failed') {
@@ -411,7 +417,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
 }
 
 /** The one opener for Backup Vault: the Plans row, for someone with a Vault and without. */
-export function showBackupVaultSheet(params: Pick<BackupVaultSheetProps, 'actions' | 'returnedCheckout' | 'initialError'>): string | undefined {
+export function showBackupVaultSheet(params: Pick<BackupVaultSheetProps, 'actions' | 'returnedCheckout' | 'onCheckoutSettled' | 'initialError'>): string | undefined {
   const scope = captureActiveServerAccountScopeLifetime();
   if (!scope?.isCurrent()) return;
   return Modal.show({
