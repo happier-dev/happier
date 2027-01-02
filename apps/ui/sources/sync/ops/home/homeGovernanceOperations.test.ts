@@ -873,7 +873,7 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         } });
         await expect(client.execute('teams.identity.workos.connection.set', {
             v: 1, teamId: null, connectionId, expectedRevision: 2, workosConnectionId: 'sso-selected',
-        }, { workosBinding: { ...homeBinding, signInReturnUrl } })).resolves.toMatchObject({ ok: true, value: { connection: { revision: 3 } } });
+        }, { workosBinding: { ...homeBinding, operatorEntryDigest: permission.entryDigest, signInReturnUrl } })).resolves.toMatchObject({ ok: true, value: { connection: { revision: 3 } } });
         const selected = z.object({ brokerJob: BrokerJobV1Schema }).parse(harness.requestsFor(selectionPath).at(-1)?.input).brokerJob;
         expect(selected).toMatchObject({
             input: { owner: { kind: 'home' }, ...linkedOrganization, connectionId: 'sso-selected' },
