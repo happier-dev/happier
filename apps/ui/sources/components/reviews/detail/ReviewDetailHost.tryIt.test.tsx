@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { reviewTryItRoundExpectationIdV1, type ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -29,7 +29,7 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed' | 'features_none'; sessionCheckout?: boolean; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed' | 'features_none'; sessionCheckout?: boolean; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string; savedTestId?: string }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
@@ -57,6 +57,9 @@ async function open(reviewId: string, options: Readonly<{ tester?: boolean; fail
         : { ...buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }), howToTry: options.howToTry } }) }] }] }),
     ownerAccountId: 'alice', access: options.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  if (options.savedTestId) fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ ...artifact, id: options.savedTestId, title: 'Saving a filter',
+    rawHeader: { kind: 'workflow-definition.v1', definitionId: options.savedTestId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Saving a filter' }, purpose: 'test', previewSteps: ['Save it'],
+      savedFrom: { reviewId, expectationId: reviewTryItRoundExpectationIdV1(1, { scenarioId: 'save', targetId: 'desktop', title: 'Saving a filter shows it in the sidebar' }) } } }, 'alice'));
   return await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} step={options.step} focusThreadId={options.focusThreadId} />);
 }
 
@@ -84,6 +87,21 @@ it('opens the saved feature page through the captured Session when there is no t
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
     await screen.pressByTestIdAsync('review-detail:tab:qa');
     await vi.waitFor(() => expect(screen.getTextContent(), JSON.stringify(fixture?.requests.map(({ method, payload }) => ({ method, payload })))).toContain('the filter stays after reopening.'));
+  } finally { await screen.unmount(); }
+});
+
+it('opens the saved test of an expectation instead of offering to save it again', async () => {
+  const savedTestId = '00000000-0000-4000-8000-000000000007';
+  const screen = await open('qa-saved-test', { story: 'passed', savedTestId });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:expectation:save')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-try-it:expectation:save');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:open-test')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-try-it:open-test');
+    expect(vi.mocked(router.push)).toHaveBeenCalledOnce();
+    expect(JSON.stringify(vi.mocked(router.push).mock.calls[0]![0])).toContain(savedTestId);
   } finally { await screen.unmount(); }
 });
 

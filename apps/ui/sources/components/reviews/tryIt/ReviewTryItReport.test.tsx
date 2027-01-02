@@ -601,10 +601,11 @@ it('holds a phone’s decision in the page’s bottom bar, with the step’s oth
   expect(inPanel('review-try-it:open-finding')).toHaveLength(toFinding.length);
   await screen.pressByTestIdAsync('review-try-it:open-finding');
   await vi.waitFor(() => expect(onOpenFinding).toHaveBeenCalledWith('finding'));
-  // A step with nothing to decide leaves the bottom to the page.
+  // What works is kept as a test from the same bar, and nothing else is left for a menu.
   await screen.pressByTestIdAsync('review-try-it:expectation:save');
-  expect(screen.findHostByTestId('bar')).toBeNull();
-  expect(inPanel('review-try-it:keep-test')).not.toHaveLength(0);
+  expect(screen.findByTestId('bar')!.findAll(node => node.props.testID === 'review-try-it:keep-test')).not.toHaveLength(0);
+  expect(inPanel('review-try-it:keep-test')).toHaveLength(0);
+  expect(screen.findHostByTestId('review-try-it:more')).toBeNull();
   // Without a test to save there is nothing left for the menu.
   await screen.pressByTestIdAsync('review-try-it:expectation:rename');
   await screen.update(<PagePinnedBarSlotContext.Provider value={slot}>

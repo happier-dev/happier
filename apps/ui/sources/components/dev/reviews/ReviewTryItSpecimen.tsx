@@ -20,6 +20,7 @@ import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
 const NOW = Date.now();
 const LIFETIME: ServerAccountScopeLifetime = { scope: { serverId: 'dev-specimen', accountId: 'dev-specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
@@ -30,6 +31,8 @@ const SCENES: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-again': [tester('qa', 'QA', { named: true })],
   'qa-round2': [{ ...tester('qa', 'QA', {}), report: buildReviewTryItRetriedFixture({ named: true }) }],
   'qa-passed': [tester('qa', 'QA', { story: 'passed' })],
+  'qa-saved': [tester('qa', 'QA', { story: 'passed' })],
+  'qa-saved-failed': [tester('qa', 'QA', {})],
   'qa-told': [tester('qa', 'QA', { story: 'passed', checked: ['rename-4', 'rename-5', 'delete-2'] })],
   'qa-told-failed': [tester('qa', 'QA', { checked: ['save-4', 'rename-5'] })],
   'qa-blocked': [tester('qa', 'QA', { story: 'blocked' })],
@@ -113,7 +116,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     tabs={[{ id: 'findings' }, ...(during ? [] : [{ id: 'qa' as const, count: chosen ? needsPerson : counts.failed + counts.could_not_do || null }]), { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
     {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} features={features} featurePages={chosen ? FEATURE_PAGES : undefined} findings={findings} focus={null} isActive lifetime={LIFETIME}
-      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
+      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} savedTests={props.scene.startsWith('qa-saved') ? SAVED_TESTS : undefined} onOpenTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
   </View></PagePinnedBarSlotContext.Provider>;
@@ -145,6 +148,11 @@ const chosenRound = (during: boolean): React.ComponentProps<typeof ReviewDetailV
   ...(during ? { under: <ReviewTryItFeatures features={CHOSEN_FEATURES} size="big" /> } : {}) }] });
 
 const noop = () => undefined;
+/** Two of the story's expectations are saved as tests; the others still offer it. */
+const SAVED_TESTS: NonNullable<ReviewTryItReportProps['savedTests']> = { reviewId: 'specimen-review', roundOrdinal: 1, roundStartedAt: NOW, checkout: null,
+  useTests: () => readSpecimenTest };
+const readSpecimenTest: ReturnType<NonNullable<typeof SAVED_TESTS.useTests>> = ({ scenarioId, title }) => scenarioId === 'save' || scenarioId === 'rename'
+  ? { where: 'happier', title, openRoute: createWorkflowDefinitionRoute(scenarioId, LIFETIME.scope.serverId) } : null;
 const HOW_TO_TRY: ReviewTryItReportProps['howToTry'] = { app: 'Ledger', folder: '.agents/skills/try-ledger', reason: null, open: noop };
 const MENU: React.ComponentProps<typeof ReviewDetailView>['menu'] = [{ id: 'new-round', title: t('reviewWalkthrough.detail.newRound'), onSelect: noop }];
 const NO_ROUNDS: React.ComponentProps<typeof ReviewDetailView>['rounds'] = [];

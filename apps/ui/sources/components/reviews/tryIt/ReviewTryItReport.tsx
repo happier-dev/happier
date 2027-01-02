@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItFeatureV1, ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1, ReviewTryItTargetV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -37,6 +38,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { joinList } from '@/utils/text/joinList';
 
 import type { HowToTryOffer } from '../howToTry/useHowToTryOffer';
+import { ReviewSavedTests, type ReviewSavedTestsSource, type SavedTestsByExpectation } from '../keepTest/ReviewSavedTests';
+import type { SavedReviewTest } from '../keepTest/useReviewSavedTests';
 import { describeTryItTarget, nudgeTryIt, ReviewTryItPlayer, ReviewTryItTurnedPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
 import { useReviewTryItAgain, type TryItAgain } from './ReviewTryItAgain';
 import { FillTryItBigView, useTryItBigView } from './ReviewTryItBigView';
@@ -95,6 +98,9 @@ export type ReviewTryItReportProps = Readonly<{
   onOpenFinding: (findingId: string) => void;
   onClose: () => void;
   onKeepTest?: KeepTest;
+  /** Where this round's saved tests are looked up. An expectation that has one opens it instead of saving another. */
+  savedTests?: ReviewSavedTestsSource;
+  onOpenTest?: (route: SavedReviewTest['openRoute']) => void;
   /** The Review's rounds up to this one; absent, only this one is known. */
   rounds?: Readonly<{ current: number; earlier: readonly TryItEarlierRound[] }>;
   /** Null for a reader, and while another round can't start. */
@@ -301,6 +307,8 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const durationMs = recording ? readTryItDuration(recording) : 0;
   const { onClose } = props;
   const onOpenFinding = useEventCallback((findingId: string) => { big.leave(); props.onOpenFinding(findingId); });
+  const [savedTests, setSavedTests] = React.useState<SavedTestsByExpectation | null>(null);
+  const openTest = useEventCallback((test: SavedReviewTest) => { big.leave(); props.onOpenTest?.(test.openRoute); });
   useKeyboardShortcutHandlers(props.isActive ? {
     // The grid has no step to move from.
     ...(inGrid ? {} : { 'review.change.next': () => move(1), 'review.change.previous': () => move(-1) }),
@@ -401,6 +409,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
           {recording?.coverage === 'partial' && endedAtMs === null ? <View style={styles.note}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
             title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} reason={describeRecordingEnd(recording.outcomeReason)} /></View> : null}
           <TryItStepPanel result={current.result} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={keepable ? props.onKeepTest : undefined}
+            saved={savedTests?.get(expectation.key)} onOpenTest={openTest}
             onCompare={phone && comparable ? phoneCompare : undefined} onTryAgain={phone ? tryAgain.openFailed : undefined}
             minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : (hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT) + (props.onKeepTest ? PANEL_KEEP_HEIGHT : 0)}
             onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
@@ -426,6 +435,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     {tryAgain.panel}
     {asksCompare && phone ? <TryItCompareForm comparison={comparison} anchor={tryAgain.anchor} onClose={() => setAsksCompare(false)} onStarted={openCompare} /> : null}
     {pictures.readers}
+    {props.savedTests && props.lifetime ? <ReviewSavedTests source={props.savedTests} lifetime={props.lifetime} expectations={expectations} isActive={props.isActive} onChange={setSavedTests} /> : null}
     {cards.length === 0 || inGrid ? null : <View style={[styles.lead, styles.featuresOver]}><ReviewTryItFeatures features={cards} size="small" currentId={expectation.scenarioId} onOpen={goToFeature} /></View>}
     {inGrid ? <View style={stacked ? styles.lead : styles.grid}>
       <ReviewTryItGrid expectations={expectations} targets={targets} untried={untriedAnywhere} stacked={stacked} lifetime={props.lifetime} onOpen={openFromGrid} />
@@ -545,6 +555,8 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   /** Only a phone holds it here, at its bottom. */
   onTryAgain?: () => void;
   onCompare?: () => void;
+  /** The test this expectation is already saved as, whichever step or tester is open. */
+  saved?: SavedReviewTest; onOpenTest: (test: SavedReviewTest) => void;
 }>) {
   const { expectation, finding, onCompare, onDecide, onKeepTest, onTryAgain, result, step } = props;
   const { tester } = result;
@@ -568,19 +580,28 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   const openFinding = finding ? <TextLinkButton testID="review-try-it:open-finding" size="row" tone="strong" trailingIcon="caret-right"
     label={t('reviewWalkthrough.detail.tryIt.openFinding')} onPress={() => props.onOpenFinding(finding.rowId)} /> : null;
   const decidable = finding && finding.decision !== null;
-  // Lab `rv-pdec`: a phone holds the decision at its bottom, and the rest behind its "…". With nothing to decide, trying again leads.
-  const pinned = React.useContext(PagePinnedBarSlotContext) !== null && (decidable || onTryAgain !== undefined || onCompare !== undefined);
-  const lead = onTryAgain ? { id: 'review-try-it:again', title: t('reviewWalkthrough.detail.tryIt.tryAgain'), onPress: onTryAgain }
-    : { id: 'review-try-it:compare', title: t('reviewWalkthrough.detail.tryIt.compare.open'), onPress: onCompare };
   // Lab `qsave/from`: under the picture. Where a decision leads, it stays a quiet link beside it.
   const keepLabel = t('reviewTests.open', { count: 1 });
   const keepName = `${keepLabel} ${tryItExpectationTitle(expectation)}`;
   const keep = () => onKeepTest?.(expectation.key, tester.rowId, step.attempt);
-  const more = [
-    ...(decidable && onTryAgain ? [{ id: 'review-try-it:again', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.tryAgain'), icon: 'arrow-clockwise' as const, onPress: onTryAgain }] : []),
-    ...((decidable || onTryAgain) && onCompare ? [{ id: 'review-try-it:compare', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.compare.open'), icon: 'square-split-horizontal' as const, onPress: onCompare }] : []),
-    ...(onKeepTest ? [{ id: 'review-try-it:keep-test', group: STEP_ACTIONS, title: keepLabel, accessibilityLabel: keepName, icon: 'file-code' as const, onPress: keep }] : []),
+  // Lab `qsave/step`: once saved, the same place says so and opens the test.
+  const { onOpenTest, saved } = props;
+  const savedLabel = t('reviewTests.saved', { count: 1 });
+  const openLabel = t('reviewTests.openTest');
+  const openName = saved ? `${openLabel}: ${saved.title}` : openLabel;
+  const openSaved = () => { if (saved) onOpenTest(saved); };
+  // A phone holds these at its bottom: the decision (lab `rv-pdec`), or else the first of them, with the rest behind "…".
+  // What works leads with its test (lab `qsave/from`, `qsave/saved`), saved or not; anything else with trying again.
+  const test = saved ? [{ id: 'review-try-it:open-test', group: STEP_ACTIONS, title: openLabel, accessibilityLabel: openName, icon: 'file-code' as const, onPress: openSaved }]
+    : onKeepTest ? [{ id: 'review-try-it:keep-test', group: STEP_ACTIONS, title: keepLabel, accessibilityLabel: keepName, icon: 'file-code' as const, onPress: keep }] : [];
+  const repeat = [
+    ...(onTryAgain ? [{ id: 'review-try-it:again', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.tryAgain'), icon: 'arrow-clockwise' as const, onPress: onTryAgain }] : []),
+    ...(onCompare ? [{ id: 'review-try-it:compare', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.compare.open'), icon: 'square-split-horizontal' as const, onPress: onCompare }] : []),
   ];
+  const actions = expectation.verdict === 'passed' && !decidable ? [...test, ...repeat] : [...repeat, ...test];
+  const lead = decidable ? undefined : actions[0];
+  const more = lead ? actions.slice(1) : actions;
+  const pinned = React.useContext(PagePinnedBarSlotContext) !== null && (decidable || lead !== undefined);
   return <View style={[styles.panel, props.stacked ? styles.panelStacked : null, { minHeight: props.minHeight }]} testID="review-try-it:step-panel">
     <View style={styles.panelHead}>
       <View style={styles.panelGlyph}><TryItVerdictGlyph verdict={step.verdict} /></View>
@@ -599,7 +620,7 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
       {toldBy.length > 0 ? <Text variant="meta" testID="review-try-it:only-told" style={styles.told}>{t('reviewWalkthrough.detail.tryIt.seenUnchecked', { names: joinList(toldBy) })}</Text> : null}
       {pinned ? <PagePinned><View style={styles.pinned}>
         <View style={styles.fill}>{decidable ? <ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" fill decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} />
-          : <RoundButton size="normal" display="secondary" testID={lead.id} title={lead.title} onPress={lead.onPress} />}</View>
+          : lead ? <RoundButton size="normal" display="secondary" testID={lead.id} title={lead.title} accessibilityLabel={'accessibilityLabel' in lead ? lead.accessibilityLabel : undefined} onPress={lead.onPress} /> : null}</View>
         {more.length > 0 ? <ItemRowActions title={step.title} overflowOnly overflowPhoneSheet={PHONE_SHEET}
           actions={more}
           renderOverflowTrigger={trigger => <IconButton size={PINNED_MORE_SIZE} surfaceRadius={theme.borderRadius.lg} iconName="dots-three" testID="review-try-it:more"
@@ -607,9 +628,16 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
       </View></PagePinned> : decidable ? <View style={styles.decision}>
         <View style={styles.decisionControl}><ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} /></View>
         <View style={styles.decisionLinks}>
-          {onKeepTest ? <TextLinkButton testID="review-try-it:keep-test" size="row" label={keepLabel} accessibilityLabel={keepName} onPress={keep} /> : null}
+          {saved ? <TextLinkButton testID="review-try-it:open-test" size="row" label={openLabel} accessibilityLabel={joinHappierFacts(openName, savedLabel)} onPress={openSaved} />
+            : onKeepTest ? <TextLinkButton testID="review-try-it:keep-test" size="row" label={keepLabel} accessibilityLabel={keepName} onPress={keep} /> : null}
           {props.stacked ? null : openFinding}
         </View>
+      </View> : saved ? <View style={styles.saved}>
+        <View testID="review-try-it:saved" style={styles.savedFact}>
+          <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+          <Text variant="body" style={styles.secondary}>{savedLabel}</Text>
+        </View>
+        <TextLinkButton testID="review-try-it:open-test" size="row" tone="strong" trailingIcon="caret-right" label={openLabel} accessibilityLabel={openName} onPress={openSaved} />
       </View> : onKeepTest ? <View style={styles.keep}>
         <RoundButton size="small" display="secondary" testID="review-try-it:keep-test" title={keepLabel} accessibilityLabel={keepName} onPress={keep} />
       </View> : null}
@@ -720,5 +748,8 @@ const styles = StyleSheet.create(theme => ({
   pinned: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   decisionLinks: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
   keep: { alignSelf: 'flex-start' },
+  // As high as the button it stands in for, so nothing under it moves.
+  saved: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: theme.space.s16, minHeight: PAGE_LIST_METRICS.smallControlHeightPx },
+  savedFact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
   lines: { gap: theme.space.s4 },
 }));
