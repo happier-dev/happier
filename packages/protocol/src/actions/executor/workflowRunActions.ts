@@ -141,7 +141,7 @@ import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflo
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
   readWorkflowRunRemainingPiecesV1, resolveWorkflowRetainedConversationAttemptV1, resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '../../workflows/workflowInvocationStructureV1.js';
-import { readWorkflowCodeResultValueError, readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
+import { readWorkflowCodeResultValueError, readWorkflowStepResult, readWorkflowTestStepCheckFailureV1, resolveWorkflowCodeResultContract, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { isWorkflowRepositorySourceRefusalCodeV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -6003,7 +6003,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
     const rejoin = async (fresh: OpenedRun, row: OpenedRow) => {
       if (!exactDecision(row) || args.actionId !== 'workflow.run.invocations.complete_review') return undefined;
-      if (args.input.mode !== 'generate') return row.index.lifecycle === 'completed' ? completeOutput(fresh.snapshot.run, row) : undefined;
+      if (args.input.mode !== 'generate') {
+        return row.index.lifecycle === 'completed' || (args.input.mode === 'use_result' && row.index.lifecycle === 'failed')
+          ? completeOutput(fresh.snapshot.run, row) : undefined;
+      }
       if (classifyWorkflowHoldV1({ lifecycle: row.index.lifecycle, progress: row.progress, isCurrent: true }) === 'generate') return completeOutput(fresh.snapshot.run, row);
       if (row.index.lifecycle !== 'superseded') return undefined;
       const replacementId = deriveWorkflowReplacementId(['workflow.review.generate', input.runId, row.index.id, input.expectedContentRevision]);
@@ -6088,10 +6091,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, review: { ...prior.progress.review,
         decision: { kind: 'generate', requestedFromContentRevision: input.expectedContentRevision } } });
     }
+    const checkFailure = args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'use_result'
+      && agent && progress.result !== undefined
+      ? readWorkflowTestStepCheckFailureV1(structure.effectivePurpose, agent, progress.result) : undefined;
     if (args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode !== 'generate') {
-      progress = applyWorkflowInvocationFactV1(progress, {}, {
-        previousLifecycle: prior.index.lifecycle, lifecycle: 'completed', observedAtMs: Date.now(),
-      });
+      // The held reason describes the earlier answer. A failed check is the outcome of the accepted answer.
+      const { reason: _heldReason, ...settledProgress } = progress;
+      progress = applyWorkflowInvocationFactV1(checkFailure ? settledProgress : progress,
+        checkFailure ? { reason: checkFailure.code, reasonMessage: checkFailure.message } : {}, {
+          previousLifecycle: prior.index.lifecycle, lifecycle: checkFailure ? 'failed' : 'completed', observedAtMs: Date.now(),
+        });
     }
     const contentEnvelope = sealReviewProgress(opened, prior.index, progress);
     let stored: unknown;
@@ -6100,6 +6109,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         runId: input.runId, invocationId: prior.index.id, invocationAttempt: prior.index.attempt,
         expectedContentRevision: input.expectedContentRevision, accountCurrentness: opened.enc.witness, contentEnvelope,
         ...(args.actionId === 'workflow.run.invocations.complete_review' ? { mode: args.input.mode } : {}),
+        ...(checkFailure ? { lifecycle: 'failed' } : {}),
         ...(update ? { updateRequestId: update.requestId } : {}) }, signal ? { signal } : {});
     } catch (error) {
       if (completing && isIndeterminateWrite(error)) {

@@ -4134,7 +4134,7 @@ type WorkflowInvocationReviewSettlement = Readonly<{
 
 async function settleWorkflowInvocationReviewTx(
     tx: Tx, current: WorkflowInvocationReviewSettlement,
-    nextLifecycle: "waiting_for_review" | "completed" | "skipped", contentEnvelope: string | undefined, now: Date,
+    nextLifecycle: "waiting_for_review" | "completed" | "failed" | "skipped", contentEnvelope: string | undefined, now: Date,
     lifecyclePoolSelections?: WorkflowLifecyclePoolSelections,
 ) {
     const wake = current.run.state === "waiting_for_review";
@@ -4197,14 +4197,16 @@ async function settleWorkflowInvocationReviewTx(
 
 /** Completes an admitted review with the shared Run access, envelope and invocation CAS owner. */
 export async function completeWorkflowInvocationReview(input: WorkflowReviewMutationInput & Readonly<{
-    mode: "use_result" | "generate" | "withdraw"; updateRequestId?: string; authentication?: TeamOperationAuthenticationContext;
+    mode: "use_result" | "generate" | "withdraw"; lifecycle?: "failed";
+    updateRequestId?: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
     const result = await inTx(async (tx) => {
         const current = await loadWorkflowReviewMutationTx(tx, input);
         if (current.row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
         if (current.row.waitDateOnly === true) throw new WorkflowRunServiceError("ineligible_state");
-        if (input.updateRequestId !== undefined && (input.mode !== "use_result" || current.triggerAdmission
-            || current.actionApproval || current.row.parentRecordId === null)) throw new WorkflowRunServiceError("invalid_input");
+        if ((input.updateRequestId !== undefined || input.lifecycle === "failed") && (input.mode !== "use_result"
+            || current.triggerAdmission || current.actionApproval || current.row.parentRecordId === null)) throw new WorkflowRunServiceError("invalid_input");
+        if (input.lifecycle === "failed" && input.updateRequestId !== undefined) throw new WorkflowRunServiceError("invalid_input");
         const now = new Date();
         if (current.row.waitEndsAt !== null && current.row.waitEndsAt <= now) {
             await settleWorkflowInvocationReviewTx(tx, current, "skipped", undefined, now, input.lifecyclePoolSelections);
@@ -4228,7 +4230,7 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
                 requestId: input.updateRequestId, editorAccountId: input.accountId, editedAtMs: now.getTime(),
             });
         const { run, row, reconciledDelivery } = await settleWorkflowInvocationReviewTx(tx, current,
-            input.mode === "generate" ? "waiting_for_review" : "completed", contentEnvelope, now, input.lifecyclePoolSelections);
+            input.mode === "generate" ? "waiting_for_review" : input.lifecycle ?? "completed", contentEnvelope, now, input.lifecyclePoolSelections);
         const invocationAttention = reconciledDelivery?.invocationAttention === undefined
             ? undefined
             : reconciledDelivery.invocationAttention ? new Set([input.runId]) : new Set<string>();

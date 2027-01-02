@@ -170,7 +170,7 @@ export const WorkflowRunStorageHttpOperationSchema = lazyZodSchema(() => z.discr
     InvocationFactOperationSchema,
     z.strictObject({ operation: z.literal("invocations.publish_draft"), ...InvocationContentWriteShape }),
     z.strictObject({ operation: z.literal("invocations.complete_review"), ...InvocationContentWriteShape, mode: z.enum(["use_result", "generate", "withdraw"]),
-        updateRequestId: z.optional(WorkflowInvocationRecordIdSchema) }),
+        lifecycle: z.optional(z.literal("failed")), updateRequestId: z.optional(WorkflowInvocationRecordIdSchema) }),
     z.strictObject({ operation: z.literal("usage.month"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()) }),
     z.strictObject({ operation: z.literal("usage.spending"), publisherMachineId: z.string().check(z.minLength(1)),

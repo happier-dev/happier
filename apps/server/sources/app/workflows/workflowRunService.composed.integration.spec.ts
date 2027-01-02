@@ -3657,6 +3657,278 @@ describe("workflowRunService (integration)", () => {
         } finally { await app.close(); }
     });
 
+    it.each([
+        { mode: "plain", called: false, purpose: "test", met: false, publish: true },
+        { mode: "plain", called: true, purpose: "test", met: false, publish: false },
+        { mode: "e2ee", called: false, purpose: "test", met: false, publish: false },
+        { mode: "e2ee", called: true, purpose: "test", met: false, publish: true },
+        { mode: "e2ee", called: true, purpose: "test", met: true, publish: true },
+        { mode: "plain", called: true, purpose: undefined, met: false, publish: false },
+    ] as const)("settles a held Agent check via Continue ($mode, called=$called, purpose=$purpose, met=$met)", async ({
+        mode, called, purpose, met, publish,
+    }) => {
+        const { workflowTestCheckResultContractV1 } = await import("@happier-dev/protocol/workflows/workflowResultFieldsV1");
+        const privateAccount = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : undefined;
+        const { accountId, machineId } = privateAccount ? { accountId: privateAccount.id,
+            machineId: (await db.machine.create({ data: {
+                id: randomUUID(), accountId: privateAccount.id, installationId: randomUUID(), metadata: "encrypted-machine-metadata",
+            } })).id,
+        } : await seed();
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const callerId = randomUUID();
+        const invocationId = randomUUID();
+        const ids = { accountId, machineId, runId };
+        const contentMode = mode === "e2ee" ? e2eeWorkflowContent : { mode };
+        const check = { ...definition.blocks[0]!, pauseForReview: true, result: workflowTestCheckResultContractV1() };
+        const workflowRef = "builtin:child";
+        const snapshot = await acceptedSnapshotFixture({ machineId, definition: { ...definition, ...(purpose ? { purpose } : {}),
+            blocks: called ? [{ kind: "workflow", id: "call", workflowRef, input: {} }] : [check],
+        }, effects: { readWorkflowDefinition: async () => ({ sourceKey: workflowRef, definition: { ...definition, blocks: [check] } }) } });
+        await admitWorkflowRun({ ...ids, origin: { kind: "direct" },
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                ...contentMode, binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot: snapshot,
+            })),
+            ...(privateAccount ? { recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] } : {}),
+        });
+        const checkpoint = (nextSequence: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            ...contentMode, binding: { v: 1, purpose: "checkpoint", accountId, runId },
+            checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence,
+                frontier: { nextBlockOrdinal: 0, paused: false } },
+        }));
+        const progress = (recordId: string, parentRecordId: string | null, sequence: string,
+            blockKind: "root" | "workflow" | "step", blockId: string) => {
+            const binding = { v: 1, purpose: "invocation_progress", accountId, runId, recordId, sequence,
+                parentRecordId, memberOrdinal: "0", attempt: "0" } as const;
+            const scope = called && blockKind === "step" ? [{ kind: "workflow", blockId: "call" } as const] : [];
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                ...contentMode, binding, progress: { kind: "happier.workflow-progress.v1", blockKind, attempt: "0",
+                    logicalInvocationRecordId: recordId, invocationPath: { blockId, scope },
+                    ...(blockKind === "step" ? { reason: { code: "invalid_result_contract" } } : {}),
+                },
+            }));
+            return { binding, contentEnvelope };
+        };
+        const root = progress(rootId, null, "0", "root", "$root");
+        const initialized = await initializeWorkflowRunExecution({ accountId, runId, expectedRevision: 0, rootLifecycle: "running",
+            checkpointEnvelope: checkpoint("1"), rootInvocation: { id: rootId, contentEnvelope: root.contentEnvelope } });
+        let revision = initialized.run.revision;
+        if (called) {
+            const caller = progress(callerId, rootId, "1", "workflow", "call");
+            const admitted = await admitWorkflowInvocationsWithClaim({ accountId, runId, expectedRevision: revision,
+                checkpointEnvelope: checkpoint("2"), invocations: [{ id: callerId, sequence: 1n, parentRecordId: rootId,
+                    memberOrdinal: 0n, contentEnvelope: caller.contentEnvelope }] });
+            revision = admitted.parentRevision;
+        }
+        const sequence = called ? 2n : 1n;
+        const parentRecordId = called ? callerId : rootId;
+        const held = progress(invocationId, parentRecordId, sequence.toString(), "step", check.id);
+        await admitWorkflowInvocationsWithClaim({ accountId, runId, expectedRevision: revision,
+            checkpointEnvelope: checkpoint((sequence + 1n).toString()),
+            invocations: [{ id: invocationId, sequence, parentRecordId, memberOrdinal: 0n, contentEnvelope: held.contentEnvelope }] });
+        await commitWorkflowInvocationFact({ ...ids, invocationId, invocationAttempt: 0n, parentAttempt: 1,
+            expectedLifecycle: "pending", lifecycle: "waiting_for_review", contentEnvelope: held.contentEnvelope });
+
+        const { app, headers } = await createReviewStorageApp(accountId);
+        try {
+            const witness = await accountCurrentness(accountId);
+            const owner = createWorkflowAccountRunActionOwner({
+                resolveAccountId: async () => accountId,
+                storage: { execute: async operation => {
+                    const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: operation });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                } },
+                definitions: { get: async () => { throw new Error("Continue should use the frozen definition"); } },
+                resolveEncryption: async () => {
+                    const { mode, version, contentKeyFingerprint } = witness;
+                    if (mode === "plain" && contentKeyFingerprint === null) {
+                        return { kind: "available", witness: { mode, version, contentKeyFingerprint } };
+                    }
+                    if (mode !== "e2ee" || !contentKeyFingerprint || !privateAccount) throw new Error("Missing enrolled Account");
+                    return { kind: "available", witness: { mode, version, contentKeyFingerprint },
+                        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                            material: privateAccount.cliEncryption, dataKeyPublicKey: privateAccount.content.publicKey }),
+                    };
+                },
+                randomBytes: tweetnacl.randomBytes, normalizeAbsolutePath: path => path,
+                resolveMaterializationContext: async () => { throw new Error("Continue should use the frozen definition"); },
+            });
+            const context = { surface: "ui", authority: "present_user", callerPermissionMode: "default" } as const;
+            const value = { check: { met, expected: "Filter in list", observed: met ? "Filter found" : "No filters" } };
+            const heldRow = await getWorkflowRunInvocation({ ...ids, invocationId });
+            expect(heldRow.invocation.index.lifecycle).toBe("waiting_for_review");
+            const target = { runId, invocation: { recordId: invocationId },
+                expectedContentRevision: heldRow.invocation.index.contentRevision };
+            if (publish) {
+                await owner.execute({ actionId: "workflow.run.invocations.publish_draft", context, input: { ...target, value } });
+                target.expectedContentRevision = (await getWorkflowRunInvocation({ ...ids, invocationId })).invocation.index.contentRevision;
+            }
+            const args = { actionId: "workflow.run.invocations.complete_review", context,
+                input: { ...target, mode: "use_result", ...(publish ? {} : { value }) } } as const;
+            const answer = await owner.execute(args);
+            const stored = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: invocationId } });
+            const lifecycle = purpose === "test" && !met ? "failed" : "completed";
+            expect(stored.lifecycle).toBe(lifecycle);
+            expect(answer).toMatchObject({ disposition: "completed", invocation: { lifecycle } });
+            await expect(owner.execute(args)).resolves.toEqual(answer);
+            const content = openWorkflowProgressSnapshotV1({ ...contentMode, binding: held.binding,
+                envelope: parseWorkflowStoredContentEnvelopeV1(stored.contentEnvelope) });
+            expect(content).toMatchObject({ kind: "available", content: { result: value,
+                reason: lifecycle === "failed" ? { code: "browser_check_not_met", message: value.check.observed } : { code: "invalid_result_contract" },
+            } });
+        } finally { await app.close(); }
+    });
+
+    it.each([false, true])("finishes a held Agent test after Continue (met=%s)", async met => {
+        const [{ createProductionWorkflowRunCoordinator }, { createActionExecutor }, { createUnavailableActionTransportDeps },
+            { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 }, { getActionSpec },
+            { MACHINE_LIST_ACTION_ID_V1 }, { workflowTestCheckResultContractV1 }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("@happier-dev/protocol/actions/actionExecutor"),
+            import("../../../../cli/src/testkit/actionTransportDeps"),
+            import("@happier-dev/protocol/actions/actionCatalog"),
+            import("@happier-dev/protocol/actions/actionSpecs"),
+            import("@happier-dev/protocol/actions/actionIds"),
+            import("@happier-dev/protocol/workflows/workflowResultFieldsV1"),
+        ]);
+        const { accountId } = await seed();
+        const machineId = randomUUID();
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const invocationId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = installationKeyPairFixture();
+        const ids = { accountId, machineId, runId };
+        await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
+
+        const check = { ...definition.blocks[0]!, pauseForReview: true, result: workflowTestCheckResultContractV1() };
+        const following = { kind: "action", id: "following", actionId: MACHINE_LIST_ACTION_ID_V1, input: {} } as const;
+        const cleanup = { ...following, id: "cleanup" };
+        const snapshot = await acceptedSnapshotFixture({ machineId, definition: {
+            ...definition, purpose: "test", blocks: [check, following], alwaysAtEnd: [cleanup],
+        }, effects: { readActionContract: async () =>
+            freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(following.actionId))),
+        } });
+        const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId, runId, acceptedSnapshot: snapshot });
+        await admitWorkflowRun({ ...ids, origin: { kind: "direct" }, ...sealed });
+
+        const claim = async () => {
+            const receipt = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                accountId, machineId, scope: "workflow", leaseDurationMs: 60_000,
+                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+            }));
+            if (receipt.run?.id !== runId || !receipt.accountCurrentness) throw new Error("Missing Workflow claim");
+            return { runId, attempt: receipt.run.attempt, expectedRevision: receipt.run.revision,
+                acceptedEnvelope: sealed.acceptedEnvelope, accountCurrentness: receipt.accountCurrentness };
+        };
+        // Start at the durable boundary after a malformed Agent reply has been held for review.
+        const firstClaim = await claim();
+        const initialized = await initializeWorkflowRunExecution({ ...ids, parentAttempt: firstClaim.attempt,
+            expectedRevision: firstClaim.expectedRevision, rootLifecycle: "running",
+            checkpointEnvelope: checkpointEnvelope(accountId, runId, rootId, 1n, 0),
+            rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...ids, id: rootId,
+                sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) },
+        });
+        const checkpoint = checkpointEnvelope(accountId, runId, rootId, 2n, 0);
+        const held = { id: invocationId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n,
+            contentEnvelope: progressEnvelope({ ...ids, id: invocationId, sequence: 1n, parentRecordId: rootId,
+                memberOrdinal: 0n, blockId: check.id, reason: "invalid_result_contract" }) };
+        await admitWorkflowInvocationsOwner({ ...ids, parentAttempt: firstClaim.attempt, expectedRevision: initialized.run.revision,
+            accountCurrentness: firstClaim.accountCurrentness, checkpointEnvelope: checkpoint, invocations: [held] });
+        await commitWorkflowInvocationFact({ ...ids, invocationId, invocationAttempt: 0n, parentAttempt: firstClaim.attempt,
+            expectedLifecycle: "pending", lifecycle: "waiting_for_review", contentEnvelope: held.contentEnvelope });
+        const waiting = await getWorkflowRun(ids);
+        await transitionWorkflowRun({ ...ids, parentAttempt: firstClaim.attempt, expectedRevision: waiting.run.revision,
+            state: "waiting_for_review", checkpointEnvelope: checkpoint });
+        expect((await getWorkflowRun(ids)).run.state).toBe("waiting_for_review");
+
+        const witness = await accountCurrentness(accountId);
+        if (witness.mode !== "plain" || witness.contentKeyFingerprint !== null) throw new Error("Fixture must be plain");
+        const encryption = { kind: "available", witness: { mode: witness.mode, version: witness.version,
+            contentKeyFingerprint: witness.contentKeyFingerprint } } as const;
+        const { app, headers } = await createReviewStorageApp(accountId);
+        const path = "/v3/automations/runs/workflow-storage";
+        const request = async (payload: Record<string, unknown>, publisher?: string) => {
+            const response = await app.inject({ method: "POST", url: path, payload, headers: publisher
+                ? { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher } : headers });
+            if (response.statusCode !== 200) throw Object.assign(new Error(response.body), {
+                response: { status: response.statusCode, data: response.json() },
+            });
+            return response.json();
+        };
+        try {
+            const owner = createWorkflowAccountRunActionOwner({
+                resolveAccountId: async () => accountId,
+                storage: { execute: async operation => await request(operation) },
+                definitions: { get: async () => { throw new Error("Continue should use the frozen definition"); } },
+                resolveEncryption: async () => encryption,
+                randomBytes: tweetnacl.randomBytes, normalizeAbsolutePath: path => path,
+                resolveMaterializationContext: async () => { throw new Error("Continue should use the frozen definition"); },
+            });
+            const { invocation } = await getWorkflowRunInvocation({ ...ids, invocationId });
+            const value = { check: { met, expected: "Filter in list", observed: met ? "Filter found" : "No filters" } };
+            await owner.execute({
+                actionId: "workflow.run.invocations.complete_review",
+                context: { surface: "ui", authority: "present_user", callerPermissionMode: "default" },
+                input: { runId, invocation: { recordId: invocationId }, expectedContentRevision: invocation.index.contentRevision,
+                    mode: "use_result", value },
+            });
+            expect((await getWorkflowRun(ids)).run.state).toBe("queued");
+
+            const machinesList = vi.fn(async () => ({ items: [] }));
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machinesList });
+            const coordinate = createProductionWorkflowRunCoordinator({
+                accountId, machineId, token: "unused",
+                storage: { execute: async operation => {
+                    const body = { ...operation, publisherMachineId: machineId };
+                    return await request(body, createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId, installationId, path, body,
+                    }));
+                } },
+                resolveAccountEncryption: async () => encryption, isAcceptedAuthorizationCurrent: async () => true,
+                resolveControllerContext: async () => ({ surface: "cli", authority: "account_automation" }),
+                workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => "available" },
+                execution: { credentials: { token: "unused", encryption: null }, serverId: "server-1",
+                    machineAdmissionTransport: async () => { throw new Error("Continue should not dispatch the Agent again"); },
+                    resolveExistingSessionConversation: async () => null,
+                    detachedRun: { actionExecutor: executor, buildActionContext: () => ({ surface: "cli", authority: "account_automation" }) },
+                    action: { executor, buildContext: async () => ({ surface: "cli", authority: "account_automation" }),
+                        observeRun: async () => { throw new Error("Unexpected native Run"); } } },
+            });
+            await expect(coordinate(await claim())).resolves.toMatchObject(
+                met ? { state: "succeeded" } : { state: "failed", reason: "workflow_tests_failed" },
+            );
+            expect((await getWorkflowRun(ids)).run).toMatchObject(
+                met ? { state: "succeeded" } : { state: "failed", errorCode: "workflow_tests_failed" },
+            );
+            expect(machinesList).toHaveBeenCalledTimes(met ? 2 : 1);
+
+            const steps = await db.workflowRunInvocation.findMany({
+                where: { runId, parentRecordId: { not: null } }, orderBy: { sequence: "asc" },
+            });
+            const facts = steps.map(row => {
+                const progress = openWorkflowProgressSnapshotV1({
+                    mode: "plain", envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+                    binding: { v: 1, purpose: "invocation_progress", accountId, runId,
+                        recordId: row.id, sequence: String(row.sequence), parentRecordId: row.parentRecordId,
+                        memberOrdinal: String(row.memberOrdinal), attempt: String(row.attempt) },
+                });
+                if (progress.kind !== "available") throw new Error(progress.kind);
+                return { ...progress.content, lifecycle: row.lifecycle };
+            });
+            expect(facts.find(fact => fact.invocationPath.blockId === check.id)).toMatchObject({
+                lifecycle: met ? "completed" : "failed", result: value,
+                ...(!met ? { reason: { code: "browser_check_not_met", message: value.check.observed } } : {}),
+            });
+            const actions = facts.filter(fact => fact.blockKind === "action");
+            expect(actions.filter(fact => fact.lifecycle === "completed").map(fact => fact.invocationPath.blockId))
+                .toEqual(met ? [following.id, cleanup.id] : [cleanup.id]);
+            expect(actions.filter(fact => fact.invocationPath.blockId === following.id && fact.lifecycle !== "skipped"))
+                .toHaveLength(met ? 1 : 0);
+        } finally { await app.close(); }
+    });
+
     it("attributes a saved Continue change to the authenticated editor and refuses a viewer", async () => {
         const owner = await seed();
         const editor = await seed();
