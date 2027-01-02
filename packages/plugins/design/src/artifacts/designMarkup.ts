@@ -122,6 +122,10 @@ const FAST_CSS_DISALLOWED_SYNTAX = /[\u0000\\{}@"'<>]/u;
 const FAST_CSS_PROP_PATTERN = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/u;
 const FAST_CSS_IMPORTANT_PATTERN = /^(.*?)\s*!\s*important$/iu;
 
+export function designCssValueWithoutPriority(value: string): string {
+    return FAST_CSS_IMPORTANT_PATTERN.exec(value.trim())?.[1]?.trim() ?? value;
+}
+
 /** The later declaration wins, unless only the earlier one is important. Returns whether a value a browser might use was dropped. */
 function setDesignDeclaration(styles: DesignStylesV1, name: string, value: string): boolean {
     const earlier = Object.hasOwn(styles, name) ? styles[name] : undefined;
@@ -535,7 +539,7 @@ type MarkupImport = Readonly<{
 }>;
 
 function repoCssKeyword(value: string): string {
-    return (FAST_CSS_IMPORTANT_PATTERN.exec(value)?.[1]?.trim() ?? value).toLowerCase();
+    return designCssValueWithoutPriority(value).toLowerCase();
 }
 
 export function repoPreservesBreaks(value: string | undefined, inherited: boolean, pre = false): boolean {

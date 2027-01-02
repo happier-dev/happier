@@ -1,6 +1,6 @@
 import valueParser from 'postcss-value-parser';
 
-import { parseDesignStylesheet, type DesignLayerTreeV1 } from './designMarkup.js';
+import { designCssValueWithoutPriority, parseDesignStylesheet, type DesignLayerTreeV1 } from './designMarkup.js';
 import type { DesignPackageFontFaceV1 } from './designPackageV1.js';
 import type { DesignTokenModeV1 } from './designSystemV1.js';
 
@@ -18,7 +18,7 @@ function fontShorthandFamilies(nodes: valueParser.Node[]): valueParser.Node[] {
         if (node.type !== 'word') return node.type === 'function' && /^(?:calc|min|max|clamp)$/iu.test(node.value);
         const dimension = valueParser.unit(node.value);
         return Boolean(dimension && dimension.unit && !/^(?:deg|grad|rad|turn)$/iu.test(dimension.unit))
-            || /^(?:(?:xx?-)?(?:small|large)|medium|smaller|larger|0)$/iu.test(node.value);
+            || /^(?:(?:xx?-)?small|(?:x{1,3}-)?large|medium|smaller|larger|0)$/iu.test(node.value);
     });
     return nodes.slice(size + 1);
 }
@@ -89,7 +89,7 @@ export function collectDesignFontFamilies(
                 words = [];
             };
             for (const node of shorthands ? fontShorthandFamilies(nodes) : nodes) {
-                if (node.type === 'word' && node.value !== '!important') words.push(node.value);
+                if (node.type === 'word') words.push(node.value);
                 else if (node.type !== 'space' && node.type !== 'comment') {
                     flush();
                     if (node.type === 'string') usedFamilies.add(familyName(node.value));
@@ -104,8 +104,8 @@ export function collectDesignFontFamilies(
             }
             flush();
         };
-        for (const value of fontValues) includeFonts(valueParser(value).nodes, false);
-        for (const value of fontShorthands) includeFonts(valueParser(value).nodes, true);
+        for (const value of fontValues) includeFonts(valueParser(designCssValueWithoutPriority(value)).nodes, false);
+        for (const value of fontShorthands) includeFonts(valueParser(designCssValueWithoutPriority(value)).nodes, true);
     }
 
     return usedFamilies;
