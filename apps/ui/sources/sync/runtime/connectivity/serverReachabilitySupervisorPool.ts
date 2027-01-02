@@ -1,3 +1,4 @@
+import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { homeClientCertificateEndpointActivity, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateConnectionFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import {
@@ -23,6 +24,7 @@ import { doesHomeUrlRequireSelectedTransport, resolveSavedHomeRuntimeOrigin } fr
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
 import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
+import { captureHomeCredentialRecovery } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { delayUnlessAborted } from '@/utils/timing/time';
 
@@ -197,10 +199,11 @@ type ReachabilitySupervisorEntry = {
     carrierAdmission: ((signal: AbortSignal) => Promise<ReadinessProbeResult>) | null;
     token: string | null;
     readToken?: () => string | null;
+    serverId?: string;
     state: ManagedConnectionState;
     supervisor: ManagedConnectionSupervisor;
     subscribers: Set<(state: ManagedConnectionState) => void>;
-    invalidateInFlight: Promise<void> | null;
+    invalidateInFlight: Readonly<{ result: Promise<void>; replacesAnnouncedWait: boolean }> | null;
     lastInvalidateAt: number;
     /**
      * Cancels this Home's unanswered readiness probes. Probes have no deadline (a slow
@@ -664,7 +667,9 @@ export function canAdoptCanonicalReachabilityEntry(
 
 export async function waitForServerReachable(params: Readonly<{
     serverUrl: string;
+    serverId?: string;
     token: string | null;
+    readToken?: () => string | null;
     homeIdentityId?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -768,6 +773,7 @@ export async function recheckPlainHttpHomeForDial(params: Readonly<{
         if (answer !== 'same_home') throw createHomeCheckRefusal(answer);
         return;
     }
+    if (defersPassiveRenewal(entry)) throw createHomeCheckRefusal('unreachable');
     // Joins a check that is running, never one that has finished: a dropped socket dials again at once, and
     // an answer from before the drop says nothing about who has the address now.
     await invalidateEntrySupervisor(entry, { supersede: entry.state.phase === 'online' && !entry.invalidateInFlight });
@@ -814,6 +820,18 @@ export async function assertSameHomeAnswers(params: Readonly<{
     throw createHomeCheckRefusal(answer);
 }
 
+// A plain-HTTP address can change machines between connections.
+async function probeReachabilityEntryHome(entry: ReachabilitySupervisorEntry, token: string | null): Promise<
+    Extract<ReadinessProbeResult, { status: 'server_unreachable' }> | undefined
+> {
+    if (!token || entry.homeCarrier || !networkAllowed) return;
+    const answer = await checkPlainHttpHome({ ...readEntryAddress(entry), signal: entry.probeLifetime.signal });
+    if (answer === 'same_home') return;
+    return answer === 'another_machine'
+        ? { status: 'server_unreachable', errorMessage: 'Another machine answers at this Home address', failure: ANOTHER_MACHINE_FAILURE }
+        : { status: 'server_unreachable', errorMessage: 'Server unreachable' };
+}
+
 async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token: string | null, readToken: ReachabilitySupervisorEntry['readToken']) {
     if (readToken && !token) {
         const probe = { status: 'auth_failed', statusCode: 401, errorMessage: 'Account sign-in withdrawn' } as const;
@@ -826,16 +844,9 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
     entry.skipNextPlainHttpIdentityCheckOrigin = null;
     const identityJustVerified = skipOnceOrigin !== null
         && canonicalizeServerUrl(skipOnceOrigin) === canonicalizeServerUrl(entryAddress.runtimeOrigin);
-    if (token && !entry.homeCarrier && networkAllowed && !identityJustVerified) {
-        const answer = await checkPlainHttpHome({
-            ...entryAddress, signal: entry.probeLifetime.signal,
-        });
-        if (answer !== 'same_home') {
-            const probe: ReadinessProbeResult = answer === 'another_machine'
-                ? { status: 'server_unreachable', errorMessage: 'Another machine answers at this Home address', failure: ANOTHER_MACHINE_FAILURE }
-                : { status: 'server_unreachable', errorMessage: 'Server unreachable' };
-            return { probe, bearer: token };
-        }
+    if (!identityJustVerified) {
+        const failure = await probeReachabilityEntryHome(entry, token);
+        if (failure) return { probe: failure, bearer: token };
     }
     let bearer = token;
     const probe = await probeServerReadiness({
@@ -852,32 +863,76 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
 }
 
 async function probeCurrentReachabilityEntry(entry: ReachabilitySupervisorEntry): Promise<ReadinessProbeResult> {
-    const lifetime = entry.probeLifetime;
-    if (entry.carrierAdmission) {
-        if (!networkAllowed) return { status: 'retry_later', retryAfterMs: readServerReachabilityBackgroundRetryMs() };
-        return await entry.carrierAdmission(lifetime.signal);
-    }
-    const readToken = entry.readToken;
-    let { probe, bearer } = await probeReachabilityEntry(entry, readToken ? readToken() : entry.token, readToken);
-    // Initial/retry admission still needs a verdict if the refused bearer was replaced
-    // while its ping was on the wire. A healthy renewal creates no probe demand.
-    while (probe.status === 'auth_failed' && !lifetime.signal.aborted && entry.readToken) {
-        const readCurrentBearer = entry.readToken;
-        const current = readCurrentBearer();
-        if (!current || current === bearer) break;
-        ({ probe, bearer } = await probeReachabilityEntry(entry, current, readCurrentBearer));
-    }
-    return probe;
+    return (await probeCurrentBearer(entry)).probe;
 }
 
-async function recheckOnlineEntry(entry: ReachabilitySupervisorEntry): Promise<void> {
+async function probeCurrentBearer(entry: ReachabilitySupervisorEntry, rejectedBearer?: string): Promise<Readonly<{
+    probe: ReadinessProbeResult;
+    bearer: string | null;
+}>> {
+    const { probeLifetime: lifetime, readToken, serverId } = entry;
+    if (entry.carrierAdmission) {
+        const probe: ReadinessProbeResult = networkAllowed
+            ? await entry.carrierAdmission(lifetime.signal)
+            : { status: 'retry_later', retryAfterMs: readServerReachabilityBackgroundRetryMs() };
+        return { probe, bearer: readToken ? readToken() : entry.token };
+    }
+    const token = readToken ? readToken() : entry.token;
+    let { probe, bearer } = rejectedBearer && token === rejectedBearer
+        ? { probe: await probeReachabilityEntryHome(entry, token) ?? { status: 'auth_failed' as const, statusCode: 401 as const }, bearer: rejectedBearer }
+        : await probeReachabilityEntry(entry, token, readToken);
+    while (probe.status === 'auth_failed' && bearer && !lifetime.signal.aborted) {
+        const current = readToken ? readToken() : entry.token;
+        if (!current) return { probe: { status: 'server_unreachable' }, bearer: null };
+        if (current !== bearer) {
+            ({ probe, bearer } = await probeReachabilityEntry(entry, current, readToken));
+            continue;
+        }
+        if (!serverId) break;
+        const recovery = captureHomeCredentialRecovery(serverId, bearer, Boolean(readToken));
+        const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
+        throwIfAborted(lifetime.signal);
+        const renewal = await renewRefusedHomeSignIn({
+            serverId, serverUrl: entry.serverUrl, token: bearer, signal: lifetime.signal,
+            runtimeOrigin: entry.runtimeOrigin ?? undefined, homeCarrier: entry.homeCarrier ?? undefined,
+            certificateEndpoint: entry.certificateEndpoint,
+        }).catch((error: unknown) => {
+            const failure = isHomeIdentityMismatch(error) ? ANOTHER_MACHINE_FAILURE : readHomeCertificateConnectionFailure(error);
+            if (!failure) throw error;
+            return { kind: 'transport_failure' as const, failure };
+        });
+        throwIfAborted(lifetime.signal);
+        if (renewal.kind === 'transport_failure') {
+            return { probe: { status: 'server_unreachable', failure: renewal.failure }, bearer };
+        }
+        if (readToken && readToken() !== bearer && renewal.kind !== 'renewed') {
+            const successor = readToken();
+            if (!successor) return { probe: { status: 'server_unreachable' }, bearer: null };
+            ({ probe, bearer } = await probeReachabilityEntry(entry, successor, readToken));
+            continue;
+        }
+        if (renewal.kind === 'refused') break;
+        if (renewal.kind === 'unavailable') return { probe: renewal.error.probe, bearer };
+        if (renewal.kind !== 'renewed' || !recovery.onRecoveredCredentials(renewal.credentials, bearer)) {
+            return { probe: { status: 'server_unreachable' }, bearer };
+        }
+        // A subsequent bearer refusal is new evidence, even after a successful renewal.
+        return await probeReachabilityEntry(entry, renewal.credentials.token, readToken).then(result =>
+            result.probe.status === 'auth_failed'
+                ? { probe: { status: 'server_unreachable' }, bearer: result.bearer }
+                : result);
+    }
+    return { probe, bearer };
+}
+
+async function recheckOnlineEntry(entry: ReachabilitySupervisorEntry, rejectedBearer?: string): Promise<void> {
     // Readiness belongs to the Home, not to one caller's byte transport. Prove a
     // newly selected route before publishing an outage to every socket owner.
     const scope = entry.supervisor.captureProbeReportScope?.();
     if (!scope) return;
     const { homeCarrier, readToken, probeLifetime } = entry;
     const endpoint = resolveReachabilityEndpoint(entry.serverUrl, entry.runtimeOrigin);
-    const { probe, bearer } = await probeReachabilityEntry(entry, readToken ? readToken() : entry.token, readToken);
+    const { probe, bearer } = await probeCurrentBearer(entry, rejectedBearer);
     // A cancelled recheck is no evidence about the Home; its replacement answers.
     if (probeLifetime.signal.aborted || !networkAllowed || entry.supervisor.captureProbeReportScope?.().generation !== scope.generation
         || resolveReachabilityEndpoint(entry.serverUrl, entry.runtimeOrigin) !== endpoint || entry.readToken !== readToken
@@ -918,7 +973,7 @@ async function supersedeUnansweredProbes(entry: ReachabilitySupervisorEntry, pre
 
 /** A cancelled check and its replacement are one running check: wait until none is left. */
 async function waitForRunningCheck(entry: ReachabilitySupervisorEntry): Promise<void> {
-    while (entry.invalidateInFlight) await entry.invalidateInFlight.catch(() => {});
+    while (entry.invalidateInFlight) await entry.invalidateInFlight.result.catch(() => {});
 }
 
 export async function invalidateServerReachabilitySupervisor(params: Readonly<{
@@ -945,13 +1000,14 @@ async function invalidateEntrySupervisor(entry: ReachabilitySupervisorEntry, opt
     supersede?: boolean;
     tokenChanged?: boolean;
     requireFreshProbe?: boolean;
+    rejectedBearer?: string;
 }> = {}): Promise<void> {
     if (!networkAllowed) {
         return;
     }
 
     entry.skipNextPlainHttpIdentityCheckOrigin = null;
-    const { supersede, tokenChanged, requireFreshProbe } = options;
+    const { supersede, tokenChanged, requireFreshProbe, rejectedBearer } = options;
     const remainingCoalesceMs = supersede ? 0 : TRANSPORT_FAILURE_COALESCE_MS - (Date.now() - entry.lastInvalidateAt);
     // Only an outstanding probe is replaced. A healthy online entry keeps the
     // join/coalescing below, so a recovery signal never becomes a probe loop.
@@ -967,7 +1023,8 @@ async function invalidateEntrySupervisor(entry: ReachabilitySupervisorEntry, opt
         }
     }
 
-    const previous = entry.invalidateInFlight;
+    const previous = entry.invalidateInFlight?.result ?? null;
+    const replacesAnnouncedWait = replacesProbe && defersPassiveRenewal(entry);
     const run = (async () => {
         if (replacesProbe && !await supersedeUnansweredProbes(entry, previous)) return;
         if (remainingCoalesceMs > 0) await delayUnlessAborted(remainingCoalesceMs, entry.probeLifetime.signal);
@@ -976,7 +1033,7 @@ async function invalidateEntrySupervisor(entry: ReachabilitySupervisorEntry, opt
             // A request to recheck reachability is not an outage verdict. Stopping
             // the synthetic supervisor here disconnects healthy request sockets
             // before the probe can answer, including leased RPCs on foreground return.
-            await recheckOnlineEntry(entry);
+            await recheckOnlineEntry(entry, rejectedBearer);
             return;
         }
         if (entry.state.phase === 'connecting' || entry.state.phase === 'offline') {
@@ -997,11 +1054,11 @@ async function invalidateEntrySupervisor(entry: ReachabilitySupervisorEntry, opt
         }
     })();
 
-    entry.invalidateInFlight = run;
+    entry.invalidateInFlight = { result: run, replacesAnnouncedWait };
     try {
         await run;
     } finally {
-        if (entry.invalidateInFlight === run) {
+        if (entry.invalidateInFlight?.result === run) {
             entry.invalidateInFlight = null;
         }
     }
@@ -1063,6 +1120,59 @@ export function reportServerRestarting(serverUrl: string, retryAfterMs?: number,
     }, scope);
 }
 
+function defersPassiveRenewal(entry: ReachabilitySupervisorEntry): boolean {
+    return entry.supervisor.isWaitingOnAnnouncedRetry?.() === true || entry.invalidateInFlight?.replacesAnnouncedWait === true;
+}
+
+/** Retry an applied Home through the supervisor that owns its announced wait. */
+export function retryServerReachabilityFromAnnouncedWait(
+    serverUrl: string, token: string, certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): Promise<void> | undefined {
+    const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
+    return entry && defersPassiveRenewal(entry) ? invalidateEntrySupervisor(entry, { supersede: true }) : undefined;
+}
+
+export function isServerReachabilityWaitingOnAnnouncedRetry(
+    serverUrl: string, token: string, certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): boolean {
+    const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
+    return entry !== null && defersPassiveRenewal(entry);
+}
+
+/** A sign-in renewal has already settled this operation's bearer rejection. */
+export function reportServerSignInRenewalProbe(
+    serverUrl: string, probe: Exclude<ReadinessProbeResult, { status: 'ready' }>,
+    scope: ManagedProbeReportScope, token: string, certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): void {
+    const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
+    if (!entry || defersPassiveRenewal(entry)) return;
+    entry.supervisor.reportProbeResult?.(probe, scope);
+}
+
+/** Socket authentication can reject a bearer even while HTTP ping is unanswered. */
+export function reportSocketBearerRejection(
+    serverUrl: string, token: string, certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): void {
+    const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
+    if (!entry || defersPassiveRenewal(entry)) return;
+    const scope = entry.supervisor.captureProbeReportScope?.();
+    if (!scope) return;
+    settleReportedBearerRejection(entry, token, { status: 'auth_failed', statusCode: 401 }, scope, true);
+}
+
+function settleReportedBearerRejection(
+    entry: ReachabilitySupervisorEntry, token: string,
+    probe: Extract<ReadinessProbeResult, { status: 'auth_failed' }>, scope: ManagedProbeReportScope, supersede = false,
+): void {
+    if ((entry.readToken ? entry.readToken() : entry.token) !== token) return;
+    if (!entry.serverId) {
+        entry.supervisor.reportProbeResult?.(probe, scope);
+        return;
+    }
+    if (entry.supervisor.captureProbeReportScope?.().generation !== scope.generation) return;
+    void invalidateEntrySupervisor(entry, { supersede, requireFreshProbe: true, rejectedBearer: token }).catch(() => {});
+}
+
 /** Forwards operation evidence using the scope captured before its request was issued. */
 export function reportServerReachabilityProbeResult(
     serverUrl: string,
@@ -1072,7 +1182,11 @@ export function reportServerReachabilityProbeResult(
     certificateEndpoint?: PreparedHomeCertificateEndpoint,
 ): void {
     const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
-    if (!entry || !scope) return;
+    if (!entry || !scope || defersPassiveRenewal(entry)) return;
+    if (probe.status === 'auth_failed' && token) {
+        settleReportedBearerRejection(entry, token, probe, scope);
+        return;
+    }
     if (probe.status === 'server_unreachable') {
         // An operation's network failure is evidence to recheck this Home,
         // just like a socket failure, not a verdict about every HTTP route.
@@ -1131,6 +1245,7 @@ export async function stopServerReachabilitySupervisors(): Promise<void> {
 
 export async function startServerReachabilitySupervisor(params: Readonly<{
     serverUrl: string;
+    serverId?: string;
     token: string | null;
     /** Reads the current bearer of the sign-in that owns this readiness scope. */
     readToken?: () => string | null;
@@ -1150,7 +1265,8 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
         // Publish a replacement before an already-prepared probe can issue.
         if (entry.stopInFlight) await entry.stopInFlight;
         // An online plain-HTTP Home that is being rechecked admits no signed request until it has answered.
-        if (entry.token && entry.invalidateInFlight && readPlainHttpHomeIdentity(readEntryAddress(entry))) {
+        if (entry.invalidateInFlight && !entry.invalidateInFlight.replacesAnnouncedWait
+            && entry.token && readPlainHttpHomeIdentity(readEntryAddress(entry))) {
             await waitForRunningCheck(entry);
         }
         throwIfAborted(params.signal);
@@ -1177,6 +1293,7 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
         entry.token = params.token;
         // An explicit selection replaces its prior provider. Borrowers omit it.
         if ('readToken' in params) entry.readToken = params.readToken;
+        if (params.serverId) entry.serverId = params.serverId;
         entry.runtimeOrigin = runtimeOrigin;
         entry.homeCarrier = homeCarrier;
         if ('runtimeOrigin' in params || 'homeCarrier' in params) entry.transportSelected = true;
@@ -1201,11 +1318,13 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
             }
         };
 
-        if (entry.state.phase === 'idle' || entry.state.phase === 'shutting_down') {
-            await startWithInitialIdentitySkip();
-        } else if (transportChanged && entry.state.phase === 'online') {
-            // Tracked, so a caller that arrives meanwhile waits for this address's answer.
+        if (transportChanged && (entry.state.phase === 'online' || defersPassiveRenewal(entry))) {
+            // Track the replacement so borrowers join the probe for the new route.
             await invalidateEntrySupervisor(entry, { supersede: true });
+        } else if (entry.invalidateInFlight?.replacesAnnouncedWait) {
+            await waitForRunningCheck(entry);
+        } else if (entry.state.phase === 'idle' || entry.state.phase === 'shutting_down') {
+            await startWithInitialIdentitySkip();
         } else if (transportChanged || (entry.state.phase === 'auth_failed' && tokenChanged)) {
             await entry.supervisor.stop();
             throwIfAborted(params.signal);

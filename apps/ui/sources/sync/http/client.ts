@@ -5,7 +5,6 @@ import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals'
 import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { isSameAuthBearerSignIn } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
@@ -23,12 +22,14 @@ import { createHomeTransportFetch } from './createHomeTransportFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
-import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HomeSignInRenewalUnavailableError, readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
     assertSameHomeAnswers,
     holdSignInWhileHomeReconnects,
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
+    reportServerSignInRenewalProbe,
+    isServerReachabilityWaitingOnAnnouncedRetry,
     invalidateServerReachabilitySupervisor,
     waitForServerReachable,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -781,6 +782,8 @@ async function requestAtEndpoint<T>(
 
     const idempotentRead = isIdempotentServerRead(method, normalizedPath);
     const vaultCredentialForRequest = vaultCredential?.token === usedToken ? vaultCredential : null;
+    const ownsUsedCredential = mayRecoverUsedCredential
+        && Boolean(vaultCredentialForRequest || followsCredentialBinding || context.credentials?.token === usedToken);
     let adoptRecovered = context.onRecoveredCredentials;
     if (!adoptRecovered && mayRecoverUsedCredential && !isCrossOrigin && context.serverId && usedToken
         && (vaultCredentialForRequest || idempotentRead)) {
@@ -854,7 +857,9 @@ async function requestAtEndpoint<T>(
             && (followsCredentialBinding || vaultCredentialForRequest) && !isCrossOrigin && context.serverId) {
             const { refreshStoredCredentialsForServer, tokenExpiresSoon } =
                 await import('@/auth/storage/refreshStoredCredentials');
-            if (tokenExpiresSoon(usedToken)) {
+            if (tokenExpiresSoon(usedToken) && !isServerReachabilityWaitingOnAnnouncedRetry(
+                context.endpointUrl, followsCredentialBinding && context.credentials ? context.credentials.token : usedToken, context.certificateEndpoint,
+            )) {
                 assertRequestContextCurrent(context);
                 const readSuccessor = captureHomeCredentialReadSuccessor(context.serverId);
                 let renewed: AuthCredentials | null | undefined;
@@ -897,6 +902,7 @@ async function requestAtEndpoint<T>(
                         await waitForServerReachable({
                             serverUrl: context.endpointUrl,
                             token: tokenForReachability,
+                            serverId: ownsUsedCredential ? context.serverId : undefined,
                             ...(homeIdentityId ? { homeIdentityId } : {}),
                             signal: requestController.signal,
                             acceptAuthFailed: true,
@@ -960,8 +966,7 @@ async function requestAtEndpoint<T>(
                     probe = classifyEndpointResponse(response);
                 }
                 if (probeReportScope && retryMode !== 'none') {
-                    if (probe && (probe.status !== 'auth_failed' || !followsCredentialBinding
-                        || readCurrentCredentials?.()?.token === usedToken)) {
+                    if (probe && (probe.status !== 'auth_failed' || !ownsUsedCredential)) {
                         reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability, context.certificateEndpoint);
                     }
                 }
@@ -1000,41 +1005,39 @@ async function requestAtEndpoint<T>(
 
             const { serverId } = context;
             if (serverId) {
-                // The separate refresh credential survives an expired bearer. Use
-                // the one storage owner before the 401 path retires that bearer.
-                const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
-                let renewed: Awaited<ReturnType<typeof refreshStoredCredentialsForServer>>;
-                try {
-                    renewed = await refreshStoredCredentialsForServer({
-                        serverUrl: context.endpointUrl,
-                        serverId,
-                        credentials: { token: usedToken },
-                        force: true,
-                        runtimeOrigin: context.runtimeOrigin,
-                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
-                        ...(homeCarrier ? { homeCarrier } : {}),
-                    });
-                } catch (error) {
-                    if (signInReportScope && isSignInRenewalRefusal(error)) {
-                        const refusedToken = usedToken;
-                        reportServerReachabilityProbeResult(context.endpointUrl, { status: 'auth_failed', statusCode: 401 }, signInReportScope,
-                            followsCredentialBinding && context.credentials ? context.credentials.token : refusedToken, context.certificateEndpoint);
-                        fireAndForget(import('@/sync/runtime/orchestration/connectionManager').then(({ publishConfirmedHomeSignInRefusal }) =>
-                            publishConfirmedHomeSignInRefusal(serverId, refusedToken)),
-                            { tag: 'serverFetch.confirmedSignInRefusal' });
-                    }
-                    // A reachable Home can still have a temporary refresh
-                    // failure. Keep the separate credential for the next try.
-                    break;
+                const refusedToken = usedToken;
+                const reachabilityToken = followsCredentialBinding && context.credentials ? context.credentials.token : refusedToken;
+                if (isServerReachabilityWaitingOnAnnouncedRetry(context.endpointUrl, reachabilityToken, context.certificateEndpoint)) {
+                    throw new HomeSignInRenewalUnavailableError();
                 }
+                const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
+                const renewal = await renewRefusedHomeSignIn({
+                    serverUrl: context.endpointUrl,
+                    serverId,
+                    token: refusedToken,
+                    runtimeOrigin: context.runtimeOrigin,
+                    ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
+                    ...(homeCarrier ? { homeCarrier } : {}),
+                });
                 assertRequestContextCurrent(context);
-                if (renewed?.token && renewed.token !== usedToken) {
-                    if (adoptRecovered && !adoptRecovered(renewed, usedToken)) {
+                if (renewal.kind === 'unavailable') {
+                    if (signInReportScope) reportServerSignInRenewalProbe(context.endpointUrl, renewal.error.probe,
+                        signInReportScope, reachabilityToken, context.certificateEndpoint);
+                    throw renewal.error;
+                }
+                if (renewal.kind === 'renewed') {
+                    const { credentials } = renewal;
+                    if (adoptRecovered && !adoptRecovered(credentials, refusedToken)) {
                         throw new StaleServerGenerationError();
                     }
-                    usedToken = renewed.token;
-                    headers.set('Authorization', `Bearer ${renewed.token}`);
+                    usedToken = credentials.token;
+                    headers.set('Authorization', `Bearer ${credentials.token}`);
                     if (attempt === 0 && idempotentRead) continue;
+                    break;
+                }
+                if (renewal.kind === 'refused' && renewal.retainCredentials) {
+                    if (signInReportScope) reportServerSignInRenewalProbe(context.endpointUrl,
+                        { status: 'auth_failed', statusCode: 401 }, signInReportScope, reachabilityToken, context.certificateEndpoint);
                     break;
                 }
             }

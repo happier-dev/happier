@@ -1366,11 +1366,12 @@ describe('createManagedConnectionSupervisor', () => {
       return { supervisor, transports, probeReadiness };
     }
 
-    it('reconnects when the announced maintenance window ends, then restores the fast first retry', async () => {
+    it.each([false, true])('reconnects when the announced maintenance window ends, then restores the fast first retry (temporary failure: %s)', async (temporaryFailure) => {
       const { supervisor, transports, probeReadiness } = await runDisconnectThenProbes([
         { status: 'retry_later', retryAfterMs: 2_000, reason: 'server_restarting' },
         { status: 'retry_later', retryAfterMs: 2_000, reason: 'server_restarting' },
         { status: 'retry_later', retryAfterMs: 2_000, reason: 'server_restarting' },
+        ...(temporaryFailure ? [{ status: 'server_unreachable' } as const] : []),
         { status: 'ready' },
       ]);
       try {
@@ -1386,12 +1387,16 @@ describe('createManagedConnectionSupervisor', () => {
         expect(probeReadiness).toHaveBeenCalledTimes(3);
         await vi.advanceTimersByTimeAsync(2_000);
         expect(probeReadiness).toHaveBeenCalledTimes(4);
+        if (temporaryFailure) {
+          expect(supervisor.getState().phase).toBe('offline');
+          await vi.advanceTimersByTimeAsync(supervisor.getState().nextRetryAt! - Date.now());
+        }
         expect(supervisor.getState().phase).toBe('online');
 
         // The maintenance wait is not evidence of an unhealthy server: the next drop starts from the fast retry.
         transports[1]!.emitDisconnect({ reason: 'transport close' });
         await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.initialFastRetryDelayMs);
-        expect(probeReadiness).toHaveBeenCalledTimes(5);
+        expect(probeReadiness).toHaveBeenCalledTimes(temporaryFailure ? 6 : 5);
         expect(supervisor.getState().phase).toBe('online');
       } finally {
         await supervisor.stop();

@@ -1,4 +1,4 @@
-import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
+import { isHomeIdentityMismatch, isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { AuthCredentials } from './authCredentials';
 import { isSignInHeldForNewKey, TokenStorage } from './tokenStorage';
@@ -17,7 +17,9 @@ import {
     AccountRefreshCredentialErrorV1Schema,
     AccountRefreshCredentialResponseV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
-import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { buildRetryLaterProbeResultFromResponse } from '@happier-dev/connection-supervisor';
+import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { HomeSignInRenewalUnavailableError, ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 const RENEW_BEFORE_EXPIRY_MS = 5 * 60_000;
 
@@ -112,7 +114,9 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     };
     const readResponse = async (response: Response) => {
         if (!response.ok) {
-            if (refreshCredential && response.status !== 401) throw new Error('refresh_credential_unavailable');
+            if (refreshCredential && response.status !== 401) {
+                throw new HomeSignInRenewalUnavailableError(buildRetryLaterProbeResultFromResponse(response, `HTTP ${response.status}`));
+            }
             if (refreshCredential && !AccountRefreshCredentialErrorV1Schema.safeParse(await response.json().catch(() => null)).success) {
                 return 'unreachable' as const;
             }
@@ -150,15 +154,27 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
 export async function renewRefusedHomeSignIn(input: Omit<Parameters<typeof refreshStoredCredentialsForServer>[0],
     'bootstrap' | 'credentials' | 'force'> & Readonly<{ token: string }>): Promise<
     | Readonly<{ kind: 'renewed'; credentials: AuthCredentials }>
-    | Readonly<{ kind: 'refused' | 'withdrawn' }>
+    | Readonly<{ kind: 'refused'; retainCredentials: boolean }>
+    | Readonly<{ kind: 'withdrawn' }>
+    | Readonly<{ kind: 'unavailable'; error: HomeSignInRenewalUnavailableError }>
 > {
     try {
         const credentials = await refreshStoredCredentialsForServer({ ...input, credentials: { token: input.token }, force: true });
         if (!credentials) return { kind: 'withdrawn' };
-        if (credentials.token === input.token) return { kind: 'refused' };
+        if (credentials.token === input.token) {
+            // A waiting tab cannot renew until the tab holding the new Account key writes its bearer.
+            if (isSignInHeldForNewKey(credentials) && tokenExpiresSoon(credentials.token)) {
+                return { kind: 'unavailable', error: new HomeSignInRenewalUnavailableError() };
+            }
+            return { kind: 'refused', retainCredentials: false };
+        }
         return { kind: 'renewed', credentials };
     } catch (error) {
-        if (isSignInRenewalRefusal(error)) return { kind: 'refused' };
-        throw error;
+        if (isSignInRenewalRefusal(error)) return { kind: 'refused', retainCredentials: true };
+        throwIfAborted(input.signal);
+        if (readHomeClientCertificateFailure(error) || isHomeIdentityMismatch(error)) throw error;
+        return { kind: 'unavailable', error: error instanceof HomeSignInRenewalUnavailableError
+            ? error
+            : new HomeSignInRenewalUnavailableError() };
     }
 }

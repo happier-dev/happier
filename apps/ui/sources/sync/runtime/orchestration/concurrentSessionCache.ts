@@ -3,7 +3,7 @@ import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDi
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
-import { getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand, invalidateHomeAccountReadJoins, publishHomeAccountChange, publishHomeAccountChangeForRouting, publishHomeAccountChangeWake, publishSessionRecordHistorySocketUpdate, type HomeAccountChangeEvent } from './homeAccountChange';
+import { captureHomeCredentialRecovery, getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand, invalidateHomeAccountReadJoins, publishHomeAccountChange, publishHomeAccountChangeForRouting, publishHomeAccountChangeWake, publishSessionRecordHistorySocketUpdate, type HomeAccountChangeEvent } from './homeAccountChange';
 import { EphemeralUpdateSchema, updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
@@ -103,6 +103,7 @@ import {
     invalidateServerReachabilitySupervisor,
     isServerReachabilityNetworkAllowed,
     recoverServerReachabilityCarrier,
+    reportSocketBearerRejection,
     subscribeServerReachabilityNetworkAllowed,
     subscribeServerReachabilityState,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -2037,6 +2038,11 @@ async function connectManagedServer(
             let initialTransport: ManagedConnectionTransport | null = createTransport();
             entry.socketSupervisor = createSocketConnectionSupervisor({
                 certificateEndpoint: irohLease.certificateEndpoint,
+                onStateChange: state => {
+                    if (state.phase === 'auth_failed' && isManagedServerActive(entry) && entry.credentials === credentials) {
+                        reportSocketBearerRejection(entry.serverUrl, credentials.token, irohLease.certificateEndpoint);
+                    }
+                },
                 createTransport: () => {
                     const transport = initialTransport;
                     initialTransport = null;
@@ -2054,9 +2060,12 @@ async function acquireManagedServerReachability(entry: ManagedConcurrentServer):
     if (!isManagedServerActive(entry) || !entry.irohLease) return;
     const acquireGeneration = entry.reachabilityAcquireGeneration + 1;
     entry.reachabilityAcquireGeneration = acquireGeneration;
+    const readCurrentCredentials = captureHomeCredentialRecovery(entry.id, entry.credentials, true).readCurrentCredentials;
     const lease = await acquireServerReachabilitySupervisor({
         serverUrl: entry.serverUrl,
+        serverId: entry.id,
         token: entry.credentials.token,
+        ...(readCurrentCredentials ? { readToken: () => readCurrentCredentials()?.token ?? null } : {}),
         ...(entry.irohLease && normalizeServerUrl(entry.irohLease.runtimeOrigin) !== entry.serverUrl
             ? { runtimeOrigin: entry.irohLease.runtimeOrigin }
             : {}),

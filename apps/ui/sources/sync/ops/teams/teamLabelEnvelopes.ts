@@ -16,7 +16,8 @@ import { writeOwnTeamUsageNames } from './teamUsageNames';
 export async function repairTeamLabelEnvelopes(scope: ServerAccountScope): Promise<void> {
     const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
     try {
-        const response = await account.request('/v2/teams/label-envelopes?usageNames=1', { method: 'GET' }, { retry: 'none' });
+        const response = await account.withReconnectableReadRequest(undefined, request =>
+            request('/v2/teams/label-envelopes?usageNames=1', { method: 'GET' }, { retry: 'none' }));
         // An unavailable optional Teams capability never blocks ordinary Account sync.
         if (!response.ok) {
             if (response.status === 404 || response.status === 403) return;

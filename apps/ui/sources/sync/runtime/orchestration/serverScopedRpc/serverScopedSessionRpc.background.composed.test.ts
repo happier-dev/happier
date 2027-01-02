@@ -197,9 +197,12 @@ it('protects attachment chunks with the encrypted Session RPC on a plaintext Mac
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await setActiveServerId(active.id);
     await restoreConnectionToActiveServer(credentials);
-    const foregroundSocket = network.socketBoundaries.find(boundary =>
-        boundary.serverUrl === active.serverUrl && boundary.options.auth?.clientPurpose === 'sync')?.socket;
-    if (!foregroundSocket) throw new Error('Expected the focused Home socket');
+    const foregroundSocket = await vi.waitFor(() => {
+        const socket = network!.socketBoundaries.find(boundary =>
+            boundary.serverUrl === active.serverUrl && boundary.options.auth?.clientPurpose === 'sync')?.socket;
+        if (!socket?.connected) throw new Error('Expected the focused Home socket to connect');
+        return socket;
+    });
     const path = `/v2/sessions/${sessionId}`;
     const metadata = await daemon.encryptRaw({ path: '/repo', host: 'test', machineId });
     const session = { id: sessionId, createdAt: 1, updatedAt: 2, seq: 0, active: true, activeAt: 2,

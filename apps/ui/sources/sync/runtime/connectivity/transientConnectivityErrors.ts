@@ -1,3 +1,4 @@
+import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { isTerminalAuthError } from './authErrors';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -15,6 +16,16 @@ export class ServerReachabilityOfflineError extends Error {
     constructor(message: string) {
         super(message);
         this.name = 'ServerReachabilityOfflineError';
+    }
+}
+
+export class HomeSignInRenewalUnavailableError extends ServerReachabilityOfflineError {
+    constructor(readonly probe: Extract<ReadinessProbeResult, { status: 'server_unreachable' | 'retry_later' }> = {
+        status: 'server_unreachable',
+        errorMessage: 'Home sign-in renewal did not answer',
+    }) {
+        super(probe.errorMessage ?? 'Home sign-in renewal did not answer');
+        this.name = 'HomeSignInRenewalUnavailableError';
     }
 }
 

@@ -20,3 +20,13 @@ it.each(['cold-refresh-credential', 'cold-renewal-policy-refused'] as const)(
         await expectColdHomeLaunch('home', connection, 'native-iroh');
     },
 );
+
+it.each([
+    ['refused-paired', 429],
+    ['refused-key', 429],
+    ['refused-paired', 503],
+    ['refused-key', 'network'],
+    ['refused-paired', 'gateway'],
+] as const)('keeps an open workspace live after a refused bearer and unanswered renewal (%s %s)', async (connection, unavailable) => {
+    await expectColdHomeLaunch('home', connection, undefined, unavailable);
+});

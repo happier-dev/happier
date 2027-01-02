@@ -73,7 +73,9 @@ function installRejectedBearerBoundary(onRequest?: (init: RequestInit | undefine
     setRuntimeFetch(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
-        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+            features: { auth: { login: { keyChallenge: { enabled: false } } } },
+        }));
         requests.push({ ...init, path, headers: new Headers(init?.headers) });
         if (onRequest) return await onRequest(init, path);
         return path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
@@ -160,7 +162,8 @@ describe('serverFetch auth invalidation', () => {
             ? answer()
             : Response.json({ error: 'invalid_token' }, { status: 401 }));
         const { serverFetch } = await import('./client');
-        expect((await serverFetch('/v1/machines')).status).toBe(401);
+        if (removed) expect((await serverFetch('/v1/machines')).status).toBe(401);
+        else await expect(serverFetch('/v1/machines')).rejects.toMatchObject({ name: 'HomeSignInRenewalUnavailableError' });
         expect(await TokenStorage.getCredentials()).toEqual(removed ? null : credentials);
     });
 
@@ -220,7 +223,7 @@ describe('serverFetch auth invalidation', () => {
             return homeRejectsBearer();
         });
         const { serverFetch } = await import('./client');
-        expect((await serverFetch('/v1/machines')).status).toBe(401);
+        await expect(serverFetch('/v1/machines')).rejects.toMatchObject({ name: 'HomeSignInRenewalUnavailableError' });
         expect(await TokenStorage.getCredentials()).toEqual(credentials);
         expect(events).toEqual([]);
     });

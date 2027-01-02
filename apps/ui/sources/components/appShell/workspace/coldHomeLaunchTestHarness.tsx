@@ -75,6 +75,7 @@ export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
     connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-challenge' | ColdRenewal | RefusalFixture = 'blocked',
     transport?: 'native-iroh',
+    renewalUnavailable?: 429 | 503 | 'network' | 'gateway',
 ) {
     const coldRenewal = typeof connection === 'string' && (
         connection === 'cold-recovery-key' || connection === 'cold-refresh-credential' || connection === 'cold-renewal-refused'
@@ -120,7 +121,8 @@ export async function expectColdHomeLaunch(
     const { readHomeShownUnavailable } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 
-    const scenarioName = typeof connection === 'string' ? connection : connection.title;
+    const scenarioName = (typeof connection === 'string' ? connection : connection.title)
+        + (renewalUnavailable ? '-renewal-' + renewalUnavailable : '');
     const scenario = transport === 'native-iroh' ? scenarioName + '-native' : scenarioName;
     const dualCarrier = typeof connection === 'string' && connection.startsWith('dual-carrier');
     const serverUrl = dualCarrier ? window.location.origin : `https://cold-${scenario}-${destination}.example.test`;
@@ -372,7 +374,7 @@ export async function expectColdHomeLaunch(
     // What the Home answers after opt-in, the same as the change it announces.
     let encryptedCurrentness: Record<string, unknown> | null = null;
     let socketDials = 0;
-    let liveAnswer: ((path: string, authorization: string | null) => Response | Promise<Response>) | null = null;
+    let liveAnswer: ((path: string, authorization: string | null) => Response | Promise<Response> | undefined) | null = null;
     let publicFeatures: unknown = null;
     let socketRefused = false;
     if (firstKey) {
@@ -392,7 +394,7 @@ export async function expectColdHomeLaunch(
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
         ...(nativeOrigin ? { additionalRequestOrigins: [nativeOrigin] } : {}),
-        ...(keySignInUnavailable || isRefusedKey ? { serverIdentityId: `srv_cold_${connection}` } : {}),
+        ...(keySignInUnavailable || isRefusedKey ? { serverIdentityId: renewalUnavailable ? descriptorIdentity : `srv_cold_${connection}` } : {}),
         ...(firstKey ? { prepareHome: async (home: Readonly<{ serverUrl: string; id: string }>) => {
             const { TokenStorage, ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS } = await import('@/auth/storage/tokenStorage');
             const { createAccountEncryptionMigrateRequestBindingDigestV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
@@ -483,7 +485,10 @@ export async function expectColdHomeLaunch(
                     return Response.json({ error: 'invalid_token' }, { status: 401 });
                 }
             }
-            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential' || path === '/v1/auth/challenge')) return liveAnswer(path, new Headers(init?.headers).get('Authorization'));
+            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential' || path === '/v1/auth/challenge' || path === '/v1/auth')) {
+                const answer = await liveAnswer(path, new Headers(init?.headers).get('Authorization'));
+                if (answer) return answer;
+            }
             if (publicFeatures && path === '/v1/features') return Response.json(publicFeatures);
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
             if (typeof connection === 'object' && connection.keepsSignIn && path === '/v1/auth/challenge') {
@@ -962,6 +967,100 @@ export async function expectColdHomeLaunch(
         }
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         expect(retry()).toBeNull();
+        if (renewalUnavailable) {
+            const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+            const { areCredentialsEqual, TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const state = () => peekServerReachabilityState(serverUrl, credentials.token);
+            const stored = () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId });
+            const key = connection === 'refused-key';
+            const serverIdentityId = descriptorIdentity;
+            const features = createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId }, auth: { keyChallenge: { v2: true } },
+            } });
+            if (key) publicFeatures = features;
+            const renewalPath = key ? '/v1/auth/challenge' : '/v1/auth/refresh-credential';
+            const renewedToken = createAccountTokenForTests(accountId, {
+                currentAccount: true, signInId: key ? 'recovery-key-device' : 'paired-device',
+                expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 1,
+            });
+            let outage = true;
+            let limitUntil: number | undefined;
+            let renewalCount = 0;
+            let announcedRetryAt: number | undefined;
+            let liftLimit = false;
+            liveAnswer = (path, authorization) => {
+                if (outage) throw new TypeError('Failed to fetch');
+                if (path === renewalPath) {
+                    renewalCount++;
+                    limitUntil ??= Date.now() + 2000;
+                    if (!liftLimit && Date.now() < (announcedRetryAt ?? limitUntil)) {
+                        if (renewalUnavailable === 'network') throw new TypeError('Failed to fetch');
+                        if (renewalUnavailable === 'gateway') {
+                            return Response.json({ error: 'invalid_refresh_credential', gateway: true }, { status: 401 });
+                        }
+                        const retryAfterSeconds = !key && renewalUnavailable === 429 && renewalCount > 1 ? 30 : 2;
+                        announcedRetryAt = Date.now() + retryAfterSeconds * 1_000;
+                        return new Response(null, { status: renewalUnavailable, headers: { 'Retry-After': String(retryAfterSeconds) } });
+                    }
+                    if (!key) return Response.json({ token: renewedToken, refreshCredential: 'hpr1.paired-device.next' });
+                    return Response.json({ challengeId: 'cmrenewalsignin00000000001', nonce: Buffer.alloc(32, 1).toString('base64'),
+                        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                        audience: { origin: serverUrl, serverIdentityId } });
+                }
+                if (path === '/v1/auth') return Response.json({ success: true, token: renewedToken });
+                if (authorization === `Bearer ${credentials.token}`) {
+                    return Response.json({ error: 'invalid_token' }, { status: 401 });
+                }
+                return undefined;
+            };
+            await act(async () => { await invalidateAllServerReachabilitySupervisors(); });
+            await vi.waitFor(() => expect(retry()).not.toBeNull(), { timeout: 8000 });
+            outage = false;
+            await act(async () => { window.dispatchEvent(new Event('online')); });
+            await vi.waitFor(() => expect(renewalCount).toBeGreaterThan(0));
+            try {
+                await vi.waitFor(() => {
+                    expect(state()?.phase).toBe('offline');
+                    expect(state()?.nextRetryAt).toEqual(expect.any(Number));
+                    if (renewalUnavailable === 429 || renewalUnavailable === 503) {
+                        expect(state()?.nextRetryAt).toBeGreaterThanOrEqual(limitUntil!);
+                    }
+                }, { timeout: 1000 });
+                expect(areCredentialsEqual(await stored(), credentials)).toBe(true);
+                expect(screen.findHostByTestId('home-admission-restore')).toBeNull();
+                expect(retry()).not.toBeNull();
+                const countAtWait = renewalCount;
+                if (renewalUnavailable === 429 && !key) {
+                    const firstRetryAt = state()!.nextRetryAt!;
+                    await act(async () => { await pressTestInstanceAsync(retry()); });
+                    await vi.waitFor(() => {
+                        expect(renewalCount).toBe(countAtWait + 1);
+                        expect(state()?.phase).toBe('offline');
+                        expect(state()?.nextRetryAt).toBeGreaterThan(firstRetryAt);
+                        expect(state()?.nextRetryAt).toBeGreaterThanOrEqual(announcedRetryAt!);
+                    }, { timeout: 1_000 });
+                    expect(areCredentialsEqual(await stored(), credentials)).toBe(true);
+                    const secondRetryAt = state()!.nextRetryAt!;
+                    liftLimit = true;
+                    await act(async () => { await pressTestInstanceAsync(retry()); });
+                    await vi.waitFor(async () => expect((await stored())?.token).toBe(renewedToken));
+                    expect(renewalCount).toBe(countAtWait + 2);
+                    expect(Date.now()).toBeLessThan(secondRetryAt);
+                } else if (renewalUnavailable === 429) {
+                    // The Home stands in for the network boundary and records every request before its wait expires.
+                    expect(countAtWait).toBe(1);
+                }
+                await vi.waitFor(async () => {
+                    expect((await stored())?.token === renewedToken).toBe(true);
+                    expect(peekServerReachabilityState(serverUrl, renewedToken)?.phase ?? state()?.phase).toBe('online');
+                }, { timeout: 12000 });
+                expect(admit()).toBe(1);
+                if (renewalUnavailable === 429 && key) expect(renewalCount).toBe(2);
+            } finally {
+                liftLimit = true;
+            }
+            return;
+        }
         if (refusedSignIn) {
             const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
             const { registerMountedTabUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
@@ -1026,6 +1125,11 @@ export async function expectColdHomeLaunch(
                     publicFeatures = describe(`srv_cold_${connection}`, connection === 'refused-no-challenge');
                 }
                 // Another device revoked this one: the bearer and its renewal are both refused.
+                if (connection === 'refused-0.2') {
+                    publicFeatures = createRootLayoutFeaturesResponse({
+                        features: { auth: { login: { keyChallenge: { enabled: false } } } },
+                    });
+                }
                 if (isRefusedKey) {
                     // Signing in again with the key is refused as well, because the revoked sign-in can't be replaced.
                     const serverIdentityId = `srv_cold_${connection}`;
@@ -1057,7 +1161,16 @@ export async function expectColdHomeLaunch(
                         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
                         const click = () => act(async () => {
                             const account = await captureLazyActionAccountContext(restore.serverId);
-                            expect((await account.request('/v1/projects/sources')).status).toBe(401);
+                            try {
+                                if (failsExchange) {
+                                    const { HomeSignInRenewalUnavailableError } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
+                                    await expect(account.request('/v1/projects/sources')).rejects.toBeInstanceOf(HomeSignInRenewalUnavailableError);
+                                } else {
+                                    expect((await account.request('/v1/projects/sources')).status).toBe(401);
+                                }
+                            } finally {
+                                account.dispose();
+                            }
                         });
                         await click();
                         expect(keyExchanges).toBeGreaterThan(0);
@@ -1068,11 +1181,9 @@ export async function expectColdHomeLaunch(
                             closed.connected = false;
                             for (const listener of closed.listeners('disconnect')) listener('io server disconnect');
                         });
-                        await vi.waitFor(() => expect(phase()).toBe('auth_failed'), { timeout: 8000 });
+                        await vi.waitFor(() => expect(phase()).toBe('offline'), { timeout: 8000 });
                         await staysOpen('a renewal the Home could not answer');
                         failsExchange = false;
-                        // The Home answers the next request while the connection still knows about the first 401.
-                        await click();
                     }
                     await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
                     expect(keyExchanges).toBeGreaterThan(0);

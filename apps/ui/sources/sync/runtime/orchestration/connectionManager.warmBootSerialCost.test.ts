@@ -337,10 +337,24 @@ describe('Piece 1 boot serial cost & encryption contracts', () => {
                 if (pathname === '/v1/account/encryption/currentness') {
                     return Response.json({ error: 'Invalid token' }, { status: 401 });
                 }
-                if (pathname.startsWith('/v1/features')) {
-                    return Response.json({ error: 'Invalid token' }, { status: 401 });
+                if (pathname === '/v1/features') {
+                    return Response.json(createRootLayoutFeaturesResponse({
+                        capabilities: { serverIdentity: { serverIdentityId: homeId }, auth: { keyChallenge: { v2: true } } },
+                    }));
                 }
-                return new Response(null, { status: 401 });
+                if (pathname === '/v1/auth/challenge') {
+                    return Response.json({
+                        challengeId: 'cmwarmbootrevoked00000000001',
+                        nonce: encodeBase64(new Uint8Array(32).fill(1), 'base64'),
+                        issuedAt: new Date().toISOString(),
+                        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                        audience: { origin: address, serverIdentityId: homeId },
+                    });
+                }
+                if (pathname === '/v1/auth') {
+                    return Response.json({ error: 'account-not-found' }, { status: 401 });
+                }
+                return Response.json({ error: 'Invalid token' }, { status: 401 });
             });
 
             const credentials = await resolveBootCredentials('web');

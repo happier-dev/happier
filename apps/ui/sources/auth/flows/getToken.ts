@@ -9,6 +9,8 @@ import {
     probeServerFeaturesAtUrl,
     type ServerFeaturesSnapshot,
 } from '@/sync/api/capabilities/serverFeaturesClient';
+import { buildRetryLaterProbeResultFromResponse } from '@happier-dev/connection-supervisor';
+import { HomeSignInRenewalUnavailableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
 import { bufferResponse } from '@/sync/http/bufferResponse';
@@ -21,6 +23,7 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { isTokenExpired } from '@/utils/auth/parseToken';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 
 type AuthRequest = (
@@ -99,8 +102,25 @@ function readNestedBoolean(
     return typeof current === 'boolean' ? current : undefined;
 }
 
-async function throwAuthenticationFailure(response: Pick<Response, 'status' | 'json'>, target: AuthCredentialTarget): Promise<never> {
-    throw createAuthenticationFailure(response.status, await response.json().catch(() => null), target);
+async function throwAuthenticationFailure(
+    response: Pick<Response, 'status' | 'json' | 'headers'>,
+    params: AuthTokenCoreParams,
+): Promise<never> {
+    if (params.replacesBearer && (response.status === 429 || response.status >= 500)) {
+        throw new HomeSignInRenewalUnavailableError(buildRetryLaterProbeResultFromResponse(response, `HTTP ${response.status}`));
+    }
+    const body: unknown = await response.json().catch(() => null);
+    throw readKeyAuthenticationFailure(response.status, body, params);
+}
+
+// Gateways answer 401 with an `error` of their own. A Home's refusal holds only `error` and `code`, and must keep that
+// shape: a field added there would read as a gateway here, and the page would offer Retry instead of Sign in again.
+function readKeyAuthenticationFailure(status: number, body: unknown, params: AuthTokenCoreParams): Error {
+    if (params.replacesBearer && status === 401 && body && typeof body === 'object'
+        && Object.keys(body).some(key => key !== 'error' && key !== 'code')) {
+        return new HomeSignInRenewalUnavailableError();
+    }
+    return createAuthenticationFailure(status, body, params.credentialTarget);
 }
 
 function readAuthToken(payload: unknown): string {
@@ -130,6 +150,16 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     const authPaths = resolveKeyAuthPaths(params.credentialTarget);
     const serverFeaturesSnapshot = await params.probe();
     if (serverFeaturesSnapshot.status !== 'ready') {
+        if (params.replacesBearer && serverFeaturesSnapshot.status === 'error') {
+            if (serverFeaturesSnapshot.certificateFailure) {
+                throw new HomeClientCertificateTransportError(serverFeaturesSnapshot.certificateFailure.code);
+            }
+            if (serverFeaturesSnapshot.retryLater) {
+                throw new HomeSignInRenewalUnavailableError({
+                    status: 'retry_later', ...serverFeaturesSnapshot.retryLater, errorMessage: `HTTP ${serverFeaturesSnapshot.httpStatus}`,
+                });
+            }
+        }
         if (serverFeaturesSnapshot.status === 'unsupported' && serverFeaturesSnapshot.reason === 'invalid_payload') {
             throw new HappyError(t('welcome.homeIncompatibleReason'), true, {
                 kind: 'server',
@@ -200,7 +230,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
                 ),
             }, { includeAuth: false });
             if (!issueResponse.ok) {
-                await throwAuthenticationFailure(issueResponse, params.credentialTarget);
+                await throwAuthenticationFailure(issueResponse, params);
             }
             let issuePayload: unknown;
             try {
@@ -271,16 +301,16 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     const isProofRefusal = async (answer: Response): Promise<boolean> => {
         if (answer.status !== 401) return false;
         const failure: unknown = await answer.json().catch(() => null);
-        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') return true;
-        // The body is read; name its cause here.
-        throw createAuthenticationFailure(answer.status, failure, params.credentialTarget);
+        const refusal = readKeyAuthenticationFailure(answer.status, failure, params);
+        if ('code' in refusal && refusal.code === 'invalid-signature') return true;
+        throw refusal;
     };
     const requestedSuite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
     const { result: response, suite } = params.proofSuite === 'discover' && !params.issuedChallenge
         ? await discoverAccountProofSuite({ redeem: redeemProof, isProofRefusal, knownAccountKey: params.expectedAccountId !== undefined })
         : { result: await redeemProof(requestedSuite), suite: requestedSuite };
     if (!response.ok) {
-        await throwAuthenticationFailure(response, params.credentialTarget);
+        await throwAuthenticationFailure(response, params);
     }
     const payload: unknown = await response.json();
     return {

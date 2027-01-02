@@ -1,3 +1,4 @@
+import type { RetryLaterHints } from '@happier-dev/connection-supervisor';
 import type { HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { FeaturesResponseSchema, type FeaturesResponse as ServerFeatures } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -20,7 +21,7 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'ready'; features: ServerFeatures; publishedHomeConnectionDescriptor?: ServerFeatures['homeConnectionDescriptor']; serverIdentityId?: string | null }>
     | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
-    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
+    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure; retryLater?: RetryLaterHints }>;
 
 export const cache = new AsyncTtlCache<ServerFeaturesSnapshot>({
     successTtlMs: TTL_READY_MS,

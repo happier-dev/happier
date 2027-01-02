@@ -19,7 +19,6 @@ import { ServerScopedTransportUnavailableError } from './serverScopedRpc/resolve
 import {
     admitHomeCredential,
     captureHomeCredentialReadSuccessor,
-    publishRecoveredHomeCredential,
     readHomeAccountDepartures,
     readHomeCredentialObservation,
     readObservedHomeCredential,
@@ -41,6 +40,7 @@ import { isRetryOfKnownFailure, type ManagedConnectionState } from '@happier-dev
 import { clearHomeAdmission, hasPendingHomeAdmission, publishHomeAdmission, readHomeAdmission, readHomeOpenFailure, homeAdmissionCarrierVerdict, type HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import {
     invalidateAllServerReachabilitySupervisors,
+    retryServerReachabilityFromAnnouncedWait,
     peekServerReachabilityState,
     recoverServerReachabilityCarrier,
     startServerReachabilitySupervisor,
@@ -326,38 +326,6 @@ function observeAppliedSignInRefusal(): void {
     checkAppliedSignInRefusal();
 }
 
-/**
- * Whether the Home refuses this sign-in for good: it refused the renewal as well, or offers none for a recovery key.
- * An outage is not an answer.
- */
-async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>, credentials: AuthCredentials): Promise<boolean> {
-    const target = capturePreparedSyncTarget(snapshot);
-    if (!target) return false;
-    if (isSignInHeldForNewKey(credentials)) {
-        // This tab waits for a key and only the tab that holds it renews. The refused bearer may be the one before that
-        // renewal, or may have expired without one. Any other refusal is about the sign-in itself.
-        const applied = readHomeCredentialObservation(snapshot.serverId);
-        if (applied && applied.token !== credentials.token) {
-            publishRecoveredHomeCredential(snapshot.serverId, applied, credentials);
-            return false;
-        }
-        const { tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
-        return !tokenExpiresSoon(credentials.token);
-    }
-    try {
-        const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
-        const result = await renewRefusedHomeSignIn({
-            serverId: target.serverId,
-            serverUrl: target.serverUrl,
-            ...homeTransportFields(target),
-            token: credentials.token,
-        });
-        return result.kind === 'refused';
-    } catch {
-        return false;
-    }
-}
-
 function requireSignInAgainAfterRefusal(
     snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>,
     refused: AuthCredentials,
@@ -369,23 +337,13 @@ function requireSignInAgainAfterRefusal(
         async () => { await flushMountedWindowDrafts(); return true; });
 }
 
-/** A Home request can settle renewal while the focused connection is already in auth_failed. */
-export async function publishConfirmedHomeSignInRefusal(serverId: string, token: string): Promise<void> {
-    const snapshot = getActiveServerSnapshot();
-    if (!areServerProfileIdentifiersEquivalent(snapshot.serverId, serverId)) return;
-    const refused = readHomeCredentialObservation(snapshot.serverId);
-    if (refused?.token !== token) return;
-    await requireSignInAgainAfterRefusal(snapshot, refused, () => true);
-}
-
 function checkAppliedSignInRefusal(): void {
     if (focusedConnection?.phase !== 'auth_failed' || !isAppliedActiveServerRuntimeAvailable()) return;
     const snapshot = getActiveServerSnapshot();
-    fireAndForget((async () => {
-        const refused = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, { serverId: snapshot.serverId });
-        if (!refused || !await isSignInRefused(snapshot, refused)) return;
-        await requireSignInAgainAfterRefusal(snapshot, refused, () => focusedConnection?.phase === 'auth_failed');
-    })(), { tag: 'connectionManager.appliedSignInRefused' });
+    const refused = readHomeCredentialObservation(snapshot.serverId);
+    if (!refused) return;
+    fireAndForget(requireSignInAgainAfterRefusal(snapshot, refused, () => focusedConnection?.phase === 'auth_failed'),
+        { tag: 'connectionManager.appliedSignInRefused' });
 }
 
 /** The sign-in this page applied while its first-key setup was already interrupted. A setup running on this page is not. */
@@ -1046,6 +1004,15 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
         } else {
             if (!homeAnswered) stopFailedApplyRecovery?.();
             abortServerFetches('manual-retry', { readOnly: true });
+            const token = readHomeCredentialObservation(snapshot.serverId)?.token;
+            const announcedRetry = replaceAttempt && hasAppliedConnection() && token
+                ? retryServerReachabilityFromAnnouncedWait(snapshot.serverUrl, token, getActiveServerCertificateEndpoint() ?? undefined)
+                : undefined;
+            if (announcedRetry) {
+                // Reachability resumes the applied Sync connections when the Home answers.
+                await announcedRetry;
+                return;
+            }
             if (!homeAnswered) fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
             });

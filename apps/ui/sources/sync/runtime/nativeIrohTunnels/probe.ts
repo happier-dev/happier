@@ -42,6 +42,10 @@ export async function settleRefusedIrohHomeSignIn(
         });
         throwIfAborted(renewal.signal);
         if (result.kind === 'refused') return { ok: false, reason: 'auth-failed' };
+        if (result.kind === 'unavailable') {
+            return { ok: false, reason: 'health-unavailable', transient: true,
+                ...(result.error.probe.status === 'retry_later' ? { retryAfterMs: result.error.probe.retryAfterMs } : {}) };
+        }
         if (result.kind === 'renewed' && recovery.onRecoveredCredentials(result.credentials, bearer)) {
             return { token: result.credentials.token };
         }

@@ -128,7 +128,7 @@ describe('refreshStoredCredentialsForServer', () => {
         });
         const waitsForExchange = oldAgeDays === null && !force;
         const expected = waitsForExchange || refused ? old : { ...old, token: nextToken };
-        if (refused) expect(await renewRefusedHomeSignIn({ serverUrl, serverId, token: old.token })).toEqual({ kind: 'refused' });
+        if (refused) expect(await renewRefusedHomeSignIn({ serverUrl, serverId, token: old.token })).toEqual({ kind: 'refused', retainCredentials: true });
         else expect(await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, force })).toEqual(expected);
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(expected);
         expect(paths).toEqual(waitsForExchange ? [] : ['/v1/features', '/v1/auth/challenge', '/v1/auth']);

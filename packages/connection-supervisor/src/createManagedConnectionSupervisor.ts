@@ -48,11 +48,11 @@ export function createManagedConnectionSupervisor(
 ): ManagedConnectionSupervisor {
   let state = initialState();
   let currentTransport: ManagedConnectionTransport | null = null;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: { handle: ReturnType<typeof setTimeout>; announced: boolean } | null = null;
   let isStarted = false;
   let isStopped = false;
   let reconnectAttempt = 0;
-  // Set while the server itself is telling us when to come back (maintenance); cleared by the next connect.
+  // Remember an announced wait until reconnect so maintenance leaves no backoff history.
   let waitingOnAnnouncedRetry = false;
   let generation = 0;
   let detachCurrentListeners: Array<() => void> = [];
@@ -93,7 +93,7 @@ export function createManagedConnectionSupervisor(
 
   function clearRetryTimer(): void {
     if (!retryTimer) return;
-    clearTimeout(retryTimer);
+    clearTimeout(retryTimer.handle);
     retryTimer = null;
   }
 
@@ -449,10 +449,18 @@ export function createManagedConnectionSupervisor(
   function scheduleReconnect(attempt: number, delayMs: number, probe?: ReadinessProbeResult): void {
     if (isStopped) return;
     clearRetryTimer();
-    if (readAnnouncedRetryDelayMs(probe) !== null) waitingOnAnnouncedRetry = true;
+    const announced = readAnnouncedRetryDelayMs(probe) !== null;
+    if (announced) waitingOnAnnouncedRetry = true;
     const now = Date.now();
     const failure = probe?.status === 'server_unreachable' ? probe.failure : undefined;
     const terminal = failure?.retryable === false;
+    if (!terminal) {
+      const handle = setTimeout(() => {
+        retryTimer = null;
+        void runProbeAndReconnect(attempt);
+      }, Math.max(0, delayMs));
+      retryTimer = { handle, announced };
+    }
     publish({
       phase: 'offline',
       reason: deriveManagedConnectionReason({ probe }),
@@ -463,14 +471,7 @@ export function createManagedConnectionSupervisor(
       lastErrorMessage: readProbeErrorMessage(probe, state.lastErrorMessage),
       ...(failure ? { failure } : {}),
     });
-    if (terminal) {
-      void cleanupTransport({ intentional: true });
-      return;
-    }
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      void runProbeAndReconnect(attempt);
-    }, Math.max(0, delayMs));
+    if (terminal) void cleanupTransport({ intentional: true });
   }
 
   async function handleDisconnect(event: TransportDisconnectEvent): Promise<void> {
@@ -560,6 +561,9 @@ export function createManagedConnectionSupervisor(
     reportProbeResult,
     verifyOnlineTransport,
     captureProbeReportScope,
+    isWaitingOnAnnouncedRetry(): boolean {
+      return retryTimer?.announced === true && state.phase === 'offline' && state.nextRetryAt !== null && state.nextRetryAt > Date.now();
+    },
     resetRetryBackoff(): void {
       if (isStopped || state.phase !== 'online') return;
       reconnectAttempt = 0;

@@ -93,9 +93,8 @@ import {
 } from '@happier-dev/connection-supervisor';
 import {
     invalidateServerReachabilitySupervisor,
-    peekServerReachabilityScope,
     peekServerReachabilityState,
-    reportServerReachabilityProbeResult,
+    reportSocketBearerRejection,
     reportServerUnreachable,
     reportServerRestarting,
     startServerReachabilitySupervisor,
@@ -664,6 +663,7 @@ class ApiSocket {
                 this.observeManagedReachability(serverUrl, this.config.token, nextCertificate);
                 void startServerReachabilitySupervisor({
                     serverUrl: this.config.endpoint,
+                    serverId: readCurrentCredentials ? config.serverId : undefined,
                     certificateEndpoint: nextCertificate,
                     token: this.config.token,
                     readToken,
@@ -682,6 +682,7 @@ class ApiSocket {
         this.rearmRequestConfiguration();
         void startServerReachabilitySupervisor({
             serverUrl,
+            serverId: readCurrentCredentials ? config.serverId : undefined,
             token,
             readToken,
             runtimeOrigin,
@@ -1993,11 +1994,7 @@ class ApiSocket {
                     else if (socketState.phase === 'online') this.updateStatus('connected');
                     else if (socketState.phase === 'auth_failed') {
                         this.updateStatus('error');
-                        // The Home refused this sign-in, as it does right after revoking it. An idle page sends no
-                        // request that would tell the connection.
-                        reportServerReachabilityProbeResult(config.endpoint, { status: 'auth_failed', statusCode: 401 },
-                            peekServerReachabilityScope(config.endpoint, config.token, config.certificateEndpoint) ?? undefined,
-                            config.token, config.certificateEndpoint);
+                        reportSocketBearerRejection(config.endpoint, config.token, config.certificateEndpoint);
                     }
                     else {
                         this.updateStatus('disconnected');

@@ -130,6 +130,7 @@ export interface ManagedConnectionSupervisor {
   }>): void;
   /** Reset escalation only after the consuming transport actually connects. */
   resetRetryBackoff?(): void;
+  isWaitingOnAnnouncedRetry?(): boolean;
   captureProbeReportScope?(): ManagedProbeReportScope;
   reportProbeResult?(
     probe: Exclude<ReadinessProbeResult, Readonly<{ status: 'ready' }>>,

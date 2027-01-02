@@ -1,3 +1,4 @@
+import { readRetryLaterHints } from '@happier-dev/connection-supervisor';
 import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { prepareHomeClientCertificateEndpoint, supportsHomeClientCertificateTransport, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
@@ -77,7 +78,9 @@ export function isServerFeaturesAccessRefused(snapshot: ServerFeaturesSnapshot |
 }
 
 async function readRefusedFeatures(response: Response): Promise<ServerFeaturesSnapshot> {
+    const retryLater = response.status === 429 || response.status >= 500 ? readRetryLaterHints(response.headers) : undefined;
     return {
+        ...(retryLater && (retryLater.retryAfterMs !== undefined || retryLater.reason) ? { retryLater } : {}),
         status: 'error', reason: 'response_status', httpStatus: response.status,
         ...(response.status === 400 ? { certificateFailure: await readHomeClientCertificateRefusal(response) } : {}),
     };

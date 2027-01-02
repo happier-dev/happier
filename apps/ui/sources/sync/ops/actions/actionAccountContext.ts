@@ -23,7 +23,7 @@ import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedK
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
-import { admitHomeCredential, publishRecoveredHomeCredential, readHomeAccountDepartures, retainsHomeAccountCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
+import { admitHomeCredential, captureHomeCredentialRecovery, publishRecoveredHomeCredential, readHomeAccountDepartures, retainsHomeAccountCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ArtifactHttpReadV1Schema, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -788,8 +788,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const waitForReadReconnect = async (transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>,
             readSignal: AbortSignal) => {
             throwIfAborted(readSignal);
-            const token = currentCredentials.token;
-            return await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
+            const credentials = currentCredentials;
+            const readCurrentCredentials = captureHomeCredentialRecovery(serverId, credentials, true).readCurrentCredentials;
+            return await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token: credentials.token,
+                serverId, ...(readCurrentCredentials ? { readToken: () => readCurrentCredentials()?.token ?? null } : {}),
                 homeCarrier: transport.homeCarrier, ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}),
                 signal: readSignal, acceptAuthFailed: true, recheckAfterFailure: true });
         };
