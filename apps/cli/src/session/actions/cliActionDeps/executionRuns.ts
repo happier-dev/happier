@@ -577,7 +577,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context,
       foreignTargetOnly: 'run_content', detachedWorkObservation, ...(opts?.signal ? { signal: opts.signal } : {}) });
     if (!sent) return null;
-    if (sent.ok) return { result: sent.result };
+    if (sent.ok) {
+      if (actionId === EXECUTION_RUN_START_ACTION_ID_V1) opts?.onStartMachine?.(machineId);
+      return { result: sent.result };
+    }
     // A Restricted computer can receive an inherited start on the Session channel.
     // The signed route has proved there was no effect and the Run needs no Account material.
     if (sent.effectAttempted === false && isSessionWithoutRequesterSignInCauseV1(sent.failureCause)
@@ -1140,9 +1143,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           const { startExecutionRun } = await import("@/session/services/executionRuns");
           const start = (input: ExecutionRunStartRequest) => startExecutionRun({ ...ownProcess,
             request: withoutInheritedProfile(input, opts) });
-          return review ? await startAdmittedAttachedReview(sessionId, ownProcess.hostPid, review, request, opts, start)
+          const started = review ? await startAdmittedAttachedReview(sessionId, ownProcess.hostPid, review, request, opts, start)
             : await withRequesterRunStartHandover(sessionId, opts, () => start(withSignInsBroughtAlong(sessionId, request, opts)),
               request, undefined, ownProcess.hostPid);
+          const machineId = params.machineActionDirectTargetTransport?.machineId;
+          if (started.ok && machineId) opts?.onStartMachine?.(machineId);
+          return started;
         }
         if (localActionContext === null) return unavailable('local_account_admission_unavailable');
         return {

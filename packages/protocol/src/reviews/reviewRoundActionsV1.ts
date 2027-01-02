@@ -114,6 +114,10 @@ export function resolveReviewRunContinuityV1(
   if (input.kind === 'new_round') {
     if (input.fresh) return { ok: true, continuity: 'fresh' };
     if (run.reviewSavedWorkAvailable) return { ok: true, continuity: 'continues', savedWork: true };
+    if (run.status === 'cancelled' && run.retentionPolicy === 'resumable'
+      && (run.lifecycle?.state === 'recoverable' || run.lifecycle?.state === 'recoverable_with_input')) {
+      return { ok: true, continuity: 'continues' };
+    }
     const retained = resolveReviewRunContinuityV1(run, { kind: 'follow_up' });
     return retained.ok ? retained : { ok: true, continuity: 'fresh' };
   }

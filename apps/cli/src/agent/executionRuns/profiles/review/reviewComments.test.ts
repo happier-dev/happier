@@ -1,5 +1,6 @@
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import { materializeReviewDocumentEditionV1 } from '@happier-dev/protocol/reviews/reviewKindsV1';
 import { DocPassageRefV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
@@ -198,7 +199,7 @@ afterEach(async () => {
 });
 
 describe('canonical review Run comments', () => {
-  it('reopens a Document finding with its original sentence when a later edition removes it', async () => {
+  it.each(['running', 'cancelled'] as const)('publishes the Document finding only for its running round (%s)', async state => {
     const quote = 'The switch turns on automatically.';
     const markdown = `In stand-by, the controller waits. ${quote} Record the result.
 
@@ -220,9 +221,15 @@ Repeat. Repeat.`;
     const subject = { kind: 'document' as const, artifactId: ref.artifactId, bodyVersion: revision.bodyVersion };
     const records = createInMemoryReviewRecordPortV1();
     const runIdentity = { runId: 'native-review', callId: 'call', sidechainId: 'call' };
-    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => runIdentity);
+    const sourceSessionId = 'session-1';
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, _request, options) => {
+      options?.onStartMachine?.(workspace.machineId);
+      return runIdentity;
+    });
     const executor = createActionExecutor({
       reviewRecords: () => records,
+      sessionStatusGet: async () => ({ session: { id: sourceSessionId, createdAt: 1, updatedAt: 1, active: true,
+        activeAt: 1, encryption: null, path: root, machineId: workspace.machineId } }),
       reviewEnginesList: async () => ({ items: [{ value: 'claude', label: 'Claude' }] }),
       artifactAction: async ({ actionId, input }) => {
         expect(actionId).toBe(ARTIFACT_GET_ACTION_ID_V1);
@@ -233,22 +240,48 @@ Repeat. Repeat.`;
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'review-machine' }),
       executionRunStart,
     });
-    const started = await executor.execute('review.start', { target: { kind: 'detached' }, instructions: 'Review the saved Document.',
+    const started = await executor.execute('review.start', { sessionId: sourceSessionId, instructions: 'Review the saved Document.',
       scope: 'document', subject, reviewers: [{ kind: 'engine', engineId: 'claude' }] },
     { surface: 'ui', authority: 'present_user', serverIdentityId: ref.serverId });
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: runIdentity }] } });
     const [sessionId, admitted] = executionRunStart.mock.calls[0]!;
-    expect(sessionId).toBeNull();
+    expect(sessionId).toBe(sourceSessionId);
     expect(admitted).toMatchObject({ intentInput: { subject, reviewDocumentEdition: { ref, title: 'Release notes', markdown, revision } } });
 
     // The Computer's Run gets the edition admitted by Review Start, then publishes the provider findings.
-    const owner = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute });
-    const materialized = await owner.materialize({ run: { ...run(), ...runIdentity, sessionId, intentInput: admitted.intentInput },
-      reviewedFingerprint: null, findings: [
-        { ...findings[1]!, id: 'precise', evidence: quote },
-        { ...findings[1]!, id: 'ambiguous', evidence: 'Repeat.' },
-      ],
-    });
+    const owner = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute, reviewRecords: records });
+    const binding = admitted.intentInput && typeof admitted.intentInput === 'object' && 'reviewRound' in admitted.intentInput
+      ? ReviewRoundBindingV1Schema.parse(admitted.intentInput.reviewRound) : undefined;
+    if (!binding) throw new Error('Review Start returned no round binding');
+    const reviewRun: ExecutionRunState = { ...run(), ...runIdentity, sessionId, intentInput: admitted.intentInput };
+    const stopped = state === 'cancelled' ? await records.settle({ ...binding, outcome: 'cancelled', finishedAt: Date.now(), runs: [] }) : undefined;
+    const answer = [
+      { ...findings[1]!, id: 'precise', evidence: quote },
+      { ...findings[1]!, id: 'ambiguous', evidence: 'Repeat.' },
+    ];
+    if (stopped) {
+      const runs = new Map([[reviewRun.runId, { ...reviewRun, parentRunId: 'lead-review-run' }]]);
+      const written: unknown[] = [];
+      const onWorkerUpdateRetained = vi.fn();
+      await finishExecutionRun({ runId: reviewRun.runId, next: { status: 'succeeded', finishedAtMs: 2 },
+        toolResult: { output: { findings: answer } },
+        structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: reviewRun.runId, callId: reviewRun.callId, backendId: 'claude' },
+          summary: 'Findings', overviewMarkdown: 'Findings', findings: answer, questions: [], assumptions: [], generatedAtMs: 2 } },
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude',
+        sendAcp: async (_provider, message) => { written.push(message); },
+        onWorkerUpdateRetained, enqueueMarkerWrite: async (_runId, write) => { await write(); },
+        terminalMarkerWritePromises: terminalWrites, reviewComments: owner,
+      });
+      expect(stored).toEqual([]);
+      expect((await records.read(binding.reviewId))?.rounds[0]).toEqual(stopped);
+      expect((await readRetainedExecutionRunRecord(reviewRun.runId))?.state).toMatchObject({
+        status: 'succeeded', structuredMeta: { payload: { findings: answer } },
+      });
+      expect(onWorkerUpdateRetained).not.toHaveBeenCalled();
+      expect(written).toEqual([expect.objectContaining({ type: 'tool-result', output: { status: 'cancelled' } })]);
+      return;
+    }
+    const materialized = await owner.materialize({ run: reviewRun, reviewedFingerprint: null, findings: answer });
     expect(materialized, JSON.stringify(materialized)).toMatchObject({ status: 'materialized', commentIds: ['comment-precise', 'comment-ambiguous'] });
 
     const [precise, ambiguous] = stored.map(({ structural, sensitiveEnvelope }) => {

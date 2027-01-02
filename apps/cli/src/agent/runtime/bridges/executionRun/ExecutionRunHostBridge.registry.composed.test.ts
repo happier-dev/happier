@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
 import { configuration } from '@/configuration';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -2149,6 +2149,194 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         expect(marker?.backendTarget).toEqual({ kind: 'backend', backendId: 'review-bot' });
       });
     } });
+  });
+
+  it.each([
+    { scenario: 'ends a reopened reviewer process and resumes the saved conversation', shared: false },
+    { scenario: 'stops a shared reviewer turn and lets the live lender keep working', shared: true },
+  ])('$scenario', async ({ shared }) => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'stop-continued-review' });
+    const tracePath = join(repo.rootPath, '.git', 'review-agent-trace');
+    const children = new Set<{ dispose(): Promise<void> }>();
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewComments = createReviewRunCommentService({ cwd: repo.rootPath,
+      scope: { workspace: { machineId: 'fixture-machine', path: repo.rootPath } }, reviewRecords: records,
+      execute: async actionId => {
+        if (actionId === 'reviews.comments.list') return { items: [] };
+        throw new Error('Unexpected review comment operation');
+      },
+    });
+    const trace = async () => (await readFile(tracePath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    })).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
+      pid: number; method: string; sessionId?: string;
+    });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'first round evidence\n');
+      const script = writeAcpTestAgentScript({ dir: join(repo.rootPath, '.git'), fileName: 'continued-review-agent.mjs', source: `
+        import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const trace = ${JSON.stringify(tracePath)};
+        const saved = trace + '-session';
+        const sessionId = process.argv[2] || 'saved-review-session';
+        if (process.argv[2]) {
+          if (readFileSync(saved, 'utf8') !== sessionId) throw new Error('Saved conversation not found');
+        } else writeFileSync(saved, sessionId);
+        const record = method => appendFileSync(trace, JSON.stringify({ pid: process.pid, method, sessionId }) + '\\n');
+        record(process.argv[2] ? 'resume' : 'create');
+        createInterface({ input: process.stdin }).on('line', line => {
+          if (line === 'cancel') {
+            record('cancel');
+            process.stdout.write('cancelled\\n');
+            return;
+          }
+          record('prompt');
+          const prompts = readFileSync(trace, 'utf8').split('\\n').filter(row => row.includes('"prompt"')).length;
+          if (prompts !== 2) process.stdout.write(JSON.stringify({ summary: 'Reviewed round ' + prompts, findings: [] }) + '\\n');
+        });
+      ` });
+      const agentExecutable = writeExecutableShimSync({ dir: join(repo.rootPath, '.git'),
+        fileName: process.platform === 'win32' ? 'fixture-agent.cmd' : 'fixture-agent',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+          : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+      });
+      await withAdmittedSessionRun({ directOwner: true, resume: true, sessionDirectory: repo.rootPath,
+        nativeFixtureExecutableName: 'fixture-agent',
+        runtimePluginIds: ['happier.scm.backend.git'], reviewComments,
+        run: async fixture => {
+          const bridge = fixture.bridge!;
+          const native = createNativeSessionBoundary(() => 'saved-review-session');
+          fixture.nativeOpen.mockImplementation(async (request, context) => {
+            const exec = context.services.exec;
+            const tool = await exec.systemTools.resolve({ toolId: 'fixture-agent', purpose: 'Review process fixture', preferredPath: agentExecutable });
+            const child = await exec.spawn({
+              executable: tool.executable,
+              args: request.kind === 'resume' ? [request.providerSessionId] : [],
+            }, { nativeLaunch: context.session.services.nativeLaunch });
+            children.add(child);
+            const session = await native.open(request);
+            let acknowledgeCancel: (() => void) | undefined;
+            let output = '';
+            const decoder = new TextDecoder();
+            const replies = child.onOutput(chunk => {
+              if (chunk.stream !== 'stdout') return;
+              output += decoder.decode(chunk.data, { stream: true });
+              if (output.endsWith('\n')) {
+                if (output.trim() === 'cancelled') acknowledgeCancel?.();
+                else native.complete(output.trim());
+                output = '';
+              }
+            });
+            return { ...session,
+              async send(input) {
+                const result = await session.send(input);
+                await child.write(Buffer.from('review\n'));
+                return result;
+              },
+              async cancel(input) {
+                if (!session.cancel) throw new Error('The reviewer cannot cancel a turn');
+                const cancelled = new Promise<void>(resolve => { acknowledgeCancel = resolve; });
+                await child.write(Buffer.from('cancel\n'));
+                await cancelled;
+                acknowledgeCancel = undefined;
+                return await session.cancel(input);
+              },
+              async dispose() {
+                replies.dispose();
+                await child.dispose();
+                await session.dispose();
+              },
+            };
+          });
+          const comparison = await runWithScmAccountScope(fixture.requesterWorkAttributionV1.accountId, () => captureScmComparison({
+            cwd: repo.rootPath, sessionId: fixture.session.sessionId, source: { kind: 'workingTree' },
+          }));
+          const { reviewRound } = await records.start({ reviewId: 'continued-review', title: 'Review', subjectKind: 'comparison',
+            sourceKind: 'direct', reviewerIds: ['reviewer-1'], comparisonId: comparison.comparison.id, startedAt: 1 });
+          const first = await fixture.start({ intent: 'review', cwd: repo.rootPath, retentionPolicy: 'resumable',
+            ...(shared ? { runClass: 'long_lived', ioMode: 'request_response', initialInput: { kind: 'deferred_session_pending' } } as const
+              : { runClass: 'bounded', ioMode: 'streaming' } as const),
+            requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+            intentInput: ReviewStartInputSchema.parse({ sessionId: fixture.session.sessionId, cwd: repo.rootPath,
+              scope: 'changes', changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'fixture' }],
+              instructions: 'Review the changes.', reviewRound, reviewReviewerId: 'reviewer-1',
+              comparisonId: comparison.comparison.id }) });
+          const prompts = async () => (await trace()).filter(row => row.method === 'prompt');
+          const startRound = async (previousRunId: string) => {
+            const result = await bridge.applyAction(previousRunId, { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: {} });
+            expect(result).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+            return ExecutionRunStartResponseSchema.parse(result.ok && result.result).runId;
+          };
+
+          if (shared) {
+            const idle = async () => vi.waitFor(async () => expect(await readRun(fixture, first.runId))
+              .toMatchObject({ status: 'running', turnInFlight: false }));
+            await vi.waitFor(async () => expect([native.opens.length, (await readRun(fixture, first.runId)).error])
+              .toEqual([1, undefined]));
+            await idle();
+            await expect(send(fixture, first.runId, 'Review the first change.')).resolves.toMatchObject({ ok: true });
+            await native.waitForInputs(1);
+            await idle();
+          } else {
+            await wait(fixture, first.runId);
+            const firstResult = await readRun(fixture, first.runId);
+            expect(firstResult, JSON.stringify({ firstResult, trace: await trace() })).toMatchObject({ status: 'succeeded' });
+          }
+          const [originalPrompt] = await prompts();
+          expect(originalPrompt).toMatchObject({ sessionId: 'saved-review-session' });
+          const originalResult = await readRun(fixture, first.runId);
+          if (!shared) expect(() => process.kill(originalPrompt.pid, 0)).toThrow(/ESRCH/);
+          await writeFile(join(repo.rootPath, repo.trackedPath), 'second round evidence\n');
+          const second = await startRound(first.runId);
+          await vi.waitFor(async () => expect(await prompts()).toHaveLength(2));
+          const [, activePrompt] = await prompts();
+          if (shared) expect(activePrompt.pid).toBe(originalPrompt.pid);
+          else {
+            expect(activePrompt.pid).not.toBe(originalPrompt.pid);
+            expect(await trace()).toContainEqual({ pid: activePrompt.pid, method: 'resume', sessionId: 'saved-review-session' });
+          }
+          expect(await bridge.stop(second, bridge.get(second) ?? undefined, { stoppedByPerson: true }))
+            .toMatchObject({ ok: true, status: 'cancelled' });
+          if (shared) {
+            expect(await trace()).toContainEqual({ pid: activePrompt.pid, method: 'cancel', sessionId: 'saved-review-session' });
+            expect(() => process.kill(activePrompt.pid, 0)).not.toThrow();
+            expect(bridge.get(first.runId)).toMatchObject({ status: 'running' });
+          } else {
+            expect(() => process.kill(activePrompt.pid, 0), 'Stop returned while the continued reviewer was alive').toThrow(/ESRCH/);
+            await vi.waitFor(async () => {
+              expect((await readRetainedExecutionRunRecord(first.runId))?.state)
+                .toMatchObject({ status: 'succeeded', finishedAtMs: originalResult.finishedAtMs, summary: 'Reviewed round 1',
+                  resumeHandle: { providerSessionId: 'saved-review-session' } });
+              expect((await listExecutionRunMarkers()).find(marker => marker.runId === first.runId))
+                .toMatchObject({ status: 'succeeded', finishedAtMs: originalResult.finishedAtMs });
+            });
+          }
+          expect(await readRun(fixture, second)).toMatchObject({ status: 'cancelled' });
+
+          await writeFile(join(repo.rootPath, repo.trackedPath), 'third round evidence\n');
+          if (shared) {
+            await expect(send(fixture, first.runId, 'Review the next change.')).resolves.toMatchObject({ ok: true });
+            await vi.waitFor(async () => expect((await prompts())[2]).toMatchObject({ pid: activePrompt.pid }));
+            await vi.waitFor(async () => expect(await readRun(fixture, first.runId))
+              .toMatchObject({ status: 'running', turnInFlight: false }));
+            return;
+          }
+          const third = await startRound(second);
+          await wait(fixture, third);
+          const thirdResult = bridge.get(third);
+          expect(thirdResult, JSON.stringify({ status: thirdResult?.status, error: thirdResult?.error,
+            summary: thirdResult?.summary, trace: await trace(), inputs: native.inputs.map(input => input.delivery),
+          })).toMatchObject({ status: 'succeeded', structuredMeta: { payload: { summary: 'Reviewed round 3' } } });
+          const [, , resumedPrompt] = await prompts();
+          expect(resumedPrompt.pid).not.toBe(activePrompt.pid);
+          expect(await trace()).toContainEqual({ pid: resumedPrompt.pid, method: 'resume', sessionId: 'saved-review-session' });
+        } });
+    } finally {
+      await Promise.all([...children].map(child => child.dispose()));
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
   });
 
   it('projects native SDK startup rejection as terminal failure without a usable controller', async () => {

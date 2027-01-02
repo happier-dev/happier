@@ -4,6 +4,7 @@ import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
 import { cancelExecutionRunController, isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
+import { readExecutionRunErrorCode } from './errors';
 import { projectInterruptedExecutionRun } from './retainedState';
 import { logger } from '@/ui/logger';
 import { readUnfinishedExecutionRunTurnResult } from './turnResult';
@@ -71,6 +72,7 @@ export async function stopExecutionRun(args: Readonly<{
     endExecutionRunHomeDeliveryWait(ctrl);
     ctrl.boundedInput?.attachment?.endHomeAdmissionWait?.();
   }
+  const stopBorrowedTurn = ctrl?.kind === 'backend' ? ctrl.backend?.stopBorrowedTurn : undefined;
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn !== undefined;
   if (waitingForHost && !ctrl.finishedAnswer) {
@@ -114,6 +116,20 @@ export async function stopExecutionRun(args: Readonly<{
       // The canonical reader is a pure projection over this same controller map.
       reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
     })?.occurrenceId;
+    cancelExecutionRunController(ctrl);
+    if (stopBorrowedTurn && ctrl.kind === 'backend' && !interrupted) {
+      try {
+        await stopBorrowedTurn(ctrl.runtimeId !== null);
+      } catch (error) {
+        return {
+          ok: false,
+          errorCode: 'execution_run_stop_unavailable',
+          error: readExecutionRunErrorCode(error) === 'execution_run_stop_unavailable' && error instanceof Error
+            ? error.message
+            : 'The borrowed reviewer could not be verified as stopped',
+        };
+      }
+    }
     if (args.personStop && run.sessionId !== null
       && ctrl.kind === 'backend' && (ctrl.turnInFlight || run.runClass === 'long_lived')) {
       // An idle Run records Stop against its occurrence so its completed turn keeps its outcome.
@@ -123,7 +139,6 @@ export async function stopExecutionRun(args: Readonly<{
         logger.debug('[ExecutionRuns] person Stop could not be recorded', error);
       });
     }
-    cancelExecutionRunController(ctrl);
     if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
     if (ctrl.kind === 'backend' && stoppingTurn) {
       ctrl.lastInputTurn = { ...stoppingTurn, ...terminalTurn };
@@ -145,7 +160,7 @@ export async function stopExecutionRun(args: Readonly<{
     // settles must not block the cancelled terminal publication below, the
     // terminal waiter, or bridge disposal. Cleanup/disposal still settles exactly
     // once through settleExecutionRunController in the finally block.
-    void (async (): Promise<void> => {
+    if (!stopBorrowedTurn || interrupted) void (async (): Promise<void> => {
       if (ctrl.kind === 'backend') {
         if (ctrl.runtimeId) {
           await ctrl.backend.cancel(ctrl.runtimeId);
@@ -163,6 +178,17 @@ export async function stopExecutionRun(args: Readonly<{
     args.runs.set(args.runId, { ...run, inputTurns: {
       ...turns, last: { ...current, ...terminalTurn },
     } });
+  }
+
+  if (ctrl && run.intent === 'review' && !interrupted) {
+    // The Review round is settled by finishRun. Keep it open until the Agent's
+    // process owner verifies exit, and keep the controller available on refusal.
+    const exit = await verifyStoppedRunProcesses({ ok: true }, stopOwnedProcesses(ctrl));
+    if (!exit.ok) return exit;
+    const finalization = args.terminalMarkerWritePromises?.get(args.runId);
+    if (finalization) await finalization;
+    const current = args.runs.get(args.runId);
+    if (current?.status !== 'running') return readStoppedRunResult(current, 'already_finished');
   }
 
   const output = {

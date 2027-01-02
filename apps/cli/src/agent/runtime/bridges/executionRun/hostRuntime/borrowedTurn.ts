@@ -8,6 +8,7 @@ export function borrowExecutionRunRuntimeTurn(
     runtimeId: string,
     isCurrent: () => boolean,
     authorizeInput: (delivery: 'newTurn' | 'steer') => Promise<void>,
+    stopBorrowedTurn: NonNullable<ExecutionRunHostRuntime['stopBorrowedTurn']>,
     readInitialReviewProjectInstructions?: ExecutionRunNativeInputContext['readReviewProjectInstructions'],
 ): ExecutionRunHostRuntime {
     let pendingReviewRead = readInitialReviewProjectInstructions;
@@ -16,6 +17,7 @@ export function borrowExecutionRunRuntimeTurn(
         if (!isCurrent()) throw createExecutionRunCodedError('execution_run_not_allowed', 'The retained reviewer is unavailable');
     };
     return wrapExecutionRunHostRuntime({
+        passthrough: { stopBorrowedTurn },
         readPermissionCapability: () => runtime.permissionCapability,
         readPendingPermissionRequests: () => runtime.readPendingPermissionRequests?.bind(runtime),
         readInteraction: () => runtime.interaction,

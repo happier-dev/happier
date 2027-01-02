@@ -1,5 +1,6 @@
 import { ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createDeferred } from '@/testkit/async/deferred';
+import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -2118,7 +2119,7 @@ describe('ExecutionRunManager (review intent)', () => {
       id: reviewId, access: 'owner', ownerAccountId: accountId, publicAudience: 'none', encryptionMode: mode,
       dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }),
-      body: seal({ body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, startedAt: 1, state: 'running', reviewerIds: ['first'], runs: [] }] }) }),
+      body: seal({ body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, startedAt: 1, finishedAt: null, state: 'running', reviewerIds: ['first'], runs: [] }] }) }),
     };
     const commentSource = (structural: ReviewCommentPreparedRecordV1['structural'], envelope: unknown) =>
       ({ structural, source: { v: 1 as const, layout: 'canonical_v1' as const, envelope } });
@@ -2468,10 +2469,61 @@ describe('ExecutionRunManager (review intent)', () => {
     }
   });
 
+  it('refuses to report a stopped borrowed Review when its reopened backend cannot verify process exit', async () => {
+    const followUpPrompt = createDeferred<void>();
+    const finishFollowUp = createDeferred<void>();
+    let prompted = false;
+    const promptRuntime = createPromptRuntime(async runtime => {
+      if (prompted) {
+        followUpPrompt.resolve();
+        await finishFollowUp.promise;
+        return;
+      }
+      prompted = true;
+      runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Reviewed.', findings: [] }) });
+    }, { resumeSupported: true, providerSessionId: 'ownerless-review' });
+    const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+      // This backend boundary supplies a conversation but has no process-exit port.
+      createRuntime: () => options => Object.create(promptRuntime(options), {
+        stopOwnedProcesses: { value: undefined },
+      }) as ExecutionRunHostRuntime,
+    });
+    try {
+      const first = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only',
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }] },
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      });
+      await manager.waitForTerminal(first.runId);
+      expect(manager.get(first.runId)).toMatchObject({ status: 'succeeded' });
+      const followUp = await manager.applyAction(first.runId, { actionId: 'review.follow_up', input: { messageMarkdown: 'Why?' } });
+      if (!followUp.ok) throw new Error(JSON.stringify(followUp));
+      const { runId } = followUp.result as { runId: string };
+      await followUpPrompt.promise;
+      await expect(manager.stop(runId)).resolves.toMatchObject({
+        ok: false, errorCode: 'execution_run_stop_unavailable', error: 'The retained reviewer has no process owner',
+      });
+      expect(manager.get(runId)).toMatchObject({ status: 'running' });
+    } finally {
+      finishFollowUp.resolve();
+      await manager.dispose();
+    }
+  });
+
   it('ends a new round with its own result after a follow-up on the round before', async () => {
     let prompts = 0;
-    const createRuntime = () => createPromptRuntime((promptRuntime) => {
+    const thirdPrompt = createDeferred<void>();
+    const finishRound = createDeferred<void>();
+    const createRuntime = () => createPromptRuntime(async (promptRuntime) => {
       prompts++;
+      if (prompts === 3) {
+        thirdPrompt.resolve();
+        await finishRound.promise;
+      }
       if (prompts === 1) promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_asked' } } as AgentMessage);
       promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify(prompts === 2
         ? { answerMarkdown: 'Because of the empty list.', updatedFindings: [], questions: [], assumptions: [] }
@@ -2506,9 +2558,15 @@ describe('ExecutionRunManager (review intent)', () => {
       const nextRunId = (next.result as { runId: string }).runId;
       // An open Run takes its first input through its Session, and a computer without that person's sign-in can't send it there.
       expect(manager.get(nextRunId)?.runClass).toBe('bounded');
+      await thirdPrompt.promise;
+      const working = manager.listPublic().filter(isExecutionRunActive);
+      expect(working.map(run => run.runId)).toEqual([nextRunId]);
+      expect(manager.getPublic(started.runId)).toMatchObject({ status: 'running', turnInFlight: false });
+      finishRound.resolve();
       await manager.waitForTerminal(nextRunId);
       expect(manager.get(nextRunId), JSON.stringify(manager.get(nextRunId)?.error)).toMatchObject({ status: 'succeeded', summary: 'Round read 3.' });
     } finally {
+      finishRound.resolve();
       await manager.dispose();
     }
   });

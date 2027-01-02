@@ -144,7 +144,7 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
     const resume = Promise.withResolvers<void>();
     let delivery: Promise<void> | undefined;
     const signal = new AbortController().signal;
-    const deliver = await reviewComments.settleRound({
+    const settlement = await reviewComments.settleRound({
       runId, sessionId, callId: 'guest-call', sidechainId: 'guest-sidechain', depth: 0,
       status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, summary: 'Guest result',
       latestToolResult: { reviewOutcome: 'complete', materialization: { kind: 'complete' } },
@@ -161,6 +161,7 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
       },
     });
     expect(home.mutations).toHaveLength(0);
+    const deliver = settlement?.deliver;
     expect(deliver).toBeTypeOf('function');
     deliver?.();
     if (failure === 503) expect(unavailableWrites).toBeGreaterThan(0);

@@ -15,6 +15,7 @@ import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { createCliExecutionRunActionDeps, type CliExecutionRunHost } from './executionRuns';
 import { createCliMachineActionTransport } from './machineTransport';
 import { createSessionRpcAuthority } from '@/session/transport/cliActionTransport';
+import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { CliActionDepsParams } from './types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -118,6 +119,24 @@ describe('signed exact Execution Run preflight', () => {
     await expect(deps.executionRunCheckProtocolV2?.('another-session', attachedRequirement, attached))
       .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
     expect(invoke).toHaveBeenCalledOnce();
+
+    // Register the guest's private route. Only substitute the Session RPC process boundary.
+    const guestToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
+    enableLocalSessionRpcCalls();
+    const retire = await registerLocalSessionRpcTarget({ sessionId, credentialToken: guestToken,
+      rpcCalls: false, admittedStarts: { reviewAccountId: 'guest' }, handleRequest: async () => ({}),
+      cancelRequest: () => {}, readTrustedCaller: async () => null });
+    onTestFinished(retire);
+    const onStartMachine = vi.fn();
+    const run = { runId: 'guest-review-run', callId: 'guest-review-call', sidechainId: 'guest-review-call' };
+    callSessionRpc.mockResolvedValue(run);
+    await expect(deps.executionRunStart(sessionId, { instructions: 'Review the checkout.', intent: 'review' },
+      { ...attached, onStartMachine })).resolves.toMatchObject({ ok: true, data: run });
+    expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+      method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, hostPid: process.pid,
+      localActionContext: expect.objectContaining({ admittedSessionRunStarter: { sessionId, accountId: 'guest' } }),
+    }));
+    expect(onStartMachine).toHaveBeenCalledExactlyOnceWith('machine');
   });
 
   it('keeps signed Session deletion on the admitted Machine when the Session view omits placement', async () => {

@@ -1,3 +1,4 @@
+import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import {
   SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema,
@@ -446,6 +447,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     lifecycle: z.ZodMiniOptional<typeof ExecutionRunLifecycleV1Schema>;
     reviewChoicesReceipt: z.ZodMiniOptional<ReturnType<typeof z.base64>>;
     reviewSavedWorkAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    reviewRound: z.ZodMiniOptional<typeof ReviewRoundBindingV1Schema>;
     reviewProgress: z.ZodMiniOptional<typeof ExecutionRunReviewProgressV1Schema>;
     availableActionIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
     resumeHandle: z.ZodMiniOptional<typeof ExecutionRunResumeHandleSchema>;
@@ -513,6 +515,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   /** A settled finite reviewer has prepared work that may be retried in a new round. */
   reviewChoicesReceipt: z.optional(z.base64()),
   reviewSavedWorkAvailable: z.optional(z.literal(true)),
+  reviewRound: z.optional(ReviewRoundBindingV1Schema),
   /** Latest native progress for the live Review. Carries counts only. */
   reviewProgress: z.optional(ExecutionRunReviewProgressV1Schema),
   availableActionIds: z.optional(z.array(z.string().check(z.minLength(1)))),

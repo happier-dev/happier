@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { Buffer } from 'node:buffer';
 import { createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -33,11 +32,11 @@ import {
   projectSideQuestionTranscriptMeta,
   shouldPublishExecutionRunTranscriptMarker,
 } from './executionRunTranscriptPublisher';
-import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
+import { projectExecutionRunTerminalMarker } from './activityMarkers';
 import type { ReviewRoundSettlementDelivery, ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { isExecutionRunResultSettled } from './retainedState';
-import { projectExecutionRunPublicState, projectSharedRunError } from './publicState';
+import { projectSharedRunError } from './publicState';
 import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
 import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
@@ -53,22 +52,6 @@ export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Param
 export const explicitExecutionRunReportStop = createActionExecuteFailureError({
   ok: false, errorCode: 'cancelled', error: 'cancelled',
 });
-
-function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefined {
-  let serialized: string | undefined;
-  if (typeof value === 'string') {
-    serialized = value;
-  } else {
-    try {
-      serialized = JSON.stringify(value);
-    } catch {
-      return undefined;
-    }
-  }
-  if (serialized === undefined) return undefined;
-
-  return Buffer.byteLength(serialized, 'utf8');
-}
 
 export function isRecordOutput(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -286,9 +269,13 @@ export async function finishExecutionRun(args: Readonly<{
   };
 
   let deliverReviewRound: (() => void) | undefined;
+  let roundCancelled = projected.materialization?.roundCancelled === true;
   if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
-    try { deliverReviewRound = await args.reviewComments?.settleRound(updated, args.reviewRoundSettlementDelivery); }
-    catch (error) {
+    try {
+      const settlement = await args.reviewComments?.settleRound(updated, args.reviewRoundSettlementDelivery);
+      roundCancelled ||= settlement?.roundCancelled === true;
+      deliverReviewRound = settlement?.deliver;
+    } catch (error) {
       logger.warn('[ExecutionRun] The Review record of an ended Run could not be stored', { runId: updated.runId });
       const issue = readExecutionRunRuntimeIssue(error);
       if (updated.status === 'succeeded') {
@@ -331,6 +318,7 @@ export async function finishExecutionRun(args: Readonly<{
 
   const mergedMeta = (() => {
     const base = toolResult.meta ? { ...toolResult.meta } : {};
+    if (roundCancelled) delete base.happier;
     if (resumeHandle) {
       (base as any).happierExecutionRun = {
         resumeHandle,
@@ -347,7 +335,7 @@ export async function finishExecutionRun(args: Readonly<{
         {
           type: 'tool-result',
           callId: existing.callId,
-          output: toolResult.output,
+          output: roundCancelled ? { status: 'cancelled' } : toolResult.output,
           id: updated.intent === 'side_question' ? updated.callId : terminalEventId,
           ...(toolResult.isError || updated.status === 'failed' ? { isError: true } : {}),
         },
@@ -418,42 +406,9 @@ export async function finishExecutionRun(args: Readonly<{
   await args.settleRequests?.(updated, currentController);
   args.budgetRegistry?.releaseExecutionRun(args.runId);
 
-  const resultSizeBytes = readExecutionRunMarkerResultSizeBytes(toolResult.output);
-
   // Best-effort: update daemon-visible marker for machine-wide run visibility.
-  const cleanupReceipt = buildExecutionRunConnectedServicesCleanupReceipt(
-    updated.launch?.connectedServicesRegistration,
-  );
-  const { requestedConfiguration, resolvedSelection, launchOrigin } = projectExecutionRunPublicState(updated);
-  parentWorkerUpdate = composeExecutionRunWorkerUpdate(updated, terminalEventId);
-  const markerPayload = {
-    pid: process.pid,
-    ...(updated.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: updated.requesterWorkAttributionV1 } : {}),
-    happySessionId: existing.sessionId,
-    runId: updated.runId,
-    callId: updated.callId,
-    sidechainId: updated.sidechainId,
-    intent: updated.intent,
-    backendTarget: readBackendTargetRefV2(updated.backendTarget),
-    ...(launchOrigin ? { launchOrigin } : {}),
-    ...(requestedConfiguration ? { requestedConfiguration } : {}),
-    ...(resolvedSelection ? { resolvedSelection } : {}),
-    permissionMode: updated.permissionMode,
-    approvalProfileId: updated.approvalProfileId ?? null,
-    retentionPolicy: updated.retentionPolicy,
-    runClass: updated.runClass,
-    ioMode: updated.ioMode,
-    status: updated.status,
-    ...(updated.notifyParentOnCompletion === true ? { notifyParentOnCompletion: true } : {}),
-    startedAtMs: updated.startedAtMs,
-    updatedAtMs: next.finishedAtMs,
-    finishedAtMs: next.finishedAtMs,
-    ...(updated.error?.code ? { errorCode: updated.error.code } : {}),
-    ...(resultSizeBytes === undefined ? {} : { resultSizeBytes }),
-    ...(cleanupReceipt
-      ? { executionRunConnectedServicesCleanupReceiptV1: cleanupReceipt }
-      : {}),
-  } as const;
+  parentWorkerUpdate = roundCancelled ? null : composeExecutionRunWorkerUpdate(updated, terminalEventId);
+  const markerPayload = projectExecutionRunTerminalMarker(updated, next.finishedAtMs);
 
   // A parent completion is durable input, not merely daemon visibility.
   await args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {

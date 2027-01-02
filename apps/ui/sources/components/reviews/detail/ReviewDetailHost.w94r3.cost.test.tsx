@@ -145,7 +145,8 @@ it('hydrates an uncached running Review Stop action via 1 lean summary list call
     expect(screen.getTextContent()).toContain(t('workflows.problem.runMovedOn'));
 
     await screen.pressByTestIdAsync(stop);
-    await vi.waitFor(() => expect(screen.findHostByTestId(stop)).toBeNull());
+    await vi.waitFor(() => expect(screen.findHostByTestId(stop)?.props.accessibilityLabel).toBe(t('workflows.run.stopping')));
+    expect(screen.findHostByTestId(stop)?.props.disabled).toBe(true);
     expect(screen.findHostByTestId(error)).toBeNull();
     expect(operations.filter(op => op.operation === 'cancel')).toEqual(
       Array.from({ length: 2 }, () => ({ operation: 'cancel', runId, expectedRevision: run.revision })),

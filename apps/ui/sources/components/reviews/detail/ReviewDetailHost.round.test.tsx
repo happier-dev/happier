@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ExecutionRunGetRequestSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
@@ -674,7 +675,8 @@ it.each([true, false])('stops a secondary Home Review through its source Account
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).not.toBeNull());
     await screen.pressByTestIdAsync('review-detail:stop');
     await vi.waitFor(() => expect(sourceOperations).toContainEqual({ operation: 'cancel', runId, expectedRevision: run.revision }));
-    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).toBeNull());
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')?.props.accessibilityLabel)
+      .toBe(t('workflows.run.stopping')));
     expect(sourceOperations).not.toContainEqual(expect.objectContaining({ operation: 'invocations.list' }));
     expect(activeOperations).toEqual([]);
     expect(getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, activeScope)]?.summary).toEqual(activeRun);

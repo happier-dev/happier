@@ -56,21 +56,23 @@ export type ReviewRoundSettlementDelivery = Readonly<{
   repeatUntilHomeAnswers: ApiSessionClient['repeatUntilHomeAnswers'];
 }>;
 
+type ReviewRoundSettlement = Readonly<{ roundCancelled?: true; deliver?: () => void }>;
+
 async function settleReviewRound(
   runId: string,
   records: Pick<ReviewRecordPortV1, 'settle'>,
   settlement: Parameters<ReviewRecordPortV1['settle']>[0],
   delivery?: ReviewRoundSettlementDelivery,
-): Promise<(() => void) | undefined> {
+): Promise<ReviewRoundSettlement | undefined> {
   try {
-    await records.settle(settlement);
-    return undefined;
+    const round = await records.settle(settlement);
+    return round?.state === 'cancelled' && settlement.outcome !== 'cancelled' ? { roundCancelled: true } : undefined;
   } catch (error) {
     if (!delivery || delivery.signal.aborted || !shouldRepeatHomeExchange(error)) throw error;
     // Keep only this round's write, its admitted port and Home until the write settles.
     const readHomeUrl = captureServerHttpBaseUrl();
     const serverId = readInvocationServerProfileId();
-    return () => {
+    return { deliver: () => {
       void delivery.repeatUntilHomeAnswers(`review-round-settlement:${runId}`, async signal => {
         const serverApiUrl = readHomeUrl();
         await runWithServerHttpBaseUrl(serverId ? { serverId, serverApiUrl } : serverApiUrl,
@@ -82,7 +84,7 @@ async function settleReviewRound(
           runId, code: failure.errorCode,
         });
       });
-    };
+    } };
   }
 }
 
@@ -91,6 +93,7 @@ type CreateBatchResults = Awaited<ReturnType<NonNullable<ReviewCommentActionExec
 export type ReviewRunMaterialization = Readonly<{
   engineId: string;
   status: 'materialized' | 'partial' | 'failed';
+  roundCancelled?: true;
   commentIds: readonly string[];
   comments: readonly Readonly<{ findingId: string; comment: Pick<ReviewCommentV1, 'id' | 'state' | 'serverRevision' | 'reviewId' | 'projectId' | 'workspace' | 'sessionId' | 'runId'> }>[];
   failures: readonly Readonly<{ findingId: string; errorCode: string } & Partial<Omit<ActionExecuteFailure, 'ok'>>>[];
@@ -524,7 +527,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       await reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [],
         ...(typeof reviewerId === 'string' ? { reviewerOutcomes: [{ key: reviewerId, outcome: 'launch_failed', ...reason }] } : {}) });
     },
-    async settleRound(run: ExecutionRunState, delivery?: ReviewRoundSettlementDelivery): Promise<(() => void) | undefined> {
+    async settleRound(run: ExecutionRunState, delivery?: ReviewRoundSettlementDelivery): Promise<ReviewRoundSettlement | undefined> {
       if (run.structuredMeta?.kind === 'review_follow_up.v1') {
         await saveFollowUpAnswer(run);
         return undefined;
@@ -571,14 +574,15 @@ export function createReviewRunCommentService(deps: Readonly<{
       agentId: string; reviewerId: string; cwd?: string; intentInput?: unknown;
     }> }>)): Promise<ReviewRunMaterialization> {
       const engineId = params.run ? params.run.backendId : params.session.agentId;
-      let execute: ReviewCommentActionExecutor;
+      let ports: ReturnType<typeof readPorts>;
       try {
-        ({ execute } = readPorts(params.run));
+        ports = readPorts(params.run);
       } catch (error) {
         const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
         return { engineId, status: 'failed', commentIds: [], comments: [],
           failures: params.findings.map(finding => ({ findingId: finding.id, errorCode: failure.errorCode })) };
       }
+      const { execute, reviewRecords } = ports;
       const producingRunId = params.run ? params.run.runId : params.session.workflowRunId;
       const producingCallId = params.run ? params.run.callId : params.session.localInputId;
       const producingSessionId = params.run ? params.run.sessionId : params.session.sessionId;
@@ -587,6 +591,20 @@ export function createReviewRunCommentService(deps: Readonly<{
       const launchCwd = params.run ? params.run.launch?.cwd : params.session.cwd;
       const runReview = ReviewRoundBindingV1Schema.safeParse(record(intentInput)?.reviewRound);
       const review = params.review ?? (runReview.success ? runReview.data : undefined);
+      // An execution-owned answer without findings needs only the round settlement below.
+      if (review && reviewRecords?.read && (params.findings.length > 0
+        || record(intentInput)?.reviewRoundSettlement !== 'execution')) {
+        try {
+          const record = await reviewRecords.read(review.reviewId);
+          if (record?.rounds.find(round => round.ordinal === review.roundOrdinal)?.state === 'cancelled') {
+            return { engineId, status: 'materialized', roundCancelled: true, commentIds: [], comments: [], failures: [] };
+          }
+        } catch (error) {
+          const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
+          return { engineId, status: 'failed', commentIds: [], comments: [],
+            failures: params.findings.map(finding => ({ findingId: finding.id, errorCode: failure.errorCode })) };
+        }
+      }
       const comments: Array<ReviewRunMaterialization['comments'][number]> = [];
       type PendingFinding = ReviewCommentCreateBatchItem & { findingId: string; again?: FoundAgain };
       const pending: PendingFinding[] = [];

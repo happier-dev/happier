@@ -220,7 +220,8 @@ export function useDocumentReview(input: Readonly<{
         wanted: readVersion === shownVersion ? open : NOTHING,
         /** The round that reads right now, for its Stop. */
         running: canEdit && reviewId && reading?.round.state === 'running'
-            ? { reviewId, round: reading.round, workflowRunId: detail.data?.review.workflowRunId, sourceServerId: artifact?.sourceServerId } : null,
+            ? { reviewId, round: reading.round, workflowRunId: detail.data?.review.workflowRunId,
+                sourceSessionId: detail.data?.review.sourceSessionId, sourceServerId: artifact?.sourceServerId } : null,
     };
 }
 

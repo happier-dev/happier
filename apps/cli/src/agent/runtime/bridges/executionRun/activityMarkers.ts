@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
 import { retainExecutionRunState, writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
@@ -97,4 +98,58 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
     if (args.opts?.checkpointOnly || !isCurrentOccurrence()) return;
     await writeExecutionRunMarker(markerPayload, { allowTerminalToRunning: args.opts?.resumed === true }).catch(() => {});
   });
+}
+
+function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefined {
+  let serialized: string | undefined;
+  if (typeof value === 'string') {
+    serialized = value;
+  } else {
+    try {
+      serialized = JSON.stringify(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (serialized === undefined) return undefined;
+
+  return Buffer.byteLength(serialized, 'utf8');
+}
+
+export function projectExecutionRunTerminalMarker(
+  run: ExecutionRunState,
+  finishedAtMs: number,
+  connectedServicesRegistration = run.launch?.connectedServicesRegistration,
+): Parameters<typeof writeExecutionRunMarker>[0] {
+  const resultSizeBytes = readExecutionRunMarkerResultSizeBytes(run.latestToolResult);
+  const cleanupReceipt = buildExecutionRunConnectedServicesCleanupReceipt(connectedServicesRegistration);
+  const { requestedConfiguration, resolvedSelection, launchOrigin } = projectExecutionRunPublicState(run);
+  return {
+    pid: process.pid,
+    ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
+    happySessionId: run.sessionId,
+    runId: run.runId,
+    callId: run.callId,
+    sidechainId: run.sidechainId,
+    intent: run.intent,
+    backendTarget: readBackendTargetRefV2(run.backendTarget),
+    ...(launchOrigin ? { launchOrigin } : {}),
+    ...(requestedConfiguration ? { requestedConfiguration } : {}),
+    ...(resolvedSelection ? { resolvedSelection } : {}),
+    permissionMode: run.permissionMode,
+    approvalProfileId: run.approvalProfileId ?? null,
+    retentionPolicy: run.retentionPolicy,
+    runClass: run.runClass,
+    ioMode: run.ioMode,
+    status: run.status,
+    ...(run.notifyParentOnCompletion === true ? { notifyParentOnCompletion: true } : {}),
+    startedAtMs: run.startedAtMs,
+    updatedAtMs: finishedAtMs,
+    finishedAtMs,
+    ...(run.error?.code ? { errorCode: run.error.code } : {}),
+    ...(resultSizeBytes === undefined ? {} : { resultSizeBytes }),
+    ...(cleanupReceipt
+      ? { executionRunConnectedServicesCleanupReceiptV1: cleanupReceipt }
+      : {}),
+  };
 }

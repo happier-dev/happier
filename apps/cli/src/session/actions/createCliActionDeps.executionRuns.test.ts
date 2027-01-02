@@ -789,7 +789,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     expect(JSON.stringify(invoke.mock.calls)).not.toContain('signed-token-root');
   });
 
-  it('reopens the exact Run link from an attached CLI Review start', async () => {
+  it.each(['Session RPC', 'signed Machine Action'] as const)('reopens an attached CLI Review’s exact Run link via %s', async route => {
     const { createInMemoryReviewRecordPortV1 } = await import('../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit');
     const { readReviewStartActionResultV1 } = await import('@happier-dev/protocol/actions/specs/executionRunCompletion');
     const reviewRecords = createInMemoryReviewRecordPortV1();
@@ -815,16 +815,28 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       expect(method).toBe(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`);
       return { runId, callId: 'native-review-call', sidechainId: 'native-review-call' };
     });
-    const credentials = { token: ownerToken, encryption: null };
-    const deps = createCliActionDeps({ token: credentials.token, credentials,
-      sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const signed = route === 'signed Machine Action';
+    const token = signed ? `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', provenance: {
+      v: 1, kind: 'terminal', authority: 'account_automation',
+    } })).toString('base64url')}.signature` : ownerToken;
+    const dispatch = vi.spyOn(await import('@/api/externalActionExecutionAuthorization'), 'dispatchOriginalAccountAction')
+      .mockResolvedValue({ ok: true, result: { runId, callId: 'native-review-call', sidechainId: 'native-review-call' } });
+    const credentials = { token, encryption: null, ...(signed ? { credentialProvenance: 'stored_session' as const } : {}) };
+    const deps = createCliActionDeps({ token, credentials,
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test' });
     const executor = createActionExecutor({ ...deps, reviewRecords: () => reviewRecords,
       reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }) });
     const input = { sessionId, scope: 'repository' as const, instructions: 'Review the checkout.',
       reviewers: [{ kind: 'engine' as const, engineId: 'codex' }] };
     const result = await executor.execute('review.start', input, { surface: 'cli', authority: 'present_user',
-      runtimeAccountId: 'owner', defaultSessionId: sessionId, defaultSessionMachineId: 'another-machine' });
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: randomUUID(),
+      defaultSessionId: sessionId, defaultSessionMachineId: 'another-machine' });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId } }] } });
+    if (signed) expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      actionId: 'execution.run.start', target: { kind: 'machine', machineId },
+      input: expect.objectContaining({ sessionId, intent: 'review' }),
+    }));
+    else expect(dispatch).not.toHaveBeenCalled();
     const receipt = readReviewStartActionResultV1(result, input);
     expect(receipt).toMatchObject({ kind: 'native', runs: [{ runId }] });
     if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Review start did not return a round');

@@ -730,6 +730,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         // A resumed Run can replace a failed round when it brings review coverage.
         const resumedResult = round.state === 'failed' && round === current.rounds.at(-1)
           && input.outcome === 'completed' && matchesLinkedExecution(round.runs) && reviewerCoverage !== 'failed';
+        if (round.state === 'cancelled') return round;
         if (round.state !== 'running' && !failedInitialAdmission && !lateStart && !resumedResult) {
           if (input.runs.length === 1 && execution?.kind === 'execution'
             && !round.runs.some(matchesReportedExecution)) return refused('version_mismatch');
@@ -777,7 +778,8 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             // A concurrent settlement for this Run may already have published the outcome.
             return withUpdate(input.reviewId, async currentRow => {
               const incumbent = currentRow && openReviewArtifactV1(currentRow).rounds.find(item => item.ordinal === round.ordinal);
-              if (incumbent && incumbent.state !== 'running' && matchesLinkedExecution(incumbent.runs)) return incumbent;
+              if (incumbent?.state === 'cancelled'
+                || (incumbent && incumbent.state !== 'running' && matchesLinkedExecution(incumbent.runs))) return incumbent;
               return refused(result.errorCode);
             }, input.signal);
           }

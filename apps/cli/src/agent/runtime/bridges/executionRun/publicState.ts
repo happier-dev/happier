@@ -1,3 +1,4 @@
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { projectSharedActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
@@ -37,7 +38,12 @@ export function readExecutionRunTurnInFlight(
   controller: ExecutionRunController | null,
   voiceTurnInFlight?: boolean,
 ): boolean | undefined {
-  if (controller?.kind === 'backend') return readBackendExecutionRunTurnInFlight(controller);
+  if (controller?.kind === 'backend') {
+    // A child Run owns a borrowed turn. The parent holds the native conversation
+    // and its input lock; it is not also doing the child's work.
+    if (controller.delegatedTurn) return false;
+    return readBackendExecutionRunTurnInFlight(controller);
+  }
   if (controller?.kind === 'voice_agent') return voiceTurnInFlight;
   if (run.status === 'running' && run.runClass === 'long_lived' && hasRestingExecutionRunInputTurn(run.inputTurns)) return false;
   return undefined;
@@ -105,8 +111,11 @@ export function projectExecutionRunPublicState(
   );
   const startedByAccountId = run.sessionId ? run.personStarterAccountId : undefined;
   const launchOrigin = projectExecutionRunPublicLaunchOrigin(run);
+  const reviewRound = run.intent === 'review'
+    ? ReviewRoundBindingV1Schema.safeParse(readRecord(run.intentInput)?.reviewRound).data : undefined;
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
+    ...(reviewRound ? { reviewRound } : {}),
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
     ...(run.workflowOwnsRunFailure ? { workflowOwnsRunFailure: run.workflowOwnsRunFailure } : {}),
     ...(startedByAccountId ? { startedByAccountId } : {}),
@@ -181,6 +190,7 @@ export function projectExecutionRunStateForRequester(
   const current = inputTurns?.current;
   const last = inputTurns?.last;
   return { ...state,
+    ...(state.reviewRound && { reviewRound: undefined }),
     ...(error && { error: projectSharedRunError(error) }),
     ...(inputTurns && { inputTurns: { ...inputTurns,
       ...(current?.error && { current: { ...current, error: projectSharedRunError(current.error) } }),
@@ -241,7 +251,7 @@ function projectInputTurnWitness({ result: _result, error: _error, stoppedByPers
 export function projectExecutionRunSessionUpdateState(run: ExecutionRunPublicState): ExecutionRunSessionUpdateState {
   const { inputTurns, error, attention, workspace: _workspace, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy,
     resultRecipientSessionId: _resultRecipientSessionId, resultOutstanding: _resultOutstanding, resultReturnedAt: _resultReturnedAt,
-    resultHostMachineId: _resultHostMachineId, ...state } = run;
+    resultHostMachineId: _resultHostMachineId, reviewRound: _reviewRound, ...state } = run;
   return { ...state,
     ...(error ? { error: ExecutionRunSessionUpdateStateSchema.shape.error.parse(error) } : {}),
     ...(attention ? { attention: ExecutionRunSessionUpdateStateSchema.shape.attention.parse(attention) } : {}),

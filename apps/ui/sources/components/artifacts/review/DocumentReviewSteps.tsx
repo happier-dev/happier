@@ -166,7 +166,7 @@ export function useDocumentReviewParts(input: Readonly<{
         && !review.failure && !review.addressedUnreadable && !(edition === null && review.settling) && (continueReview || input.canStart)
         ? { label: t('documentReview.have'), testID: 'document-review:have', busy: newRound.starting, onPress: have } : null;
     const action: ReviewedEditionAction | null = edition?.state === 'running'
-        ? stop && { label: t('common.stop'), testID: 'document-review:stop', quiet: true, busy: stop.loading, disabled: stop.disabled, onPress: () => { void stop.onPress(); } }
+        ? stop && { label: stop.title, testID: 'document-review:stop', quiet: true, disabled: stop.disabled, onPress: () => { void stop.onPress(); } }
         : input.startInMenu ? null : startable;
     const offered = edition !== null || action !== null;
     const { asking } = change;

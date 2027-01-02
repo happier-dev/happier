@@ -160,6 +160,8 @@ export type ExecutionRunHostRuntime = Readonly<{
     cancel: (runtimeId: string) => Promise<void>;
     /** Closes native launch admission and verifies exit of this Run's owned processes. */
     stopOwnedProcesses?: () => Promise<void>;
+    /** A borrowed runtime settles its exact turn or retires the lender reopened for it. */
+    stopBorrowedTurn?: (inputMayBeActive: boolean) => Promise<void>;
     subscribeMessages: (handler: ExecutionRunHostRuntimeMessageHandler) => () => void;
     respondToPermission?: (requestId: string, approved: boolean, response?: import('@/agent/permissions/BasePermissionHandler').PermissionResult) => Promise<RuntimePermissionResponseOutcome>;
     /** Rejects and durably settles only permission waits owned by this Run occurrence. */

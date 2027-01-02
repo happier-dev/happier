@@ -65,7 +65,8 @@ import { useReviewFindingsModel, type ReviewFindingDecisionTarget, type ReviewFi
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
 import { projectDirectReviewRoundEnd, readRunningDirectReviewRun } from './projectDirectReviewRoundEnd';
 import { useFindingReviewers } from './useFindingReviewers';
-import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
+import { useReviewQuestionRuns, type ReviewQuestionRunReference, type ReviewRoundRunRead } from './useReviewQuestionRuns';
+import { useUnlinkedReviewRun } from './useUnlinkedReviewRun';
 import { ReviewRunQuestionOffers } from './ReviewRunQuestionOffers';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
@@ -941,17 +942,21 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
     roster, rounds: record.rounds, implementationRunIds: record.implementationRunIds } : undefined,
   [comments.comments, record, roster, round]);
-  const canControlDirectSessionRun = useSessionRunControlAccess(directRun?.sessionId ?? null, scope?.serverId);
-  const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
-  const stoppableDirectRun = directRun && (directRun.sessionId == null || canControlDirectSessionRun)
-    && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
-  // Nothing works on this round any more: it never got a Run, or each of its Runs answered that it ended.
+  const directRead = directRun ? questionRuns.runs.get(directRun.runId) : undefined;
+  const sourceSessionId = detail.data?.review.sourceSessionId;
+  const unlinked = useUnlinkedReviewRun({ lifetime: binding, reviewId: record?.reviewId ?? artifact.id, ordinal: storedRound?.ordinal,
+    sessionId: canEdit && presented && storedRound?.state === 'running' && !runningWorkflowRunId
+      && (!directRun || directRead?.unavailableReason) ? sourceSessionId ?? directRun?.sessionId : undefined });
+  const controlRun = unlinked.kind === 'running' ? unlinked.run : directRead?.run && !directRead.unavailableReason
+    && (isExecutionRunActive(directRead.run) || directRead.run.lifecycle?.state === 'recovering') ? directRun : undefined;
+  const canControlDirectSessionRun = useSessionRunControlAccess(controlRun?.sessionId ?? null, scope?.serverId);
+  const stoppableDirectRun = controlRun && (controlRun.sessionId == null || canControlDirectSessionRun) ? controlRun : undefined;
   const roundAbandoned = canEdit && round?.state === 'running' && round.ordinal === lastOrdinal && !runningWorkflowRunId
-    && round.runs.every(run => {
+    && unlinked.kind !== 'running' && (round.runs.length > 0 ? round.runs.every(run => {
       const read = questionRuns.runs.get(run.runId);
-      return read?.unavailableReason === 'run_missing'
-        || (read?.run && !read.unavailableReason && !isExecutionRunActive(read.run));
-    });
+      return read?.unavailableReason === 'run_missing' && unlinked.kind === 'ended'
+        || (read?.run && !read.unavailableReason && !isExecutionRunActive(read.run) && read.run.lifecycle?.state !== 'recovering');
+    }) : unlinked.kind === 'ended' || (!sourceSessionId && !round.subject && !round.comparisonCapture));
   const stoppableWorkflowRunId = runningWorkflowRunId ?? (improve === 'working' ? improveRunId : null);
   const stopTargetKey = presented ? (
     canEdit && stoppableWorkflowRunId ? JSON.stringify([selectionKey, stoppableWorkflowRunId])
@@ -963,7 +968,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     if (stopTargetKey === null) return;
     setStopControl(current => action ? { key: stopTargetKey, action } : current?.key === stopTargetKey ? null : current);
   }, [stopTargetKey]);
-  const stopAction = stopTargetKey !== null && stopControl?.key === stopTargetKey ? stopControl.action : null;
+  // Its reviewer ended on an accepted Stop; until the page reads the ended round, this is still that Stop.
+  const [acceptedStopKey, setAcceptedStopKey] = React.useState<string | null>(null);
+  const acceptStop = React.useCallback(() => setAcceptedStopKey(selectionKey), [selectionKey]);
+  const stopAction = stopTargetKey === null || stopControl?.key !== stopTargetKey ? null
+    : stopControl.action && roundAbandoned && acceptedStopKey === selectionKey
+      ? { ...stopControl.action, title: t('workflows.run.stopping'), disabled: true } : stopControl.action;
   // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.
   const [reviewerSteps, setReviewerSteps] = React.useState<ReviewerSteps>();
   const liveRunByReviewer = React.useMemo(() => new Map(liveReviewerRuns?.flatMap(({ reviewerId, source }) => {
@@ -1948,7 +1958,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         ownRun={runningWorkflowRunId !== null && round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
         round={record && runningWorkflowRunId !== null && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
       : stopTargetKey && stoppableDirectRun && binding
-        ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} title={stopTitle} lifetime={binding} onAction={setStopAction} />
+        ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} title={stopTitle} lifetime={binding} onAction={setStopAction} onStopped={acceptStop} />
         : stopTargetKey && roundAbandoned && binding && record && round
           ? <ReviewRoundClose key={stopTargetKey} title={stopTitle} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
             scope={binding.scope} onAction={setStopAction} />
@@ -2374,13 +2384,21 @@ export function ReviewRoundRuns(props: Readonly<{
 
 /** Stop for a round that runs, wherever it is shown: its Workflow run, or its one reader's own. Null in `onAction` while nothing can be stopped. */
 export function ReviewRoundStop(props: Readonly<{ reviewId: string; round: ReviewRecordRound; workflowRunId: string | null | undefined; sourceServerId: string | undefined;
-  title: string; lifetime: ServerAccountScopeLifetime; onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
+  sourceSessionId?: string | null; title: string; lifetime: ServerAccountScopeLifetime; onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
   const { round, title, lifetime, onAction } = props;
   const runId = reviewRoundWorkflowRunId(round, props.workflowRunId);
-  const run = round.runs.find(item => item.kind === 'execution');
+  const linked = round.runs.find(item => item.kind === 'execution');
+  const reads = useReviewQuestionRuns({ runs: round.runs, round, accountLifetime: lifetime,
+    enabled: !runId && Boolean(linked) && round.state === 'running', includeStructured: false, canFollowUp: false });
+  const unavailable = linked ? reads.runs.get(linked.runId)?.unavailableReason : null;
+  const unlinked = useUnlinkedReviewRun({ lifetime, reviewId: props.reviewId, ordinal: round.ordinal,
+    sessionId: !runId && (!linked || unavailable) && round.state === 'running' ? props.sourceSessionId ?? linked?.sessionId : undefined });
+  const run = unlinked.kind === 'running' ? unlinked.run : unavailable ? undefined : linked;
+  const canControl = useSessionRunControlAccess(run?.sessionId ?? null, props.sourceServerId);
   if (runId) return <ReviewRunStop key={runId} runId={runId} title={title} sourceServerId={props.sourceServerId} ownRun={false} onAction={onAction}
     round={{ reviewId: props.reviewId, roundOrdinal: round.ordinal, runs: round.runs }} />;
-  return run ? <ReviewExecutionRunStop key={run.runId} run={run} title={title} lifetime={lifetime} onAction={onAction} /> : null;
+  return run && (run.sessionId == null || canControl)
+    ? <ReviewExecutionRunStop key={run.runId} run={run} title={title} lifetime={lifetime} onAction={onAction} /> : null;
 }
 
 /**
@@ -2436,14 +2454,14 @@ function ReviewRunStopControl(props: Readonly<{ title: string; run: WorkflowRunS
   const controls = useWorkflowInlineRunControls({ run: props.run, definition: null, acceptedContext: null,
     accountLifetime: props.lifetime, canEdit: true, onStarted: noStart });
   const { onAction, title } = props;
-  const stoppable = props.run.availability.cancel && !controls.cancelRequested;
-  const pending = controls.pendingControl;
+  const stopping = controls.pendingControl === 'cancel' || controls.cancelRequested;
+  const stoppable = props.run.availability.cancel;
   const submit = controls.submitControl;
   React.useEffect(() => {
-    onAction(stoppable ? { title, icon: 'stop', presentation: 'secondary',
-      testID: 'review-detail:stop', loading: pending === 'cancel', disabled: pending !== null,
+    onAction(stopping || stoppable ? { title: stopping ? t('workflows.run.stopping') : title, icon: 'stop', presentation: 'secondary',
+      testID: 'review-detail:stop', disabled: stopping,
       onPress: () => { void submit('cancel'); } } : null);
-  }, [onAction, pending, stoppable, submit, title]);
+  }, [onAction, stopping, stoppable, submit, title]);
   return controls.controlError ? <SurfaceStateCard
     testID="review-detail:stop-control-error" size="line" kind="error"
     accessibilitySemantics={controls.controlError.accessibilitySemantics}
@@ -2453,26 +2471,31 @@ function ReviewRunStopControl(props: Readonly<{ title: string; run: WorkflowRunS
 
 function ReviewExecutionRunStop(props: Readonly<{
   title: string;
-  run: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
+  run: ReviewQuestionRunReference;
   lifetime: ServerAccountScopeLifetime;
   onAction: (action: PageHeaderPrimaryAction | null) => void;
+  onStopped?: () => void;
 }>) {
-  const { run, lifetime, onAction, title } = props;
+  const { run, lifetime, onAction, onStopped, title } = props;
   const { executeForPresentation, ready } = useMountedActionExecution(lifetime.scope, { accountLifetime: lifetime });
   const [pending, setPending] = React.useState(false);
   const stop = React.useCallback(async () => {
     setPending(true);
+    let stopped = false;
     try {
       const result = await executeForPresentation('execution.run.stop', { sessionId: run.sessionId ?? null, runId: run.runId },
         { executionRunTargetMachineId: run.machineId });
       if (result) presentActionExecutionResult(result);
+      stopped = result?.ok === true;
+      if (stopped) onStopped?.();
     } finally {
-      setPending(false);
+      // An accepted Stop is over when the page reads that its round ended, which takes this control away.
+      if (!stopped) setPending(false);
     }
-  }, [executeForPresentation, run.machineId, run.runId, run.sessionId]);
+  }, [executeForPresentation, onStopped, run.machineId, run.runId, run.sessionId]);
   React.useEffect(() => {
-    onAction(ready ? { title, icon: 'stop', presentation: 'secondary',
-      testID: 'review-detail:stop', loading: pending, disabled: pending,
+    onAction(ready ? { title: pending ? t('workflows.run.stopping') : title, icon: 'stop', presentation: 'secondary',
+      testID: 'review-detail:stop', disabled: pending,
       onPress: () => { void stop(); } } : null);
   }, [onAction, pending, ready, stop, title]);
   React.useEffect(() => () => onAction(null), [onAction]);

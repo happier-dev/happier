@@ -93,18 +93,23 @@ export async function publishExecutionRunTurn(args: Readonly<{
   completion = { ...completion, toolResultOutput: projected.toolResult.output,
     toolResultMeta: projected.toolResult.meta, structuredMeta: projected.structuredMeta };
   let turnError = materializationError;
+  let roundCancelled = projected.materialization?.roundCancelled === true;
   if (!args.started && (completion.status === 'succeeded' || completion.status === 'failed')) {
     try {
-      await args.reviewComments?.settleRound({ ...run,
+      const settlement = await args.reviewComments?.settleRound({ ...run,
         status: materializationError ? 'failed' : completion.status, finishedAtMs: args.finishedAtMs,
         ...(materializationError ? { error: materializationError } : {}),
         summary: completion.summary, latestToolResult: completion.toolResultOutput,
         ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) });
+      roundCancelled ||= settlement?.roundCancelled === true;
     } catch (error) {
       // The turn's answer stands; its Review record is reported beside it.
       logger.warn('[ExecutionRun] The Review record of a finished turn could not be stored', { runId: args.runId });
       turnError ??= projectExecutionRunError(error, { runId: args.runId });
     }
+  }
+  if (roundCancelled) {
+    completion = { ...completion, transcriptMaterialization: 'none', nextInput: undefined };
   }
   if (completion.nextInput && projected.structuredMeta?.kind === 'review_findings.v2') {
     const payload = ReviewFindingsV2Schema.safeParse(projected.structuredMeta.payload);

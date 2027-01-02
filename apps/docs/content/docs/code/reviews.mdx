@@ -404,8 +404,10 @@ whole-number quality display as Review detail.
 
 ## Stop, recover and review again
 
-Stop cancels the selected work. Findings already returned remain subject to
-their reported coverage; cancellation does not establish successful completion.
+Stop ends the reviewer process when only the selected round is using it. When
+a reviewer is shared with another active Run or Session, Stop ends the selected
+round's turn. Findings already returned remain subject to their reported
+coverage.
 Fix an authentication or setup failure on the executing Machine, then retry
 explicitly. For CodeRabbit rate limits, wait for the vendor's reported recovery
 time and retry; Happier does not automatically repeat the review. When
@@ -414,8 +416,9 @@ failure and offers **New round**. If the Review asks you to re-link the
 Machine, re-link it before retrying.
 
 Start a **New round** when you want another pass on changed code. A reviewer
-whose session is still there continues it. One that ended, or whose session
-can't be opened again, starts fresh, and its row says so before you start.
+can continue its saved conversation after **Stop**, even when its process has
+exited. If Happier can't reopen the saved conversation, the reviewer starts
+fresh. The row shows the planned choice before you start.
 A round of a pull request reads what is pushed to it. Before you start, the
 dialog says when the folder has commits or changes that aren't pushed yet.
 Some review tools carry an identifier for the specific finding. In 0.3

@@ -29,6 +29,17 @@ describe('native Review round continuity', () => {
       .toMatchObject({ ok: false, errorCode: 'review_follow_up_ended' });
   });
 
+  it('continues a stopped reviewer with a saved conversation only for a new round', () => {
+    const run = { status: 'cancelled', retentionPolicy: 'resumable',
+      lifecycle: { v: 1, state: 'recoverable_with_input' } } as const;
+    expect(resolveReviewRunContinuityV1(run, { kind: 'new_round' }))
+      .toEqual({ ok: true, continuity: 'continues' });
+    expect(resolveReviewRunContinuityV1(run, { kind: 'follow_up' }))
+      .toMatchObject({ ok: false, errorCode: 'review_follow_up_ended' });
+    expect(resolveReviewRunContinuityV1({ ...run, lifecycle: { v: 1, state: 'unavailable' } }, { kind: 'new_round' }))
+      .toEqual({ ok: true, continuity: 'fresh' });
+  });
+
   it('retries prepared finite work after cancellation and keeps an explicit fresh round available', () => {
     const run = { status: 'cancelled', retentionPolicy: 'resumable', reviewSavedWorkAvailable: true,
       lifecycle: { v: 1, state: 'unavailable' } } as const;

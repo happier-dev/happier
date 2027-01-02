@@ -17,7 +17,7 @@ export function projectDirectReviewRoundEnd(
     if (!round) return undefined;
     const reference = readRunningDirectReviewRun(round);
     const read = reference && reads.get(reference.runId);
-    if (!read || read.unavailableReason || !read.run || read.run.status === 'running') return round;
+    if (!read || read.unavailableReason || !read.run || read.run.status === 'running' || read.run.lifecycle?.state === 'recovering') return round;
     const { run } = read;
     const finishedAt = run.finishedAtMs ?? null;
     // A Run only succeeds once its findings are stored; its reviewer row reads the Run itself.

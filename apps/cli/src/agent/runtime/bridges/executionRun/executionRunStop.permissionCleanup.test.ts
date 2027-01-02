@@ -88,6 +88,38 @@ describe('stopExecutionRun permission cleanup', () => {
     }
   });
 
+  it('keeps a Review running until Stop verifies its Agent exit', async () => {
+    const runId = 'running-review';
+    const exit = Promise.withResolvers<void>();
+    const stopOwnedProcesses = vi.fn(() => exit.promise);
+    const run = { runId, intent: 'review', status: 'running' } as ExecutionRunState;
+    const runs = new Map([[runId, run]]);
+    const controllers = new Map<string, ExecutionRunController>([[runId, {
+      kind: 'backend',
+      backend: { stopOwnedProcesses, dispose: async () => {} },
+      admittedLiveInterventions: [],
+      resolveTerminal: () => {},
+    } as unknown as ExecutionRunController]]);
+    const voiceAgentManager = new VoiceAgentManager({
+      createRuntime: () => { throw new Error('Voice runtime is unused'); },
+    });
+    const stopping = stopExecutionRun({
+      runId, intent: 'explicit_stop', runs, controllers, voiceAgentManager, getNowMs: () => 2,
+      finishRun: async () => { runs.set(runId, { ...run, status: 'cancelled' }); },
+    });
+    try {
+      await vi.waitFor(() => expect(stopOwnedProcesses).toHaveBeenCalledOnce());
+      expect(runs.get(runId)?.status).toBe('running');
+      exit.resolve();
+      await expect(stopping).resolves.toEqual({ ok: true, status: 'cancelled' });
+      expect(runs.get(runId)?.status).toBe('cancelled');
+    } finally {
+      exit.resolve();
+      await stopping;
+      await voiceAgentManager.dispose();
+    }
+  });
+
   it('reports the terminal status when host publication retires the controller during Stop', async () => {
     const runId = 'run-ended-during-stop';
     const barrier = Promise.withResolvers<void>();

@@ -203,7 +203,7 @@ import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffec
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { explicitExecutionRunReportStop, finishExecutionRun, type ExecutionRunReportArtifacts } from './finishExecutionRun';
 import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
-import { abortExecutionRunReportPublication, cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { abortExecutionRunReportPublication, cancelExecutionRunController, isExecutionRunControllerCurrent, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import {
   createExecutionRunOccurrenceWitnessRegistry,
@@ -243,6 +243,7 @@ import {
   reconcileRetainedExecutionRunRecords,
   releaseRetainedExecutionRunHost,
   retainExecutionRunState,
+  writeExecutionRunMarker,
   subscribeToRetainedExecutionRunExpiry,
   type RetainedExecutionRunWorkerUpdate,
   readRetainedExecutionRunTranscript,
@@ -264,7 +265,7 @@ import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, createDetachedExecutionRunTranscriptPublisher, detachedExecutionRunAnswerId, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
-import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
+import { enqueueExecutionRunMarkerWrite, projectExecutionRunTerminalMarker, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority, withWorkSource } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
@@ -5252,7 +5253,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async startWithRetainedRuntime(
     params: ExecutionRunRequestedStartParams,
-    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController; newRound: boolean }>,
+    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController; newRound: boolean;
+      stopBorrowedTurn: NonNullable<ExecutionRunHostRuntime['stopBorrowedTurn']> }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
@@ -5265,7 +5267,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async startInRunSecretScope(
     secrets: Map<string, number>,
     requested: ExecutionRunRequestedStartParams,
-    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController; newRound: boolean }>,
+    retained?: Parameters<ExecutionRunHostBridge['startWithRetainedRuntime']>[1],
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
@@ -5435,7 +5437,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (!authorized.ok) throw createExecutionRunCodedError(authorized.errorCode, authorized.error);
           const withdrawn = delivery === 'newTurn' ? await this.readRunAccessWithdrawal(retained.runId) : null;
           if (withdrawn) throw withdrawn;
-        }, readInstructions);
+        }, retained.stopBorrowedTurn, readInstructions);
       },
       releaseOwner: async () => { await resolution.release?.(); },
     } : this.bindExecutionRunRuntimeSnapshot(captureAccount ? {
@@ -7359,8 +7361,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     admittedRun?: ExecutionRunState,
     options?: Readonly<{ stoppedByPerson: boolean }>,
   ): ReturnType<typeof stopExecutionRun> {
+    const controller = this.controllers.get(runId);
     if (admittedRun?.status === 'running' && admittedRun.terminalOccurrenceId
-      && this.runs.get(runId) === admittedRun) {
+      && this.runs.get(runId) === admittedRun
+      && !(controller?.kind === 'backend' && controller.backend.stopBorrowedTurn)) {
       const turns = this.projectInputTurns(admittedRun, this.controllers.get(runId));
       if (turns?.current?.state === 'active') {
         const { result: stopped, queuedPersonMessageCount } = await this.cancelCurrentTurnWithWaitingCount(runId, {
@@ -7431,9 +7435,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const controller = this.controllers.get(runId);
       if (controller?.kind === 'backend' && controller.delegatedTurn && !this.terminalMarkerWritePromises.has(runId)) {
         const custody = controller.delegatedTurn;
-        cancelExecutionRunController(controller);
         const childId = await custody.admission;
-        if (childId && this.runs.get(childId)?.status === 'running') await this.stopWithIntent(childId, intent);
+        if (childId && this.runs.get(childId)?.status === 'running') {
+          const stopped = await this.stopWithIntent(childId, intent);
+          if (!stopped.ok) return stopped;
+        }
         await custody.settled;
       }
       // Releasing the controller also retires its rejoin binding. Carry its exact
@@ -8041,6 +8047,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (newRound && (continued || startParams.resumeHandle === null || continuedRequester?.reviewRoles
             || authorization && isPlainRestrictedReviewNewRoundBindingV1(authorization.binding))) return await startFresh();
           const parentId = runId;
+          const previous = this.runs.get(parentId);
           // Establish the retained occurrence even for a finished reviewer. Its
           // controller is the one input authority while a child borrows the native conversation.
           const ensured = await this.ensure(parentId, { resume: true, inputFollowsResume: true,
@@ -8054,10 +8061,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             if (newRound) return await startFresh();
             throw createExecutionRunCodedError(ensured.errorCode, ensured.error);
           }
+          const endedParent = previous && previous.status !== 'running' ? previous : undefined;
           const controller = this.controllers.get(parentId);
-          if (controller?.kind !== 'backend') {
+          if (controller?.kind !== 'backend' || !controller.runtimeId) {
             throw createExecutionRunCodedError('execution_run_not_allowed', 'The retained reviewer is unavailable');
           }
+          const runtimeId = controller.runtimeId;
           // A Pending dispatch can have effects before its acceptance event sets
           // turnInFlight. Join that existing custody before claiming the turn.
           await controller.pendingInputAcceptance;
@@ -8079,13 +8088,33 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           this.runs.set(parentId, { ...parent, runClass: 'long_lived', ioMode: 'streaming' });
           this.emitPublicStateUpdated(parentId);
           const release = async () => {
-            if (controller.delegatedTurn === custody) {
+            try {
+              if (controller.delegatedTurn !== custody) return;
               controller.delegatedTurn = undefined;
               controller.turnInFlight = false;
-              this.emitPublicStateUpdated(parentId);
-            }
-            try {
-              if (retainedParent) await this.settleIdleResumableRun(parentId, 'finish');
+              const processExit = controller.ownedProcessStop?.currentAttempt;
+              if (endedParent && controller.cancelled && processExit
+                && await processExit.then(() => true, () => false)
+                && this.controllers.get(parentId) === controller) {
+                // A verified stop of the loan ends the reopened occurrence,
+                // preserving the lender's original result and resume identity.
+                this.runs.set(parentId, endedParent);
+                this.budgetRegistry?.releaseExecutionRun(parentId);
+                await this.enqueueMarkerWrite(parentId, async () => {
+                  await releaseRetainedExecutionRunHost(endedParent);
+                  if (endedParent.finishedAtMs !== undefined) {
+                    await writeExecutionRunMarker(projectExecutionRunTerminalMarker(
+                      endedParent, endedParent.finishedAtMs, parent.launch?.connectedServicesRegistration,
+                    ));
+                  }
+                }).finally(async () => {
+                  await settleExecutionRunController({ runId: parentId, controller, controllers: this.controllers });
+                  this.emitPublicStateUpdated(parentId, { alreadyRetained: true });
+                });
+              } else {
+                this.emitPublicStateUpdated(parentId);
+                if (retainedParent) await this.settleIdleResumableRun(parentId, 'finish');
+              }
             } finally { resolveSettlement(); }
           };
           const observeSettlement = (childId: string) => {
@@ -8095,11 +8124,31 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               logger.warn('[EXECUTION RUN] Follow-up settlement observation failed', { runId: parentId, childRunId: childId });
             });
           };
+          const stopBorrowedTurn = async (inputMayBeActive: boolean) => {
+            if (controller.delegatedTurn !== custody || this.controllers.get(parentId) !== controller) {
+              throw createExecutionRunCodedError('execution_run_stop_unavailable', 'The retained reviewer is unavailable');
+            }
+            if (!endedParent) {
+              if (!inputMayBeActive) return;
+              await controller.backend.cancel(runtimeId);
+              if (!await controller.backend.canContinueAfterCancellation?.(null)) {
+                throw createExecutionRunCodedError('execution_run_stop_unavailable', 'The retained reviewer turn could not be verified as ended');
+              }
+              return;
+            }
+
+            // Reopening a finished Run to lend its conversation gave this turn
+            // exclusive use of the native process. The lender still owns its exit.
+            const exit = requestExecutionRunOwnedProcessStop({ runId: parentId, controller, controllers: this.controllers });
+            if (!exit) throw createExecutionRunCodedError('execution_run_stop_unavailable', 'The retained reviewer has no process owner');
+            cancelExecutionRunController(controller);
+            await exit;
+          };
           try {
             const { start: _start, ...selection } = resolveExecutionRunResumeBackendOptions({ run: parent });
             const started = await this.startWithRetainedRuntime({ ...startParams, ...selection, requestedBy,
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
-            }, { runId: parentId, controller, newRound }, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
+            }, { runId: parentId, controller, newRound, stopBorrowedTurn }, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
             observeSettlement(started.runId);
             return started;
           } catch (error) {
