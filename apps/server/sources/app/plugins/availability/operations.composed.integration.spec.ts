@@ -762,6 +762,90 @@ describe("plugin Availability operations", () => {
         });
     }
 
+    it.each(["intent", "inventory"] as const)("pairs %s facts with one committed Availability cursor during a write", async (kind) => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const previous = createHostedReleaseFixture({ version: "1.2.3", ordinal: 7 });
+        const next = createHostedReleaseFixture({ version: "1.2.4", ordinal: 8 });
+        await publishHostedRelease(service, previous);
+        await publishHostedRelease(service, next);
+        await selectHostedRelease(service, previous, null);
+        await hostReleaseArchives(service, previous);
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { pluginMaterializationRevision: 1n } });
+        const materialization = await db.pluginMachineMaterialization.create({ data: {
+            accountId: ACCOUNT_ID, machineId: MACHINE_ID, serverIdentityId: SERVER_IDENTITY_ID,
+            materializationId: "before-write", pluginId: PLUGIN_ID, version: previous.ref.version,
+            sourceClass: "registryPackage", portableRelease: true, archiveDigestSha256: previous.facts.archiveDigestSha256,
+            uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: new Date(0),
+        } });
+        const previousAccount = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
+        const intentInput = { accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } };
+        const materializationsInput = { accountId: ACCOUNT_ID, input: {} };
+
+        const read = () => kind === "intent" ? service.readIntent(intentInput) : service.readMaterializations(materializationsInput);
+        const reached = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const modelAfterCursor = kind === "intent" ? "AccountPluginRelease" : "Machine";
+        const stop = observeSqliteRequests({ before: async ({ model, action }) => {
+            // Pause the next read after the operation captured its cursor.
+            if (model === modelAfterCursor && action === "findMany") {
+                reached.resolve();
+                await resume.promise;
+            }
+        } });
+        const pending = read();
+        try {
+            await Promise.race([
+                reached.promise,
+                pending.then(() => { throw new Error("Availability returned before the concurrent commit"); }),
+            ]);
+            await inTx(async tx => {
+                await tx.accountPluginIntent.update({
+                    where: { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } },
+                    data: { desiredVersion: next.ref.version, enabled: false, revision: { increment: 1 } },
+                });
+                await tx.pluginMachineMaterialization.update({ where: { id: materialization.id }, data: {
+                    materializationId: "after-write", version: next.ref.version, archiveDigestSha256: next.facts.archiveDigestSha256,
+                } });
+                await tx.account.update({ where: { id: ACCOUNT_ID }, data: { seq: { increment: 1 } } });
+            });
+        } finally {
+            resume.resolve();
+            stop();
+            await pending;
+        }
+
+        const captured = await pending;
+        if (kind === "intent") {
+            expect(captured).toMatchObject({
+                availabilityCursor: previousAccount.seq,
+                intent: { pluginId: PLUGIN_ID, enabled: true, desiredVersion: previous.ref.version, revision: "0" },
+                release: { archiveDigestSha256: previous.facts.archiveDigestSha256 },
+                uiArtifacts: [{ artifactId: previous.slot.artifactId, accountArtifactId: previous.uiArtifactId }],
+            });
+            await expect(service.readIntent(intentInput)).resolves.toMatchObject({
+                availabilityCursor: previousAccount.seq + 1,
+                intent: { enabled: false, desiredVersion: next.ref.version, revision: "1" },
+                release: { archiveDigestSha256: next.facts.archiveDigestSha256 },
+            });
+        } else {
+            expect(captured).toMatchObject({
+                availabilityCursor: previousAccount.seq,
+                inventoryComplete: true,
+                snapshots: [{ machineId: MACHINE_ID, materializations: [{
+                    materializationId: "before-write", archiveDigestSha256: previous.facts.archiveDigestSha256,
+                }] }],
+            });
+            await expect(service.readMaterializations(materializationsInput)).resolves.toMatchObject({
+                availabilityCursor: previousAccount.seq + 1,
+                inventoryComplete: true,
+                snapshots: [{ machineId: MACHINE_ID, materializations: [{
+                    materializationId: "after-write", archiveDigestSha256: next.facts.archiveDigestSha256,
+                }] }],
+            });
+        }
+    });
+
     it('reads the Account cursor and intent page in one statement, then projects declaration identities after the snapshot', async () => {
         await seedAccountAndMachine();
         const manifest = { ...releaseFacts().normalizedManifest, description: 'availability-transaction-probe' };

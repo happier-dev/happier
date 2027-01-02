@@ -20,27 +20,6 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 const accountId = "account-availability-currentness";
 const pluginId = "com.acme.currentness";
 
-function materializationRow(input: Readonly<{
-    machineId: string;
-    materializationId: string;
-    archiveDigestSha256: string;
-}>) {
-    return {
-        serverIdentityId: "srv_availability_currentness",
-        machineId: input.machineId,
-        materializationId: input.materializationId,
-        pluginId,
-        version: "1.2.3",
-        sourceClass: "registryPackage",
-        portableRelease: true,
-        archiveDigestSha256: input.archiveDigestSha256,
-        uiArtifacts: [],
-        enabled: true,
-        trustState: "trusted",
-        observedAt: new Date(0),
-    };
-}
-
 function releaseRow(input: Readonly<{
     artifactId: string;
     archiveDigestSha256: string;
@@ -97,59 +76,22 @@ function releaseRow(input: Readonly<{
 }
 
 const boundary = vi.hoisted(() => {
-    const directDb = {
+    const rows = {
         account: { findUnique: vi.fn() },
-        accountPluginIntent: { findUnique: vi.fn(), findMany: vi.fn() },
-        accountPluginRelease: { findUnique: vi.fn(), findMany: vi.fn() },
+        accountPluginIntent: { findUnique: vi.fn() },
+        accountPluginRelease: { findUnique: vi.fn() },
         accountPluginUiArtifact: { findUnique: vi.fn() },
         artifact: { findUnique: vi.fn() },
-        machine: { findMany: vi.fn() },
-        pluginMachineMaterialization: { findMany: vi.fn() },
     };
-    const transactionSnapshot = {
-        account: { findUnique: vi.fn() },
-        accountPluginIntent: { findUnique: vi.fn(), findMany: vi.fn() },
-        accountPluginRelease: { findUnique: vi.fn(), findMany: vi.fn() },
-        accountPluginUiArtifact: { findUnique: vi.fn() },
-        artifact: { findUnique: vi.fn() },
-        machine: { findMany: vi.fn() },
-        pluginMachineMaterialization: { findMany: vi.fn() },
-    };
-    return { directDb, transactionSnapshot };
+    return rows;
 });
 
 vi.mock("@/storage/db", () => ({
     db: {
-        ...boundary.directDb,
-        // Simulate only the Prisma/SQL boundary; snapshot and transaction
-        // admission, publication and error classification remain real.
+        ...boundary,
         $transaction: createPrismaTransactionBoundary(() => ({
-            ...boundary.transactionSnapshot,
+            ...boundary,
             ...inTxPostgresControlStatementMock,
-            async $queryRaw(query: unknown) {
-                if (Array.isArray(query)) return inTxPostgresControlStatementMock.$queryRaw(query as unknown as TemplateStringsArray);
-                if (typeof query !== 'object' || query === null || !('sql' in query)
-                    || typeof query.sql !== 'string') {
-                    throw new Error('Unexpected Availability fixture SQL');
-                }
-                if (query.sql.includes('row_to_json(facts)')) {
-                    const rows: ReturnType<typeof materializationRow>[] =
-                        await boundary.transactionSnapshot.pluginMachineMaterialization.findMany();
-                    // This snapshot fixture has one slot set. The real PostgreSQL
-                    // contract covers grouping distinct sets and restoring row order.
-                    return rows.length === 0 ? [] : [{
-                        uiArtifacts: rows[0]!.uiArtifacts,
-                        facts: JSON.stringify(rows.map(({ uiArtifacts: _slots, ...row }, index) => ({
-                            ...row, ordinal: index + 1,
-                        }))),
-                    }];
-                }
-                if (!query.sql.includes('availabilityCursor')) throw new Error('Unexpected Availability fixture SQL');
-                const account = await boundary.transactionSnapshot.account.findUnique();
-                const intent = await boundary.transactionSnapshot.accountPluginIntent.findUnique();
-                return [{ availabilityCursor: account.seq, ...intent, projectScopeText: null,
-                    writableCollectionsText: JSON.stringify(intent.writableCollections), releaseLessDeclarationText: null }];
-            },
         })),
     },
     isPrismaErrorCode: () => false,
@@ -163,106 +105,6 @@ vi.mock("@/storage/prisma", async importOriginal => {
 
 import { createPluginAvailabilityOperations } from "./operations";
 import { registerPluginAvailabilityRoutes } from "./routes";
-
-describe("plugin Availability read currentness", () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-
-        // This direct boundary simulates a request that observes an Account
-        // cursor before a concurrent Availability commit and the row after it.
-        boundary.directDb.account.findUnique.mockResolvedValue({ seq: 7 });
-        boundary.directDb.accountPluginIntent.findUnique.mockResolvedValue({
-            pluginId,
-            desiredVersion: "1.2.3",
-            enabled: false,
-            offlineUiHosting: "disabled",
-            writableCollections: [],
-            revision: BigInt(1),
-        });
-        boundary.directDb.accountPluginIntent.findMany.mockImplementation(async () => [await boundary.directDb.accountPluginIntent.findUnique()]);
-        boundary.transactionSnapshot.accountPluginIntent.findMany.mockImplementation(async () => [await boundary.transactionSnapshot.accountPluginIntent.findUnique()]);
-        const directRelease = releaseRow({
-            artifactId: "00000000-0000-4000-8000-000000000007",
-            archiveDigestSha256: `sha256:${"7".repeat(64)}`,
-            artifactDigest: `sha256:${"7".repeat(64)}`,
-            displayName: "Direct snapshot",
-        });
-        boundary.directDb.accountPluginRelease.findUnique.mockResolvedValue(directRelease);
-        boundary.directDb.accountPluginRelease.findMany.mockResolvedValue([directRelease]);
-        boundary.directDb.machine.findMany.mockResolvedValue([{ id: "machine-direct" }]);
-        boundary.directDb.pluginMachineMaterialization.findMany.mockResolvedValue([materializationRow({
-            machineId: "machine-direct",
-            materializationId: "materialization-direct",
-            archiveDigestSha256: `sha256:${"7".repeat(64)}`,
-        })]);
-
-        // A database transaction must instead return one committed snapshot.
-        boundary.transactionSnapshot.account.findUnique.mockResolvedValue({ seq: 8 });
-        boundary.transactionSnapshot.accountPluginIntent.findUnique.mockResolvedValue({
-            pluginId,
-            desiredVersion: "1.2.3",
-            enabled: true,
-            offlineUiHosting: "disabled",
-            writableCollections: [],
-            revision: BigInt(2),
-        });
-        const snapshotRelease = releaseRow({
-            artifactId: "00000000-0000-4000-8000-000000000008",
-            archiveDigestSha256: `sha256:${"8".repeat(64)}`,
-            artifactDigest: `sha256:${"8".repeat(64)}`,
-            displayName: "Transaction snapshot",
-        });
-        boundary.transactionSnapshot.accountPluginRelease.findUnique.mockResolvedValue(snapshotRelease);
-        boundary.transactionSnapshot.accountPluginRelease.findMany.mockResolvedValue([snapshotRelease]);
-        boundary.transactionSnapshot.machine.findMany.mockResolvedValue([{ id: "machine-transaction" }]);
-        boundary.transactionSnapshot.pluginMachineMaterialization.findMany.mockResolvedValue([materializationRow({
-            machineId: "machine-transaction",
-            materializationId: "materialization-transaction",
-            archiveDigestSha256: `sha256:${"8".repeat(64)}`,
-        })]);
-    });
-
-    it("pairs intent and materialization facts with one committed Availability cursor", async () => {
-        const operations = createPluginAvailabilityOperations({
-            resolveHostingCapability: () => ({ enabled: false }),
-            resolveServerIdentityId: async () => "srv_availability_currentness",
-        });
-
-        const [intent, materializations] = await Promise.all([
-            operations.readIntent({
-                accountId,
-                input: { pluginId },
-            }),
-            operations.readMaterializations({
-                accountId,
-                input: {},
-            }),
-        ]);
-
-        expect(intent).toMatchObject({
-            availabilityCursor: 8,
-            intent: { pluginId, enabled: true, revision: "2" },
-            release: {
-                archiveDigestSha256: `sha256:${"8".repeat(64)}`,
-                normalizedManifest: { displayName: "Transaction snapshot" },
-            },
-            uiArtifacts: [{
-                artifactId: "hosted",
-                accountArtifactId: "00000000-0000-4000-8000-000000000008",
-            }],
-        });
-        expect(materializations).toMatchObject({
-            availabilityCursor: 8,
-            snapshots: [{
-                machineId: "machine-transaction",
-                materializations: [{
-                    materializationId: "materialization-transaction",
-                    archiveDigestSha256: `sha256:${"8".repeat(64)}`,
-                }],
-            }],
-        });
-    });
-});
 
 function currentHostedArchiveFixture() {
     const files = [{
@@ -339,32 +181,30 @@ function currentHostedArchiveFixture() {
     const foreign: AccountRow = { ...owner };
     // Only persistent reads are simulated. Archive, Account-mode, currentness,
     // rejoin, hosting-policy and HTTP admission logic all run through their owners.
-    for (const database of [boundary.directDb, boundary.transactionSnapshot]) {
-        database.account.findUnique.mockImplementation(async (query: { where: { id: string } }) => (
-            query.where.id === accountId ? owner : query.where.id === foreignAccountId ? foreign : null
-        ));
-        database.accountPluginRelease.findUnique.mockImplementation(async (query: { where: {
-            id?: string;
-            accountId_pluginId_version?: { accountId: string; pluginId: string; version: string };
-        } }) => {
-            const coordinate = query.where.accountId_pluginId_version;
-            return query.where.id === qualifiedRelease.id || (
-                coordinate?.accountId === accountId
-                && coordinate.pluginId === pluginId
-                && coordinate.version === qualifiedRelease.version
-            ) ? qualifiedRelease : null;
-        });
-        database.accountPluginIntent.findUnique.mockResolvedValue({
-            pluginId, desiredVersion: qualifiedRelease.version, enabled: true,
-            offlineUiHosting: "enabled", writableCollections: [], revision: 1n,
-        });
-        database.accountPluginUiArtifact.findUnique.mockResolvedValue({
-            ...qualifiedRelease.uiArtifacts[0], artifact: uiArtifact,
-        });
-        database.artifact.findUnique.mockImplementation(async (query: { where: { id: string } }) => (
-            query.where.id === uiArtifact.id ? uiArtifact : query.where.id === packageArtifact.id ? packageArtifact : null
-        ));
-    }
+    boundary.account.findUnique.mockImplementation(async (query: { where: { id: string } }) => (
+        query.where.id === accountId ? owner : query.where.id === foreignAccountId ? foreign : null
+    ));
+    boundary.accountPluginRelease.findUnique.mockImplementation(async (query: { where: {
+        id?: string;
+        accountId_pluginId_version?: { accountId: string; pluginId: string; version: string };
+    } }) => {
+        const coordinate = query.where.accountId_pluginId_version;
+        return query.where.id === qualifiedRelease.id || (
+            coordinate?.accountId === accountId
+            && coordinate.pluginId === pluginId
+            && coordinate.version === qualifiedRelease.version
+        ) ? qualifiedRelease : null;
+    });
+    boundary.accountPluginIntent.findUnique.mockResolvedValue({
+        pluginId, desiredVersion: qualifiedRelease.version, enabled: true,
+        offlineUiHosting: "enabled", writableCollections: [], revision: 1n,
+    });
+    boundary.accountPluginUiArtifact.findUnique.mockResolvedValue({
+        ...qualifiedRelease.uiArtifacts[0], artifact: uiArtifact,
+    });
+    boundary.artifact.findUnique.mockImplementation(async (query: { where: { id: string } }) => (
+        query.where.id === uiArtifact.id ? uiArtifact : query.where.id === packageArtifact.id ? packageArtifact : null
+    ));
     return {
         release: { pluginId, version: qualifiedRelease.version },
         slot: qualifiedRelease.uiSlots[0]!,
