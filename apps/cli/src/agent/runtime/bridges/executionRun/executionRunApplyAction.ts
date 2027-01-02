@@ -105,6 +105,20 @@ function projectActionFailure(
   };
 }
 
+function projectReviewRoundChildStart(sourceRun: ExecutionRunState, child: ExecutionRunState) {
+  const input = readRecord(child.intentInput);
+  const round = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
+  const source = ReviewRoundBindingV1Schema.safeParse(readRecord(sourceRun.intentInput).reviewRound);
+  const previous = ReviewRoundBindingV1Schema.safeParse(readRecord(input.previousRoundContext).reviewRound);
+  if (child.sessionId !== sourceRun.sessionId || child.intent !== 'review' || !round.success
+    || !source.success || !previous.success || previous.data.reviewId !== source.data.reviewId
+    || previous.data.roundOrdinal !== source.data.roundOrdinal || round.data.reviewId !== source.data.reviewId
+    || round.data.roundOrdinal <= source.data.roundOrdinal) return null;
+  const comparisonId = readNonEmptyString(input.comparisonId);
+  return { ok: true as const, result: { ...projectExistingExecutionRunStartResult(child), reviewRound: round.data,
+    ...(comparisonId ? { comparisonId } : {}) } };
+}
+
 /** What a Review Run keeps when another Agent or model reads its next round: everything but the engine it ran on. */
 function readRetainedReviewLaunch(retained: ReturnType<typeof resolveRetainedExecutionRunStartOptions>) {
   const { runnerAgentTarget: _runner, modelId: _modelId, modelSelection: _model, modelSelectionSource: _source, teamCredentialModel: _team,
@@ -161,6 +175,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     const retainedStartContext = { ...reviewCustody, ...(run.roleId ? { roleId: run.roleId } : {}) };
 
     let roundRequestId: string | undefined;
+    let roundChildId: string | undefined;
     // A detached guest's signed start can bind its choice receipt to a different Run ID.
     if (newRound?.success && (run.sessionId !== null || reviewCustody.installedReviewCustody !== 'refused')) {
       const requester = args.requestedBy;
@@ -173,23 +188,12 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         projectNativeJsonValueForTransport({ caller, admittedAccountId: reviewCustody.admittedAccountId,
           requesterAccountId: reviewCustody.requesterWorkAttributionV1?.accountId,
           fresh: fresh === true, reviewer, scope, subject })]);
-      const childId = deriveExecutionRunIdFromActionRequestId(roundRequestId);
-      await args.recoverRetainedRun?.(childId);
-      const child = args.runs.get(childId);
+      roundChildId = deriveExecutionRunIdFromActionRequestId(roundRequestId);
+      await args.recoverRetainedRun?.(roundChildId);
+      const child = args.runs.get(roundChildId);
       if (child) {
-        const input = readRecord(child.intentInput);
-        const round = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
-        const source = ReviewRoundBindingV1Schema.safeParse(readRecord(run.intentInput).reviewRound);
-        const previous = ReviewRoundBindingV1Schema.safeParse(readRecord(input.previousRoundContext).reviewRound);
-        if (child.sessionId !== run.sessionId || child.intent !== 'review' || !round.success
-          || !source.success || !previous.success || previous.data.reviewId !== source.data.reviewId
-          || previous.data.roundOrdinal !== source.data.roundOrdinal || round.data.reviewId !== source.data.reviewId
-          || round.data.roundOrdinal <= source.data.roundOrdinal) {
-          return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
-        }
-        const comparisonId = readNonEmptyString(input.comparisonId);
-        return { ok: true, result: { ...projectExistingExecutionRunStartResult(child), reviewRound: round.data,
-          ...(comparisonId ? { comparisonId } : {}) } };
+        return projectReviewRoundChildStart(run, child)
+          ?? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
       }
     }
     if (isExecutionRunActive(current) || current.lifecycle?.state === 'recovering') {
@@ -202,19 +206,28 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       const changedTarget = selection && resolveExecutionRunRuntimeBackendTarget(selection.backendTarget);
       const changedSelection = selection && changedTarget ? { ...selection, backendTarget: changedTarget } : undefined;
       if (reviewer && !changedSelection) return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid reviewer' };
-      if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
+      const { reviewComments } = args;
+      if (!reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
       const changedInput = reviewer && { ...changeReviewReviewersV1(ReviewStartInputSchema.parse(run.intentInput),
         { [reviewReviewerIdForSelectionV1(0)]: reviewer }),
         engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
       const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...reviewCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
       try {
-        preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope, newRound.data.subject);
+        preparedReview = await reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope, newRound.data.subject);
       }
       catch (error) {
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
       const { reviewInput, linkRun, reviewDocumentEdition, ...prepared } = preparedReview;
+      const failUnstartedRound = async (errorCode: string, error: string) => {
+        try { await reviewComments.failUnstartedRound(prepared.reviewRound, round, { errorCode, error }); }
+        catch (cleanupError) {
+          logger.debug('[execution-run] Failed to settle an unstarted review round', {
+            errorCode: readExecutionRunErrorCode(cleanupError) ?? 'action_failed',
+          });
+        }
+      };
       const changedDocumentEdition = reviewInput.subject?.bodyVersion
         !== ReviewStartInputSchema.safeParse(run.intentInput).data?.subject?.bodyVersion;
       const freshReview = newRound.data.fresh || changedDocumentEdition;
@@ -257,14 +270,18 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           parentRunId: run.runId,
         });
       } catch (error) {
-        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound, round,
-          { errorCode: readExecutionRunErrorCode(error) ?? 'action_failed', error: readExecutionRunErrorMessage(error) }); }
-        catch (cleanupError) {
-          logger.debug('[execution-run] Failed to settle an unstarted review round', {
-            errorCode: readExecutionRunErrorCode(cleanupError) ?? 'action_failed',
-          });
-        }
-        return projectActionFailure(error, args.runId, 'action_failed');
+        const errorCode = readExecutionRunErrorCode(error);
+        await failUnstartedRound(errorCode ?? 'action_failed', readExecutionRunErrorMessage(error));
+        const child = errorCode === 'execution_run_busy' && roundChildId ? args.runs.get(roundChildId) : undefined;
+        const existing = child && projectReviewRoundChildStart(run, child);
+        return existing ?? projectActionFailure(error, args.runId, 'action_failed');
+      }
+      const child = args.runs.get(started.runId);
+      const admitted = child && projectReviewRoundChildStart(run, child);
+      if (admitted && (admitted.result.reviewRound.reviewId !== prepared.reviewRound.reviewId
+        || admitted.result.reviewRound.roundOrdinal !== prepared.reviewRound.roundOrdinal)) {
+        await failUnstartedRound('execution_run_busy', 'The same request started another review round');
+        return admitted;
       }
       try { await linkRun?.(started.runId); }
       catch (error) {

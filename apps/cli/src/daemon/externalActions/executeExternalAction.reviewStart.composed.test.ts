@@ -146,6 +146,7 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
 vi.mock('node:fs', async importOriginal => createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>()));
 
 let reviewTurn: ReturnType<typeof createDeferred<void>> | undefined;
+let overlappingReviewTurn: typeof reviewTurn;
 let reviewReturnsFinding = true;
 let reviewDeliveries = 0;
 let materializeReviewPool: Parameters<typeof import('@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv').resolveExecutionRunConnectedServicesEnv>[0]['requestMaterialization'];
@@ -157,7 +158,7 @@ vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', 
     const turn = reviewTurn;
     const materialize = materializeReviewPool;
     const runtime = createTestExecutionRunHostRuntime({
-      ...(turn ? { onWaitForTurnCompletion: () => turn.promise,
+      ...(turn ? { onWaitForTurnCompletion: () => (overlappingReviewTurn ?? turn).promise,
         resumeSupported: true, providerSessionId: 'reviewer-conversation' } : {}),
       ...(materialize ? { onProvisionRuntime: async () => {
         const { resolveExecutionRunConnectedServicesEnv } = await import('@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv');
@@ -232,6 +233,7 @@ type ReviewRequest = Readonly<{
   replayAfterLostReply?: boolean;
   replayFinishedProjectReview?: true;
   replayNewRoundAfterLostReply?: true;
+  overlappingNewRound?: 'fresh' | 'continued';
   /** 'left': the first caller is gone by the time the held write goes on. */
   replayDuringPreparation?: 'waiting' | 'left';
   /** The repeat arrives the moment the first caller leaves, while its start is still ending. */
@@ -509,6 +511,9 @@ async function startReview(request: ReviewRequest = {}) {
     // Validate the actual sender-produced payload, including the sealed context, at the wire schema.
     expect(ExternalActionExecutionAuthorizationV1Schema.parse(authorization)).toEqual(authorization);
     const artifacts = new Map<string, Record<string, unknown> & { seq: number; headerVersion: number; bodyVersion: number }>();
+    const overlap = request.overlappingNewRound ? {
+      firstSaved: createDeferred<void>(), secondSaved: createDeferred<void>(), firstReplied: createDeferred<void>(),
+    } : undefined;
     const enforcePlainAccounts = request.attachedEngine && !request.encrypted;
     const artifactAccount = (headers: Readonly<Record<string, unknown>> | undefined) => {
       if (!enforcePlainAccounts) return requesterId;
@@ -795,6 +800,11 @@ async function startReview(request: ReviewRequest = {}) {
       const accountId = artifactAccount(config?.headers);
       if (!accountId || previous && previous.ownerAccountId !== accountId) return { status: 404, data: {} };
       if (path === '/v1/artifacts' && previous) return { status: 200, data: { ...previous, success: true } };
+      if (overlap && previous && (mutation.expectedHeaderVersion !== undefined && mutation.expectedHeaderVersion !== previous.headerVersion
+        || mutation.expectedBodyVersion !== undefined && mutation.expectedBodyVersion !== previous.bodyVersion)) {
+        return { status: 200, data: { success: false, error: 'version-mismatch',
+          currentHeaderVersion: previous.headerVersion, currentBodyVersion: previous.bodyVersion } };
+      }
       const version = (previous?.seq ?? 0) + 1;
       const writesHeader = mutation.header !== undefined;
       const writesBody = mutation.body !== undefined;
@@ -804,6 +814,18 @@ async function startReview(request: ReviewRequest = {}) {
         bodyVersion: previous ? previous.bodyVersion + Number(writesBody) : 1,
         provenance: writesBody ? mutation.provenance ?? null : previous?.provenance ?? null };
       artifacts.set(id, row);
+      const metadata = mutation.reviewMetadata as { currentRoundOrdinal?: number; startedAt?: number } | undefined;
+      if (overlap && metadata?.startedAt !== undefined) {
+        // Both rounds reach Home before either press can start the Run. Home acknowledges
+        // the first write first, then holds the second reply until the first press returns.
+        if (metadata.currentRoundOrdinal === 2) {
+          overlap.firstSaved.resolve();
+          await overlap.secondSaved.promise;
+        } else if (metadata.currentRoundOrdinal === 3) {
+          overlap.secondSaved.resolve();
+          await overlap.firstReplied.promise;
+        }
+      }
       return { status: 200, data: { ...row, success: true } };
     });
     if (nativeEngine) vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -1804,7 +1826,7 @@ async function startReview(request: ReviewRequest = {}) {
         // the outer Action request ID. This is the unchanged-reviewer form.
         const press = (runId: string) => sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
           runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
-          input: request.replayNewRoundAfterLostReply ? {} : { fresh: true },
+          input: request.replayNewRoundAfterLostReply || request.overlappingNewRound === 'continued' ? {} : { fresh: true },
         }, {
           verifiedPeerAuthority: 'present_user',
           localActionContext: { surface: 'ui', authority: 'present_user' },
@@ -1821,7 +1843,12 @@ async function startReview(request: ReviewRequest = {}) {
           expect(executionRuns.listPublic()).toHaveLength(firstCount);
           expect(reviewDeliveries).toBe(reviewerCount);
         }
-        const nextRun = ReviewNativeNewRoundResultV1Schema.parse(await deliver(true));
+        if (overlap) overlappingReviewTurn = nextTurn;
+        const firstReply = deliver(true);
+        const secondReply = overlap && overlap.firstSaved.promise.then(() => deliver(true));
+        if (overlap) void firstReply.then(() => overlap.firstReplied.resolve(), () => overlap.firstReplied.resolve());
+        const [first, second] = await Promise.all([firstReply, secondReply]);
+        const nextRun = ReviewNativeNewRoundResultV1Schema.parse(first);
         expect(nextRun.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
         expect(nextRun.runId).not.toBe(run.runId);
         expect(executionRuns.get(nextRun.runId)?.sessionId).toBe(sessionId);
@@ -1834,7 +1861,16 @@ async function startReview(request: ReviewRequest = {}) {
         const body = ReviewArtifactBodyV1Schema.parse(JSON.parse(String(reopened?.body)));
         expect(body.rounds.map(round => round.runs)).toMatchObject([
           [{ kind: 'execution', runId: run.runId }], [{ kind: 'execution', runId: nextRun.runId }],
+          ...(overlap ? [[]] : []),
         ]);
+        if (overlap) {
+          expect(executionRuns.listPublic()).toHaveLength(firstCount + 1);
+          expect(reviewDeliveries).toBe(reviewerCount + 1);
+          expect(body.rounds.map(round => ({ ordinal: round.ordinal, state: round.state }))).toEqual([
+            { ordinal: 1, state: 'completed' }, { ordinal: 2, state: 'completed' }, { ordinal: 3, state: 'failed' },
+          ]);
+          expect(second).toMatchObject({ runId: nextRun.runId, reviewRound: nextRun.reviewRound });
+        }
         if (request.replayNewRoundAfterLostReply) {
           // The first reply never got back to the App, so it still names the previous Run.
           const repeated = ReviewNativeNewRoundResultV1Schema.parse(await deliver(true));
@@ -2172,7 +2208,7 @@ beforeAll(async () => {
     runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.opencode', 'happier.provider.cliproxyapi', 'happier.review.roborev', 'happier.scm.backend.git'] } });
 });
 afterAll(async () => { await runtimeFixture?.dispose(); });
-afterEach(() => { reviewRuntimeOptions.length = 0; reviewDeliveries = 0; reviewTurn = undefined; reviewReturnsFinding = true; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
+afterEach(() => { reviewRuntimeOptions.length = 0; reviewDeliveries = 0; reviewTurn = undefined; overlappingReviewTurn = undefined; reviewReturnsFinding = true; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
 
 describe('a Review with a model reviewer sent to the Machine that holds its Session', () => {
   it.each([false, true])('admits a Try it Review for an agent requester on a different Account’s Machine (encrypted: %s)', async encrypted => {
@@ -2303,6 +2339,10 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
 
   it('reopens the same attached native new round when the person presses again after losing the reply', async () => {
     await startReview({ attachedEngine: true, replayNewRoundAfterLostReply: true });
+  });
+
+  it.each(['fresh', 'continued'] as const)('settles the surplus round and returns the admitted Run when two %s native presses overlap', async overlappingNewRound => {
+    await startReview({ attachedEngine: true, overlappingNewRound });
   });
 
   it('returns the same attached Review Workflow when Start is replayed after its reply was lost', async () => {
