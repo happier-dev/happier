@@ -144,6 +144,12 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     }
     if (payload.kind !== "event") return { kind: "control", control: payload };
     const parsedEvent = payload.event;
+    if (params.endpoint.sep3415EventName !== undefined && parsedEvent.name !== params.endpoint.sep3415EventName) {
+        return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
+    }
+
+    const cursor = parsedEvent.cursor;
+    const receiptOnly = params.brokerTriggers?.length === 0;
     const sourceIdentity = params.endpoint.sep3415SourceIdentity ?? params.endpoint.sourceInstanceId;
     const rentalEvents = params.brokerRentalEvents;
     const rejectedTriggers = params.brokerFilterRejectedTriggers;
@@ -156,12 +162,14 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
                 occurrenceId: deriveBrokerRentalEventId(params.endpoint.endpointId, parsedEvent.eventId),
                 occurredAt: parseEventOccurredAtMs(parsedEvent.timestamp, now),
             } } : {}),
+            ...(receiptOnly && typeof cursor === "string" ? {
+                onAcceptedTx: (tx: Tx) => writeSep3415ReplayCursorTx(tx, params.endpoint.endpointId, cursor),
+            } : {}),
         });
         if (result === 'unavailable') return { kind: 'rejected', statusCode: 503, code: 'unavailable' };
         if (result === 'quotaExceeded') return { kind: 'rejected', statusCode: 429, code: 'quotaExceeded' };
     }
-    if (params.brokerTriggers?.length === 0) return { kind: "receiptAccepted" };
-    const cursor = parsedEvent.cursor;
+    if (receiptOnly) return { kind: "receiptAccepted" };
     if (params.endpoint.sep3415EncryptedAccount) {
         return {
             kind: "sealForMachine",
@@ -169,10 +177,6 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
             ...(params.brokerTriggers === undefined ? {} : { brokerWorkflowTriggers: params.brokerTriggers }),
             ...(typeof cursor === "string" ? { cursor } : {}),
         };
-    }
-
-    if (params.endpoint.sep3415EventName !== undefined && parsedEvent.name !== params.endpoint.sep3415EventName) {
-        return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
 
     const untrustedEvent = wrapSep3415UntrustedExternalEventV1({

@@ -2689,9 +2689,10 @@ describe('a Broker-made computer\'s first start', () => {
 
                     // A source repeats the same event, so every delivery of one id carries the same time.
                     const timestamp = new Date().toISOString();
-                    const makeDelivery = (eventId: string, secret: string | null = signingSecret, issueId = 'ENG-777', eventTime = timestamp) => {
+                    const makeDelivery = (eventId: string, secret: string | null = signingSecret, issueId = 'ENG-777',
+                        eventTime = timestamp, cursor?: string) => {
                         const rawBody = Buffer.from(JSON.stringify({ eventId, name: source.eventName, timestamp: eventTime,
-                            data: { issueId } }));
+                            data: { issueId }, cursor }));
                         const webhookId = randomUUID();
                         const webhookTimestamp = String(Math.ceil(Date.now() / 1_000));
                         return { method: 'POST' as const, url: new URL(callbackUrl).pathname, payload: rawBody, headers: {
@@ -2740,12 +2741,16 @@ describe('a Broker-made computer\'s first start', () => {
                         ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number),
                         workflowTriggers: [], filterRejectedTriggers: [{ ...rejection[0], filterRuleIndex }],
                     });
-                    const signedDelivery = makeDelivery('evt_filtered');
+                    const signedDelivery = makeDelivery('evt_filtered', signingSecret, 'ENG-777', timestamp, 'filtered-rental-position');
                     for (const delivery of [1, 2]) {
                         const accepted = await app.inject(signedDelivery);
                         expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
                         expectRejectedAnswer(1);
                     }
+                    if (!liveTrigger.webhookEndpointId) throw new Error('Expected the filtered webhook endpoint');
+                    await expect.soft(db.pluginWebhookEndpoint.findUniqueOrThrow({
+                        where: { id: liveTrigger.webhookEndpointId }, select: { routingPolicy: true },
+                    })).resolves.toHaveProperty('routingPolicy.sep3415ReplayCursor', 'filtered-rental-position');
                     await sweep();
                     expect([await readRuns(), attemptedProviders, readProviderCreations?.(), await db.hostedSandboxLease.count()])
                         .toEqual([[], [], 0, 0]);
@@ -2948,9 +2953,50 @@ describe('a Broker-made computer\'s first start', () => {
                     expect(await readWallet()).toEqual(walletBeforeDelivery);
                     expect(await readHistory()).toEqual(history);
 
-                    for (const delivery of [1, 2]) {
-                        const accepted = await deliver('evt_rental', signingSecret, 'ENG-888');
-                        expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
+                    const { webhookEndpointId } = await db.automationTrigger.findUniqueOrThrow({
+                        where: { id: eventTriggerId }, select: { webhookEndpointId: true },
+                    });
+                    if (!webhookEndpointId) throw new Error('Expected the webhook endpoint');
+                    const readReplayPosition = async () => (await db.pluginWebhookEndpoint.findUniqueOrThrow({
+                        where: { id: webhookEndpointId }, select: { routingPolicy: true },
+                    })).routingPolicy;
+                    const previousPosition = await readReplayPosition();
+                    const rentalDelivery = () => makeDelivery('evt_rental', signingSecret, 'ENG-888', timestamp, 'rental-position');
+                    await db.$executeRaw`
+                        CREATE TRIGGER reject_test_replay_position
+                        BEFORE UPDATE OF "routingPolicy" ON "PluginWebhookEndpoint"
+                        WHEN json_extract(NEW."routingPolicy", '$.sep3415ReplayCursor') = 'rental-position'
+                        BEGIN SELECT RAISE(ABORT, 'replay position write failed'); END
+                    `;
+                    try {
+                        const refused = await app.inject(rentalDelivery());
+                        expect.soft(refused.statusCode, refused.body).toBe(503);
+                        expect(await readReplayPosition()).toEqual(previousPosition);
+                        expect.soft(await readRuns()).toEqual([]);
+                        expect.soft(await readHistory()).toEqual(history);
+                    } finally {
+                        await db.$executeRaw`DROP TRIGGER reject_test_replay_position`;
+                    }
+
+                    const accepted = await app.inject(rentalDelivery());
+                    expect(accepted.statusCode, accepted.body).toBe(202);
+                    await expect.soft(readReplayPosition()).resolves.toHaveProperty('sep3415ReplayCursor', 'rental-position');
+                    const [acceptedRun] = await readRuns();
+                    if (!acceptedRun) throw new Error('Expected one accepted rental');
+                    await shutdownDbClient();
+                    await initDbSqlite();
+                    const restartedIngress = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+                    enableSchemaValidation(restartedIngress);
+                    registerPluginWebhookIngressRoute(restartedIngress, { env: process.env });
+                    try {
+                        await expect.soft(readReplayPosition()).resolves.toHaveProperty('sep3415ReplayCursor', 'rental-position');
+                        const repeated = await restartedIngress.inject(
+                            makeDelivery('evt_rental', signingSecret, 'ENG-888', timestamp, 'repeated-rental-position'));
+                        expect(repeated.statusCode, repeated.body).toBe(202);
+                        expect((await readRuns()).map(run => run.id)).toEqual([acceptedRun.id]);
+                        await expect.soft(readReplayPosition()).resolves.toHaveProperty('sep3415ReplayCursor', 'repeated-rental-position');
+                    } finally {
+                        await restartedIngress.close();
                     }
                     const [run, ...otherRuns] = await readRuns();
                     expect(otherRuns).toEqual([]);

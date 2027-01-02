@@ -101,6 +101,7 @@ import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelecti
 export async function admitBrokerRentalWebhookEvents(params: Readonly<{
     accountId: string; endpointId: string; events: readonly BrokerRentalEventProofV1[]; now: Date;
     ordinaryOccurrenceId: string;
+    onAcceptedTx?: (tx: Tx) => Promise<void>;
     rejection?: Readonly<{
         triggers: readonly BrokerWebhookFilterRejectedTriggerV1[];
         ordinaryTriggers: readonly BrokerEventWorkflowTriggerV1[];
@@ -218,7 +219,10 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
         }
         await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
         if (admitted.some(result => result?.kind === 'ineligible' && result.reason === 'concurrentRunLimitReached')) return 'quotaExceeded';
-        return admitted.some(result => !result || result.kind === 'ineligible') ? 'unavailable' : 'accepted';
+        if (admitted.some(result => !result || result.kind === 'ineligible')) return 'unavailable';
+        // Live references include replays of previously settled occurrences. Stale references settle nothing here.
+        if (starts.length > 0 || rejections.length > 0) await params.onAcceptedTx?.(tx);
+        return 'accepted';
     }, { transactionClass: 'automation-event-admit-webhook-ingress' }));
 }
 

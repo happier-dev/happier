@@ -1963,6 +1963,144 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         });
     });
 
+    it.each(["plain", "e2ee"] as const)("renews a %s webhook without a history gap after filtered deliveries", async mode => {
+        const account = await db.account.create({ data: {
+            encryptionMode: mode,
+            ...(mode === "e2ee" ? createSignedAccountContentBinding() : { publicKey: randomUUID() }),
+        } });
+        const fixture = await seedOfflineAutomationTriggerFixture(null, account);
+        const target = { accountId: account.id, machineId: fixture.machineId, installationId: "test-installation",
+            materializationId: "test-materialization" };
+        const staged = mode === "e2ee" ? await inTx(async tx => {
+            const endpoint = await stageManagedSep3415WebhookEndpointTx(tx, {
+                accountId: account.id, triggerId: fixture.triggerId, triggerRevision: 1, sourceInstanceId: "opaque-source", target,
+            });
+            const definition = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "e2ee", material: { type: "dataKey", machineKey: randomBytes(32) }, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+                binding: { v: 1, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+                    triggerRevision: 1, triggerKind: "pluginEvent", eventRef: fixture.eventRef, sourceSelectorId: fixture.sourceSelectorId },
+                definition: { v: 1, sourceInstanceId: "opaque-source",
+                    sourceConfig: { serverId: "linear-server", eventName: "issues.opened", delivery: "webhook" },
+                    displayLabel: "Issues opened", filter: null, maximumObservationAgeMs: null },
+            });
+            await tx.automationTrigger.update({
+                where: { id: fixture.triggerId },
+                data: { webhookEndpointId: endpoint.endpointId, definitionEnvelope: JSON.stringify(definition) },
+            });
+            return endpoint;
+        }) : undefined;
+        const now = new Date();
+        const vendorUrl = "https://mcp.linear.example/mcp";
+        const input = {
+            accountId: account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+            triggerRevision: 1, publicBaseUrl: "https://home.happier.example",
+            subscribe: async () => ({
+                subscription: { id: fixture.triggerId, refreshBefore: new Date(now.getTime() + 60_000).toISOString(), cursor: "setup" },
+                requiresMachineOnlySecret: mode === "e2ee",
+                homeRenewalUrl: vendorUrl,
+            }),
+        };
+        const setup = await setupSep3415WebhookSubscriptionV1(staged
+            ? { ...input, mode: "e2ee", existingEndpointId: staged.endpointId }
+            : { ...input, serverId: "linear-server", eventName: "issues.opened", target });
+        const route = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { opaqueRouteId: setup.opaqueRouteId } });
+        const endpoint = await resolveActivePluginWebhookEndpointV1({ routeId: route.id, routingKind: "accountEndpoint" });
+        if (!endpoint) throw new Error("Missing active webhook endpoint");
+        const trigger = { automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1 };
+        const deliver = (eventId: string, cursor: string, name = "issues.opened",
+            rejectedTriggers: (typeof trigger)[] = [trigger], ordinaryTriggers: (typeof trigger)[] = []) =>
+            admitVerifiedSep3415WebhookEndpointV1({
+                endpoint, rawBody: Buffer.from(JSON.stringify({ eventId, cursor, name, timestamp: now.toISOString(), data: {} })),
+                brokerTriggers: ordinaryTriggers,
+                brokerFilterRejectedTriggers: rejectedTriggers,
+            });
+        const readPolicy = async () => (await db.pluginWebhookEndpoint.findUniqueOrThrow({
+            where: { id: setup.endpointId }, select: { routingPolicy: true },
+        })).routingPolicy;
+
+        const retained: string[] = [];
+        for (const [eventId, cursor] of [["one", "filtered-1"], ["two", "filtered-2"], ["three", "filtered-3"], ["three", "filtered-repeat"]] as const) {
+            retained.push(cursor);
+            if (retained.length > 2) retained.shift();
+            await expect(deliver(eventId, cursor)).resolves.toEqual({ kind: "receiptAccepted" });
+        }
+        await expect(db.automationTriggerDisposition.count({
+            where: { triggerId: fixture.triggerId, disposition: "filter_rejected" },
+        })).resolves.toBe(3);
+
+        const requestedCursors: Array<string | undefined> = [];
+        const renewalGrant = (cursor: string | undefined) => {
+            requestedCursors.push(cursor);
+            return {
+                id: fixture.triggerId, refreshBefore: null,
+                cursor: "filtered-repeat", truncated: cursor === undefined || !retained.includes(cursor),
+            };
+        };
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+            expect(String(url)).toBe(vendorUrl);
+            const request = JSON.parse(String(init?.body)) as { id: string; method: string; params: { cursor?: string } };
+            expect(request.method).toBe("events/subscribe");
+            return Response.json({ jsonrpc: "2.0", id: request.id, result: { resultType: "complete", ...renewalGrant(request.params.cursor) } });
+        });
+        try {
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+                if (mode === "plain") {
+                    await sweepSep3415WebhookSubscriptionRenewalsV1({
+                        batchSize: 500, now, renewSubscription: request => request.endpointId === setup.endpointId
+                            ? renewSep3415WebhookSubscriptionOverHttpV1(request) : Promise.resolve({ skipped: true }),
+                    });
+                } else {
+                    await renewManagedSep3415WebhooksOnMachineOnline({
+                        target, now, forward: async ({ operation }) => {
+                            if (operation.kind !== "subscribeSep3415") throw new Error("Expected a subscription renewal");
+                            return { kind: "subscribedSep3415", subscription: renewalGrant(operation.cursor), requiresMachineOnlySecret: true };
+                        },
+                    });
+                }
+                expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
+                expect(requestedCursors).toEqual(["filtered-repeat"]);
+                await expect(readPolicy()).resolves.not.toHaveProperty("sep3415Subscription.expiresAt");
+            });
+        } finally {
+            fetchSpy.mockRestore();
+        }
+
+        // The encrypted endpoint leaves event-name selection to the private verifier.
+        const wrongName = mode === "plain"
+            ? deliver("other-name", "wrong-position", "issues.closed")
+            : deliver("other-name", "wrong-position", "issues.closed", []);
+        await expect(wrongName).resolves.toMatchObject(mode === "plain"
+            ? { kind: "rejected", statusCode: 400 } : { kind: "receiptAccepted" });
+        await expect(deliver("old-revision", "stale-position", "issues.opened", [{ ...trigger, triggerRevision: 2 }]))
+            .resolves.toEqual({ kind: "receiptAccepted" });
+        await expect(readPolicy()).resolves.toHaveProperty("sep3415ReplayCursor", "filtered-repeat");
+        await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+
+        const ordinary = await seedOfflineAutomationTriggerFixture(null, account);
+        await db.automationTrigger.update({ where: { id: ordinary.triggerId }, data: { webhookEndpointId: setup.endpointId } });
+        const ordinaryReference = { automationId: ordinary.automation.id, triggerId: ordinary.triggerId, triggerRevision: 1 };
+        const mixed = () => deliver("mixed", "mixed-position", "issues.opened", [trigger], [ordinaryReference]);
+        if (mode === "e2ee") {
+            // The ingress has selected a Machine delivery but custody has yet to be admitted.
+            await expect(mixed()).resolves.toMatchObject({ kind: "sealForMachine", cursor: "mixed-position" });
+            await expect(readPolicy()).resolves.toHaveProperty("sep3415ReplayCursor", "filtered-repeat");
+        } else {
+            const where = { id: ordinary.triggerId };
+            const { definitionEnvelope } = await db.automationTrigger.findUniqueOrThrow({
+                where, select: { definitionEnvelope: true },
+            });
+            await db.automationTrigger.update({ where, data: { definitionEnvelope: "{not valid json" } });
+            await expect(mixed()).resolves.toMatchObject({ kind: "rejected", statusCode: 503 });
+            await expect(readPolicy()).resolves.toHaveProperty("sep3415ReplayCursor", "filtered-repeat");
+            await db.automationTrigger.update({ where, data: { definitionEnvelope } });
+            await expect(mixed()).resolves.toMatchObject({ kind: "accepted" });
+            await expect(readPolicy()).resolves.toHaveProperty("sep3415ReplayCursor", "mixed-position");
+            await expect(db.automationRun.count({ where: { automationId: ordinary.automation.id } })).resolves.toBe(1);
+        }
+    });
+
+
     it("MCP round two: a truncated Home refresh shows Trigger Health history gap and a null grant clears expiry", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         const now = new Date();
