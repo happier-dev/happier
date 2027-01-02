@@ -1,4 +1,4 @@
-import { access, chmod, lstat, mkdir, mkdtemp, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,69 @@ import { installOrUpdateRelayRuntimeLocal } from './relayRuntimeInstall.js';
 import { createWindowsServiceLauncherPeFixture } from '../../../../scripts/testing/windowsServiceLauncherPeFixture.mjs';
 import { writePersonalHomeServerArtifactCapability } from './personalHome/artifactContract.js';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, copyFile: vi.fn(fs.copyFile), rename: vi.fn(fs.rename) };
+});
+
 describe('installOrUpdateRelayRuntimeLocal', () => {
+  it.each(['same device', 'different device', 'copy failure'] as const)(
+    'publishes a disposable Home payload on %s with only the required copying',
+    async (scenario) => {
+      const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-disposable-payload-'));
+      const opts = { platform: 'linux', channel: 'preview', mode: 'user', homeDir } as const;
+      const defaults = resolveRelayRuntimeDefaults(opts);
+      const payloadRoot = join(homeDir, 'release');
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      const installedBinary = join(defaults.installRoot, 'bin', 'happier-server');
+      const originalRename = vi.mocked(rename).getMockImplementation()!;
+      const originalCopy = vi.mocked(copyFile).getMockImplementation()!;
+      const disposable = { disposableServerPayload: true } as const;
+      try {
+        await mkdir(join(payloadRoot, 'runtime'), { recursive: true });
+        await writeFile(join(payloadRoot, 'runtime', 'sidecar'), 'closure');
+        await writeFile(serverBinaryPath, '#!/bin/sh\nexit 0\n');
+        await writePersonalHomeServerArtifactCapability(payloadRoot);
+        const original = await lstat(serverBinaryPath);
+        vi.mocked(copyFile).mockClear();
+        if (scenario !== 'same device') {
+          vi.mocked(rename).mockImplementation(async (source, dest) => {
+            if (source === payloadRoot) throw Object.assign(new Error('cross-device rename'), { code: 'EXDEV' });
+            await originalRename(source, dest);
+          });
+        }
+        if (scenario === 'copy failure') {
+          vi.mocked(copyFile).mockImplementation(async (source, dest, mode) => {
+            if (String(source).endsWith('/runtime/sidecar')) {
+              expect(existsSync(installedBinary)).toBe(false);
+              throw new Error('injected sidecar copy failure');
+            }
+            await originalCopy(source, dest, mode);
+          });
+        }
+        const install = installOrUpdateRelayRuntimeLocal({
+          ...opts, ...disposable, serverBinaryPath, version: '0.3.8',
+          purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+          assertPersonalHomeStopped: async () => undefined,
+          env: { PORT: '43123' }, runServiceCommands: false, skipHealthCheck: true,
+        });
+        if (scenario === 'copy failure') {
+          await expect(install).rejects.toThrow('injected sidecar copy failure');
+          expect(existsSync(installedBinary)).toBe(false);
+          return;
+        }
+        await install;
+        const payloadCopies = vi.mocked(copyFile).mock.calls.filter(([source]) => String(source).endsWith('/happier-server'));
+        expect(payloadCopies).toHaveLength(scenario === 'same device' ? 0 : 1);
+        if (scenario === 'same device') expect((await lstat(installedBinary)).ino).toBe(original.ino);
+        expect(await readFileText(join(defaults.installRoot, 'bin', 'runtime', 'sidecar'))).toBe('closure');
+      } finally {
+        vi.mocked(rename).mockImplementation(originalRename);
+        vi.mocked(copyFile).mockImplementation(originalCopy);
+        await rm(homeDir, { recursive: true, force: true });
+      }
+    },
+  );
   it('keeps the existing Home server and database when the rolling candidate is older', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-retain-server-'));
     try {

@@ -136,11 +136,11 @@ export async function installOrUpdateRelayRuntime(
 ): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
   const localParams = requireLocalRelayRuntimeParams(params);
   const releaseRing = normalizePublicReleaseRingId(localParams.channel) || 'stable';
-  const binaryOverride = preparedServer?.binaryPath ?? localParams.selfHostRelayBinaryOverride;
+  const binaryOverride = preparedServer ? undefined : localParams.selfHostRelayBinaryOverride;
   const engine = createLocalRelayHostEngine({
-    resolveLocalInstallVersion: async () => preparedServer?.versionId ?? null,
-    resolveLocalInstallPayload: async (): ReturnType<typeof ensureLocalRelayServerInstallCommand> =>
-      await ensureLocalRelayServerInstallCommand({
+    resolveLocalInstallPayload: async () => preparedServer
+      ? { command: preparedServer.binaryPath, versionId: preparedServer.versionId, disposableServerPayload: true as const }
+      : await ensureLocalRelayServerInstallCommand({
         processEnv: process.env,
         envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
         releaseRing,

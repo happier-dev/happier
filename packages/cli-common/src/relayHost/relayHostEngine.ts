@@ -370,7 +370,11 @@ export type RelayHostEngineDeps = Readonly<{
     runServiceCommands?: boolean;
     skipHealthCheck?: boolean;
   }>;
-  resolveLocalInstallPayload?: () => Promise<Readonly<{ command: string; versionId: string | null }>>;
+  resolveLocalInstallPayload?: () => Promise<Readonly<{
+    command: string;
+    versionId: string | null;
+    disposableServerPayload?: true;
+  }>>;
   resolveLocalInstallVersion?: (params: Readonly<{
     channel: PublicReleaseRingId;
     mode: 'user' | 'system';
@@ -2042,6 +2046,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     let continuingBootstrapInstall = false;
     const local = await installOrUpdateRelayRuntimeLocal({
       serverBinaryPath,
+      disposableServerPayload: payload?.disposableServerPayload,
       channel,
       mode,
       env: envForInstaller,

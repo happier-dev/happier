@@ -22,6 +22,8 @@ import {
 
 import { checkRelayRuntimeHealth, resolveLocalRelayRuntimeDefaults, resolveRelayRuntimeDefaults } from './relayRuntime.js';
 import { removeRuntimePayloadPath } from './copyRuntimePayloadTree.js';
+import { toRuntimeFsPath } from './runtimeFsPath.js';
+import { reportTempDirCleanupFailure } from '../tempDirs/createHappierTempDir.js';
 import {
     mergeSelfHostServerEnvText,
     parseEnvText,
@@ -886,8 +888,38 @@ async function installPersistentPayload(params: Readonly<{
     destDir: string;
     executablePath: string;
     linkWebAssets?: boolean;
+    consumeSource?: boolean;
 }>): Promise<void> {
     await mkdir(params.destDir, { recursive: true });
+    if (params.consumeSource) {
+        const stagingRoot = await mkdtemp(toRuntimeFsPath(join(params.destDir, '.relay-runtime-payload-')));
+        try {
+            const stagedPayload = join(stagingRoot, 'payload');
+            try {
+                await rename(toRuntimeFsPath(params.sourceDir), toRuntimeFsPath(stagedPayload));
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+                await copyNamedRootEntries({
+                    sourceDir: params.sourceDir,
+                    destDir: stagedPayload,
+                    entryNames: await listRelayRuntimeManagedRootEntries(params.sourceDir),
+                });
+            }
+            const stagedExecutable = join(stagedPayload, 'bin', basename(params.executablePath));
+            if (!existsSync(toRuntimeFsPath(stagedExecutable))) {
+                throw new Error(`[relay-runtime] failed to install server binary (${params.executablePath})`);
+            }
+            await chmod(toRuntimeFsPath(stagedExecutable), 0o755).catch(() => undefined);
+            // The executable and its closure become visible only after the web assets are ready.
+            const entries = await listRelayRuntimeManagedRootEntries(stagedPayload);
+            for (const entry of entries.reverse()) {
+                await rename(toRuntimeFsPath(join(stagedPayload, entry)), toRuntimeFsPath(join(params.destDir, entry)));
+            }
+        } finally {
+            await removeRuntimePayloadPath(stagingRoot).catch(reportTempDirCleanupFailure);
+        }
+        return;
+    }
     const existingEntryNames = await listRelayRuntimeManagedRootEntries(params.destDir);
     await clearNamedRootEntries({
         rootDir: params.destDir,
@@ -909,6 +941,7 @@ async function installPersistentPayload(params: Readonly<{
 async function prepareRelayRuntimePayloadForInstall(params: Readonly<{
     serverBinaryPath: string;
     serverBinaryName: string;
+    disposableServerPayload?: boolean;
 }>): Promise<Readonly<{
     payloadRoot: string;
     cleanupPath: string | null;
@@ -920,6 +953,15 @@ async function prepareRelayRuntimePayloadForInstall(params: Readonly<{
             payloadRoot,
             cleanupPath: null,
         };
+    }
+
+    if (params.disposableServerPayload) {
+        await relocateServerRuntimeArtifactClosure({
+            payloadRoot,
+            platform: params.serverBinaryName.endsWith('.exe') ? 'win32' : process.platform,
+        });
+        // The release preparer owns cleanup of the private extraction directory.
+        return { payloadRoot, cleanupPath: null };
     }
 
     const stagingRoot = await mkdtemp(join(tmpdir(), '.relay-runtime-payload-'));
@@ -1659,6 +1701,8 @@ function removeLegacyPersonalHomePublicOrigin(envText: string, canonicalServerUr
 
 async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readonly<{
     serverBinaryPath: string;
+    /** A private, single-use extraction owned and cleaned up by the caller. */
+    disposableServerPayload?: boolean;
     channel: PublicReleaseRingId;
     mode: 'user' | 'system';
     env?: Record<string, string>;
@@ -1882,6 +1926,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     const preparedPayload = await prepareRelayRuntimePayloadForInstall({
         serverBinaryPath: params.serverBinaryPath,
         serverBinaryName,
+        disposableServerPayload: params.disposableServerPayload,
     });
     let previousInstallState: Awaited<ReturnType<typeof backupRelayRuntimeInstallState>> | null = null;
     let ownedRootMigration: RelayRuntimeInstallRootMigration | null = null;
@@ -2175,7 +2220,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             selectedPayloadRoot = join(previousInstallState.backupRoot, 'candidate');
             const payload = await stagePersonalHomeUpdateCandidate({
                 payloadRoot, serverBinaryName, backupRoot: previousInstallState.backupRoot,
-                linkWebAssets: preparedPayload.cleanupPath !== null,
+                linkWebAssets: preparedPayload.cleanupPath !== null || params.disposableServerPayload === true,
             });
             const nextPersonalHomeUpdateRecoveryRecord = Object.freeze({
                 ...pendingPersonalHomeUpdateRecoveryRecord,
@@ -2253,8 +2298,11 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             sourceDir: selectedPayloadRoot,
             destDir: defaults.installRoot,
             executablePath: installServerBinaryPath,
+            consumeSource: params.disposableServerPayload && selectedPayloadRoot === payloadRoot
+                && previousInstallState.payloadBackupDir === null,
             linkWebAssets: selectedPayloadRoot !== payloadRoot
-                || (params.purpose?.kind === 'personal-home' && preparedPayload.cleanupPath !== null),
+                || (params.purpose?.kind === 'personal-home'
+                    && (preparedPayload.cleanupPath !== null || params.disposableServerPayload)),
         });
         await installBinaryShim({
             platform,

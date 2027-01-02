@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, get } from 'node:http';
 import { delimiter, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -37,7 +37,7 @@ const token = `hdr.${Buffer.from(JSON.stringify({
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(spawn).mockReset();
-  vi.mocked(copyFile).mockRestore();
+  vi.mocked(rename).mockRestore();
   vi.mocked(writeFile).mockRestore();
   vi.mocked(spawnSync).mockReset();
   vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease).mockReset();
@@ -82,21 +82,26 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop fail
       const restorePointsDir = join(dataDir, 'backups', 'restore-points');
       const preparedRestorePoints: string[] = [];
       let migrationSteps = 0;
-      const payloadRoot = join(root, 'download');
-      const migrationsDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName);
-      await mkdir(migrationsDir, { recursive: true });
-      await writeFile(join(migrationsDir, 'migration.sql'), migrationSql);
-      await writeFile(join(payloadRoot, 'happier-server'), 'server process fixture', { mode: 0o755 });
-      await writePersonalHomeServerArtifactCapability(payloadRoot);
+      let downloadedBinaryInode: number | undefined;
       const prepare = vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease);
       prepare.mockImplementation(async ({ onProgress }) => {
         onProgress?.({ phase: 'resolvingRelease' });
         onProgress?.({ phase: 'downloading', receivedBytes: 64 });
         onProgress?.({ phase: 'verifying' });
         onProgress?.({ phase: 'unpacking' });
+        const payloadRoot = await mkdtemp(join(root, 'download-'));
+        const migrationsDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName);
+        await mkdir(migrationsDir, { recursive: true });
+        await writeFile(join(migrationsDir, 'migration.sql'), migrationSql);
+        const downloadedBinary = join(payloadRoot, 'happier-server');
+        await writeFile(downloadedBinary, 'server process fixture', { mode: 0o755 });
+        await writePersonalHomeServerArtifactCapability(payloadRoot);
+        downloadedBinaryInode = (await stat(downloadedBinary)).ino;
         return {
           componentId: 'happier-server', channel: alpha ? 'alpha' : 'publicdev',
-          payloadRoot, versionId, source: null, cleanup: async () => undefined,
+          payloadRoot, versionId, source: null, cleanup: async () => {
+            await rm(payloadRoot, { recursive: true, force: true });
+          },
         };
       });
 
@@ -261,10 +266,10 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop fail
         throw new Error('fixture-cut-install');
       };
       if (scenario === 'cut during payload') {
-        const original = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).copyFile;
-        vi.mocked(copyFile).mockImplementation(async (from, to, mode) => {
-          await original(from, to, mode);
-          if (!capturedCut && to === installedBinaryPath) cutInstall();
+        const original = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rename;
+        vi.mocked(rename).mockImplementation(async (from, to) => {
+          await original(from, to);
+          if (!capturedCut && to === dirname(installedBinaryPath)) cutInstall();
         });
       }
       if (scenario === 'cut before configuration') {
@@ -426,6 +431,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop fail
         const progress: Array<{ stepId?: string; tsMs: number }> = [];
         const complete = await createLocalPersonalHome(runtime, { onEvent: event => { progress.push(event); } });
         if (scenario === 'fresh') {
+          expect((await stat(installedBinaryPath)).ino).toBe(downloadedBinaryInode);
           expect(progress.map(event => event.stepId)).toEqual([
             'personal_home.acquire', 'personal_home.verify_payload', 'personal_home.unpack_payload',
             'relay.install', 'relay.install.databaseUpgrade', 'relay.start', 'personal_home.close_signup',
