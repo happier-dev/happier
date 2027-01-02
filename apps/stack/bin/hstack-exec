@@ -92,16 +92,11 @@ parse() {
   case "$where${target-}$base$large$docker$arch$([ "$shift_by" -le 0 ] || echo last) $*" in *.e2e.*|*.browser.*|*integration*) ;; 'worker '*) asks=here ;; esac
   if [ "$asks$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
+    # The quick type check reads all its files in one process, in about twelve seconds.
+    case " $*" in *[\ /]typesOfFiles.mjs\ *) [ "$named" -le 1 ] || named=1 ;; esac
     if [ "$named" -gt 3 ] && [ "$where" = here ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
-    # happier.directTestMaxLoad: at or above this one-minute load named tests go to a worker too.
-    busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
-    load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
-    if [ "$named" -gt 0 ] && [ "$named" -le 3 ] && [ -n "$busy" ] && [ -n "$load" ]; then
-      if [ "$load" -ge "$busy" ]; then
-        say "load $load: the named tests run on a worker, here with --local"; where=worker target=''
-      elif [ "$where" = worker ]; then
-        say "load $load: the named tests run here, on a worker with --target=NAME"; where=here
-      fi
+    if [ "$named" -gt 0 ] && [ "$named" -le 3 ] && [ "$where" = worker ]; then
+      say 'the named tests run here, on a worker with --target=NAME'; where=here
     fi
   fi
   if [ -n "$base" ] && [ "$where" = here ]; then
@@ -247,6 +242,7 @@ end_run() { # stop-command folders
 
 # Starts a command in a scope with a memory limit, so that a test dies when memory ends and not an agent. The journal keeps
 # its line, with the Git tree of the sources (git log --format=%T names the commit), when somebody asked for it, and the folder.
+# Without a tree the sources are those of the checkout.
 run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
@@ -315,7 +311,7 @@ run_here() {
   mkdir -p "$state/cache"
   # As on a worker: a run starts while memory is free beyond the reserve and the host isn't overloaded.
   if [ -n "$large" ]; then limit=16G; else limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
-  said=-120
+  said=-120 asked=$(date +%s)
   while free_memory "$keep"; ! cpu_room || [ "${memory:-1}" -le 0 ]; do
     if [ $((SECONDS - said)) -ge 120 ]; then
       say "waiting for memory and a load below $load_limit ($memory GB $what; load $load); keep this one, a second one is no faster"

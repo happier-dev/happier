@@ -428,18 +428,14 @@ test('a run that names more than three test files goes to a worker, and stays he
   assert.equal(where('--', 'echo', ...files.slice(1), '--maxWorkers=2'), 'here');
   assert.equal(where('--', 'echo', ...files), 'worker');
   assert.equal(where('--local', '--', 'echo', ...files), 'here');
-  // On a busy host even one named test file goes to a worker.
-  execFileSync('git', ['config', 'happier.directTestMaxLoad', '999999'], { cwd: repo });
-  assert.equal(where('--', 'echo', files[0]), 'here');
+  // The quick type check reads them all in one process.
+  assert.equal(where('--', 'echo', 'apps/cli/scripts/typesOfFiles.mjs', ...files), 'here');
   // --worker names no computer, so the same rule holds for it.
   assert.equal(where('--worker', '--', 'echo', files[0]), 'here');
   assert.equal(where('--target=w', '--', 'echo', files[0]), 'worker');
   assert.equal(where('--worker', '--', 'echo', ...files), 'worker');
   assert.equal(where('--worker', '--', 'echo', 'no-test-file'), 'worker');
   assert.equal(where('--worker', '--', 'echo', 'a.browser.test.ts'), 'worker');
-  execFileSync('git', ['config', 'happier.directTestMaxLoad', '0'], { cwd: repo });
-  assert.equal(where('--', 'echo', files[0]), 'worker');
-  assert.equal(where('--worker', '--', 'echo', files[0]), 'worker');
   assert.equal(where('--', 'echo', 'no-test-file'), 'here');
   assert.equal(where('--local', '--', 'echo', files[0]), 'here');
 });
@@ -1166,14 +1162,17 @@ test('a run that wants one worker by name or a type of computer waits in the sam
   assert.deepEqual(order, ['one', 'first', 'type', 'name', 'next', 'two']);
 });
 
-test('the journal line of a run on a worker says when somebody asked for it', { skip }, t => {
+test('the journal line of a run says when somebody asked for it', { skip }, t => {
   const { repo, run } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
   const before = Math.floor(Date.now() / 1000);
-  const { stdout, stderr } = run('--worker', '--base=HEAD', '--', 'sh', '-c', 'systemctl --user show-environment >/dev/null 2>&1 || echo none; tr "\\0" "\\n" </proc/$PPID/cmdline');
-  if (stdout.startsWith('none')) return t.skip('systemd does not answer here');
-  const asked = Number(stdout.match(/^hstack-run [0-9a-f]{40}@(\d+) /m)?.[1]);
-  assert.ok(asked >= before && asked <= Date.now() / 1000, stdout + stderr);
+  for (const [options, tree] of [[['--worker', '--base=HEAD'], '[0-9a-f]{40}'], [['--local'], '']]) {
+    const { stdout, stderr } = run(...options, '--', 'sh', '-c', 'systemctl --user show-environment >/dev/null 2>&1 || echo none; tr "\\0" "\\n" </proc/$PPID/cmdline');
+    if (stdout.startsWith('none')) return t.skip('systemd does not answer here');
+    const asked = Number(stdout.match(new RegExp(`^hstack-run ${tree}@(\\d+) `, 'm'))?.[1]);
+    assert.ok(asked >= before && asked <= Date.now() / 1000, stdout + stderr);
+  }
 });
 
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
