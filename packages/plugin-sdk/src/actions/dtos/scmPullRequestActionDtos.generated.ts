@@ -72,6 +72,7 @@ export type ScmPullRequestActionInputById = {
         body?: string | undefined;
         draft?: boolean | undefined;
         defaultBranchPushPolicy?: 'allow' | 'deny' | 'requires-feature-branch' | undefined;
+        returnReport?: boolean | undefined;
     };
     readonly "scm.pullRequest.openCompose": {
         [x: string]: unknown;
