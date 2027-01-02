@@ -1,3 +1,4 @@
+import { resolveSessionCapabilityPreviewAgentId } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { getAgentCore, getAgentResumeConfig, resolveAgentIdFromSessionMetadata, resolveAgentRuntimeControlSurfaceForSession } from '@happier-dev/agents';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { readCapabilityLaunchRestartFromMetadataV1, readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
@@ -156,7 +157,7 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
                 const metadata = readSessionOwnerMetadataView(session);
                 if (!metadata || !metadata.machineId) return { ok: false, code: 'session_unavailable' };
                 const machineId = metadata.machineId;
-                const agentId = resolveAgentIdFromSessionMetadata(metadata);
+                const agentId = resolveSessionCapabilityPreviewAgentId(metadata);
                 if (!agentId) return { ok: false, code: 'session_unavailable' };
                 const answer: unknown = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope({ machineId, serverId: account.serverId, accountId: account.accountId,
                     method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, payload: { machineId, sessionId: input.sessionId, agentId,

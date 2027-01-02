@@ -58,6 +58,13 @@ export function isLegacyConfiguredAcpFlavorCarrier(value: unknown): boolean {
   return readLegacyConfiguredAcpBackendId(value) !== null;
 }
 
+export function isConcreteLegacyConfiguredBackendId(value: unknown): value is string {
+  const normalized = normalizeLegacyAgent(value);
+  return normalized !== null
+    && !isLegacyCustomAcpId(normalized)
+    && !isLegacyConfiguredAcpFlavorCarrier(normalized);
+}
+
 export function isLegacyConfiguredAcpCompatible(params: Readonly<{
   legacyAgent: unknown;
   configuredBackendId: string;
