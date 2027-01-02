@@ -262,14 +262,14 @@ it.each(['reject', 'abort', 'restart', 'stop during Create'] as const)('keeps on
             expect(await tasks.execute('tasks.internal.read', { taskId: part.id })).toEqual(before);
         }
         if (firstDecision === 'reject') {
-            expect(first).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'made' } },
+            expect(first).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'refused', reason: 'task_already_linked' } },
                 { taskId: 'part-1', outcome: { kind: 'refused', reason: 'plugin_action_current_intent_rejected' } }] });
         }
         expect(writes).toHaveLength(0);
         const made = await decide('approve', firstDecision === 'restart');
-        expect(made, JSON.stringify(made)).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'made' } },
+        expect(made, JSON.stringify(made)).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'refused', reason: 'task_already_linked' } },
             { taskId: 'part-1', outcome: { kind: 'made', entryRef: { source, entryId: '1' }, url: expect.stringMatching(/^https:/) } }] });
-        expect(await send()).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'made' } },
+        expect(await send()).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'refused', reason: 'task_already_linked' } },
             { taskId: 'part-1', outcome: { kind: 'made', entryRef: { source, entryId: '1' } } }] });
         expect(artifacts.size).toBe(2);
         expect(writes).toHaveLength(1);
