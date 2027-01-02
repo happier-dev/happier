@@ -709,6 +709,7 @@ export const ASSIGNED_ISSUE_INPUT_V1 = 'assignedIssue';
 export const WorkflowRunDisplaySummaryV1Schema = lazyZodSchema(() => z.strictObject({
   targetSessionIds: z.array(preservedBoundedNfcString(191, 'Session ids')),
   entryRef: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+  entryIdentifier: z.optional(z.string().check(z.minLength(1))),
   startedBy: WorkflowRunStartedByV1Schema,
   visibleTeamId: workflowRunSealedTeam(),
   authoredDefinition: z.strictObject({

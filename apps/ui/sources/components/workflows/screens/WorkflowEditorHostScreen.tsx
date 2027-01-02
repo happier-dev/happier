@@ -1067,7 +1067,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [workBeside, setWorkBeside] = React.useState<WorkflowAssignmentPiece | null>(null);
     const closeWorkBeside = React.useCallback(() => setWorkBeside(null), []);
     const assignmentWork = saved && accountLifetime && assignmentTriggerIds.length > 0
-        ? <>{presented ? <WorkflowAssignmentToday accountLifetime={accountLifetime} workflowId={saved.definitionId} triggerIds={assignmentTriggerIds} onOpenBeside={setWorkBeside} /> : null}</>
+        ? <>{presented ? <WorkflowAssignmentToday accountLifetime={accountLifetime} workflowId={saved.definitionId} triggerIds={assignmentTriggerIds} machineId={triggers.set?.project?.machineId} onOpenBeside={setWorkBeside} /> : null}</>
         : undefined;
     const view = selectedView === 'work' && assignmentWork === undefined ? defaultView
         : selectedView ?? (assignmentWork === undefined ? defaultView : 'work');

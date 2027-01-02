@@ -567,7 +567,7 @@ export const WorkflowRunCallerAccessV1Schema = lazyZodSchema(() => z.strictObjec
   canEdit: z.boolean(),
   historyOnly: z.optional(z.literal(true)),
 }));
-const workflowRunMembershipPrivateFields = ['assignmentLink', 'where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'answerRecording', 'outsideServiceOrigins', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
+const workflowRunMembershipPrivateFields = ['assignmentEntry', 'assignmentIssueIdentifier', 'assignmentLink', 'where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'answerRecording', 'outsideServiceOrigins', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
 
 /** Project a trusted, possibly opened Run row to the public membership contract. */
 export function projectWorkflowRunMembershipV1(run: WorkflowRunSummaryV1): Omit<WorkflowRunSummaryV1, typeof workflowRunMembershipPrivateFields[number]> {
@@ -651,6 +651,12 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
     }
   }
   for (const [index, run] of value.runs.entries()) {
+    if (run.assignmentEntry !== undefined && (value.projection !== undefined || run.origin.kind !== 'automation')) {
+      context.addIssue({ code: 'custom', path: ['runs', index, 'assignmentEntry'], message: 'Assignment entries require a private Automation Run' });
+    }
+    if (run.assignmentIssueIdentifier !== undefined && run.assignmentEntry === undefined) {
+      context.addIssue({ code: 'custom', path: ['runs', index, 'assignmentIssueIdentifier'], message: 'An assignment identifier requires an issue address' });
+    }
     if (run.assignmentLink !== undefined && (value.projection !== undefined || run.state !== 'succeeded' || run.origin.kind !== 'automation')) {
       context.addIssue({ code: 'custom', path: ['runs', index, 'assignmentLink'], message: 'Assignment links require a successful private Automation Run' });
     }

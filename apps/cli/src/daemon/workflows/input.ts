@@ -144,9 +144,13 @@ export function resolveAutomationWorkflowOccurrenceInputSources(params: Readonly
   const targetKey = assignment
     ? params.roleOverrides?.find(role => role.roleId === ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1)?.engine?.agentTargetKey
     : undefined;
+  const issue = event?.payload && isWorkflowJsonObject(event.payload) ? event.payload.issue : undefined;
+  const issueIdentifier = isWorkflowJsonObject(issue) && typeof issue.identifier === 'string' && issue.identifier
+    ? issue.identifier : undefined;
   const projectedEvidence: Readonly<Record<string, WorkflowJsonValue>> = assignment ? { ...evidence,
     // The event's source id names what is watched. The list that opens the issue has ids of its own, so it gets the account.
-    [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: assignment.entryRef, ...(watchedAs ? { preferredAccount: watchedAs } : {}) },
+    [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: assignment.entryRef, ...(watchedAs ? { preferredAccount: watchedAs } : {}),
+      ...(issueIdentifier === undefined ? {} : { issueIdentifier }) },
     [ASSIGNMENT_RESPONDER_INPUT_V1]: targetKey === undefined ? { kind: 'configured' } : { kind: 'target', targetKey },
   } : evidence;
   return { occurrenceEvidence: projectedEvidence, hostFacts: {

@@ -185,7 +185,9 @@ export const TriageSessionHandoffInputV1Schema: ProtocolComposableSchema<Readonl
 const addressedEntry = defineProtocolObject({ kind: defineProtocolLiteral('entry'),
     entry: defineProtocolObject({ entryRef: TriageEntryRefV1Schema,
         /** The account the caller already reads this entry's source with. */
-        preferredAccount: QualifiedConnectedAccountRefSchema.optional() }, closed) }, closed);
+        preferredAccount: QualifiedConnectedAccountRefSchema.optional(),
+        /** The issue's human-readable tracker identifier, when different from its address. */
+        issueIdentifier: text.optional() }, closed) }, closed);
 /** The same handoff from a caller that knows the entry, such as an event, but not the list connection that opens it. */
 export const TriageAddressedEntryHandoffInputV1Schema = defineProtocolObject({ ...handoffInputMembers,
     context: addressedEntry, evidence: defineProtocolArray(addressedEntry, { minItems: 1 }) }, closed);

@@ -1,13 +1,14 @@
-import { AutomationTriggerIdSchema, automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { v5 as uuidV5 } from 'uuid';
 
 import type { TriageSessionHandoffChoicesV1 } from '@happier-dev/triage-protocol/v1';
 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 
 import { assignmentSourceWithApproval, configureAssignmentSource, loadAssignmentSource, saveAssignmentAutomation } from '../editor/assignmentAutomationActions';
+import { assignmentStartTriggerId, matchesAssignmentStartTriggerId } from './assignmentStartTriggerId';
+
+export { assignmentStartTriggerId };
 
 type SetupInput = Parameters<typeof configureAssignmentSource>[0];
 type SetupResult = Awaited<ReturnType<typeof configureAssignmentSource>>;
@@ -54,15 +55,8 @@ export type AssignmentStartSource = Readonly<{
     | Readonly<{ kind: 'unavailable'; pluginId: string; failure: AssignmentStartSourceFailure }>
 );
 
-export function assignmentStartTriggerId(workflow: SaveInput['workflow'], sourceId: string) {
-    // The setup Action can return a different identity from the PRs & Issues connection.
-    // Address the ordinary trigger by the connection so retries and later opens find it again.
-    return AutomationTriggerIdSchema.parse(uuidV5(JSON.stringify([workflow, sourceId]), uuidV5.URL));
-}
-
 export function findAssignmentStartTrigger(set: SavedSet, triggerId: ReturnType<typeof assignmentStartTriggerId>) {
-    const prefix = automationTriggerSuccessorPrefix(triggerId);
-    return set?.triggers.find(row => row.id === triggerId || row.id.startsWith(prefix));
+    return set?.triggers.find(row => matchesAssignmentStartTriggerId(row.id, triggerId));
 }
 
 /** The Home's own refusal to save a source strangers can write to without the person's answer. */

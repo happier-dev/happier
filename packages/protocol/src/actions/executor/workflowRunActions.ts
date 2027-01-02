@@ -6701,7 +6701,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (args.input.projection === 'machine_control') return WorkflowRunListResultV1Reader.parse(storagePage);
           const page = {
             runs: answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(storagePage.runs)
-              .map(({ assignmentLink: _unopenedLink, ...run }) => run),
+              .map(({ assignmentEntry: _unopenedEntry, assignmentIssueIdentifier: _unopenedIdentifier, assignmentLink: _unopenedLink, ...run }) => run),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
           };
           if (args.input.projection === 'membership') {
@@ -6778,6 +6778,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let resultFollowsRun: boolean | undefined;
             let sourceSavedBy: WorkflowRunSummaryV1['sourceSavedBy'];
             let sourceWorkflow: WorkflowRunSummaryV1['sourceWorkflow'];
+            let assignmentEntry: WorkflowRunSummaryV1['assignmentEntry'];
+            let assignmentIssueIdentifier: WorkflowRunSummaryV1['assignmentIssueIdentifier'];
             let assignmentLink: WorkflowRunSummaryV1['assignmentLink'];
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
             let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
@@ -6848,10 +6850,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 assertRunResourceRestriction(args.context, { machineId: summary.machineId,
                   project: summary.workspaceTarget?.project }, deps.normalizeAbsolutePath);
                 matchesResource = true;
-                if (!historyOnly && summary.entryRef && run.state === 'succeeded' && origin.kind === 'automation'
-                  && Object.hasOwn(assignmentResultEnvelopesByRunId, run.id)) {
-                  assignmentLink = readRunAssignmentLink(run.id, census, resolved.encryption, summary.entryRef,
-                    assignmentResultEnvelopesByRunId[run.id]);
+                if (args.input.includeAssignmentLinks && !historyOnly && summary.entryRef && origin.kind === 'automation') {
+                  assignmentEntry = summary.entryRef;
+                  assignmentIssueIdentifier = summary.entryIdentifier;
+                  if (run.state === 'succeeded' && Object.hasOwn(assignmentResultEnvelopesByRunId, run.id)) {
+                    assignmentLink = readRunAssignmentLink(run.id, census, resolved.encryption, assignmentEntry,
+                      assignmentResultEnvelopesByRunId[run.id]);
+                  }
                 }
                 if (hasHeldProjection) {
                   heldStep = projectHeldStep(heldProgressByRunId[run.id], run.id, census.ownerAccountId, resolved.encryption,
@@ -6945,6 +6950,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 ...(resultFollowsRun === undefined ? {} : { resultFollowsRun }),
                 ...(sourceSavedBy ? { sourceSavedBy } : {}),
                 ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }),
+                ...(projected?.kind !== 'unavailable' && assignmentEntry !== undefined ? { assignmentEntry,
+                  ...(assignmentIssueIdentifier === undefined ? {} : { assignmentIssueIdentifier }) } : {}),
                 ...(projected?.kind !== 'unavailable' && assignmentLink !== undefined ? { assignmentLink } : {}),
               }),
             };

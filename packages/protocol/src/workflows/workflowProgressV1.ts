@@ -342,6 +342,9 @@ export const WorkflowRunAssignmentLinkV1Schema = lazyZodSchema(() => z.strictObj
 }));
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  /** The admitted issue, available even if its handoff did not complete. */
+  assignmentEntry: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+  assignmentIssueIdentifier: z.optional(z.string().check(z.minLength(1))),
   /** Opened only on a private assignment list; omission means the link could not be established. */
   assignmentLink: z.optional(WorkflowRunAssignmentLinkV1Schema),
   /** The current assignment in Home's result-delivery record, for the Run owner. */

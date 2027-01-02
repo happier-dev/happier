@@ -1,8 +1,13 @@
 import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 import { resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { sameTriageEntryReference, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
 import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+
+import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
+import { tLoose } from '@/text';
 
 import type { ClaimedTask } from '@/components/work/status/useClaimedTaskGroups';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -99,10 +104,22 @@ export function linkAssignmentTasks(
     return { linked, claimedTasks };
 }
 
+function assignmentIssueLabel(run: Run, titles?: ReadonlyMap<string, string>): string | undefined {
+    const entry = run.assignmentEntry;
+    if (!entry) return undefined;
+    const pluginId = entry.source.pluginId;
+    const displayName = BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.displayName;
+    const tracker = displayName ? resolvePluginLocalizedStringV2Text(displayName,
+        typeof displayName === 'string' ? undefined : tLoose(displayName.key)) : pluginId;
+    const issue = run.assignmentIssueIdentifier ?? (pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId ? `#${entry.entryId}` : entry.entryId);
+    return titles?.get(run.id) ?? `${tracker} ${issue}`;
+}
+
 export function projectAssignmentWork(
     linked: ReturnType<typeof linkAssignmentTasks>['linked'],
     serverId: string,
     claimedGroups?: ReadonlyMap<string, PieceGroup>,
+    issueTitles?: ReadonlyMap<string, string>,
 ): Readonly<{ entries: readonly AssignmentWorkEntry[]; done: number }> {
     let done = 0;
     const entries = linked.map(({ run, at, metadata, assignment, task }): AssignmentWorkEntry => {
@@ -124,7 +141,7 @@ export function projectAssignmentWork(
             run, task, group, at,
             worker,
             report: task?.report ?? null,
-            title: task?.title ?? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata), run.state),
+            title: task?.title ?? assignmentIssueLabel(run, issueTitles) ?? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata), run.state),
             href,
         };
     });

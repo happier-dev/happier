@@ -586,9 +586,12 @@ function projectWorkflowRunStepNamesV1(snapshot: WorkflowRunAcceptedContentV1): 
 
 export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowRunAcceptedContentV1): WorkflowRunDisplaySummaryV1 {
   const listed = WorkflowAcceptedSnapshotListingV1Schema.parse(snapshot);
-  const entry = TriageEntryRefV1Schema.safeParse(readInputPath(snapshot.inputs[ASSIGNED_ISSUE_INPUT_V1], 'entryRef'));
+  const assignedIssue = snapshot.inputs[ASSIGNED_ISSUE_INPUT_V1];
+  const entry = TriageEntryRefV1Schema.safeParse(readInputPath(assignedIssue, 'entryRef'));
+  const entryIdentifier = readInputPath(assignedIssue, 'issueIdentifier');
   return WorkflowRunDisplaySummaryV1Schema.parse({
-    ...(entry.success ? { entryRef: entry.data } : {}),
+    ...(entry.success ? { entryRef: entry.data,
+      ...(typeof entryIdentifier === 'string' && entryIdentifier.length > 0 ? { entryIdentifier } : {}) } : {}),
     stepNames: projectWorkflowRunStepNamesV1(snapshot),
     targetSessionIds: listed.targetSessionIds ?? deriveWorkflowDestinationsV1({ definition: snapshot.definition,
       materializedLeaves: snapshot.materializedLeaves, originSessionId: 'origin' in snapshot ? snapshot.origin?.originSessionId : undefined }).targetSessionIds,

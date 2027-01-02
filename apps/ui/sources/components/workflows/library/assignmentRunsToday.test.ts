@@ -92,6 +92,18 @@ describe('assignment admissions in the reader’s period', () => {
         });
     });
 
+    it('uses the admitted issue number during loading or refusal and shows the viewer’s title when available', () => {
+        const failed = createWorkflowRunSummaryFixture({ id: 'failed', state: 'failed', createdAt: new Date(today).toISOString() });
+        const window = admissions(
+            { ...summary('working', today + 1, 'running'), assignmentEntry: entry },
+            { ...failed, assignmentEntry: { ...entry, entryId: '101' } },
+        );
+        const { linked } = linkAssignmentTasks(window, null, scope.serverId, today);
+        expect(projectAssignmentWork(linked, scope.serverId).entries.map(row => row.title)).toEqual(['GitHub #100', 'GitHub #101']);
+        const titles = new Map([['working', 'Fix the build'], ['failed', 'Fix the release']]);
+        expect(projectAssignmentWork(linked, scope.serverId, undefined, titles).entries.map(row => row.title)).toEqual(['Fix the build', 'Fix the release']);
+    });
+
     it('keeps an admission whose Task is missing or unreadable', () => {
         const window = admissions(summary('unreadable', today + 1));
         const model = projectAssignmentWork(linkAssignmentTasks(window, null, scope.serverId, today).linked, scope.serverId);

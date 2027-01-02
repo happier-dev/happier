@@ -6627,7 +6627,7 @@ definition:
     expect(WorkflowRunListResultV1Schema.parse({ projection: 'membership', metadataByRunId: {}, runs }).runs).toEqual(runs);
   });
 
-  it('opens the exact assignment link from the authorized page, omitting old or unreadable links', async () => {
+  it('opens the issue address from admission and adds the exact assignment link after success', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const { run, keyCensus } = runSnapshot();
     const workflowId = '11111111-1111-4111-8111-111111111111';
@@ -6650,12 +6650,13 @@ definition:
     const oldDisplayEnvelope = sealWorkflowRunAcceptedEnvelopesV1({
       mode: 'plain', accountId: keyCensus.ownerAccountId, runId, acceptedSnapshot: acceptedSnapshotResult.snapshot,
     }).displayEnvelope;
+    let state: 'queued' | 'failed' | 'succeeded' = 'queued';
     let displayed = displayEnvelope;
-    let resultEnvelope: string | undefined = sealResult(runId);
+    let resultEnvelope: string | undefined;
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('list_must_not_read_run_detail');
       return { runs: [{ ...run, sourceArtifactId: workflowId, origin: { kind: 'automation', automationId: 'factory' },
-        state: 'succeeded', finishedAt: run.updatedAt, workflowCustodyState: 'settled' }],
+        state, ...(state === 'queued' ? {} : { finishedAt: run.updatedAt, workflowCustodyState: 'settled' }) }],
         ...(operation.request.projection ? { projection: operation.request.projection } : {}),
         acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayed },
         keyCensusByRunId: { [runId]: keyCensus }, assignmentResultEnvelopesByRunId: { [runId]: resultEnvelope } };
@@ -6664,7 +6665,17 @@ definition:
     const list = async (input: typeof selection & { includeAssignmentLinks?: true; projection?: 'membership' }) =>
       WorkflowRunListResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.list', input, context: { surface: 'ui', authority: 'present_user' } })).runs[0];
     const request = { ...selection, includeAssignmentLinks: true as const };
-    expect(await list(request)).toMatchObject({ id: runId, assignmentLink: { entry, session } });
+    for (const phase of ['queued', 'failed'] as const) {
+      state = phase;
+      const issue = await list(request);
+      expect(issue).toMatchObject({ id: runId, state: phase, assignmentEntry: entry });
+      expect(issue).not.toHaveProperty('assignmentLink');
+    }
+    state = 'succeeded';
+    resultEnvelope = sealResult(runId);
+    expect(await list(request)).toMatchObject({ id: runId, assignmentEntry: entry, assignmentLink: { entry, session } });
+    expect(await list(selection)).not.toHaveProperty('assignmentEntry');
+    expect(await list({ ...selection, projection: 'membership' })).not.toHaveProperty('assignmentEntry');
     expect(await list(selection)).not.toHaveProperty('assignmentLink');
     expect(await list({ ...selection, projection: 'membership' })).not.toHaveProperty('assignmentLink');
     resultEnvelope = sealResult('another-run');
@@ -6672,6 +6683,7 @@ definition:
     expect(await list(request)).not.toHaveProperty('assignmentLink');
     resultEnvelope = sealResult(runId);
     displayed = oldDisplayEnvelope;
+    expect(await list(request)).not.toHaveProperty('assignmentEntry');
     expect(await list(request)).not.toHaveProperty('assignmentLink');
     displayed = displayEnvelope;
     resultEnvelope = undefined;
