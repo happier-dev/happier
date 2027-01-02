@@ -67,6 +67,50 @@ describe('fitWorkflowStepIoPaneWidths', () => {
   });
 });
 
+describe('which column gives way', () => {
+  const centre = (fitted: { input: number; output: number }, overlay: number) => overlay - fitted.input - fitted.output;
+  const defaults = WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS;
+
+  it('gives Settings half of a pane sized to 1040, twice what a side keeps', () => {
+    const fitted = fitWorkflowStepIoPaneWidths(defaults, 1040);
+    expect(centre(fitted, 1040)).toBeGreaterThanOrEqual(520);
+    expect(fitted.input).toBeGreaterThanOrEqual(WORKFLOW_STEP_IO_SIDE_MIN_PX);
+    expect(fitted.output).toBeGreaterThanOrEqual(WORKFLOW_STEP_IO_SIDE_MIN_PX);
+  });
+
+  it('takes the room from Output before Input, and every pixel a 1024 window can spare', () => {
+    const between = fitWorkflowStepIoPaneWidths(defaults, 1200);
+    expect(between.input).toBe(defaults.input);
+    expect(between.output).toBeLessThan(between.input);
+    expect(fitWorkflowStepIoPaneWidths(defaults, 992)).toEqual({
+      input: WORKFLOW_STEP_IO_SIDE_MIN_PX,
+      output: WORKFLOW_STEP_IO_SIDE_MIN_PX,
+    });
+  });
+
+  it('keeps the width a person dragged while Settings still has its minimum', () => {
+    expect(fitWorkflowStepIoPaneWidths({ ...defaults, output: 370 }, 1040)).toEqual({
+      input: WORKFLOW_STEP_IO_SIDE_MIN_PX,
+      output: 370,
+    });
+    expect(fitWorkflowStepIoPaneWidths({ ...defaults, input: 340 }, 1040)).toEqual({
+      input: 340,
+      output: WORKFLOW_STEP_IO_SIDE_MIN_PX,
+    });
+  });
+
+  it.each(['input', 'output'] as const)('gives Settings its room beside %s alone, and reserves nothing for the column that is not there', (side) => {
+    const shown = { input: side === 'input', output: side === 'output' };
+    const other = side === 'input' ? 'output' : 'input';
+    expect(fitWorkflowStepIoPaneWidths(defaults, 1040, shown)).toEqual(defaults);
+    expect(fitWorkflowStepIoPaneWidths(defaults, 800, shown)[side]).toBe(280);
+    // A dragged width stays while Settings has its minimum, and the absent column keeps its own.
+    const dragged = { ...defaults, [side]: 370, [other]: 500 };
+    expect(fitWorkflowStepIoPaneWidths(dragged, 800, shown)).toEqual(dragged);
+    expect(fitWorkflowStepIoPaneWidths({ ...dragged, [side]: 900 }, 800, shown)[side]).toBe(800 - WORKFLOW_STEP_IO_CENTER_MIN_PX);
+  });
+});
+
 describe('resolveWorkflowStepIoPresentation', () => {
   it('recomposes into tabs on a phone and below the three-pane minimum', () => {
     expect(

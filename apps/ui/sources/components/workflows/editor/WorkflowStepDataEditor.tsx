@@ -315,6 +315,8 @@ export function WorkflowBindingRow(props: Readonly<{
         <WorkflowFieldPair
             label={props.label}
             trackKey={props.testID}
+            // The Action or Workflow names its fields, at any length: a name wraps rather than lose its end.
+            labelLines={0}
             valueRef={valueRef}
             labelAlign={drawsBindingLine ? 'bindingLine' : 'center'}
             marker={props.required === true && (binding === undefined || (binding.kind === 'literal' && isBlankWorkflowLiteral(binding.value))) ? (
@@ -365,7 +367,7 @@ export function WorkflowFieldPair(props: Readonly<{
     trackKey: string;
     marker?: React.ReactNode;
     valueRef?: React.Ref<View>;
-    /** More than one only where the value is taller than the label, so no control moves. */
+    /** More than one only where the value is taller than the label, or the name isn't ours to shorten; 0 is all of it. */
     labelLines?: number;
     /**
      * `control`: the value is a field box with lines beneath it (a Machine's outcome), so the label reads level with the

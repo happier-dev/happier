@@ -285,8 +285,11 @@ export function WorkflowStepIoOutputPane(
   );
   if (resultBlock !== null) tabs.push({ id: 'result', label: t('workflows.run.stepIo.result') });
   const format = tabs.some(tab => tab.id === props.format) ? props.format : 'preview';
+  // Too many for the heading, they stand on a line of their own as the Step tabs do, every word whole in the narrowest column.
+  const ownLine = tabs.length > HEADING_TABS_MAX;
   const formatTabs = (
-    <SegmentedTabBar compact segmentSizing="content" testIDPrefix={`${testIDPrefix}-output-format`}
+    <SegmentedTabBar compact segmentSizing="content" {...(ownLine ? { presentation: 'plain' as const, plainDensity: 'compact' as const, overflow: 'scroll' as const } : {})}
+      testIDPrefix={`${testIDPrefix}-output-format`}
       tabs={tabs} activeTabId={format} onSelectTab={props.onSelectFormat} />
   );
   const hasOutput = shownValue !== undefined || shownText !== undefined;
@@ -306,8 +309,8 @@ export function WorkflowStepIoOutputPane(
     <ScrollView ref={props.scrollRef} style={styles.scroll} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
       <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')}
         {...(format !== 'result' && pinned === null && props.runSelectors == null && run.state === 'ready' ? { note: t('workflows.run.stepIo.lastRun') } : {})}
-        {...(tabs.length > 1 && tabs.length <= HEADING_TABS_MAX ? { action: formatTabs } : {})} />
-      {tabs.length > HEADING_TABS_MAX ? <View style={styles.inset}>{formatTabs}</View> : null}
+        {...(tabs.length > 1 && !ownLine ? { action: formatTabs } : {})} />
+      {ownLine ? <View style={styles.inset}>{formatTabs}</View> : null}
       {format === 'result' && resultBlock !== null ? (
         <WorkflowStepIoResultEditor key={resultBlock.id} draftStore={props.draftStore} blockId={props.blockId}
           onChange={props.onChange} editable={props.editable} testIDPrefix={`${testIDPrefix}-output`} />

@@ -12,6 +12,7 @@ import {
  * column, the row's leading gap, a field box at its inline minimum, and the pane's own inset on both sides.
  * The Input and Output panes are side columns, so they keep the shell's side-pane minimum and preferred width.
  * Below the room for all three at their minimums the overlay stacks into one-level tabs, as on a phone.
+ * The person works in the centre, so it comes before the sides' own preferred width (`WORKFLOW_STEP_IO_CENTER_PREFERRED_PX`).
  */
 export const WORKFLOW_STEP_IO_PANE_INSET_PX =
   HAPPIER_PAGE_METRICS.cardPaddingPx;
@@ -21,6 +22,10 @@ export const WORKFLOW_STEP_IO_CENTER_MIN_PX =
   HAPPIER_PAGE_METRICS.rowLeadingGapPx +
   HAPPIER_PAGE_METRICS.fieldInlineMinWidthPx +
   2 * WORKFLOW_STEP_IO_PANE_INSET_PX;
+
+/** What the centre gets before a side takes more than its minimum: a label and its control with room for both. */
+export const WORKFLOW_STEP_IO_CENTER_PREFERRED_PX =
+  HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
 
 export const WORKFLOW_STEP_IO_SIDE_MIN_PX = DEFAULT_RIGHT_MIN_PX;
 export const WORKFLOW_STEP_IO_SIDE_PREFERRED_PX = DEFAULT_RIGHT_PREFERRED_PX;
@@ -100,16 +105,34 @@ export function resolveWorkflowStepIoPresentation(
 }
 
 /**
- * The widths drawn for a measured overlay: the remembered widths, each side giving way so the centre keeps its
- * minimum. A side never goes under its own minimum; the overlay recomposes into tabs before that would happen.
+ * The widths drawn for a measured overlay. A side nobody dragged gives way first, Output before Input, so the centre
+ * gets its preferred width; a dragged one keeps its width while the centre still has its minimum. A side never goes
+ * under its own minimum; the overlay recomposes into tabs before that would happen. A side that isn't `shown` takes no
+ * room and keeps what was remembered for it.
  */
 export function fitWorkflowStepIoPaneWidths(
   remembered: WorkflowStepIoPaneWidths,
   overlayWidthPx: number,
+  shown: Readonly<Record<keyof WorkflowStepIoPaneWidths, boolean>> = { input: true, output: true },
 ): WorkflowStepIoPaneWidths {
   const sideRoom = Math.max(0, overlayWidthPx - WORKFLOW_STEP_IO_CENTER_MIN_PX);
-  const input = Math.max(WORKFLOW_STEP_IO_SIDE_MIN_PX, remembered.input);
-  const output = Math.max(WORKFLOW_STEP_IO_SIDE_MIN_PX, remembered.output);
+  const calmRoom = Math.max(0, overlayWidthPx - WORKFLOW_STEP_IO_CENTER_PREFERRED_PX);
+  const ask = (side: keyof WorkflowStepIoPaneWidths, roomPx: number) =>
+    Math.max(
+      WORKFLOW_STEP_IO_SIDE_MIN_PX,
+      remembered[side] === WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS[side]
+        ? Math.min(remembered[side], roomPx)
+        : remembered[side],
+    );
+  if (!shown.input || !shown.output) {
+    const alone = (side: keyof WorkflowStepIoPaneWidths) =>
+      shown[side]
+        ? Math.min(ask(side, calmRoom), Math.max(WORKFLOW_STEP_IO_SIDE_MIN_PX, sideRoom))
+        : remembered[side];
+    return { input: alone('input'), output: alone('output') };
+  }
+  const output = ask('output', calmRoom - Math.max(WORKFLOW_STEP_IO_SIDE_MIN_PX, remembered.input));
+  const input = ask('input', calmRoom - output);
   if (input + output <= sideRoom)
     return input === remembered.input && output === remembered.output
       ? remembered

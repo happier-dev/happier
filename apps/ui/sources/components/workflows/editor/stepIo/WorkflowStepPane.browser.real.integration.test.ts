@@ -28,23 +28,24 @@ afterAll(async () => {
     script = '';
 });
 
+type State = 'release' | 'long-fields';
 type View = 'flow' | 'steps' | 'sentence';
-type Harness = { editorHarness: { mount: (phone: boolean, theme: 'light', state: 'release', view: View) => void } };
+type Harness = { editorHarness: { mount: (phone: boolean, theme: 'light', state: State, view: View) => void; pin: () => void } };
 const LAYER = 'workflow-editor-step-io';
 const PANE = `${LAYER}-pane`;
 const node = (id: string) => `workflow-editor-flow-node-${id}`;
 
-async function open(page: Page, view: View = 'flow', phone = false) {
+async function open(page: Page, view: View = 'flow', phone = false, state: State = 'release') {
     await page.goto(`${origin}/workflows/new`);
     await page.addScriptTag({ url: `${origin}/bundle.js` });
-    await page.evaluate(({ phone, view }) => (window as unknown as Harness).editorHarness.mount(phone, 'light', 'release', view), { phone, view });
+    await page.evaluate(({ phone, view, state }) => (window as unknown as Harness).editorHarness.mount(phone, 'light', state, view), { phone, view, state });
 }
-async function withEditor(size: Readonly<{ width: number; height: number }>, run: (page: Page) => Promise<void>, view: View = 'flow') {
+async function withEditor(size: Readonly<{ width: number; height: number }>, run: (page: Page) => Promise<void>, view: View = 'flow', state: State = 'release') {
     const page = await browser.newPage({ viewport: size });
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     try {
-        await open(page, view, size.width < 500);
+        await open(page, view, size.width < 500, state);
         await run(page);
         expect(errors).toEqual([]);
     } finally { await page.close(); }
@@ -195,6 +196,48 @@ describe('an open step over the lower part of the editor', () => {
             await expect.poll(async () => (await box(page.getByTestId(node('run-tests')).first())).bottom).toBeLessThanOrEqual(zoom.top);
             expect((await box(page.getByTestId(node('run-tests')).first())).top).toBeGreaterThanOrEqual(layer.top);
         });
+    });
+
+    it('gives Settings the room first in a narrower pane, and a dragged column keeps its width', async () => {
+        await withEditor({ width: 1440, height: 900 }, async page => {
+            await openStep(page, 'read');
+            const width = async (column: string) => (await box(page.getByTestId(`${LAYER}-${column}`))).width;
+            await drag(page, page.getByTestId(`${PANE}-resize-left`), { x: (await box(page.getByTestId(PANE))).width - 1040 });
+            await expect.poll(async () => (await box(page.getByTestId(PANE))).width).toBe(1040);
+            await expect.poll(async () => await width('centre') / await width('output-pane')).toBeGreaterThan(1.9);
+            expect(await width('centre')).toBeGreaterThan(1.9 * await width('input-pane'));
+
+            await drag(page, page.getByTestId(`${LAYER}-output-pane-resize-left`), { x: -60 });
+            const chosen = await width('output-pane');
+            expect(chosen).toBeGreaterThan(300);
+            await page.getByTestId(`${LAYER}-expand`).click();
+            await expect.poll(() => width('output-pane')).toBe(chosen);
+            await page.getByTestId(`${LAYER}-expand`).click();
+            await expect.poll(() => width('output-pane')).toBe(chosen);
+        }, 'flow', 'long-fields');
+    });
+
+    it.each([[1440, 900], [1024, 768]])('shows every field name whole in a %s by %s window', async (width, height) => {
+        await withEditor({ width, height }, async page => {
+            await openStep(page, 'read');
+            const name = page.getByTestId(`${LAYER}-centre`).getByText('For Session Pull Request', { exact: true });
+            await name.waitFor();
+            expect(await name.evaluate(element => element.scrollHeight <= element.clientHeight + 1 && element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        }, 'flow', 'long-fields');
+    });
+
+    it('names every view of an output whole in the narrowest column', async () => {
+        await withEditor({ width: 1024, height: 768 }, async page => {
+            await page.evaluate(() => (window as unknown as Harness).editorHarness.pin());
+            await openStep(page, 'read');
+            const output = page.getByTestId(`${LAYER}-output-pane`);
+            for (const view of ['Preview', 'Table', 'JSON', 'Schema']) {
+                const name = output.getByText(view, { exact: true }).first();
+                await name.waitFor();
+                expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth + 1), view).toBe(true);
+                expect((await box(name)).right, view).toBeLessThanOrEqual((await box(output)).right);
+            }
+        }, 'flow', 'long-fields');
     });
 
     it('opens a trigger in the same place, one pane at a time', async () => {

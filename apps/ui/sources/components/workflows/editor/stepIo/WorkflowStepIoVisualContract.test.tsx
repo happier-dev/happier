@@ -303,8 +303,8 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
       const width = (side: 'input' | 'output') => screen.findHostByTestId('resize-step-' + side + '-pane')!.props.style.width;
       const before = { input: width('input'), output: width('output') };
       const divider = screen.findHostByTestId('resize-step-input-pane-resize-right')!;
-      await act(async () => divider.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} }));
-      expect({ input: width('input'), output: width('output') }).toEqual({ input: before.input - 8, output: before.output });
+      await act(async () => divider.props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} }));
+      expect({ input: width('input'), output: width('output') }).toEqual({ input: before.input + 8, output: before.output });
     } finally {
       await screen.unmount();
       rememberWorkflowStepIoPaneWidth('input', null);

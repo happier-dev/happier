@@ -27,6 +27,8 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { resolveWorkflowStepOccurrencePath } from '@/components/workflows/editor/stepIo/workflowStepOccurrence';
+import { pinWorkflowOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { WorkspaceBrowserPresentation } from './WorkspaceBrowserPresentation';
 
 const catalog = resolveCompactAppDestinations({ pages: [], builtins: { workflows: true, friends: false, inbox: false, externalSessions: false } });
@@ -130,13 +132,24 @@ function releaseDraft() {
         { name: 'channel', valueType: 'string' as const, required: false, default: 'preview', description: 'Where the release is published' }] };
 }
 
-function Release(props: Readonly<{ view: WorkflowEditorView }>) {
-    const [draft, setDraft] = React.useState<WorkflowEditorDraft>(releaseDraft);
+const LONG_FIELDS_ID = 'long-fields';
+/** A step whose field names are the Action's own, longer than the editor's words. */
+function longFieldsDraft(): WorkflowEditorDraft {
+    const found = (path: string) => ({ kind: 'result' as const, producer: { blockId: 'find', scope: { kind: 'current' as const } }, path: [path] });
+    return createWorkflowEditorDraft({ draftId: LONG_FIELDS_ID, name: 'Review a pull request', blocks: [
+        { kind: 'action', id: 'find', name: 'Find the pull request', actionId: 'example.entries.find', input: { link: { kind: 'literal', value: 'https://example.com/pull/12' } } },
+        { kind: 'action', id: 'read', name: 'Read the pull request head', actionId: 'example.entries.read', input: {
+            forSessionPullRequest: { kind: 'literal', value: true }, entryRef: found('entryRef'), sourceInstanceId: found('sourceInstanceId') } },
+    ] as never });
+}
+
+function Release(props: Readonly<{ view: WorkflowEditorView; initialDraft: () => WorkflowEditorDraft }>) {
+    const [draft, setDraft] = React.useState<WorkflowEditorDraft>(props.initialDraft);
     const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
     const [view, setView] = React.useState<WorkflowEditorView>(props.view);
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget>({ machineId: HABIT_MACHINE.id, directory: '/home/me/src/happier' });
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
-    return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NODE4-5-40-40"
+    return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} pinWorkflowId={LONG_FIELDS_ID} machineName="NODE4-5-40-40"
         projectTarget={target} projectMachines={[HABIT_MACHINE]} onChangeProjectTarget={setTarget}
         selectedBlockId={selectedBlockId} onSelectBlock={selectBlock} onCustomizeBlock={selectBlock}
         view={view} onChangeView={setView} composerScope={host.composerScope} authoringFacts={host.authoringFacts}
@@ -177,7 +190,7 @@ function Editor() {
 }
 
 /** Real editor and workspace owners; only the browser viewport/theme are supplied by the fixture. */
-function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-copy' | 'habit' | 'keep-going' | 'release' | 'pristine' | 'review-builtin' | 'plan', view: WorkflowEditorView = 'steps') {
+function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-copy' | 'habit' | 'keep-going' | 'release' | 'pristine' | 'review-builtin' | 'plan' | 'long-fields', view: WorkflowEditorView = 'steps') {
     UnistylesRuntime.setAdaptiveThemes(false);
     UnistylesRuntime.setTheme(theme);
     publishAppliedActiveServerSnapshot({ serverId: 'home-a', serverUrl: location.origin, generation: 0 });
@@ -199,7 +212,7 @@ function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-co
             phone={phone} navigation={navigation.navigationForTab(tab.id)}>
             <View style={{ flex: 1, height: window.innerHeight }}>{state === 'wait' ? <Editor />
                 : state === 'habit' ? <Habit />
-                : state === 'release' ? <Release view={view} />
+                : state === 'release' || state === 'long-fields' ? <Release view={view} initialDraft={state === 'release' ? releaseDraft : longFieldsDraft} />
                 : state === 'pristine' ? <Pristine />
                 : state === 'review-builtin' ? <WorkflowBuiltinEditorHostScreen workflow="builtin:review-and-converge" />
                 : state === 'keep-going' ? <WorkflowBuiltinEditorHostScreen workflow="builtin:keep-going" />
@@ -209,4 +222,7 @@ function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-co
     }}</WorkspaceProvider></AppPaneProvider></InjectedAuthProvider></SafeAreaProvider></WorkspaceBrowserPresentation>);
 }
 
-Object.assign(globalThis, { editorHarness: { mount } });
+/** The output a person pinned for that step, as its last test returned it. */
+const pin = () => pinWorkflowOutput({ serverId: 'home-a', accountId: 'alice' }, LONG_FIELDS_ID, { occurrencePath: resolveWorkflowStepOccurrencePath(longFieldsDraft(), 'read')!,
+    output: { entry: { number: 12, title: 'Keep the Settings column wide enough to work in', state: 'open' }, head: { branch: 'fix/settings-width', commit: '4f2c9d1a7be0' }, files: 6 } });
+Object.assign(globalThis, { editorHarness: { mount, pin } });

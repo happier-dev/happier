@@ -920,7 +920,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const fitted =
     overlayWidth === null
       ? remembered
-      : fitWorkflowStepIoPaneWidths(remembered, overlayWidth);
+      : fitWorkflowStepIoPaneWidths(remembered, overlayWidth, { input: hasInput, output: hasOutput });
   const centreTabs = hasStepTab ? (
     <View style={styles.centreTabs}>
       <SegmentedTabBar<WorkflowStepIoCentreTab>
