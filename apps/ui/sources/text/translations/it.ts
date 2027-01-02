@@ -10710,7 +10710,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "Impossibile leggere l’allegato. Verifica di poterlo aprire e riprova.",
-      composerAttachmentAccountUnavailable: "Per aprire questo allegato serve il tuo account. Invialo a una sessione su uno dei tuoi computer.",
+      composerAttachmentAccountUnavailable: "Per aprire questo allegato serve il tuo account. Invialo a una sessione su uno dei tuoi computer con accesso completo.",
       composerAttachmentPluginUnavailable: "Impossibile leggere l’allegato. Controlla o aggiorna il relativo plugin sul computer della sessione e riprova.",
       retryAttachment: "Riprova",
       outputLimit: 'L’agente si è fermato dopo aver raggiunto il limite di output.',

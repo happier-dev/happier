@@ -10524,7 +10524,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         runtimeFailure: {
           composerAttachmentUnreadable: "Der Anhang konnte nicht gelesen werden. Prüfe, ob du ihn öffnen kannst, und versuche es erneut.",
-          composerAttachmentAccountUnavailable: "Zum Öffnen dieses Anhangs ist dein Konto erforderlich. Sende ihn an eine Sitzung auf einem deiner eigenen Computer.",
+          composerAttachmentAccountUnavailable: "Zum Öffnen dieses Anhangs ist dein Konto erforderlich. Sende ihn an eine Sitzung auf einem deiner eigenen Computer mit vollem Zugriff.",
           composerAttachmentPluginUnavailable: "Der Anhang konnte nicht gelesen werden. Prüfe oder aktualisiere das Plugin auf dem Sitzungscomputer und versuche es erneut.",
           retryAttachment: "Erneut versuchen",
           outputLimit: 'Der Agent hat sein Ausgabelimit erreicht und angehalten.',

@@ -10476,7 +10476,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "No se pudo leer el adjunto. Comprueba que puedes abrirlo y vuelve a intentarlo.",
-      composerAttachmentAccountUnavailable: "Este adjunto necesita tu cuenta para abrirse. Envíalo a una sesión en uno de tus propios equipos.",
+      composerAttachmentAccountUnavailable: "Este adjunto necesita tu cuenta para abrirse. Envíalo a una sesión en uno de tus propios equipos con acceso completo.",
       composerAttachmentPluginUnavailable: "No se pudo leer el adjunto. Revisa o actualiza su complemento en el equipo de la sesión y vuelve a intentarlo.",
       retryAttachment: "Volver a intentar",
       outputLimit: 'El agente se detuvo al alcanzar su límite de salida.',

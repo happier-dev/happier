@@ -11110,7 +11110,7 @@ const enSession = {
   },
   runtimeFailure: {
     composerAttachmentUnreadable: "Couldn’t read the attachment. Check that you can open it, then try again.",
-    composerAttachmentAccountUnavailable: "This attachment needs your Account to open. Send it to a Session on one of your own computers.",
+    composerAttachmentAccountUnavailable: "This attachment needs your Account to open. Send it to a Session on one of your own computers with full access.",
     composerAttachmentPluginUnavailable: "Couldn’t read the attachment. Check or update its plugin on the session computer, then try again.",
     retryAttachment: "Try again",
     outputLimit: 'The agent stopped at its output limit.',

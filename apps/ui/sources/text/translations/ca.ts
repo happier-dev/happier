@@ -9796,7 +9796,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         runtimeFailure: {
           composerAttachmentUnreadable: "No s’ha pogut llegir el fitxer adjunt. Comprova que el pots obrir i torna-ho a provar.",
-          composerAttachmentAccountUnavailable: "Aquest fitxer adjunt necessita el teu compte per obrir-se. Envia’l a una sessió en un dels teus ordinadors.",
+          composerAttachmentAccountUnavailable: "Aquest fitxer adjunt necessita el teu compte per obrir-se. Envia’l a una sessió en un dels teus ordinadors amb accés complet.",
           composerAttachmentPluginUnavailable: "No s’ha pogut llegir el fitxer adjunt. Comprova o actualitza el connector a l’ordinador de la sessió i torna-ho a provar.",
           retryAttachment: "Torna-ho a provar",
           outputLimit: 'L’agent s’ha aturat en arribar al límit de sortida.',

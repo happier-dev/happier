@@ -8932,7 +8932,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           },
           runtimeFailure: {
             composerAttachmentUnreadable: "無法讀取附件。請確認可以開啟附件，然後再試一次。",
-            composerAttachmentAccountUnavailable: "開啟這個附件需要使用你的帳號。請將它傳送到你自己的電腦上的工作階段。",
+            composerAttachmentAccountUnavailable: "開啟這個附件需要使用你的帳號。請將它傳送到你自己的、具有完整存取權的電腦上的工作階段。",
             composerAttachmentPluginUnavailable: "無法讀取附件。請在執行工作階段的電腦上檢查或更新此附件的外掛程式，然後再試一次。",
             retryAttachment: "再試一次",
             outputLimit: '代理程式已達到輸出上限，因此停止。',
