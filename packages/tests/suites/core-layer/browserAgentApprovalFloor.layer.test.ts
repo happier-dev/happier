@@ -11,9 +11,9 @@ import {
   type ApprovalRequest,
   type RuntimeActionExecute,
 } from '@happier-dev/protocol';
-import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createActionExecutorBoundaryFixture } from '../../src/testkit/actionExecutorBoundary';
 
 /**
@@ -23,9 +23,8 @@ import { createActionExecutorBoundaryFixture } from '../../src/testkit/actionExe
  * from the danger SSOT and is actually ENFORCED by the assembled action executor — not merely
  * declared in a policy table. It drives the REAL protocol `createActionExecutor` wired exactly as
  * production (`apps/ui/.../defaultActionExecutor.ts`) routes approvals through
- * the shared approval router with host-provided settings. The only stubbed seams are the two real SYSTEM boundaries:
- *   - the runtime-action leaf (the daemon RPC transport), and
- *   - the approvals store (persistence/await transport).
+ * the shared approval router with host-provided settings. The stubbed system boundaries are
+ * the daemon RPCs for review preparation and execution, and the approvals store.
  * There are NO internal mocks: the executor, the approval-routing logic, the danger-floor derivation
  * and every ActionSpec are the production singletons.
  *
@@ -139,23 +138,31 @@ const EXECUTOR_DRIVE_LEAF_RESULT = {
 /**
  * Builds the production-wired executor. The host supplies its settings to the shared approval router,
  * exactly as `defaultActionExecutor.ts` does. The
- * runtime leaf and approvals store are the only seams provided, and they ARE the system boundaries
- * (RPC + persistence). Every other dep is a rejecting stub so an accidental extra dependency surfaces.
+ * fixture supplies the native review and launch RPCs and the approvals store. Every other required host
+ * boundary rejects so an unexpected dependency surfaces.
  */
 function createProductionWiredExecutor(input: Readonly<{
   runtimeLeaf: RuntimeActionExecute;
   onApprovalsCreate: () => void;
-  onApprovalsWait: () => void;
 }>) {
-  const coordinator = createBlockingApprovalCoordinator();
   const cancellation = new AbortController();
   const store: { request: ApprovalRequest | null } = { request: null };
-  let announceWaiter!: () => void;
-  const waiting = new Promise<void>(resolve => { announceWaiter = resolve; });
   const executor = createActionExecutor(createActionExecutorBoundaryFixture({
     runtimeActionExecute: input.runtimeLeaf,
+    prepareLocalServiceStartApproval: async ({ input: request }) => {
+      const workspace = { serverId: 'home', machineId: request.machineId, workspaceId: 'workspace', rootPath: '/project' };
+      return LocalServiceStartApprovalReviewV1Schema.parse({
+        request: { ...request, workspace, declaration: { workspaceRefId: workspace.workspaceId,
+          selection: { kind: 'manifest', name: 'web' } } },
+        target: workspace,
+        reviewedEffect: { command: 'serve web' },
+        reviewedEffectDigest: 'a'.repeat(64),
+        setup: { required: false, project: { serverId: workspace.serverId, projectId: 'project' },
+          reviewedEffect: { commands: [] }, reviewedEffectDigest: 'no-setup-required' },
+      });
+    },
     // Persistence and daemon authorization/IO are boundaries. Decision admission,
-    // subject transitions and the blocking coordinator remain real.
+    // subject transitions and replay remain real.
     isApprovalExecutionOriginCurrent: async () => true,
     approvalsCreate: async ({ request }) => {
       store.request = StoredApprovalRequestSchema.parse(request);
@@ -168,27 +175,17 @@ function createProductionWiredExecutor(input: Readonly<{
       const transition = decideApprovalRequestTransition(store.request, request);
       if (!transition.ok) return transition;
       store.request = StoredApprovalRequestSchema.parse(request);
-      coordinator.notifyApprovalUpdated({ artifactId: 'approval_floor_e2e', request: store.request });
       return { ok: true };
-    },
-    approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
-    approvalsWaitForDecision: async args => {
-      const pending = coordinator.waitForDecision({ ...args, readRequest: async () => store.request,
-        subscribeChanges: listener => coordinator.subscribeApprovalChanges(listener) });
-      input.onApprovalsWait();
-      announceWaiter();
-      const decision = await pending;
-      return { ...decision, request: StoredApprovalRequestSchema.parse(decision.request) };
     },
     readActionsSettings: () => EMPTY_SETTINGS,
   }));
   const context = { serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
     actionRequestId: 'launcher-1', actionCaller: { kind: 'host' as const },
     defaultSessionId: 'session', defaultSessionMachineId: EXECUTOR_DRIVE_INPUT.machineId, signal: cancellation.signal };
-  return { executor, waiting,
+  return { executor,
     agent: { ...context, surface: 'agent' as const, authority: 'account_automation' as const },
     person: { ...context, surface: 'ui' as const, authority: 'present_user' as const },
-    dispose() { cancellation.abort(); coordinator.dispose('test_finished'); },
+    dispose() { cancellation.abort(); },
   };
 }
 
@@ -244,32 +241,25 @@ describe('core layer: agent approval floor enforced by the assembled executor', 
   it('gates a real danger verb behind approval on agent — rejected → runtime leaf never runs', async () => {
     let leafCalls = 0;
     let created = 0;
-    let waited = 0;
     const fixture = createProductionWiredExecutor({
       runtimeLeaf: async () => {
         leafCalls += 1;
         return EXECUTOR_DRIVE_LEAF_RESULT;
       },
       onApprovalsCreate: () => { created += 1; },
-      onApprovalsWait: () => { waited += 1; },
     });
 
-    const pending = fixture.executor.execute(EXECUTOR_DRIVE_ACTION_ID, EXECUTOR_DRIVE_INPUT, fixture.agent);
-    await Promise.race([fixture.waiting, pending.then(result => {
-      throw new Error(result.ok ? 'approval_waiter_missing' : result.errorCode);
-    })]);
+    const proposal = await fixture.executor.execute(EXECUTOR_DRIVE_ACTION_ID, EXECUTOR_DRIVE_INPUT, fixture.agent);
+    expect(proposal).toMatchObject({ ok: true, result: { kind: 'approval_request_created',
+      artifactId: 'approval_floor_e2e', actionId: EXECUTOR_DRIVE_ACTION_ID } });
+    expect(created).toBe(1);
+    expect(leafCalls).toBe(0);
     expect(await fixture.executor.execute('approval.request.decide', {
       artifactId: 'approval_floor_e2e', decision: 'reject',
-    }, fixture.person)).toMatchObject({ ok: true });
-    const result = await pending;
+    }, fixture.person)).toMatchObject({ ok: true, result: { status: 'rejected' } });
     fixture.dispose();
 
-    // OUTCOME: the agent dispatch was diverted into the approvals store BEFORE the leaf, and the
-    // leaf is gated behind the (rejected) decision.
-    expect(created).toBe(1);
-    expect(waited).toBe(1);
     expect(leafCalls).toBe(0);
-    expect(result).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
   });
 
   it('runs the same danger verb directly on ui — no approval prompt', async () => {
@@ -281,7 +271,6 @@ describe('core layer: agent approval floor enforced by the assembled executor', 
         return EXECUTOR_DRIVE_LEAF_RESULT;
       },
       onApprovalsCreate: () => { created += 1; },
-      onApprovalsWait: () => {},
     });
 
     const result = await fixture.executor.execute(EXECUTOR_DRIVE_ACTION_ID, EXECUTOR_DRIVE_INPUT, fixture.person);
@@ -297,31 +286,25 @@ describe('core layer: agent approval floor enforced by the assembled executor', 
   it('runs the danger verb on agent once approval is granted', async () => {
     let leafCalls = 0;
     let created = 0;
-    let waited = 0;
     const fixture = createProductionWiredExecutor({
       runtimeLeaf: async () => {
         leafCalls += 1;
         return EXECUTOR_DRIVE_LEAF_RESULT;
       },
       onApprovalsCreate: () => { created += 1; },
-      onApprovalsWait: () => { waited += 1; },
     });
 
-    const pending = fixture.executor.execute(EXECUTOR_DRIVE_ACTION_ID, EXECUTOR_DRIVE_INPUT, fixture.agent);
-    await Promise.race([fixture.waiting, pending.then(result => {
-      throw new Error(result.ok ? 'approval_waiter_missing' : result.errorCode);
-    })]);
+    const proposal = await fixture.executor.execute(EXECUTOR_DRIVE_ACTION_ID, EXECUTOR_DRIVE_INPUT, fixture.agent);
+    expect(proposal).toMatchObject({ ok: true, result: { kind: 'approval_request_created',
+      artifactId: 'approval_floor_e2e', actionId: EXECUTOR_DRIVE_ACTION_ID } });
+    expect(created).toBe(1);
     expect(leafCalls).toBe(0);
     expect(await fixture.executor.execute('approval.request.decide', {
       artifactId: 'approval_floor_e2e', decision: 'approve',
-    }, fixture.person)).toMatchObject({ ok: true });
-    const result = await pending;
+    }, fixture.person)).toMatchObject({ ok: true, result: { status: 'executed',
+      execution: { ok: true, result: { status: 'succeeded', targetId: EXECUTOR_DRIVE_INPUT.targetId } } } });
     fixture.dispose();
 
-    // OUTCOME: approval was still required (created + awaited), then the leaf ran post-approval.
-    expect(created).toBe(1);
-    expect(waited).toBe(1);
     expect(leafCalls).toBe(1);
-    expect(result).toMatchObject({ ok: true, result: { status: 'succeeded', targetId: EXECUTOR_DRIVE_INPUT.targetId } });
   });
 });
