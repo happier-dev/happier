@@ -11,7 +11,6 @@ import {
   useSessionAuthoringFieldSummary,
 } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { WORKFLOW_SETTING_IDS, WORKFLOW_SETTINGS } from '@/components/settings/levels/offeredLeveledSettings';
 import { describeOwnWorkSettings, WorkSettingField, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { FieldValueText } from '@/components/ui/forms/FieldValueText';
@@ -36,7 +35,7 @@ import {
 } from './workflowEditorDraftStore';
 import { WorkflowInputsEditor } from './WorkflowInputsEditor';
 import { WorkflowCardGutterRow, WorkflowKindCard } from './WorkflowKindCard';
-import { useWorkflowMoreSettingsSummary, WorkflowMoreSettings, WorkflowSettingsFoldHead, type WorkflowTriggerDispatchControl } from './WorkflowMoreSettings';
+import { useWorkflowMoreSettingsSummary, WORKFLOW_WHO_SESSION_FIELDS, WorkflowMoreSettings, WorkflowSettingsFoldHead, type WorkflowTriggerDispatchControl } from './WorkflowMoreSettings';
 import { WorkflowMachinePresetReviewProvider } from './WorkflowRunEndEffectField';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import {
@@ -60,8 +59,7 @@ import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentat
  * "Who runs it" when every step chooses its own engine: what steps still inherit that no engine decides.
  * The connected service and permissions belong to an Agent, so without the workflow's engine they say nothing.
  */
-const SESSION_FIELDS_WITHOUT_ENGINE: typeof SESSION_COMPOSER_CHIP_FIELDS = Object.freeze(['approvalProfileId', 'profileId']);
-const SESSION_FIELDS_WITH_ENGINE: typeof SESSION_COMPOSER_CHIP_FIELDS = Object.freeze([...SESSION_COMPOSER_CHIP_FIELDS, 'profileId']);
+const SESSION_FIELDS_WITHOUT_ENGINE: typeof WORKFLOW_WHO_SESSION_FIELDS = Object.freeze(['approvalProfileId', 'profileId']);
 
 const styles = StyleSheet.create((theme) => ({
   /** One meaning per group (lab round 1116: Where it runs, Who runs it, Each step, Workflow inputs), a hairline between them. */
@@ -208,7 +206,7 @@ export function WorkflowHowAndWhereCard(
   const restOpen = !foldsRest || props.expanded === true;
   // What the person set beside the sentence, so nothing chosen folds away without a trace.
   const whoFields = React.useMemo(
-    () => SESSION_FIELDS_WITH_ENGINE.filter((field) => field !== 'agentTarget' && Object.hasOwn(defaults, field)),
+    () => WORKFLOW_WHO_SESSION_FIELDS.filter((field) => field !== 'agentTarget' && Object.hasOwn(defaults, field)),
     [defaults],
   );
   const whoSummary = useSessionAuthoringFieldSummary({
@@ -349,7 +347,8 @@ export function WorkflowHowAndWhereCard(
   );
   // Workflow settings: where an Agent runs follows the Agent (lab io-wfset).
   const runsInBesideAgent = props.flat === true && props.showsWorkflowAgent;
-  const whoFieldsShown = props.showsWorkflowAgent || props.usesApprovalProfile === true;
+  // A Preset already chosen always shows, like an approval profile, so it can be changed.
+  const whoFieldsShown = props.showsWorkflowAgent || props.usesApprovalProfile === true || defaults.profileId !== undefined;
   const whoControls = !whoFieldsShown ? null : <>
     <SessionAuthoringControls
       // What can't be changed here reads as name and value, like Runs in below (M7).
@@ -361,7 +360,7 @@ export function WorkflowHowAndWhereCard(
       inheritsUnsetValues
       {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
       disabled={readOnly}
-      fields={props.showsWorkflowAgent ? SESSION_FIELDS_WITH_ENGINE : SESSION_FIELDS_WITHOUT_ENGINE}
+      fields={props.showsWorkflowAgent ? WORKFLOW_WHO_SESSION_FIELDS : SESSION_FIELDS_WITHOUT_ENGINE}
       values={values}
       engine={readWorkflowEngineChoiceV1(defaults)}
       workflowRoles={roles}

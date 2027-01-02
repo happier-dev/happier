@@ -52,12 +52,12 @@ import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspecto
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { describeWorkflowPullRequestChoices } from './useWorkflowPullRequestChoices';
 
-/**
- * The long tail every step inherits, in the registry's order: every Session field beside the engine
- * except the four "Who runs it" shows.
- */
+/** What "Who runs it" shows, the Preset included. */
+export const WORKFLOW_WHO_SESSION_FIELDS: readonly SessionAuthoringFieldId[] = Object.freeze([...SESSION_COMPOSER_CHIP_FIELDS, 'profileId']);
+
+/** The long tail every step inherits, in the registry's order: every Session field beside the engine that "Who runs it" leaves. */
 const MORE_SESSION_FIELDS: readonly SessionAuthoringFieldId[] = Object.freeze(
-  WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE.filter((field) => !SESSION_COMPOSER_CHIP_FIELDS.includes(field)),
+  WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE.filter((field) => !WORKFLOW_WHO_SESSION_FIELDS.includes(field)),
 );
 
 const styles = StyleSheet.create((theme) => ({

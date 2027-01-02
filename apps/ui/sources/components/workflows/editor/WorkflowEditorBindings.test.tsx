@@ -1754,16 +1754,18 @@ describe('workflow editor declared bindings', () => {
 
 describe('How and where it runs sentence (QA-WAVE-1115)', () => {
     const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const renderCard = async (defaults: Record<string, unknown>, showsWorkflowAgent: boolean) => {
+    const renderCard = async (defaults: Record<string, unknown>, showsWorkflowAgent: boolean, phone?: Readonly<{ expanded: boolean }>) => {
         const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'sentence', name: 'Workflow', definition });
         const { WorkflowHowAndWhereCard } = await import('./WorkflowHowAndWhereCard');
         const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+        const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
         return renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable({ ...base, defaults: { ...base.defaults, ...defaults } })}
             onChange={() => {}} documentEditable showsWorkflowAgent={showsWorkflowAgent} accountLifetime={null} whereRef={React.createRef()}
             projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
             executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined}
-            authoringFacts={{ agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude' }] }}
-            expanded={false} onExpandedChange={() => {}} testIDPrefix="sentence" />);
+            authoringFacts={{ agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude' }], profiles: [{ id: 'kiln-job', label: 'Kiln job' }] }}
+            expanded={phone?.expanded ?? false} onExpandedChange={() => {}} testIDPrefix="sentence" />, { wrapper: ({ children }: React.PropsWithChildren) =>
+            <WorkflowDocumentGridContext.Provider value={phone ? 'compact' : 'wide'}>{children}</WorkflowDocumentGridContext.Provider> });
     };
     const summary = (screen: Awaited<ReturnType<typeof renderCard>>) => String(screen.findByTestId('sentence-how-where-summary')?.props.children);
 
@@ -1806,6 +1808,16 @@ describe('How and where it runs sentence (QA-WAVE-1115)', () => {
         expect(saved?.defaults.profileId).toBe('guest-preset');
         expect(saved?.blocks[0]).toMatchObject({ execution: { roleId: 'local_builder' } });
         expect(saved && resolveEffectiveWorkflowStepExecution(saved, step).profileId).toBe('guest-preset');
+    });
+
+    it.each([true, false])('names and offers the chosen Preset once (an Agent step uses it: %s)', async (showsWorkflowAgent) => {
+        const defaults = { profileId: 'kiln-job' };
+        const closed = await renderCard(defaults, showsWorkflowAgent, { expanded: false });
+        expect.soft(summary(closed).match(/Kiln job/g)).toEqual(['Kiln job']);
+        const opened = await renderCard(defaults, showsWorkflowAgent, { expanded: true });
+        await opened.pressByTestIdAsync('sentence-more-settings-toggle');
+        expect(['sentence-header-engine-profileId', 'sentence-more-settings-session-profileId']
+            .filter(id => opened.findByTestId(id) !== null)).toEqual(['sentence-header-engine-profileId']);
     });
 
     it('leaves the Agent out until the workflow chooses one, and when no step uses it', async () => {
