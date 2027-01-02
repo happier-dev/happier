@@ -73,6 +73,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     emitWhenAllNative?: ConnectedServicesParams['emitWhenAllNative'];
     useExactModelProbeBindings?: ConnectedServicesParams['useExactModelProbeBindings'];
     modelSelection?: ConnectedServicesParams['modelSelection'];
+    switchProviderModelForConnectedAccount?: ConnectedServicesParams['switchProviderModelForConnectedAccount'];
     providerSources?: ConnectedServicesParams['providerSources'];
     providerSourcesPending?: boolean;
     routeSources?: ConnectedServicesParams['routeSources'];
@@ -137,6 +138,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         connectedServicesBindingsPayload, nativeCatalogConnectedServices, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent, sessionCredential, connectedServicesRecoveryAction, routePresentation, startAccount, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity } = useNewSessionConnectedServices({
         modelSelection: params.modelSelection,
+        switchProviderModelForConnectedAccount: params.switchProviderModelForConnectedAccount,
         emitWhenAllNative: params.emitWhenAllNative,
         useExactModelProbeBindings: params.useExactModelProbeBindings,
         providerSources: params.providerSources,

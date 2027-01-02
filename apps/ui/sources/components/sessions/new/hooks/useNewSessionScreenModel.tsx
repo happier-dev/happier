@@ -125,6 +125,7 @@ import {
 } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
 import { readExactActiveParentTurn, type ExactTurnAutomationPrefill } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
+import { getAgentStaticModels } from '@happier-dev/agents/models';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import {
@@ -2312,6 +2313,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setModelSelection(selection);
         rememberCurrentEngineSelection({ modelSelection: selection });
     }, [rememberCurrentEngineSelection, setModelSelection, setSelectedTeamCredentialModel]);
+    // A model choice also commits the Agent on screen, even if it was inherited.
+    const chooseAgentOnScreen = React.useCallback(() => {
+        setBackendTarget(currentEngineSelectionRef.current.backendTarget);
+    }, [currentEngineSelectionRef, setBackendTarget]);
+    const applyLocalModelSelection = React.useCallback((selection: SessionModelSelection | null) => {
+        if (creationProfile) {
+            // Host-restricted choices update the draft alone.
+            setSelectedTeamCredentialModel(null);
+            setModelSelection(selection);
+        } else {
+            chooseAgentOnScreen();
+            setModelSelectionAndRemember(selection);
+        }
+    }, [chooseAgentOnScreen, creationProfile, setModelSelection, setModelSelectionAndRemember, setSelectedTeamCredentialModel]);
     const pickerModelSelection = React.useMemo(() => sessionModelPickerValueFromRef(modelSelection?.ref), [modelSelection]);
     const selectedAccountPurpose = pickerModelSelection && 'source' in pickerModelSelection ? pickerModelSelection.purpose : undefined;
     const selectedConnectedAccount = selectedAccountPurpose !== undefined;
@@ -2577,6 +2592,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onRefresh: refreshCliAvailability,
         };
     }, [cliAvailabilityProbePhase, refreshCliAvailability, selectedMachineId]);
+    const switchProviderModelForConnectedAccount = useEventCallback(() => {
+        const ref = currentEngineSelectionRef.current.modelSelection?.ref;
+        if (!ref) return;
+        const { agentTargetKey, modelId } = ref;
+        // Inventory depends on the selected credential. Use the rows the picker already knows.
+        const knownNativeModel = modelId !== 'default' && (nativeModelOptions.some(option => option.value === modelId)
+            || (staticAgentId != null && getAgentStaticModels(staticAgentId, { catalogOnly: true }).some(option => option.id === modelId)));
+        applyLocalModelSelection(knownNativeModel
+            ? createPersonalSessionModelSelection({ agentTargetKey, providerConnectionId: null, modelId }, Date.now())
+            : null);
+    });
     const applyTeamCredentialPolicy = React.useCallback((resource: TeamCredentialResourceCatalogEntryV1) => {
         if (resource.teamId === null || resource.sessionUsePolicy === 'personal_allowed') return;
         accessDraftState.applyTeamCredentialPolicy(
@@ -2611,6 +2637,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         readProviderIdentity,
     } = useNewSessionConnectedServicesAgentOptions({
         requestAccountPicker,
+        switchProviderModelForConnectedAccount,
         managedSessionDefaults: managedSessionDefaults.read.context,
         sourceSessionAccounts,
         setupConnectedAccounts: preset && 'connectedAccounts' in preset ? preset.connectedAccounts : undefined,
@@ -2828,6 +2855,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             }))
             : null,
     });
+
+    const nativeModelOptions = creationProfile?.modelCatalog?.nativeModels ?? modelOptions;
 
     // A native inventory read cannot reconcile settings for a different launch credential.
     const connectedAccountSelected = Object.values(connectedServicesBindingsPayload?.bindingsByServiceId ?? {})
@@ -3135,9 +3164,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             selectCloudPlacement: entry => setCloudModeForTarget(entry.backendTargetKey, true),
             setSessionMode: setAcpSessionModeIdAndRemember, setConfigOption: setAcpConfigOptionOverrideAndRemember }),
         applyModelIntent: async intent => {
-            // A model chosen for the Agent on screen chooses that Agent too: a default nobody chose may still move to
-            // another Agent once the computer answers, which dropped the model.
-            const chooseAgentOnScreen = () => setBackendTarget(currentEngineSelectionRef.current.backendTarget);
             if (intent.kind === 'team') {
                 if (intent.selection) return await selectTeamCredentialModel(intent.selection);
                 setSelectedTeamCredentialModel(null);
@@ -3157,14 +3183,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         : intent.ref?.source === 'account_provider_connection'
                             ? { v: 2 as const, updatedAt: Date.now(), ref: intent.ref }
                             : null;
-                if (creationProfile) {
-                    // Host-restricted choices update this draft, not the Account's remembered engine selection.
-                    setSelectedTeamCredentialModel(null);
-                    setModelSelection(selection);
-                } else {
-                    chooseAgentOnScreen();
-                    setModelSelectionAndRemember(selection);
-                }
+                applyLocalModelSelection(selection);
             }
             return true;
         },
@@ -3237,7 +3256,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             connectedServices: readsAccountModelCatalog ? undefined : browseConnectedServices,
             includeProviderConnectedAccounts: !readsAccountModelCatalog,
             sourceBrowse: !hostCatalog && providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId } : undefined,
-            nativeModels: hostCatalog?.nativeModels ?? modelOptions,
+            nativeModels: nativeModelOptions,
             providerGroups: projection?.groups ?? [],
             hiddenNativeModelKeys,
             providerProjectionAuthoritative: hostCatalog !== undefined ? hostCatalog.providerProjection !== null : providerModelProjection.status === 'success',
@@ -3255,7 +3274,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canEnterCustomNativeValue: supportsFreeformModelSelectionForSession(selectedUiAgentType, null),
             onSelect: selectCreationModel,
         };
-    }, [browseConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
+    }, [browseConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, nativeModelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.shownData, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,

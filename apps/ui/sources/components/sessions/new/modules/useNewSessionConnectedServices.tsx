@@ -139,6 +139,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
   /** `false` where the Agent runs without the computer's own sign-in. */
   includeNativeAuthOption?: boolean;
   modelSelection?: RouteSelection;
+  switchProviderModelForConnectedAccount?: () => void;
   providerSources?: readonly ProviderRouteSource[];
   /** The selected source is still being read, so its absence from `providerSources` says nothing yet. */
   providerSourcesPending?: boolean;
@@ -533,12 +534,19 @@ export function useNewSessionConnectedServices(params: Readonly<{
       if (!admitted) return;
       params.applyTeamCredentialPolicy?.(admitted.resource);
     }
+    // An account the Provider's model doesn't replace is used beside that model.
+    const replacesProviderModel = !selectedProviderRoute?.ready || selectedProviderRoute.suppressedConnectedServiceIds
+      .some(suppressedId => resolveQualifiedConnectedAccountServiceKey(suppressedId) === serviceId);
+    if (selectedProviderConnectionId && binding.source === 'connected' && replacesProviderModel) {
+      params.switchProviderModelForConnectedAccount?.();
+    }
     const next = { ...bindingsForSelectionRef.current, [serviceId]: binding };
     bindingsForSelectionRef.current = next;
     setOptimisticAuthored({ contextKey: authoredContextKey, options: agentOptionState });
     setAgentOptionStateForCurrentAgent(CONNECTED_SERVICES_BINDINGS_KEY, next);
     setOptimisticBindings({ contextKey: authoredContextKey, bindings: next });
-  }, [agentOptionState, authoredContextKey, onSelectSetupAccount, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
+  }, [agentOptionState, authoredContextKey, onSelectSetupAccount, params.applyTeamCredentialPolicy,
+    params.switchProviderModelForConnectedAccount, selectedProviderConnectionId, selectedProviderRoute, setAgentOptionStateForCurrentAgent]);
 
   const presentConnectedAccountPoolFailure = React.useCallback((
     failure: Exclude<SessionSpawnNewResultV1, { type: 'success' }>,

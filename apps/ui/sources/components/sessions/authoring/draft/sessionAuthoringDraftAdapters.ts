@@ -1516,7 +1516,11 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
 }
 
 type OrdinarySessionStartParams = SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>
-    & Readonly<{ selectedDirectoryPath?: string; authoredConnectedServices?: ConnectedServiceBindingsV2 | null }>;
+    & Readonly<{
+        selectedDirectoryPath?: string;
+        authoredConnectedServices?: ConnectedServiceBindingsV2 | null;
+        modelSelectionForPersistence?: SessionAuthoringDraft['modelSelection'];
+    }>;
 
 type SessionStartAuthoredFields = Readonly<{
     directory: boolean;
@@ -1580,6 +1584,9 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
                 ...(model ? {} : { model: { ...configuration.model, value: null,
                     selectionSource: model === null ? 'explicit' as const : 'inherited' as const } }),
             } : undefined,
+        } : params.modelSelectionForPersistence === null && configuration.model.value === null ? {
+            // An authored Agent default must survive applying Account defaults at Send.
+            configuration: { ...configuration, model: { ...configuration.model, selectionSource: 'explicit' as const } },
         } : {}),
         ...(connectedServices !== undefined ? selectAuthoredCredentialOperands(params.draft, connectedServices) : {}),
         directory,

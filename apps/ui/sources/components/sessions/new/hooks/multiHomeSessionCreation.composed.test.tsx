@@ -684,6 +684,7 @@ describe('multi-Home Session creation composition', () => {
         useEncryptedMachineRow?: boolean;
         additionalMachine?: Readonly<{ id: string; host: string; overrides?: Partial<import('@/sync/domains/state/storageTypes').Machine> }>;
         routeMachineId?: string;
+        computerOwner?: NonNullable<Machine['access']>['custodian'];
         operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
         managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
     }>) {
@@ -697,6 +698,9 @@ describe('multi-Home Session creation composition', () => {
         if (params.targetServerId) {
             const machine = createMachineFixture({
                 id: params.routeMachineId ?? 'machine-b',
+                ...(params.computerOwner ? { isShared: true, accessClass: 'full', access: {
+                    custodian: params.computerOwner, role: 'use', resourceMode: 'plain', accessState: 'ready',
+                } } : {}),
                 ...(params.managedInputRuntime ? { managedInputRuntime: params.managedInputRuntime } : {}),
                 ...(params.authoringOriginAtBirth || params.operationProtocolCapabilities ? { operationProtocolCapabilities: {
                     ...(params.authoringOriginAtBirth ? { sessionSpawnAuthoringOrigin: { protocolVersions: [1] } } : {}),
@@ -723,7 +727,7 @@ describe('multi-Home Session creation composition', () => {
             const boundary = await createSessionCreationActionHttpBoundary({
                 account, machineId: machine.id, machine, tokenEpoch: 1,
                 readWorkspaceSyncSource: sourceId => workspaceSyncSources.get(sourceId),
-                custodian: { accountId: account.accountId, displayName: 'Machine owner' },
+                custodian: params.computerOwner ?? { accountId: account.accountId, displayName: 'Machine owner' },
                 prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: account.credentials.token, sessionId: '', mode: accountMode, ctx: null },
                     { serverId: targetProfile.serverIdentityId!, serverHttpBaseUrl: targetProfile.serverUrl }, {
                         spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
@@ -4472,6 +4476,231 @@ describe('multi-Home Session creation composition', () => {
             const remote = receiver?.requests[0]?.remote;
             const poolAtStart = remote?.invocation?.sessionCreationDefaults?.multiProviderPool?.id ?? null;
             expect(poolAtStart).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { computer: 'own', model: 'known', destination: 'account' },
+        { computer: 'shared', model: 'known', destination: 'account' },
+        { computer: 'own', model: 'unknown', destination: 'account' },
+        { computer: 'shared', model: 'unknown', destination: 'account' },
+        { computer: 'own', model: 'known', destination: 'pool' },
+        { computer: 'shared', model: 'known', destination: 'pool' },
+        { computer: 'own', model: 'unknown', destination: 'pool' },
+        { computer: 'shared', model: 'unknown', destination: 'pool' },
+        { computer: 'own', model: 'beside-account', destination: 'account' },
+    ] as const)('starts with the picked native account and model ($computer computer, $model model, $destination)', async ({ computer, model, destination }) => {
+        const keepsProviderModel = model === 'beside-account';
+        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+        const { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+        const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+        const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugin-sdk/connected-accounts');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { ActionListSection } = await import('@/components/ui/lists/ActionListSection');
+        const { AgentInput } = await import('@/components/sessions/agentInput/AgentInput');
+        const { getConnectedServicesAuthActionChipPlacement } = await import('@/components/sessions/agentInput/definitions/agentInputActionChipPlacements');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const targetKey = buildBackendTargetKeyV2(agentTarget);
+        const service = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
+        const serviceKey = buildQualifiedPluginContributionKey(service);
+        const modelId = model === 'known' ? 'claude-opus-4-8' : 'provider-only-model';
+        const accounts = [
+            { ref: { service, accountId: 'saved-key' }, label: 'Anthropic team' },
+            { ref: { service, accountId: 'chosen-key' }, label: 'Review account' },
+        ] as const;
+        const isPool = destination === 'pool';
+        const destinationLabel = isPool ? 'Review pool' : accounts[1].label;
+        const expectedBinding = isPool
+            ? { source: 'connected', selection: 'group', groupId: 'review-pool' }
+            : { source: 'connected', selection: 'profile', profileId: accounts[1].ref.accountId };
+        const profile = AccountProfileSchema.parse({ id: 'account-a',
+            connectedAccountsV4: accounts.map(({ ref, label }) => ({
+                ref, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+                status: 'connected', kind: 'token', authenticationModeId: 'api-key',
+                configurationReady: true, configurationRevision: null, displayName: label, providerIdentity: {}, expiresAt: null,
+            })),
+            connectedAccountGroupsV4: isPool ? [{
+                v: 1, ref: { service, groupId: 'review-pool' }, incarnation: 'review-pool:1',
+                displayName: destinationLabel, policy: {}, activeConnectedAccountId: accounts[1].ref.accountId,
+                generation: 1, runtimeStateRevision: 1, state: { status: 'ready' }, createdAt: 0, updatedAt: 0,
+                members: accounts.map(({ ref }) => ({
+                    v: 1, connectedAccountId: ref.accountId, priority: 0, enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+                })),
+            }] : [],
+        });
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: {
+            v: 1, bindings: [{ purpose: { consumer: agentTarget.identity, purpose: 'model_upstream_api_key' },
+                target: { kind: 'account', account: accounts[0].ref } }],
+        } });
+        const connectionId = 'pc_anthropic_team';
+        const providerModelName = 'Saved Provider model';
+        const { createExperimentalProviderModelProjectionFixture } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const projection = createExperimentalProviderModelProjectionFixture({
+            agentTargetKey: targetKey, modelId, modelName: providerModelName, connectionId,
+        });
+        socketBoundary.providerProjection = { ...projection, groups: projection.groups.map(group => ({
+            ...group, connectionName: 'Anthropic team', providerName: 'Anthropic', connectionRole: 'named',
+            connectionDisplayNameMode: 'custom', suppressedConnectedServiceIds: keepsProviderModel ? [] : [serviceKey],
+        })) };
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const computerOwner = computer === 'shared' ? { accountId: 'colleague', displayName: 'Colleague' } : undefined;
+        const authorizations: unknown[] = [];
+        const { ExternalActionExecutionAuthorizationRequestV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+        sessionHttpBoundary = async (url, init) => {
+            const target = new URL(url);
+            const path = target.pathname;
+            if (path === '/v1/account/entity-rows/connected-metadata/presentation') return Response.json({
+                status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: accounts.map(({ ref, label }) =>
+                    ({ v: 1, subject: { kind: 'account', account: ref }, label })) } },
+            });
+            if (path === '/v1/account/entity-rows/connected-metadata/acknowledgements') return Response.json({
+                status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } },
+            });
+            if (path === '/v1/account/profile') return Response.json(profile);
+            if (computerOwner && path === '/v1/actions/session.spawn_new/execution-authorization') {
+                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (envelope.v === 1) authorizations.push(envelope.input);
+            }
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                const features = buildServerFeaturesResponse();
+                features.features.connectedServices.accountGroups.enabled = true;
+                return Response.json({ ...features, features: { ...features.features, providers: { enabled: true } },
+                    capabilities: { ...features.capabilities,
+                        serverIdentity: { serverIdentityId: profiles.resolveUniqueServerProfileByUrl(target.origin)?.serverIdentityId ?? null },
+                        accountStoredContentCompatibility: {
+                            v: 1,
+                            minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                            currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                            declarationTransport: 'http-header-and-socket-auth-v1',
+                        },
+                    } });
+            }
+            if (computerOwner) {
+                const machineResponse = await sessionCreationHttpBoundaries.get(target.origin)?.handle(target, init);
+                if (machineResponse) return machineResponse;
+            }
+            return await purposes.handle(url, init) ?? coreHttp(path);
+        };
+        accountHttpSettings = {
+            useEnhancedSessionWizard: false,
+            providerDefaultModelSelectionsByAgentTargetKeyV1: {
+                [targetKey]: { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: connectionId, modelId } },
+            },
+        };
+        const arranged = await arrangeFocusedHomeA(`runs-through-${computer}-${model}-${destination}`, { applyConnectionManager: true });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        await waitForReceivedAccountSettings();
+        await arrangeProductionCreateBoundary({
+            activeServerId: scope.serverId, targetServerId: scope.serverId, computerOwner, useOpeningSettingsScope: true,
+        });
+        await purposes.hydrate(scope);
+        if (computerOwner) {
+            const machine = storage.getState().machines['machine-b'];
+            expect(machine?.access).toMatchObject({ custodian: computerOwner });
+        }
+        await vi.waitFor(() => expect(storage.getState().profile.connectedAccountsV4).toEqual(profile.connectedAccountsV4));
+        expect(storage.getState().settings.providerDefaultModelSelectionsByAgentTargetKeyV1[targetKey]?.ref.modelId).toBe(modelId);
+        const placement = getConnectedServicesAuthActionChipPlacement();
+        storage.getState().applyLocalSettings({
+            navigationSurfacePlacementsV1: { composer: { orderedIds: [], placements: { [placement.id]: 'overflow' } } },
+        }, { persist: false });
+        const draftId = crypto.randomUUID();
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Review the project', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
+            targetServerId: scope.serverId, selectedProfileId: null, selectedSecretId: null, agentType: 'claude',
+            agentTarget, permissionMode: 'safe-yolo', acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
+            ...(model === 'known' ? { sessionConfigOptionOverrides: {
+                v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'medium', updatedAt: 1 } },
+            } } : {}),
+        } });
+        socketBoundary.result = {
+            type: 'success', disposition: 'created', sessionId: 'picked-account-session',
+            executionTarget: { serverId: scope.serverId, machineId: 'machine-b' },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        };
+
+        onTestFinished(withPopoverWebGlobals());
+        const screen = await renderScreen(<OverlayPortalProvider>
+            <InjectedAuthProvider credentials={{ token: arranged.homeAToken }}>
+                <NewSessionScreen presentation="screen" />
+            </InjectedAuthProvider>
+            <OverlayPortalHost />
+        </OverlayPortalProvider>, {
+            createNodeMock: () => ({
+                offsetTop: 0, offsetHeight: 44,
+                measureInWindow: (measure: (x: number, y: number, width: number, height: number) => void) => measure(80, 120, 44, 44),
+                getBoundingClientRect: () => ({ x: 80, y: 120, left: 80, top: 120, width: 44, right: 124, bottom: 164 }),
+                focus() {}, blur() {}, addEventListener() {}, removeEventListener() {},
+                ownerDocument: { addEventListener() {}, removeEventListener() {} },
+            }),
+        });
+        const plus = 'agent-input-action-menu-button';
+        const menu = 'agent-input-action-menu-overlay';
+        const chipId = 'new-session-connected-services-auth';
+        const route = () => screen.findAllByType(ActionListSection)
+            .flatMap(section => section.props.actions as React.ComponentProps<typeof ActionListSection>['actions'])
+            .find(action => action?.id === chipId);
+        const readSource = () => route()?.value ?? screen.findByType(AgentInput)?.props.extraActionChips
+            ?.find((chip: { key: string }) => chip.key === chipId)?.collapsedContentPopover?.fieldValue
+            ?? screen.findHostByTestId(`${chipId}-chip`)?.props.accessibilityLabel;
+        const picker = 'new-session.connected-services.selection-list:new-session-connected-services-root';
+        const option = `connected-service:${encodeURIComponent(serviceKey)}:${isPool ? 'group:review-pool' : 'profile:chosen-key'}`;
+        const row = `${picker}:option:${option}`;
+        const send = 'new-session-composer-send';
+        const readEngineChip = () => screen.findHostByTestId('agent-input-agent-chip')?.props.accessibilityLabel;
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+            await screen.pressByTestIdAsync(plus);
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
+            const initialSource = readSource();
+            const initialModel = readEngineChip();
+            const action = route();
+            if (action?.onPress) await act(async () => { action.onPress?.(); });
+            else await screen.pressByTestIdAsync(`${chipId}-chip`);
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
+            await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+            expect(screen.findHostByTestId(row)?.props.accessibilityState?.disabled).not.toBe(true);
+            await screen.pressByTestIdAsync(row);
+            if (!screen.findByTestId(menu)) {
+                await screen.pressByTestIdAsync(plus);
+                await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
+            }
+            const source = readSource();
+            const modelBeforeSend = readEngineChip();
+            await screen.pressByTestIdAsync(send);
+            const submitted = () => computerOwner ? authorizations : sessionSpawnCalls().map(call => call.input);
+            await vi.waitFor(() => expect(submitted()).toHaveLength(1));
+            expect(initialSource).toContain('Anthropic team');
+            expect([providerModelName, modelId]).toContain(initialModel);
+            const input = submitted()[0];
+            expect(input).toMatchObject({
+                connectedServices: { bindingsByServiceId: { [serviceKey]: expectedBinding } },
+                permissionMode: 'safe-yolo',
+                ...(model === 'known' ? {
+                    modelSelection: { ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId } },
+                    configuration: { model: { value: modelId }, options: { reasoning_effort: { value: 'medium' } } },
+                } : {}),
+            });
+            if (model === 'unknown') {
+                expect(input).toEqual(expect.not.objectContaining({ modelSelection: expect.anything() }));
+                expect(input).toMatchObject({ configuration: { model: { value: null, selectionSource: 'explicit' } } });
+            }
+            if (keepsProviderModel) {
+                expect(input).toMatchObject({ modelSelection: { ref: { agentTargetKey: targetKey, providerConnectionId: connectionId, modelId } } });
+                expect(modelBeforeSend).toBe(initialModel);
+                return;
+            }
+            expect(source).toContain(destinationLabel);
+            if (model === 'known') expect(modelBeforeSend).toContain('Opus 4.8');
+            else expect(modelBeforeSend).toBe('claude');
+            expect(modelBeforeSend).not.toContain(providerModelName);
         } finally { await screen.unmount(); }
     });
 

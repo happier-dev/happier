@@ -3664,7 +3664,7 @@ export function useCreateNewSession(params: Readonly<{
                             modelSelection: current.modelSelectionForPersistence === undefined
                                 && current.startDefaultsLeaveOpen?.model && !poolSuppliesLaunchRoute
                                 ? spawnModelSelection ?? undefined : current.modelSelectionForPersistence,
-                        } } : {}),
+                        } } : { modelSelectionForPersistence: current.modelSelectionForPersistence }),
                         authoredConnectedServices: current.authoredConnectedServices,
                         selectedDirectoryPath: effectiveSelectedPath,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
