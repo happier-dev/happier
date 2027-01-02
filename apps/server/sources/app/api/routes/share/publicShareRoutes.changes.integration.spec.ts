@@ -524,7 +524,7 @@ describe("publicShareRoutes (AccountChange integration)", () => {
         await withAuthenticatedTestApp(
             (app) => publicShareRoutes(app as any),
             async (app) => {
-                const res = await app.inject({
+                const post = (payload: Record<string, unknown>) => app.inject({
                     method: "POST",
                     url: `/v1/sessions/${session.id}/public-share`,
                     headers: {
@@ -532,10 +532,17 @@ describe("publicShareRoutes (AccountChange integration)", () => {
                         "content-type": "application/json",
                         ...CURRENT_ACCOUNT_STORED_CONTENT_HEADERS,
                     },
-                    payload: {},
+                    payload,
                 });
-                expect(res.statusCode).toBe(403);
-                expect(res.json()).toEqual({ error: "session_access_external_sharing_disabled" });
+                for (const expiresAt of [null, Date.now() + 60_000]) {
+                    const res = await post({ expiresAt });
+                    expect(res.statusCode, res.body).toBe(403);
+                    expect(res.json()).toEqual({ error: "session_access_external_sharing_disabled" });
+                }
+                // Without a named end the link keeps its stored one: it stays expired.
+                const unchanged = await post({});
+                expect(unchanged.statusCode, unchanged.body).toBe(200);
+                expect(unchanged.json().publicShare).toMatchObject({ id: expired.id, expiresAt: 0 });
             },
         );
         await expect(db.publicSessionShare.findUnique({ where: { sessionId: session.id } }))
