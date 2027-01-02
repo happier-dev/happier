@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
-import { createAccountAndReachMachineAddDraftState, gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { createAccountAndReachConnectMachineState, gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
@@ -27,6 +27,8 @@ test.describe('ui e2e: web onboarding wizard', () => {
     const uiWebEnv = {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
+        // Exercise the Alpha signed installer, which offers all three operating systems.
+        EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: 'alpha',
         EXPO_PUBLIC_HAPPY_SERVER_URL: '',
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
         HAPPIER_E2E_UI_WEB_MODE: 'export',
@@ -48,6 +50,8 @@ test.describe('ui e2e: web onboarding wizard', () => {
                 NODE_ENV: process.env.NODE_ENV ?? 'test',
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
                 AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
+                // The SSH command needs a remotely usable address. The journey renders it without running it.
+                HAPPIER_PUBLIC_SERVER_URL: 'https://onboarding-home.example.test',
                 AUTH_SIGNUP_PROVIDERS: 'github',
                 HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '0',
                 HAPPIER_FEATURE_AUTH_RECOVERY__PROVIDER_RESET_ENABLED: '1',
@@ -149,10 +153,17 @@ test.describe('ui e2e: web onboarding wizard', () => {
         await expect(page.getByTestId('welcome-self-hosting')).toBeVisible({ timeout: 120_000 });
     }
 
-    async function openRootAndOpenMachineDraft(page: Page, viewport: 'mobile' | 'desktop' = 'mobile') {
-        await openRoot(page, viewport);
-        await createAccountAndReachMachineAddDraftState({ page });
-        await expect(page.getByTestId('settings.machines.draft.form')).toBeVisible({ timeout: 120_000 });
+    async function openRootAndOpenMachineDraft(page: Page, way: 'thisComputer' | 'ssh') {
+        await openRoot(page);
+        await createAccountAndReachConnectMachineState({ page });
+        await gotoCommittedWithRetries(page, new URL('/settings/machines/add?intent=connect', page.url()).href);
+        const choice = page.getByTestId(`settings.machines.draft.form.way.${way}`);
+        await expect(choice).toBeVisible({ timeout: 120_000 });
+        await choice.click();
+    }
+
+    async function openThisComputerCommand(page: Page) {
+        await openRootAndOpenMachineDraft(page, 'thisComputer');
         await expect(page.getByTestId('settings.machines.draft.form.pane.command')).toBeVisible({ timeout: 120_000 });
         await expect(page.getByTestId('settings.machines.draft.form.pane.watch')).toBeVisible({ timeout: 120_000 });
     }
@@ -273,12 +284,19 @@ test.describe('ui e2e: web onboarding wizard', () => {
 
     test('web machine SSH draft serializes split fields without exposing the password', async ({ page }) => {
         test.setTimeout(300_000);
-        await openRootAndOpenMachineDraft(page, 'desktop');
-        await page.getByTestId('settings.machines.draft.form.path:ssh').click();
+        await openRootAndOpenMachineDraft(page, 'ssh');
         await page.getByTestId('settings.machines.draft.form.pane.ssh-sshUsernameInput').fill('very-long-admin-username');
         await page.getByTestId('settings.machines.draft.form.pane.ssh-sshHostInput').fill('very-long-relay-host-name.example.internal');
         await page.getByTestId('settings.machines.draft.form.pane.ssh-sshPortInput').fill('2200');
-        await page.getByTestId('settings.machines.draft.form.pane.ssh-sshAuthMethod:password').click();
+        const passwordMethod = page.getByTestId('settings.machines.draft.form.pane.ssh-sshAuthMethod:password');
+        const authSelect = page.getByTestId('settings.machines.draft.form.pane.ssh-sshAuthMethod:select');
+        await expect(passwordMethod.or(authSelect)).toBeVisible();
+        if (await authSelect.isVisible()) {
+            await authSelect.click();
+            await page.getByTestId('settings.machines.draft.form.pane.ssh-sshAuthMethod:select:password').click();
+        } else {
+            await passwordMethod.click();
+        }
         await page.getByTestId('settings.machines.draft.form.pane.ssh-sshPasswordInput').fill('correct horse battery staple');
 
         const code = page.getByTestId('settings.machines.draft.form.pane.command.code');
@@ -291,12 +309,12 @@ test.describe('ui e2e: web onboarding wizard', () => {
 
     test('web onboarding can open the canonical machine draft after authentication', async ({ page }) => {
         test.setTimeout(300_000);
-        await openRootAndOpenMachineDraft(page);
+        await openThisComputerCommand(page);
     });
 
     test('web machine commands remain readable with exclusive OS choices', async ({ page }) => {
         test.setTimeout(300_000);
-        await openRootAndOpenMachineDraft(page);
+        await openThisComputerCommand(page);
         const command = page.getByTestId('settings.machines.draft.form.pane.command');
         const radios = command.getByRole('radio');
         await expect(radios).toHaveCount(3);
