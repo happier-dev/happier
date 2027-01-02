@@ -16,6 +16,7 @@ import { createRuntimeProviderModelManagementServices } from '../../../../apps/c
 import { resolveTeamCredentialBrokerEligibility, resolveTeamCredentialResourceTestCandidate, resolveTeamCredentialBrokerSourceCatalog } from '../../../../apps/cli/src/providers/broker/resourceTestCandidate';
 import { createTeamCredentialExternalModelCatalog } from '../../../../apps/cli/src/providers/broker/teamCredentialModelCatalog';
 import { readConnectedAccountBrokerModelCatalog } from '../../../../apps/cli/src/providers/broker/connectedAccountModelCatalog';
+import { plainShareAdmission } from '../../../../apps/cli/src/providers/broker/teamCredentialShareAdmission.testkit';
 import { readSessionTeamCredentialResourceCatalog } from '../../../../apps/cli/src/session/services/sessionTeamCredentialCatalog';
 
 it.each(['static', 'dynamic'] as const)('shows the %s source catalog to recipients and admits only observed models', async source => {
@@ -86,8 +87,8 @@ it.each(['static', 'dynamic'] as const)('shows the %s source catalog to recipien
   if (source === 'dynamic') {
     expect(candidate).not.toBeNull();
     expect(JSON.parse(Buffer.from(candidate!.request.bodyBase64, 'base64').toString('utf8'))).toMatchObject({ model: modelId });
-    expect(catalog?.resolveCanonicalModelId(modelId)).toBe(modelId);
-    expect(catalog?.resolveCanonicalModelId('not-observed')).toBeNull();
+    expect(catalog?.resolveModel(modelId)?.id).toBe(modelId);
+    expect(catalog?.resolveModel('not-observed')).toBeNull();
     expect(createTeamCredentialExternalModelCatalog(catalog ? [catalog] : [])?.models.map(model => model.id)).toEqual([modelId]);
     expect(await resolveTeamCredentialBrokerEligibility({ ...brokerInput, modelId, sourceRevision: catalog!.sourceRevision })).toEqual({ status: 'eligible' });
     expect(await resolveTeamCredentialBrokerEligibility({ ...brokerInput, modelId: 'not-observed', sourceRevision: catalog!.sourceRevision }))
@@ -114,7 +115,9 @@ it.each(['static', 'dynamic'] as const)('shows the %s source catalog to recipien
     },
   });
   expect(launch[0]?.providerModels.map(row => row.descriptor.id)).toEqual([modelId]);
-  const sourceRequest = { brokerMachineId: machineId, resourceId: 'resource', resourceRevision: 1,
+  const share = await plainShareAdmission().admit({ teamId: brokerInput.teamId, resourceId: brokerInput.resourceId,
+    source: brokerInput.source, route: 'brokered' });
+  const sourceRequest = { brokerMachineId: machineId, resourceId: 'resource', resourceRevision: 1, share,
     operation: { kind: 'session' as const, sessionId: 'session' }, application,
     source: brokerInput.source, modelId, sourceRevision: sourceCatalog.groups[0]!.sourceRevision!,
     signal: new AbortController().signal };
@@ -123,7 +126,7 @@ it.each(['static', 'dynamic'] as const)('shows the %s source catalog to recipien
     projectModels: readSourceModelCatalogs, signal: sourceRequest.signal };
   const serving = await readConnectedAccountBrokerModelCatalog(servingInput);
   if (source === 'dynamic') {
-    expect(serving?.modelCatalogs).toEqual([{ purpose: servingInput.purpose,
+    expect(serving).toEqual([{ purpose: servingInput.purpose,
       sourceRevision: catalog!.sourceRevision, models: [{ id: modelId, name: 'Sol' }] }]);
     expect(await readConnectedAccountBrokerModelCatalog({ ...servingInput,
       request: { ...sourceRequest, sourceRevision: 'retired-observation' } })).toBeNull();
