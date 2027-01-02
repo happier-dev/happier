@@ -158,9 +158,8 @@ async function buildMachineSetupSpec(params: Readonly<{
   if (ssh.value && (sshUser.value || sshHost.value)) {
     throw new MachineUsageError('Do not combine --ssh with --ssh-user/--ssh-host.');
   }
-  const { buildSshTarget, parseSshTarget } = await import('@happier-dev/cli-common/systemTasks');
+  const { buildSshTarget, parseSshTarget, splitSshHostPort } = await import('@happier-dev/cli-common/systemTasks');
   const parsedLegacyTarget = parseSshTarget(ssh.value ?? '');
-  const { splitSshHostPort } = await import('@happier-dev/protocol/ssh/sshTarget');
   const writtenAddress = splitSshHostPort(parsedLegacyTarget.host);
   const parsedHostTarget = parseSshTarget(sshHost.value ?? '');
   const sshTargetUsername = ssh.value

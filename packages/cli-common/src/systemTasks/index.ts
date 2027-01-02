@@ -31,6 +31,7 @@ export {
 export {
   buildSshTarget,
   parseSshTarget,
+  splitSshHostPort,
   type ParsedSshTarget,
 } from './ssh/sshTarget.js';
 export {
