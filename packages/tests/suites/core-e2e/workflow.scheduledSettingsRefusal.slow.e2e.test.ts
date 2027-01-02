@@ -10,6 +10,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -45,7 +46,7 @@ function accountId(person: Person) {
   return id;
 }
 
-it.each(['plain', 'e2ee'] as const)('records the unreadable Project setting source for a %s own scheduled Workflow', async mode => {
+it.each(['plain', 'e2ee'] as const)('records the unreadable Team setting source for a %s own scheduled Workflow', async mode => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   const testDir = dirs.testDir(`${mode}-${randomUUID()}`);
@@ -147,6 +148,9 @@ it.each(['plain', 'e2ee'] as const)('records the unreadable Project setting sour
   const material = mode === 'e2ee' ? resolveCliAccountScopedCryptoMaterial(actor.credentials) : null;
   expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode, envelope, ...(material ? { material } : {}) })).toMatchObject({
     kind: 'available', correspondence: { automationId, runId: refused.id },
-    failureCause: { errorCode: 'target_unavailable', diagnostic: { reason: 'selection_unavailable', settingSource: 'project' } },
+    failureCause: {
+      errorCode: 'target_unavailable',
+      diagnostic: { reason: 'selection_unavailable', settingSource: 'team', settingId: HELPER_QUIET_REPORT_SETTING_ID },
+    },
   });
 }, 600_000);
