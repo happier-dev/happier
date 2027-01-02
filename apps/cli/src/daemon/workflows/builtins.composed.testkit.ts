@@ -22,8 +22,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createScmBackendRegistry } from '@/scm/registry';
-import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
+import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { UpdateSchema } from '@/api/types';
 import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '@/daemon/automation/automationRunInvalidation';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
@@ -42,6 +41,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
 import { ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, buildBackendTargetKeyV2, readBackendTargetRefV2, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext, type JsonValue, StrictJsonValueSchema, ActionsSettingsV1Schema, type ActionsSettingsV1, type ReviewCommentV1, ResolvedRoleV1Schema } from '@happier-dev/protocol';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -55,6 +55,7 @@ import { ReviewCommentActionOutputSchemasV1, type ReviewCommentPrincipalHeaderV1
 import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -71,9 +72,9 @@ import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/re
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol';
 import { materializeWorkflowAcceptedSnapshotV1, resolveBuiltinWorkflowDefinitionV1, type WorkflowDefinitionV1, type WorkflowStep, WorkflowDefinitionV1Schema, WorkflowTriggerRemoveRequestV1Schema, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
-import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowActionExecutor, type WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowActionExecutor, type WorkflowCoordinatorResult, type WorkflowStepExecutor } from './coordinator';
 import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
@@ -90,7 +91,7 @@ import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTar
 import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
 import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execution/runs/resultContractV1';
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
-import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionOwnerCompatibilityViewV1, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionGoalGetResponseV1Schema, SessionGoalSetRequestV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -166,7 +167,7 @@ export function engineReviewers(engineIds: readonly string[]) {
   return engineIds.map(engineId => ({ kind: 'engine' as const, engineId }));
 }
 
-type AcceptanceOptions = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'admission'> & {
+type AcceptanceOptions = Partial<Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'admission'>> & {
   source?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
   workspaceTarget?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['workspaceTarget'];
   effects?: Partial<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']>;
@@ -190,7 +191,7 @@ export async function accepted(definition: WorkflowDefinitionV1, evidence: Recor
   roleOverrides: options?.roleOverrides, admission: options?.admission ?? { kind: 'user' }, effects: {
     resolveSessionTarget: async (value) => {
       const address = typeof value === 'string' ? { serverId: 'home', sessionId: value } : value;
-      return (options?.observeSessionAccess?.() ?? true) && address && typeof address === 'object' && !Array.isArray(address)
+      return (options?.observeSessionAccess?.() ?? true) && isJsonObject(address)
         && address.serverId === 'home' && typeof address.sessionId === 'string'
         ? { address: { serverId: address.serverId, sessionId: address.sessionId }, machineId: workspace.machineId } : null;
     }, // authorized Session metadata/transport boundary
@@ -420,10 +421,11 @@ export function harness(fixtures: Fixtures = {}) {
         return { run, intent: 'cancel_requested' };
       }
       if (operation.operation === 'invocations.list') {
-        const rows = await Promise.all(store.list().filter(row => row.runId === operation.runId
+        const runId = z.string().parse(operation.runId);
+        const rows = await Promise.all(store.list().filter(row => row.runId === runId
           && (!Array.isArray(operation.lifecycles) || operation.lifecycles.includes(row.lifecycle)))
           .map(row => store.readInvocationBindingRow(row.recordId)));
-        const root = await store.readInvocationBindingRow(workflowInvocationKey({ runId: operation.runId, blockId: '$root', scope: [], attempt: 0 }));
+        const root = await store.readInvocationBindingRow(workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 }));
         if (root && !rows.some(row => row?.index.id === root.index.id)) rows.unshift(root);
         const parentRecordIds = Array.isArray(operation.parentRecordIds) ? new Set(operation.parentRecordIds.map(String)) : undefined;
         // The storage selection contract: one exact record, one parent's members, one member slot or a batch of parents.
@@ -432,7 +434,7 @@ export function harness(fixtures: Fixtures = {}) {
           && (operation.memberOrdinal === undefined || row.index.memberOrdinal === operation.memberOrdinal)
           && (!parentRecordIds || row.index.parentRecordId !== null && parentRecordIds.has(row.index.parentRecordId)) ? [row] : []);
         return { invocations: selected.map(row => row.index), parentRevision: 1,
-          ...(operation.progressEnvelopes === true ? { keyCensus: keyCensus(operation.runId), progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [
+          ...(operation.progressEnvelopes === true ? { keyCensus: keyCensus(runId), progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [
             row.index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
               binding: { v: 1, purpose: 'invocation_progress', accountId, runId: row.index.runId,
                 recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
@@ -580,6 +582,7 @@ export function harness(fixtures: Fixtures = {}) {
         nativeGoalCalls.push('set');
         if (fixtures.nativeGoal?.kind === 'claude') return nativeCompletion;
         mergeNative('complete');
+        return undefined;
       },
       clearGoal: async options => {
         expect(options).toMatchObject({ keepsFinishedGoal: expect.objectContaining({
@@ -588,6 +591,7 @@ export function harness(fixtures: Fixtures = {}) {
         nativeGoalCalls.push('clear');
         if (fixtures.nativeGoal?.clearFails) return { ok: false, errorCode: 'native_clear_failed', error: 'native_clear_failed' };
         if (!options?.keepsFinishedGoal) mergeNative(null);
+        return undefined;
       },
     },
   });
@@ -607,11 +611,13 @@ export function harness(fixtures: Fixtures = {}) {
         contentKeyFingerprint: null, updatedAt: 1 } };
     }) : undefined;
     const patch = usesMetadataCas ? vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
-      if (!url.endsWith('/v2/sessions/origin') || (body.mode !== 'owner_migration' && body.mode !== 'owner')) {
-        throw new Error(`Unexpected Goal update: ${url}`);
+      if (!url.endsWith('/v2/sessions/origin')) throw new Error(`Unexpected Goal update: ${url}`);
+      const update = SessionMetadataTuplePatchV1Schema.parse(body);
+      if (update.mode !== 'owner_migration' && update.mode !== 'owner') {
+        throw new Error(`Unexpected Goal update mode: ${update.mode}`);
       }
-      const tuple = body.mode === 'owner_migration' ? body.target : body;
-      expect(tuple.ownerMetadata.t).toBe('plain');
+      const tuple = update.mode === 'owner_migration' ? update.target : update;
+      if (tuple.ownerMetadata.t !== 'plain') throw new Error('Expected plain Goal owner metadata');
       goalMetadata = projectSessionOwnerCompatibilityViewV1({
         sharedMetadata: JSON.parse(tuple.sharedMetadata.ciphertext), ownerMetadata: tuple.ownerMetadata.v,
       });
@@ -649,6 +655,7 @@ export function harness(fixtures: Fixtures = {}) {
             return settled.result;
           }
           goalMetadata = { ...goalMetadata, sessionWorkStateV1: op.kind === 'set' ? op.value : null };
+          return undefined;
         },
       });
     } finally { get?.mockRestore(); patch?.mockRestore(); }
@@ -659,7 +666,7 @@ export function harness(fixtures: Fixtures = {}) {
   const commentReads: { actionId: string; commentId?: string }[] = [];
   const sessionTargets: string[] = [];
   const scmRequests: unknown[] = [];
-  const openPullRequest = createSessionBoundScmAction({ token: credentials.token, credentials }, {
+  const openPullRequest = createSessionBoundScmAction({ token: credentials.token, credentials, sessionId: 'origin' }, {
     callMachineAction: async ({ method, request }) => {
       expect(method).toBe(RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE);
       scmRequests.push(request);
@@ -932,7 +939,7 @@ export function harness(fixtures: Fixtures = {}) {
         return executeScmActionOperation({
           actionId, input, workingDirectory: workspace.directory,
           readPullRequestComparisonPage: fixtures.readPullRequestComparisonPage,
-          registry: createScmBackendRegistry([createGitBackend()]), authorizeSession: async id => id === 'origin' || id === undefined,
+          registry: createGitWorkflowWorkspaceTestDependencies().registry, authorizeSession: async id => id === 'origin' || id === undefined,
         });
       }
       if (actionId === 'scm.diffSummary.capture') {
@@ -1165,7 +1172,7 @@ export function harness(fixtures: Fixtures = {}) {
           ...(fixtures.reviewerUsage ? { usage: fixtures.reviewerUsage } : {}) }),
     },
   });
-  const runRetained = async (runId: string, controller = new AbortController()) => {
+  const runRetained = async (runId: string, controller = new AbortController()): Promise<WorkflowCoordinatorResult> => {
     const snapshot = openRetainedSnapshot(runId);
     activeRuns.set(runId, { runId, attempt: 1, controller });
     try {
@@ -1343,15 +1350,17 @@ export async function openNativeReviewTools(params: {
   });
   const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
   if (!placement) throw new Error('The native Run MCP placement is missing');
+  const approvalContext: RpcActionExecutorContext = {
+    ...context,
+    machineAdmission: { ...admission, actorAccountId: params.actorAccountId, installationId: params.installationId ?? admission.installationId },
+    requesterSessionBootstrap: requester, workspaceWrites: 'deny', reviewVerification, approvalProfileId,
+  };
   const actions = createPluginInvocationActionsService({ seed: {
     ...createPluginActionCallerMaterializationFixture('acme.verifier'),
     plugin: { id: 'acme.verifier', version: '1.0.0' }, contribution: { id: 'verifier', qualifiedId: 'acme.verifier/agents/verifier' },
     occurrenceId: 'review-verifier', surface: 'agent', signal, isOccurrenceCurrent,
     processOwner: { kind: 'run', runId },
-    approvalContext: { ...context,
-      machineAdmission: { ...admission, actorAccountId: params.actorAccountId, installationId: params.installationId ?? admission.installationId },
-      requesterSessionBootstrap: requester, workspaceWrites: 'deny', reviewVerification, approvalProfileId,
-    },
+    approvalContext,
   }, actionExecutor: installedExecutor, async invokeContributedAction() { throw new Error('The verifier uses a built-in Action'); } });
   const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
     signal, placement, directory, machineId: admission.machineId, runId,
@@ -1387,8 +1396,9 @@ export async function firingGoalFixture(beforeRemove?: () => Promise<void>) {
       resolveRunTrigger: async (runId) => claims.get(runId) ?? null,
       openContext: async (row) => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain'
         ? row.executionRecipe.workflow.v : null,
-      sealContext: async ({ templateVersion, context }) => ({ v: 2, templateVersion,
-        workflow: { t: 'plain', v: context }, triggerEvidence: null }),
+      sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+        v: 2, templateVersion, workflow: { t: 'plain', v: context }, triggerEvidence: null,
+      }),
       openSessionLifecycleTrigger: async (row, item) => {
         const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
           binding: { v: 1, automationId: row.id, triggerId: item.id, triggerRevision: item.revision, triggerKind: item.kind },
@@ -2211,11 +2221,11 @@ export const buildExperimentIdeasCase: (scenario: typeof buildExperimentIdeasRow
     const peerOutage = scenario === 'home-reconnect';
     const peerRefusal = scenario === 'peer-refusal';
     const finishRound = scenario === 'finish' || peerOutage || peerRefusal;
-    let connection = { phase: 'online' as 'online' | 'offline', failure: null, lastConnectedAt: 1 };
+    let connection: ReturnType<HomeReadConnection['read']> = { phase: 'online', lastConnectedAt: 1 };
     const listeners = new Set<(state: typeof connection) => void>();
-    const homeReadConnection = {
+    const homeReadConnection: HomeReadConnection = {
       read: () => connection,
-      subscribe(listener: (state: typeof connection) => void) {
+      subscribe(listener) {
         listeners.add(listener);
         listener(connection);
         return () => { listeners.delete(listener); };
@@ -2281,7 +2291,7 @@ export const buildExperimentIdeasCase: (scenario: typeof buildExperimentIdeasRow
       reply: (sessionId, stepId) => scenario === 'step stop' && stepId === 'build' && sessionId === stoppedSessionId
         ? { kind: 'cancelled', stoppedByPerson: true }
         : undefined,
-      session: async (id, input) => {
+      session: async (id, input): Promise<JsonValue> => {
         if (id === 'rank-ideas') return { ideas: scenario === 'finish' ? collection : collection.slice(0, 3) };
         if (id === 'refine') return { idea: ideas[1], change: 'A refined version', lesson: 'Use only published prices' };
         const idea = ideas.find(value => input.text.includes(value) && !builds.includes(value)) ?? (scenario === 'finish' && followUps.every(value => input.text.includes(value)) ? followUps[0] : 'Small follow-up');

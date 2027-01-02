@@ -446,7 +446,7 @@ export async function expectAcceptedWorkflowStorageCompatibility(): Promise<void
     context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'detached_run' },
       metadata: { title: 'Detached inspection' },
       workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
-      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
   });
   if (!admitted.ok) throw new Error(admitted.error.code);
@@ -640,6 +640,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       }
       const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
         ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
+          .map(observation => SessionTranscriptObservationInputSchema.parse(observation))
         : event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 ? [SessionTranscriptObservationInputSchema.parse(args[0])] : [];
       const fault = observations.length ? options?.transcriptSaveFault?.(observations) : undefined;
       if (fault === 'lose_before_save') {
@@ -647,7 +648,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         return;
       }
       if (fault === 'reject') {
-        callback({ ok: false, error: 'invalid_observation' });
+        if (typeof callback === 'function') callback({ ok: false, error: 'invalid_observation' });
         return;
       }
       const answer = event === 'session-turn-mutation'
@@ -1406,7 +1407,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const defaultParentMetadata = skillsScenario || options?.parentRuntime ? createSessionMetadata({
     flavor: 'claude', machineId: attribution.machineId, directory, startedBy: 'daemon',
     hostProcessStartTimeMs: parentProcessIdentity?.processStartTimeMs,
-    launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+    launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: { NODE_ENV: 'test' } }),
     augmentMetadata: metadata => ({ ...metadata, homeDir: directory }),
   }).metadata : { path: directory, host: 'host', homeDir: directory, happyHomeDir: directory, happyLibDir: directory,
     happyToolsDir: directory, flavor: 'claude', machineId: 'metadata-decoy-machine' };
@@ -1879,10 +1880,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
               retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode,
             } },
           });
-          if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) {
+          if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true || !('result' in result)) {
             throw new Error(`Lead Session tool outcome: ${JSON.stringify({ result, home: [...homeBoundary] })}`);
           }
-          const started = ExecutionRunStartResponseSchema.parse((result as { result: unknown }).result);
+          const started = ExecutionRunStartResponseSchema.parse(result.result);
           runId = started.runId;
           await vi.waitFor(async () => {
             const response = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
