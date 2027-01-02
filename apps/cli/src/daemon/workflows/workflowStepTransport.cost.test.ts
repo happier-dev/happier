@@ -42,6 +42,7 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
     const credentials = { token: 'header.eyJzdWIiOiJhY2MtMSJ9.sig', encryption: null };
     const sessionId = 'c123456789012345678901234';
     const machineId = 'machine-1';
+    const localInputId = 'local-input-1';
     const releaseHome = publishServerHttpRuntimeOrigin('http://127.0.0.1:43199', 'https');
 
     let sessionGetCalls = 0;
@@ -66,16 +67,32 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
           },
         };
       }
-      if (path === `/v1/sessions/${sessionId}/messages`) {
-        return { status: 200, data: { messages: [] } };
+      if (path.endsWith('/reply')) {
+        return { status: 200, data: { v: 1, status: 'none' } };
       }
-      if (path === `/v2/sessions/${sessionId}/pending`) {
-        return { status: 200, data: { pending: [] } };
+      if (path.endsWith(`/messages/by-local-id/${localInputId}`)) {
+        return { status: 200, data: { message: {
+          id: 'input', localId: localInputId, seq: 7, createdAt: 7, updatedAt: 7,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+        } } };
+      }
+      if (path.endsWith('/turns')) {
+        return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
+          turnId: 'turn', status: 'completed', startedAt: 7, updatedAt: 12, terminalAt: 12,
+          transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7],
+            startSeqInclusive: 7, endSeqInclusive: 12, finalAssistantMessageSeq: null },
+        }] } };
+      }
+      if (path.endsWith('/messages')) {
+        return { status: 200, data: { hasMore: false, messages: [] } };
+      }
+      if (path.endsWith('/pending')) {
+        return { status: 200, data: { pending: [], version: 0 } };
       }
       if (path === '/v1/account/encryption/currentness') {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
-      return { status: 200, data: {} };
+      throw new Error(`Unexpected Home boundary: ${path}`);
     });
 
     let activeRpcCount = 0;
@@ -130,7 +147,7 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
       execution: {
         kind: 'session',
         sessionId,
-        localInputId: 'local-input-1',
+        localInputId,
       },
     };
 
