@@ -21,6 +21,7 @@ import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRow
 import { readWorkflowInvocationMembersV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { retainAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveWorkflowActionFieldBinding, resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
 import { createWorkflowActionAdmissionReader, isWorkflowGithubAction, readRepositoryStepConsentMode, readWorkflowRepositoryVersionConsent, readWorkflowRunConsents, readWorkflowStepAdmissionWitness, workflowActionOperand } from './workflowActionAdmission';
@@ -192,7 +193,11 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
             ...(reviewedStart && !savedTrigger && !contributedAction ? {
               admittedReview: { action: child.action, role: logicalInvocationId, surface: surface.surface },
             } : {}),
-            execute: (_input, issuedContext) => execute(issuedContext),
+            execute: (_input, issuedContext) => {
+              retainAcceptedWorkflowRunAuthorization(context.externalActionExecutionAuthorization,
+                issuedContext.externalActionExecutionAuthorization);
+              return execute(issuedContext);
+            },
           }) };
         };
         if (actionId && operation.steps.some(step => step.actionId === actionId && step.binding && step.binding.kind !== 'deployment_sha')) {

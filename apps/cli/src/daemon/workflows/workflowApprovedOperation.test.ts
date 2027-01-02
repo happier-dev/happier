@@ -41,7 +41,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createAutomationPluginEventTriggerDefinitionV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -50,6 +50,8 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSch
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPromptDocInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { createActionExecutorBoundaryFixture } from '../../../../../packages/tests/src/testkit/actionExecutorBoundary';
 import { createScheduledMachineUpdatesRolloutWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/machineUpdatesV1';
 import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
@@ -1026,6 +1028,45 @@ describe('Workflow approved operation private custody', () => {
     expect(h.storage.operations()).not.toContain('list');
     h.storage.requestControl('cancelled');
     expect(await h.reader({ runId, context: h.context, phase: 'dispatch' })).toBeNull();
+  });
+
+  it.each([false, true])('names the Run to Home in every request of an approved token step (encrypted: %s)', async encrypted => {
+    const actionId = 'machines.command.run' as const;
+    const input = { command: 'echo ready' };
+    const commandDefinition = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'apply', actionId, input: { command: { kind: 'literal', value: input.command } } }] };
+    const target = { kind: 'machine' as const, machineId: 'host' };
+    const requestId = 'parent-request';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
+      serverIdentityId: 'home', accountId, principalId: accountId, credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1,
+      accountEncryptionMode: encrypted ? 'e2ee' : 'plain', custodianAccountId: accountId, machineId: 'host', installationId: 'installation',
+      actionId: 'workflow.run.start', requestId, requestEnvelopeDigest: 'A'.repeat(43), target } });
+    const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...snapshot(), authoredDefinition: commandDefinition, definition: commandDefinition,
+      materializedLeaves: [{ ...snapshot().materializedLeaves[0], actionId, actionInput: input }],
+      origin: { kind: 'direct', actionPolicy: { surface: 'agent', authority: 'account_automation' } },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'token' },
+        externalActionExecutionAuthorization: authorization } });
+    const start = { actionId: 'workflow.run.start' as const, input: { runId, source: { kind: 'inline', definition: commandDefinition } } };
+    const reviewed = await prepareWorkflowApprovedOperationSnapshot({ snapshot: accepted, parent: start, steps: [{ actionId, input }],
+      context: { actionRequestId: requestId, approvedActionReplay: { artifactId: 'approval' },
+        presentUserApproval: { artifactId: 'approval', actionId: start.actionId, requestId,
+          inputDigest: computeActionInputApprovalDigestV1(start.actionId, start.input), decidingAccountId: accountId } } });
+    const h = await fixture(false, encrypted, reviewed);
+    await h.admit();
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey;
+    const step = buildWorkflowActionContext({ runId, authorization: reviewed.authorization, origin: reviewed.origin });
+    const root = await projectExternalActionRequesterHttpAuthorization({ authorization: step.externalActionExecutionAuthorization!,
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test', target,
+      installationId: 'installation', privateKey, rootAdmitted: true });
+    const context: ActionExecutorContext = { ...step, actionRequestId, runtimeAccountId: accountId, externalActionTarget: target,
+      externalActionExecutionAuthorization: root! };
+    const admission = await h.reader({ runId, actionId, input, context, phase: 'dispatch' });
+    const named = await admission?.invokeReviewedChild?.(async issued => {
+      const request = resolveExternalActionServerRequestHeaders({ context: issued, effectActionId: actionId, method: 'GET',
+        path: '/v1/machines/host', daemonToken: 'computer', serverIdentityId: 'home', installationId: 'installation', privateKey });
+      return { ok: request.ok, run: request.ok ? request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1] : undefined };
+    });
+    expect(named).toEqual({ ok: true, run: runId });
   });
 
   it('uses exact reviewed input that first becomes available in the admitting invocation', async () => {

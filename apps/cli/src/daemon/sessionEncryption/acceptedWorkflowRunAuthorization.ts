@@ -16,6 +16,12 @@ export function admitAcceptedWorkflowRunAuthorization<T extends object | undefin
   return authorization;
 }
 
+/** An approved step works with its own copy of the Run's root. The copy stays admitted by the same Run. */
+export function retainAcceptedWorkflowRunAuthorization(root: object | undefined, stepRoot: object | undefined): void {
+  const runId = root && acceptedWorkflowRunAuthorizations.get(root);
+  if (runId && stepRoot) acceptedWorkflowRunAuthorizations.set(stepRoot, runId);
+}
+
 export function readAcceptedLimitedTokenReviewWorkflow(context: ActionExecutorContext) {
   const root = context.externalActionExecutionAuthorization;
   const caller = context.actionCaller;
