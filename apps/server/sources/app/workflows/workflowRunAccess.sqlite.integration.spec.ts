@@ -1639,7 +1639,15 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } },
         }));
         const path = `/v3/workflow-runs/${runId}/invocations/${invocationId}/film`;
-        const body = { publisherMachineId: machine.id, parentAttempt: 1, filmEnvelope,
+        const previousEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_film', accountId: owner.id, runId, recordId: invocationId },
+            film: { status: 'saving' },
+        }));
+        if (!usesRecorder) await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { filmEnvelope: previousEnvelope } });
+        const readAnnouncements = async () => Object.fromEntries((await db.accountChange.findMany({
+            where: { kind: 'account', entityId: `workflow-run:${runId}` }, select: { accountId: true, cursor: true },
+        })).map(change => [change.accountId, Number(change.cursor)]));
+        const body = { publisherMachineId: machine.id, parentAttempt: 1, previousEnvelope, filmEnvelope,
             file: { id: fileId, t: 'plain', storedSizeBytes: bytes.length } };
         const bearer = async (accountId: string) => ({
             authorization: `Bearer ${await auth.createToken(accountId, undefined,
@@ -1699,14 +1707,19 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     expect.objectContaining({ blockId: 'check', lifecycle: 'failed', reason: 'test_failed' }),
                 ]));
             } else {
+                const before = await readAnnouncements();
                 const saved = await upload(credential);
                 expect(saved.statusCode, saved.body).toBe(200);
+                // The Run had ended already: without this, whoever watches "Saving the recording" would wait for good.
+                const announced = await readAnnouncements();
+                for (const reader of [owner.id, viewer.id]) expect(announced[reader] ?? 0).toBeGreaterThan(before[reader] ?? 0);
                 if (authKind === 'requester') {
                     vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', '1');
                     try {
                         const replayed = await upload(credential);
                         expect(replayed.statusCode, replayed.body).toBe(200);
                         expect(replayed.json()).toEqual({ saved: true });
+                        expect(await readAnnouncements()).toEqual(announced);
                         expect(await db.workflowRunFile.count({ where: { runId } })).toBe(1);
                     } finally {
                         vi.unstubAllEnvs();

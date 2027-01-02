@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { openWorkflowInvocationFilmStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
+import type { WorkflowRunChangeHintV1 } from "@happier-dev/protocol/changes";
 import { WorkflowRunReportFileIdV1Schema, type WorkflowRunFilmUploadV1 } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { checkWorkflowRunFileStorageBudgetInTx } from "@/app/artifacts/artifactStorageService";
+import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { discardAccountPrivateFileCandidate, discardAfterRefusal, settleAccountPrivateFileUploadInTx,
     workflowRunFileUploadPrefix, writeAccountPrivateFileCandidate } from "@/storage/privateFiles/accountPrivateFileCustody";
@@ -9,7 +11,9 @@ import { assertWorkflowStoredEnvelopeOuterForMode } from "./runs/storedContent";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { openPrivateBinaryContent, preparePrivateBinaryContent, readStagedPrivateBinaryStoredSize } from "@/storage/privateFiles/privateBinaryContent";
-import { readWorkflowRunOwnerCurrentnessInTx, readWorkflowRunWithKeyProjectionInTx, WorkflowRunAccessError, workflowRunKeyFactsSelect } from "./workflowRunAccess";
+import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
+import { readWorkflowRunOwnerCurrentnessInTx, readWorkflowRunWithKeyProjectionInTx, resolveWorkflowRunAdmissionRecipientAccountIdsInTx,
+    WorkflowRunAccessError, workflowRunKeyFactsSelect } from "./workflowRunAccess";
 
 export function workflowRunFileStorageKey(fileId: string, uploadId: string): string {
     return `workflow-runs/${fileId}/${uploadId}`;
@@ -136,6 +140,15 @@ export async function inspectWorkflowRunFilmUpload(input: FilmUpload): Promise<'
     return result === 'replayed' ? 'saved' : result;
 }
 
+/** A test's Run ends before its film is saved, so nothing else would tell an open page that the film is there. */
+async function publishSettledFilmInTx(tx: Tx, accountId: string, runId: string): Promise<void> {
+    const run = await tx.automationRun.findUniqueOrThrow({ where: { id: runId },
+        select: { accountId: true, sourceArtifactId: true, visibleTeamId: true } });
+    const readers = await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, run);
+    await markAccountProjectionChanges(tx, 'account', new Map([[`workflow-run:${runId}`, [accountId, ...readers]]]),
+        { workflowRun: { summary: null, attentionChanged: false, previousCursor: null } satisfies WorkflowRunChangeHintV1 });
+}
+
 export async function writeWorkflowRunFilm(input: FilmUpload, staged?: StagedWorkflowRunFile): Promise<WorkflowRunFilmWriteResult> {
     const { accountId, runId, invocationId, upload } = input;
     const { filmEnvelope, file } = upload;
@@ -154,14 +167,18 @@ export async function writeWorkflowRunFilm(input: FilmUpload, staged?: StagedWor
         } else if (file) return 'invalid_input';
     }
 
+    const settles = upload.previousEnvelope !== undefined;
     return await writeWorkflowRunInvocationFile<WorkflowRunFilmWriteResult>({ accountId, runId,
         ...(file && staged ? { file: { id: file.id, t: file.t, staged } } : {}),
+        ...(settles ? { acquirePublicationLocksInTx: (tx: Tx) => acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: [runId],
+            includeWatchers: false, includeFollowDestinations: false, includeManagedWakes: false, includeLegacyPendingInputSessions: false }) } : {}),
     }, async (tx, accountMode, save) => {
         const check = await checkWorkflowRunFilmUploadInTx(tx, input, mode, accountMode,
             file && readStagedPrivateBinaryStoredSize(file.t, file.storedSizeBytes));
         if (check !== 'admitted') return check === 'replayed' ? 'saved' : check;
         if (!await save()) return 'storage_unavailable';
         await tx.workflowRunInvocation.update({ where: { id: invocationId }, data: { filmEnvelope } });
+        if (settles) await publishSettledFilmInTx(tx, accountId, runId);
         return 'saved';
     }, 'storage_unavailable');
 }
