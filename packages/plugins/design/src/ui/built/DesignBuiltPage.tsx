@@ -373,6 +373,11 @@ function BuiltVersion(props: PageProps & Readonly<{
     const agent = controls.working?.agent ?? version.by?.name;
     const repairing = !missed && Boolean(controls.working || observations.some(({ state }) => state === 'repairing'));
     const changedBy = controls.designChanged;
+    // It is looked at beside the version it was built from.
+    const lookAgain = fine.length && controls.onFine ? <button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run('look', async () => {
+        for (const { id } of fine) await controls.onFine!(number, id, false);
+        setToday(false);
+    })}>{say('plugins.design.built.lookAgain', 'Look again')}</button> : null;
     const status = failure && !drawn ? <span className="st warn" role="alert"><DesignIcon name="alert" size={15} />{failure}</span>
         : repairing ? <><span className="st" role="status"><i className="dce-spin" />{controls.working?.anew ? say('plugins.design.built.isBuilding', '{agent} is building it', { agent: controls.working.agent }) : agent ? say('plugins.design.built.isRepairing', '{agent} is repairing it', { agent }) : say('plugins.design.built.repairing', 'Being repaired')}</span>
             {controls.working?.onOpen ? <button type="button" className="dce-btn ghost" onClick={controls.working.onOpen}>{say('plugins.design.built.seeItWork', 'See it work')}</button> : null}</>
@@ -380,9 +385,9 @@ function BuiltVersion(props: PageProps & Readonly<{
                 : changedBy.by?.you ? say('plugins.design.built.youChangedDesign', 'You changed the design {when}', { when: changedWhen(changedBy.at) })
                     : changedBy.by ? say('plugins.design.built.someoneChangedDesign', '{name} changed the design {when}', { name: changedBy.by.name, when: changedWhen(changedBy.at) })
                         : say('plugins.design.built.designChangedWhen', 'The design was changed {when}', { when: changedWhen(changedBy.at) })}</span>
-                {pair ? <button type="button" className="dce-btn ghost" onClick={() => setToday(!today)}>{today ? say('plugins.design.built.builtFrom', 'The one it was built from') : say('plugins.design.built.seeToday', 'See today’s design')}</button> : null}</>
+                {pair ? <button type="button" className="dce-btn ghost" onClick={() => setToday(!today)}>{today ? say('plugins.design.built.builtFrom', 'The one it was built from') : say('plugins.design.built.seeToday', 'See today’s design')}</button> : null}{lookAgain}</>
                 : fine.length ? <><span className="st"><DesignIcon name="check" size={15} />{fine.length === 1 ? say('plugins.design.built.1Fine', 'One thing is fine as built') : say('plugins.design.built.manyFine', '{things} are fine as built', { things: things(fine.length), count: fine.length })}</span>
-                    {controls.onFine ? <button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run('look', async () => { for (const { id } of fine) await controls.onFine!(number, id, false); })}>{say('plugins.design.built.lookAgain', 'Look again')}</button> : null}</>
+                    {lookAgain}</>
                     : opened && controls.onlyLook ? <span className="st">{say('plugins.design.built.onlyEditors', 'Only people who can edit this design decide.')}</span>
                         : older ? <><span className="st">{say('plugins.design.built.newerOne', 'There is a newer one')}</span><button type="button" className="dce-btn ghost" onClick={() => props.onNumber(newest)}>{designBuiltName(newest)}</button></>
                             : drawing && !drawn ? <span className="st" role="status">{say('plugins.design.built.drawAround', 'Draw around what you mean, on the built picture')}</span> : null;

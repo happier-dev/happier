@@ -233,6 +233,18 @@ it('keeps an answer on the thing it was given for, and takes it back', async () 
     expect(onFine).toHaveBeenLastCalledWith(3, 'price', false);
 });
 
+it('takes an answer back after the design has changed, beside the version it was built from', async () => {
+    const onFine = vi.fn(async () => {});
+    const fine = { versions: [version(3, 4)], open: async () => ({ pairs, observations: [{ ...price, state: 'fine' as const }] }), onFine, onRepair: async () => {} };
+    const page = await open(fine, { initialBuilt: 3 });
+    expect(page.button('See today’s design')).toBeDefined();
+    await page.press('See today’s design');
+    await page.press('Look again');
+    expect(onFine).toHaveBeenLastCalledWith(3, 'price', false);
+    expect(page.button('See today’s design')).toBeDefined();
+    expect((await open({ ...fine, onFine: undefined }, { initialBuilt: 3 })).button('Look again')).toBeUndefined();
+});
+
 it('says why an answer was not kept', async () => {
     const page = await open({ onFine: async () => { throw new Error('This Home is offline.'); } }, { initialBuilt: 3 });
     await page.press('It’s fine so');
