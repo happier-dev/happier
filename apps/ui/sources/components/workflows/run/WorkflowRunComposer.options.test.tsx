@@ -803,6 +803,7 @@ describe('Workflow inputs through real Action option resolution', () => {
         { consumer: 'workflow', outcome: 'cancelled', pickerOnly: true },
         ...(['action', 'widget'] as const).flatMap(consumer =>
             (['selected', 'cancelled', 'invalid', 'retired'] as const).map(outcome => ({ consumer, outcome, pickerOnly: false }))),
+        { consumer: 'setup', outcome: 'selected', pickerOnly: false },
     ])('offers a typed input’s declared picker through $consumer ($outcome, picker-only=$pickerOnly)', async ({ consumer, outcome, pickerOnly }) => {
         const { repositoryInputTypeRef, repositoryInputTypes, repositoryResources } = await import('../../../../../../packages/plugin-sdk/examples/public-authoring/inputTypes');
         const typed: readonly WorkflowInputDefinition[] = [{ name: 'repository', valueType: 'json', required: true, inputType: repositoryInputTypeRef }];
@@ -839,6 +840,16 @@ describe('Workflow inputs through real Action option resolution', () => {
             runtime: { decision: { state: 'load', reason: 'compatible', diagnostics: [] },
                 loadPolicy: { source: 'installedArtifact' }, cacheKey: derivePluginReactNativeBundleCacheKey(nativeIdentity),
                 cacheIdentity: { artifactDigest: nativeIdentity.artifactDigest } } };
+        const executionOrigin = { serverIdentityId: 'srv_inputs', materializationRef: {
+            machineId: 'input-relay', materializationId: 'review-current', pluginId: repositoryInputTypeRef.pluginId } };
+        // The setup case adds the public example's own widget, exactly as its manifest declares it.
+        const { publicAuthoringDefinition } = await import('../../../../../../packages/plugin-sdk/examples/public-authoring/definition');
+        const { widgetProjectionEntry } = await import('@/dev/testkit/fixtures/pluginWidgetProjectionFixtures');
+        const exampleWidget = publicAuthoringDefinition.ui?.views?.find(view => view.id === 'review-status-widget');
+        if (exampleWidget?.container !== 'widget') throw new Error('The public example declares no review-status-widget');
+        const widgetEntry = widgetProjectionEntry({ pluginId: repositoryInputTypeRef.pluginId, localId: exampleWidget.id, title: 'Review status',
+            target: 'session', inputs: exampleWidget.inputs, inputSchema: exampleWidget.inputSchema, sessionInputPath: 'session',
+            sizeDeclaration: exampleWidget.sizeDeclaration, rendererKind: 'reactNative', occurrenceId: 'occurrence-1', executionOrigin });
         const pickerProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
                 resourcesById: { [`${repositoryInputTypeRef.pluginId}/${optionsResourceId}`]: {
                     id: optionsResourceId, pluginId: repositoryInputTypeRef.pluginId,
@@ -849,7 +860,8 @@ describe('Workflow inputs through real Action option resolution', () => {
                     occurrenceId: 'occurrence-1', source: { kind: 'bundled', locator: repositoryInputTypeRef.pluginId },
                 } }, familiesById: {
                 // A computer declares the bundle among the plugin's UI entries, as well as beside the picker that uses it.
-                pluginUi: { family: 'pluginUi', entriesById: { [nativeBundle.id]: nativeBundle } },
+                pluginUi: { family: 'pluginUi', entriesById: { [nativeBundle.id]: nativeBundle,
+                    ...(consumer === 'setup' ? { [widgetEntry.id]: widgetEntry } : {}) } },
                 inputTypes: { family: 'inputTypes', entriesById: { [`${repositoryInputTypeRef.pluginId}/repository`]: {
                     id: `${repositoryInputTypeRef.pluginId}/repository`, pluginId: repositoryInputTypeRef.pluginId,
                     pluginVersion: '1.0.0', occurrenceId: 'occurrence-1', definition: projectedType,
@@ -880,8 +892,10 @@ describe('Workflow inputs through real Action option resolution', () => {
         });
         const artifactTransfers = createPluginArtifactTransferBoundary(() => nativeByteReply,
             { homeId: 'srv_inputs', accountId: 'account-a' });
+        const computer = { away: false };
         rpc.machine.mockImplementation(async (request) => {
             if (request.method === `input-relay:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+                if (computer.away) throw new Error('offline');
                 return { protocolVersion: 1, projection: pickerProjection };
             }
             if (artifactTransfers.handles(request.method)) return artifactTransfers.request({ method: request.method, machineId: 'input-relay', payload: request.params });
@@ -922,6 +936,64 @@ describe('Workflow inputs through real Action option resolution', () => {
         await sync.refreshMachines();
         // The App shell reads every connected computer's plugins and keeps their bundles in use; this screen alone doesn't.
         const { usePluginUiProjectionCurrentness } = await import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness');
+        if (consumer === 'setup') {
+            const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+            const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+            const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+            const { useAppShellPluginUiProjectionModel } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { selectWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
+            const { buildWidgetCandidateSetup } = await import('@/components/widgets/surface/widgetSurfaceSetup');
+            const { WidgetSetupStep } = await import('@/components/widgets/add/WidgetSetupStep');
+            const { usePluginExecutionOriginProjectionDemand } = await import('@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand');
+            const { MOUNTED_PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+            const homeMachine = { serverIdentityId: 'srv_inputs', machineId: 'input-relay' };
+            const authority = captureActiveServerAccountScopeLifetime();
+            const submit = vi.fn(async () => ({ ok: true as const }));
+            function Publication() {
+                const commands = useCurrentUiContextComposedCommands();
+                usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+                return null;
+            }
+            function Setup() {
+                // An open gallery asks the computer for exactly these sections.
+                usePluginExecutionOriginProjectionDemand(homeMachine, { sections: MOUNTED_PLUGIN_UI_SECTIONS, observe: false });
+                const projection = useAppShellPluginUiProjectionModel();
+                const candidate = selectWidgetCandidates(projection).find(entry => entry.key.includes('review-status-widget')) ?? null;
+                const setup = React.useMemo(() => candidate && buildWidgetCandidateSetup({ candidate, context: {}, audience: 'personal',
+                    scope: { serverId, accountId: 'account-a', owner: { kind: 'home' } }, mode: { kind: 'add', submitLabel: 'Add' }, submit }), [candidate]);
+                return setup && <WidgetSetupStep setup={setup} phone={false} presentation="pane" serverId={serverId} onDone={() => {}} testID="setup" />;
+            }
+            const screen = await renderMountedCurrentUiContext(<CurrentUiContextCommandsProvider authority={authority}>
+                <Publication /><Setup /></CurrentUiContextCommandsProvider>, { withModalProvider: true, withAppShellActions: true });
+            const browse = () => findAllHostTestInstances(screen.tree.root, node =>
+                (node.props.accessibilityLabel ?? node.props['aria-label']) === 'inputPicker.browseField').at(-1);
+            await waitForHomeGovernance(() => expect(browse(), screen.getTextContent()).toBeDefined());
+            await waitForHomeGovernance(() => expect(screen.findAllByType(HappierInputField).map(field => field.props.optionsStatus)).not.toContain('loading'));
+            const { act } = await import('react-test-renderer');
+            // The gallery keeps its last answer while the computer can't be asked. The press says so, and the next one works.
+            const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+            computer.away = true;
+            await act(async () => { publishMachineContributionRegistryProjectionInvalidation({ machineId: 'input-relay', serverId }, 'refresh'); });
+            await act(async () => { browse()!.props.onPress(); });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('inputPicker.failed'));
+            expect(nativeBoundary.context).toBeUndefined();
+            computer.away = false;
+            await act(async () => { browse()!.props.onPress(); });
+            await waitForHomeGovernance(() => expect(nativeBoundary.context).toBeDefined());
+            expect(screen.getTextContent()).not.toContain('inputPicker.failed');
+            const choice = () => findAllHostTestInstances(screen.findByType(PluginSurfaceHost), node =>
+                (node.props.accessibilityLabel ?? node.props['aria-label']) === 'Review assistant'
+                    && (typeof node.props.onPress === 'function' || typeof node.props.onClick === 'function')).at(-1);
+            await waitForHomeGovernance(() => expect(choice()).toBeDefined());
+            await choose(choice());
+            const field = (path: string) => screen.findAllByType(HappierInputField).find(node => node.props.field.path === path)!;
+            await waitForHomeGovernance(() => expect(field('repository').props.value).toEqual(review));
+            // The example's Session is chosen, never typed as text.
+            expect(findAllHostTestInstances(field('session'), node => node.type === 'TextInput')).toHaveLength(0);
+            await screen.unmount();
+            return;
+        }
         const shell = await renderHook(() => usePluginUiProjectionCurrentness({ machineId: 'input-relay', serverId }));
         await waitForHomeGovernance(() => expect(shell.getCurrent().phase).toBe('current'));
         const onChangeValues = vi.fn();

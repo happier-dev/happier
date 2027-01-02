@@ -215,6 +215,8 @@ export function InputTypePickerHostProvider(props: HostProps): React.ReactElemen
                 await loadDaemonMergedProjectionCacheEntry({ machineId: descriptor.now.machineId,
                     serverId: descriptor.now.serverId, accountLifetime: descriptor.now.accountLifetime,
                     sections: INPUT_PICKER_SECTIONS, reuseFreshReady: true, signal: request.signal });
+                // The computer gave no answer: a failed picker, which the field says, not one the person closed.
+                if (!request.signal.aborted && read(request.type.identity, field)?.inputs === null) throw new Error('input_type_projection_unavailable');
                 const currentEntry = entryFor(request.type.identity, field, true);
                 const inputs = currentEntry?.now.inputs;
                 if (!currentEntry || !inputs || request.signal.aborted) return { kind: 'cancelled' };
