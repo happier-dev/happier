@@ -255,6 +255,14 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         provenance: encodeArtifactRevisionDetailsFrameV1('plain',
             buildPlainArtifactRevisionFrameV1({ artifactId, bodyVersion: revision.bodyVersion, provenance: facts })),
     });
+    const retainEdition = (id: string, sizeBytes: number) => {
+        const row = artifacts.read(id);
+        if (!row) throw new Error('Expected the Home to have committed the edition');
+        homes.answer(serverId, `/v1/artifacts/${id}/revisions/${row.bodyVersion}`, {
+            body: { bodyVersion: row.bodyVersion, body: row.body, createdAt: row.updatedAt, sizeBytes },
+        });
+    };
+    retainEdition(artifactId, openedBytes.byteLength);
     const blobPath = `/v1/artifacts/${artifactId}/blobs/${reference.blobId}`;
     homes.answer(serverId, blobPath, { body: { blobId: reference.blobId, content: { t: 'plain', v: Buffer.from(openedBytes).toString('base64') } } });
     const received: Array<{ artifactId: string; bytes: Uint8Array; title: string }> = [];
@@ -296,6 +304,7 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
             const storedHeader = header === undefined ? undefined : decodePlainArtifactStoredContent(header);
             const title = storedHeader && typeof storedHeader === 'object' && 'title' in storedHeader ? String(storedHeader.title) : name;
             received.push({ artifactId, bytes, title });
+            retainEdition(artifactId, bytes.byteLength);
             if (interruptAfter) {
                 interruptAfter = false;
                 throw new TypeError('Network request failed');
@@ -316,11 +325,12 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const makePage = async (
         serverAccount: typeof scope | typeof account,
         edition = { revision, reference, ...openedFacts },
+        canSave = true,
     ) => {
         const binding = createArtifactOpenableContentBinding({
             artifactId, name, bodyVersion: edition.revision.bodyVersion, reference: edition.reference,
             ...readArtifactBodyEditionFactsV1(edition),
-            save: { revision: edition.revision, account: serverAccount },
+            ...(canSave ? { save: { revision: edition.revision, account: serverAccount } } : {}),
             readBytes: (id, blob, signal) => account.readArtifactBinary(id, blob, signal),
         });
         const stat = await binding.stat();
@@ -371,25 +381,27 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         const firstSave = OpenableContentSaveResultV1Schema.parse(await firstPage.save(savedBytes));
         expect(firstSave).toMatchObject({ status: 'saved', revision: secondRevision, latest: { kind: 'artifact' } });
         if (firstSave.status !== 'saved' || !firstSave.latest) {
-            throw new Error('Expected the saved edition to have a separate handle');
+            throw new Error('Expected the saved Document handle');
         }
         savedRef = firstSave.latest;
     }
-    expect(savedRef).not.toEqual(firstPage.ref);
+    expect(savedRef).toEqual(firstPage.ref);
+    expect(stalePage.ref).not.toEqual(firstPage.ref);
     await expect(firstPage.read(savedRef, secondRevision)).resolves.toMatchObject({
         status: 'ready', content: { kind: 'base64', base64: Buffer.from(savedBytes).toString('base64') },
     });
     const attemptsBeforeRepeat = uploadAttempts;
     await expect(firstPage.save(savedBytes)).resolves.toEqual({ status: 'changed', latest: savedRef });
     expect(uploadAttempts).toBe(attemptsBeforeRepeat);
-    await expect(firstPage.save(fileBytes('wrong handle'), 'replace', firstPage.ref, secondRevision))
-        .resolves.toEqual({ status: 'changed', latest: savedRef });
+    await expect(firstPage.save(fileBytes('wrong handle'), 'replace', stalePage.ref, secondRevision))
+        .resolves.toEqual({ status: 'unsupported' });
+    expect(uploadAttempts).toBe(attemptsBeforeRepeat);
     const conflict = await stalePage.save(fileBytes('stale'));
     expect(conflict).toMatchObject({ status: 'changed', latest: { kind: 'artifact', handle: expect.any(String) } });
     const changed = OpenableContentSaveResultV1Schema.parse(conflict);
     const latest = changed.status === 'changed' ? changed.latest : undefined;
-    if (!latest) throw new Error('Expected the mount to issue a reference for the competing edition');
-    expect(latest).not.toEqual(stalePage.ref);
+    if (!latest) throw new Error('Expected the competing edition under the same Document handle');
+    expect(latest).toEqual(stalePage.ref);
     await expect(firstPage.stat(latest)).resolves.toEqual({ status: 'unsupported' });
     await expect(stalePage.stat(latest)).resolves.toMatchObject({ status: 'ready', revision: secondRevision });
     await expect(stalePage.read(latest, secondRevision)).resolves.toMatchObject({
@@ -399,17 +411,30 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const thirdRevision = `artifact:${revision.bodyVersion + 2}:${hashArtifactBinaryContent(thirdBytes)}`;
     const third = OpenableContentSaveResultV1Schema.parse(await stalePage.save(thirdBytes, 'replace', latest, secondRevision));
     expect(third).toMatchObject({ status: 'saved', revision: thirdRevision, latest: { kind: 'artifact' } });
-    if (third.status !== 'saved' || !third.latest) throw new Error('Expected a third handle');
-    const thirdRef = third.latest;
-    await expect(stalePage.read(thirdRef, thirdRevision)).resolves.toMatchObject({
+    if (third.status !== 'saved' || !third.latest) throw new Error('Expected the saved Document handle');
+    expect(third.latest).toEqual(stalePage.ref);
+    await expect(stalePage.read(stalePage.ref, thirdRevision)).resolves.toMatchObject({
         status: 'ready', content: { kind: 'base64', base64: Buffer.from(thirdBytes).toString('base64') },
     });
-    await expect(stalePage.read(stalePage.ref, stalePage.revision)).resolves.toMatchObject({
-        status: 'ready', content: { kind: 'base64', base64: Buffer.from(openedBytes).toString('base64') },
-    });
-    await expect(stalePage.read(latest, secondRevision)).resolves.toMatchObject({
-        status: 'ready', content: { kind: 'base64', base64: Buffer.from(savedBytes).toString('base64') },
-    });
+    for (const [bodyVersion, expectedRevision, bytes] of [
+        [revision.bodyVersion, stalePage.revision, openedBytes],
+        [revision.bodyVersion + 1, secondRevision, savedBytes],
+    ] as const) {
+        await expect(stalePage.read(stalePage.ref, expectedRevision)).resolves.toEqual({ status: 'changed' });
+        const view = await readArtifactViewThroughAction(artifactId, scope, new AbortController().signal, { bodyVersion });
+        if (!view) throw new Error('Expected History to open the retained edition');
+        const historyPage = await makePage(scope, {
+            revision: { headerVersion: view.artifact.headerVersion, bodyVersion },
+            reference: ArtifactBlobReferenceV1Schema.parse(view.artifact.body),
+            ...readArtifactBodyEditionFactsV1(view.artifact.provenance),
+        }, false);
+        expect(historyPage.ref).not.toEqual(stalePage.ref);
+        expect(historyPage.revision).toBe(expectedRevision);
+        await expect(historyPage.read(historyPage.ref, expectedRevision)).resolves.toMatchObject({
+            status: 'ready', content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') },
+        });
+        expect(await historyPage.save(thirdBytes)).toMatchObject({ code: 'unsupported_method' });
+    }
     const persisted = await readArtifactViewThroughAction(artifactId, scope, new AbortController().signal);
     if (!persisted?.artifact || persisted.artifact.bodyVersion === undefined) throw new Error('Expected the newest edition to reopen');
     const reopened = await makePage(scope, {
