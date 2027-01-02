@@ -1379,6 +1379,7 @@ export type DeploymentsActionInputById = {
             advance?: 'manual' | undefined;
             guards?: ActionDtoShape_b5d3e3c448f3735f;
         };
+        copyFromEnvironmentId?: string | undefined;
     };
     readonly "deployment.version.ask": {
         serverId: string;
