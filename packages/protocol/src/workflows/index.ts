@@ -22,7 +22,15 @@ export * from './workflowLeafV1.js';
 export * from './stepActionsV1.js';
 export * from './workflowStepSelectionV1.js';
 export * from './materializeWorkflowAcceptedSnapshotV1.js';
-export * from './workflowValidationV1.js';
+export {
+  assignWorkflowIngressBlockId,
+  matchesWorkflowAcceptedDefinitionV1,
+  normalizeWorkflowIngress,
+  readWorkflowStartIssuesV1,
+  validateWorkflowActionLiteralInputV1,
+  validateWorkflowDefinition,
+  type ValidateWorkflowDefinitionOptions,
+} from './workflowValidationV1.js';
 export * from './workflowProgressV1.js';
 export * from './invocationRecovery.js';
 export * from './workflowDefinitionV1.js';

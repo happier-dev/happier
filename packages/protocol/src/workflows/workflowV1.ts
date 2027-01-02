@@ -9,6 +9,7 @@ import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.j
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
+import { actionInputRefinementMessage } from '../actions/executor/actionInputValidation.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
@@ -122,31 +123,29 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
 }).check(z.superRefine((value, ctx) => {
   const hostType = value.inputType && 'hostType' in value.inputType ? value.inputType.hostType : undefined;
   if ((value.minItems !== undefined || value.uniqueItems !== undefined) && !value.multiple) {
-    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List constraints require a list input' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('List constraints require a list input', ['multiple']) });
   }
   if (value.multiple && (value.valueType !== 'json' || (hostType !== 'agentParticipant' && hostType !== 'session'))) {
-    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List inputs require the Session or executable participant type' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('List inputs require the Session or executable participant type', ['multiple']) });
   }
   if (value.defaultFrom === 'origin_session' && (value.default !== undefined || value.valueType !== 'json'
     || value.multiple || hostType !== 'session')) {
-    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A Session context default requires a single typed Session input without a literal default' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Session context default requires a single typed Session input without a literal default', ['defaultFrom']) });
   }
   if (typeof value.defaultFrom === 'object' && (!value.required || value.valueType !== 'json'
     || value.default !== undefined || value.inputType)) {
-    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A prior month default requires a named, required JSON input without a literal default' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('A prior month default requires a named, required JSON input without a literal default', ['defaultFrom']) });
   }
   if (value.inputType && (value.optionsSourceId || value.enum)) {
-    ctx.addIssue({ code: 'custom', path: ['inputType'], message: 'A typed input uses its declared options owner' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('A typed input uses its declared options owner', ['inputType']) });
   }
   if (value.enum !== undefined && (value.valueType !== 'string'
     || (value.default !== undefined && (typeof value.default !== 'string' || !value.enum.includes(value.default))))) {
-    ctx.addIssue({ code: 'custom', path: ['enum'], message: 'String choices require a string input and a matching default' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('String choices require a string input and a matching default', ['enum']) });
   }
   if (value.required && value.default !== undefined) {
     ctx.addIssue({
-      code: 'custom',
-      path: ['default'],
-      message: 'required inputs cannot have defaults',
+      code: 'custom', ...actionInputRefinementMessage('required inputs cannot have defaults', ['default']),
     });
   }
 })));
@@ -367,17 +366,17 @@ export const WorkflowStepSelectionV1Schema = lazyZodSchema(() => (<T extends z.Z
   if (selection.participant !== undefined && (selection.engine !== undefined || selection.roleId !== undefined || selection.conversation !== undefined
     || selection.agentTarget !== undefined || selection.modelSelection !== undefined
     || selection.executionTarget?.kind === 'detached_run' && selection.permissionMode !== 'read-only')) {
-    context.addIssue({ code: 'custom', path: ['participant'], message: 'A participant owns its Session and launch selection' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A participant owns its Session and launch selection', ['participant']) });
   }
   if (selection.engine !== undefined && selection.roleId !== undefined) {
-    context.addIssue({ code: 'custom', path: ['roleId'], message: 'Choose a Role or an engine binding, not both' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Choose a Role or an engine binding, not both', ['roleId']) });
   }
   if (selection.engine === undefined && selection.roleId === undefined) return;
   for (const field of ['agentTarget', 'modelSelection'] as const) {
-    if (selection[field] !== undefined) context.addIssue({ code: 'custom', path: [field], message: 'A Role or engine binding chooses the Agent and model' });
+    if (selection[field] !== undefined) context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Role or engine binding chooses the Agent and model', [field]) });
   }
   if (selection.sessionConfigOptionOverrides?.overrides.reasoning_effort !== undefined) {
-    context.addIssue({ code: 'custom', path: ['sessionConfigOptionOverrides', 'overrides', 'reasoning_effort'], message: 'A Role or engine binding chooses the effort' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Role or engine binding chooses the effort', ['sessionConfigOptionOverrides', 'overrides', 'reasoning_effort']) });
   }
 })));
 export type WorkflowStepSelectionV1 = z.infer<typeof WorkflowStepSelectionV1Schema>;
@@ -463,10 +462,10 @@ function createWorkflowDecisionModeSchema(draft: boolean) {
   return z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('yesno') }),
     z.strictObject({ kind: z.literal('choice'), choices: draft ? choices : choices.check(z.minLength(2)) }),
-    draft ? score : score.check(z.refine((mode) => Number.isFinite(mode.min) && Number.isFinite(mode.max) && mode.max > mode.min, {
-      path: ['max'],
-      message: 'Score decisionMode requires finite bounds with max > min',
-    })),
+    draft ? score : score.check(z.refine(
+      (mode) => Number.isFinite(mode.min) && Number.isFinite(mode.max) && mode.max > mode.min,
+      actionInputRefinementMessage('Score decisionMode requires finite bounds with max > min', ['max']),
+    )),
   ]);
 }
 
@@ -583,19 +582,21 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   retry: z.optional(WorkflowRetryV1Schema),
 }));
 
-export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.promptArtifactId !== undefined || step.document.text.length > 0, {
-  path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
-}), z.refine((step) => step.promptArtifactId === undefined || (step.metricReaction !== undefined && step.inputMode !== 'none'), {
-  path: ['promptArtifactId'], message: 'A saved prompt is a metric response with Agent input',
-}), z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none', {
-  path: ['imageInputs'], message: 'Image inputs require a step with a prompt',
-}), z.refine((step) => step.decisionMode === undefined || isWorkflowDecisionPromptStatic(step.document.text), {
-  path: ['document', 'text'],
-  message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
-}), z.superRefine(refineWorkflowStepPublication), z.overwrite(omitEmptyWorkflowBlockName)));
+export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(
+  z.refine((step) => step.inputMode === 'none' || step.promptArtifactId !== undefined || step.document.text.length > 0,
+    actionInputRefinementMessage('An Agent step needs a prompt or explicit inputless creation', ['document', 'text'])),
+  z.refine((step) => step.promptArtifactId === undefined || (step.metricReaction !== undefined && step.inputMode !== 'none'),
+    actionInputRefinementMessage('A saved prompt is a metric response with Agent input', ['promptArtifactId'])),
+  z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none',
+    actionInputRefinementMessage('Image inputs require a step with a prompt', ['imageInputs'])),
+  z.refine((step) => step.decisionMode === undefined || isWorkflowDecisionPromptStatic(step.document.text),
+    actionInputRefinementMessage('decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references', ['document', 'text'])),
+  z.superRefine(refineWorkflowStepPublication),
+  z.overwrite(omitEmptyWorkflowBlockName),
+));
 function refineWorkflowStepPublication(step: { showProvisionalResult?: boolean; pauseForReview?: boolean }, ctx: z.core.$RefinementCtx) {
   if (step.showProvisionalResult && step.pauseForReview) ctx.addIssue({
-    code: 'custom', path: ['showProvisionalResult'], message: 'A provisional result cannot be combined with a review hold',
+    code: 'custom', ...actionInputRefinementMessage('A provisional result cannot be combined with a review hold', ['showProvisionalResult']),
   });
 }
 
@@ -606,23 +607,23 @@ export type WorkflowAgentLeafV1 = WorkflowStep;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
 function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: { previousSampleInput?: string } }>, context: z.core.$RefinementCtx) {
   if (value.report?.previousSampleInput !== undefined && value.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
-    context.addIssue({ code: 'custom', path: ['report', 'previousSampleInput'], message: 'A previous sample requires a catalog reading Action' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A previous sample requires a catalog reading Action', ['report', 'previousSampleInput']) });
   }
   if (value.report !== undefined && !isWorkflowReadingReportActionV1(value.actionId)) {
     const readOnly = value.input.requiredReadOnly;
     if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1 || readOnly?.kind !== 'literal' || readOnly.value !== true) {
-      context.addIssue({ code: 'custom', path: ['report'], message: 'This step does not declare a Workflow reading source' });
+      context.addIssue({ code: 'custom', ...actionInputRefinementMessage('This step does not declare a Workflow reading source', ['report']) });
     }
   }
   if (value.canvasDiscussionPublication && value.actionId !== DISCUSSION_CREATE_ACTION_ID_V1) {
-    context.addIssue({ code: 'custom', path: ['canvasDiscussionPublication'], message: 'Canvas publication requires the Discussion create Action' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Canvas publication requires the Discussion create Action', ['canvasDiscussionPublication']) });
   }
   for (const [field, binding] of Object.entries(value.input)) {
     if (!isWorkflowActionLiteralFieldV1(value.actionId, field)) continue;
     const literal = binding.kind === 'literal'
       || field === 'argv' && binding.kind === 'list' && binding.items.every(item => item.kind === 'literal');
     if (!literal && !readWorkflowShellCommandInputV1(value.actionId, field, binding)) {
-      context.addIssue({ code: 'custom', path: ['input', field], message: 'Use literal shell syntax or a whole declared string input for a command' });
+      context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Use literal shell syntax or a whole declared string input for a command', ['input', field]) });
     }
   }
 }
@@ -646,7 +647,7 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   || (leaf.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && 'homeThreshold' in leaf.metricReaction && leaf.metricReaction.crossingInputs === undefined)
   || leaf.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
   || leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
-  { path: ['metricReaction'], message: 'This Action does not support the check response bindings' }),
+  actionInputRefinementMessage('This Action does not support the check response bindings', ['metricReaction'])),
 z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
   const input = omitWorkflowReadingReportInputV1(value.actionId, value.input);
   return omitEmptyWorkflowBlockName(input === value.input ? value : { ...value, input });
@@ -749,7 +750,7 @@ export const WorkflowLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
 export type WorkflowLeafV1 = z.infer<typeof WorkflowLeafV1Schema>;
 function refineWorkflowEvaluatorRunWhen(value: Readonly<{ runWhen?: WorkflowRunWhenV1 }>, context: z.core.$RefinementCtx) {
   if (value.runWhen !== undefined && value.runWhen !== 'success') {
-    context.addIssue({ code: 'custom', path: ['runWhen'], message: 'An evaluator runs after a successful round body and can be skipped with Only run when' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('An evaluator runs after a successful round body and can be skipped with Only run when', ['runWhen']) });
   }
 }
 export const WorkflowEvaluatorLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [WorkflowAgentLeafV1Schema, WorkflowActionLeafV1Schema]).check(z.superRefine(refineWorkflowEvaluatorRunWhen)));
@@ -1061,7 +1062,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
       if ('finish' in task) { ancestors.delete(task.finish); continue; }
       if (task.value !== null && typeof task.value === 'object') {
         if (ancestors.has(task.value)) {
-          context.issues.push({ code: 'custom', path: task.path, message: 'Workflow blocks cannot contain cycles', input: context.value });
+          context.issues.push({ code: 'custom', ...actionInputRefinementMessage('Workflow blocks cannot contain cycles', task.path), input: context.value });
           failed = true;
           continue;
         }
@@ -1072,7 +1073,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
       if (dialect !== 'stored' && isBlockRecord(task.value) && (task.value.kind === 'step' || task.value.kind === 'wait')) {
         const invalidName = findInvalidWorkflowResultFieldName(task.value.result);
         if (invalidName !== null) {
-          context.issues.push({ code: 'custom', path: [...task.path, 'result', 'schema', 'properties', invalidName], message: 'Invalid result field name', input: context.value });
+          context.issues.push({ code: 'custom', ...actionInputRefinementMessage('Invalid result field name', [...task.path, 'result', 'schema', 'properties', invalidName]), input: context.value });
           failed = true;
           continue;
         }
@@ -1082,7 +1083,14 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
         : shallow.safeParse(task.value);
       if (!parsed.success) {
         failed = true;
-        for (const issue of parsed.error.issues) context.issues.push({ ...issue, path: [...task.path, ...issue.path], input: ('input' in issue ? issue.input ?? context.value : context.value) } as zMini.core.$ZodRawIssue);
+        const blockId = isBlockRecord(task.value) && typeof task.value.id === 'string' ? task.value.id : undefined;
+        for (const issue of parsed.error.issues) {
+          context.issues.push({
+            ...issue, path: [...task.path, ...issue.path],
+            input: 'input' in issue ? issue.input ?? context.value : context.value,
+            ...(blockId === undefined ? {} : { params: { ...('params' in issue ? issue.params : undefined), workflowBlockId: blockId } }),
+          } as zMini.core.$ZodRawIssue);
+        }
       } else {
         task.assign(parsed.data);
       }

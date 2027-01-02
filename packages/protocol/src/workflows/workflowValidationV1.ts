@@ -17,6 +17,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { findActionSpec, hasRegisteredActionOptionsSourceId } from '../actions/actionSpecs.js';
 import { resolveWorkflowActionInputV1 } from '../actions/actionCatalog.js';
 import { resolveEffectiveActionInputFields } from '../actions/actionInputHintsRuntime.js';
+import { projectActionInputIssueMessage, readActionInputFieldNames } from '../actions/executor/actionInputValidation.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 import { readWorkflowLocatorRepairSearchStepV1 } from './workflowLocatorRepairV1.js';
 
@@ -292,15 +293,25 @@ function mapZodIssueCode(zodIssue: z.core.$ZodIssue): WorkflowValidationIssueCod
 }
 
 function issuesFromZodError(error: z.core.$ZodError<unknown>, pathPrefix = ''): readonly WorkflowValidationIssue[] {
-  return error.issues.map((zodIssue) => {
+  return error.issues.flatMap((zodIssue) => {
     const path = joinPath(pathPrefix, ...zodIssue.path.map(String));
+    const owner: unknown = 'params' in zodIssue ? zodIssue.params?.workflowBlockId : undefined;
+    const blockId = typeof owner === 'string' ? owner : undefined;
     const [document, attachments, index] = zodIssue.path.slice(-3);
     if (document === 'document' && attachments === 'attachments' && typeof index === 'number'
       && zodIssue.code === 'unrecognized_keys' && zodIssue.keys.includes('content')) {
       return issue('unsupported_persisted_attachment', joinPath(path, 'content'),
-        'Staged media must have a durable Account-backed reference before it can be saved in a workflow.');
+        'Staged media must have a durable Account-backed reference before it can be saved in a workflow.', blockId);
     }
-    return issue(mapZodIssueCode(zodIssue), path, zodIssue.message);
+    const code = mapZodIssueCode(zodIssue);
+    if (zodIssue.code === 'unrecognized_keys') {
+      const fields = readActionInputFieldNames(zodIssue.keys);
+      const issues = fields.map(field => issue(code, joinPath(path, field), 'Unrecognized input field', blockId));
+      if (fields.length < zodIssue.keys.length) issues.push(issue(code, path, 'Unrecognized input fields', blockId));
+      return issues;
+    }
+    const message = zodIssue.code === 'custom' ? zodIssue.message : projectActionInputIssueMessage(zodIssue);
+    return issue(code, path, message, blockId);
   });
 }
 
@@ -1778,10 +1789,20 @@ export function validateWorkflowDefinition(
   input: unknown,
   options: ValidateWorkflowDefinitionOptions = {},
 ): WorkflowValidationResult {
+  return validateWorkflowDefinitionWithSchemaRefusal(input, options);
+}
+
+/** Let admission return the structural issues before authoring diagnostics inspect the draft. */
+export function validateWorkflowDefinitionWithSchemaRefusal(
+  input: unknown,
+  options: ValidateWorkflowDefinitionOptions,
+  refuseSchema?: (issues: readonly WorkflowValidationIssue[]) => never,
+): WorkflowValidationResult {
   const targetValidation = options.targetValidation ?? 'not_requested';
   const targetIssues = options.targetIssues ?? [];
   const normalized = normalizeWorkflowIngress(input, options.context);
   if (normalized.kind === 'issues') {
+    if (refuseSchema) return refuseSchema(normalized.issues);
     // One pass reports every issue (DESIGN-7 P3): when the only structural faults are prompts not
     // written yet or input defaults that cannot be read, the semantic walk still runs over the same
     // draft with those stood in, so field issues are counted now rather than surfacing after the

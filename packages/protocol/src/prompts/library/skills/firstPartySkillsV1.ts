@@ -168,7 +168,8 @@ on an unattended machine.
 
 Read \`workflow.validate\` and its current definition schema. Choose step
 types from that schema and resolve supported options rather than guessing enum
-values. Make dependencies, inputs and outputs explicit. Choose the execution
+values. Start each block and step ID with a letter and use short names such as
+\`check\`. Make dependencies, inputs and outputs explicit. Choose the execution
 placement for each applicable step: the intended machine or pool, session or
 background execution, workspace and Agent/model options must serve the task.
 A phone authoring a Workflow does not imply execution on the phone, and an

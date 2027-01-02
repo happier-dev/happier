@@ -99,7 +99,7 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '../../workflows/workflowRunReadingsV1.js';
 import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
-import { readWorkflowStartIssuesV1, validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
+import { readWorkflowStartIssuesV1, validateWorkflowDefinition, validateWorkflowDefinitionWithSchemaRefusal, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { omitWorkflowSavedFromV1, WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { readNamedSessionIdsV1, readWorkflowRunNamedSessionIdsV1, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
@@ -2604,9 +2604,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (inputSource.kind === 'catalog' && !deps.resolveMaterializationContext && !reviewCloudPlacement) throw workflowStartRefusal('source_unavailable');
     const executionTarget = replaySource?.accepted.executionTarget ?? input.executionTarget ?? { kind: 'session' as const };
     const checkedInline = inputSource.kind === 'inline' && !replaySource
-      ? validateWorkflowDefinition(
+      ? validateWorkflowDefinitionWithSchemaRefusal(
           inputSource.definition,
           { context: ingressContext, allowOutsideServiceRecording: inputSource.sourceArtifactId !== undefined && !testStep },
+          // The definition's declared inputs are distinct from the values supplied for this Run.
+          issues => {
+            throw createActionExecuteFailureError({
+              ok: false, errorCode: 'invalid_input', error: 'invalid_input', effectAttempted: false,
+              details: { issues: issues.map(issue => ({ ...issue, path: `/source/definition${issue.path}` })) },
+            });
+          },
         )
       : undefined;
     const normalizedInline = checkedInline?.normalizedDefinition;

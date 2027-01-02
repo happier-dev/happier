@@ -22,8 +22,11 @@ export {
   type WorkflowBlockId,
 } from './workflowBlockIdProtocol.js';
 
+const WORKFLOW_BLOCK_ID_RULE = 'Workflow block and step IDs must start with a letter (A–Z or a–z). Use short names such as check. The remaining characters can be letters, digits, underscores, or hyphens.';
+
 /** Canonical Zod projection for incumbent workflow schemas. */
-export const WorkflowBlockIdSchema = asProtocolZod(WorkflowBlockIdProtocolSchema);
+export const WorkflowBlockIdSchema = asProtocolZod(WorkflowBlockIdProtocolSchema, WORKFLOW_BLOCK_ID_RULE)
+  .register(z.globalRegistry, { description: WORKFLOW_BLOCK_ID_RULE });
 
 /**
  * Typed workflow references, scopes and conditions.

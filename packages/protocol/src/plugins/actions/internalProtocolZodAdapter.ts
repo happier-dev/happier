@@ -3,6 +3,7 @@ import * as mini from '../../zodRuntimePolicy.js';
 import { createProtocolComposableSchema, createProtocolStoredReadSchema, embedProtocolJsonSchema, normalizePluginJsonSchema, projectProtocolStoredReadJsonSchema, ProtocolValidationError, type ProtocolComposableSchema, type ProtocolJsonValue } from './protocolComposableSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 
 import type {
   ProtocolSchemaSafeParseResult,
@@ -69,8 +70,10 @@ export interface ProtocolZodSchema<TOutput, TInput> extends mini.ZodMiniType<TOu
 
 export function asProtocolZod<TInput, TOutput>(
   schema: ProtocolComposableSchemaForZod<TInput, TOutput>,
+  repairMessage?: string,
 ): ProtocolZodSchema<TOutput, TInput> {
-  const existing = protocolZodFacades.get(schema);
+  const existing = repairMessage === undefined ? protocolZodFacades.get(schema) : undefined;
+  const repair = repairMessage === undefined ? undefined : actionInputRefinementMessage(repairMessage);
   // Each definition identity fixes the input/output projections of its adapter.
   if (existing) return existing as ProtocolZodSchema<TOutput, TInput>;
   const facade = mini.lazy(() => {
@@ -85,7 +88,7 @@ export function asProtocolZod<TInput, TOutput>(
         context.issues.push({
           code: 'custom',
           input: value,
-          message: parsed.error.issues[0]?.message ?? 'Value does not match the canonical Protocol schema',
+          ...(repair ?? { message: parsed.error.issues[0]?.message ?? 'Value does not match the canonical Protocol schema' }),
         });
         // Admission has failed. Preserve its original input for parent checks
         // explicitly opting in; no rejected value can become a parsed output.
@@ -129,6 +132,6 @@ export function asProtocolZod<TInput, TOutput>(
       return createAdapter((value) => stored.safeParse(value), () => projectProtocolStoredReadJsonSchema(schema.jsonSchema).document);
     });
   });
-  protocolZodFacades.set(schema, facade);
+  if (repairMessage === undefined) protocolZodFacades.set(schema, facade);
   return facade;
 }

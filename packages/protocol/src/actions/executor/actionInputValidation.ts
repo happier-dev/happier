@@ -48,13 +48,17 @@ export function actionInputRefinementMessage(message: string, path?: (string | n
 }
 
 /** A submitted key can itself be a secret, so only one that reads like a field name is repeated. */
+export function readActionInputFieldNames(keys: readonly unknown[]): string[] {
+  return keys.filter((key): key is string => typeof key === 'string' && key.length <= 40 && /^[A-Za-z]+(?:_[A-Za-z]+)*$/u.test(key));
+}
+
 function describeUnrecognizedFields(keys: readonly unknown[]): string {
-  const names = keys.filter(key => typeof key === 'string' && key.length <= 40 && /^[A-Za-z]+(?:_[A-Za-z]+)*$/u.test(key));
+  const names = readActionInputFieldNames(keys);
   return names.length ? `Unrecognized input fields: ${names.join(', ')}` : 'Unrecognized input fields';
 }
 
 /** Use schema-authored repair messages and defaults that omit the submitted input. */
-function projectIssueMessage(issue: core.$ZodIssue): string {
+export function projectActionInputIssueMessage(issue: core.$ZodIssue): string {
   if (issue.code === 'custom' && issue.params) {
     const message: unknown = Reflect.get(issue.params, safeRefinementMessage);
     if (typeof message === 'string') return message;
@@ -98,7 +102,7 @@ function projectIssue(issue: core.$ZodIssue, parentPath: readonly (string | numb
   return [{
     code: issue.code,
     path,
-    message: projectIssueMessage(issue),
+    message: projectActionInputIssueMessage(issue),
     ...(issue.code === 'invalid_type' ? { expected: issue.expected } : {}),
     ...(issue.code === 'invalid_format' && issue.format === 'starts_with'
       && 'prefix' in issue && typeof issue.prefix === 'string'

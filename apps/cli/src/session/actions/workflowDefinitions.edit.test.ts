@@ -13,16 +13,20 @@ import {
 import { freezeWorkflowActionContractV1, actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { applyWorkflowDefinitionEditsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { formatHappierMcpToolFailure } from '@/mcp/server/formatHappierMcpToolFailure';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createWorkflowDefinitionActions } from './workflowDefinitions';
 import { createWorkflowActionExecutor } from './workflowActionExecutor';
+import { createWorkflowRunActionOwner } from './workflowRunActions';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createSessionRoleContext } from '../roles/sessionRoleContext';
@@ -103,10 +107,18 @@ function harness(options: { authorityAvailable?: boolean; currentPermissionMode?
   const workflowAction = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true,
     definitions,
     resolveIngressContext: async () => ({ agentTarget }),
-    runs: { execute: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }) },
+    runs: createWorkflowRunActionOwner({
+      definitions,
+      resolveAccountId: async () => 'owner',
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      storage: { execute: async () => { throw new Error('Malformed Workflow reached Run storage'); } },
+    }),
   });
   // This workflow-only harness never reaches the other Action transport dependencies.
   const executor = createActionExecutor({
+    prepareHostReviewedChildren: async (request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0]) => request.actionId === 'workflow.run.start'
+      ? workflowAction.prepareStartApproval({ actionId: request.actionId, input: WorkflowRunStartRequestV1Schema.parse(request.input), context: request.context }, {})
+      : null,
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"workflow.starters.list": Object.keys(ActionSurfaceSchema.shape), "workflow.definition.get": Object.keys(ActionSurfaceSchema.shape), "workflow.definition.edit": Object.keys(ActionSurfaceSchema.shape), "workflow.definition.create": Object.keys(ActionSurfaceSchema.shape), "workflow.definition.update": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), workflowAction: options.dropCallerContext
     ? (args: Parameters<typeof workflowAction>[0]) => workflowAction({ ...args, context: {} }) : workflowAction,
     resolveAgentStartContext: async () => options.authorityAvailable === false ? null : currentAuthority(options.currentPermissionMode ?? 'default'),
@@ -122,6 +134,127 @@ const actionDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults
 describe('workflow.definition.edit through the real Action and Artifact owners', () => {
   beforeEach(() => { http.get.mockReset(); http.post.mockReset(); http.delete.mockReset(); });
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+
+  const nestedStepPath = ['blocks', 0, 'body', 0, 'branches', 0, 'blocks', 0];
+  const nestedFaults = [
+    { fault: 'invalid id', stepId: '1check', field: ['id'], rule: /start with a letter/i, code: 'invalid_id',
+      change: (step: Record<string, unknown>) => step },
+    { fault: 'unknown field', stepId: 'check', field: ['unexpectedField'], rule: /unrecognized/i, code: 'unknown_field',
+      change: (step: Record<string, unknown>) => ({ ...step, unexpectedField: 'private unknown value' }) },
+    { fault: 'missing field', stepId: 'check', field: ['document'], rule: /expected|required/i, code: 'invalid_input',
+      change: ({ document: _document, ...step }: Record<string, unknown>) => step },
+    { fault: 'incompatible fields', stepId: 'check', field: ['showProvisionalResult'],
+      rule: /a provisional result cannot be combined with a review hold/i, code: 'provisional_result_with_review',
+      change: (step: Record<string, unknown>) => ({ ...step, showProvisionalResult: true, pauseForReview: true }) },
+  ];
+  const inlineActionContext: ActionExecutorContext = {
+    ...agent, authority: 'account_automation', actionRequestId: 'repair-start',
+    actionCaller: { kind: 'session', sessionId: 'origin', starterDepth: 0, turnDepth: 0 },
+    runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+    defaultSessionId: 'origin', defaultSessionMachineId: 'machine', callerPermissionMode: 'default',
+    externalActionTarget: { kind: 'machine', machineId: 'machine', project: { machineId: 'machine', directory: '/repo' } },
+  };
+  const repairsFor = (fixture: typeof nestedFaults[number]) => ({
+    version: 1, defaults: { agentTarget }, blocks: [{
+      kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 1 } }, body: [{
+        kind: 'parallel', id: 'fanout', failurePolicy: 'fail_stop', branches: [{
+          id: 'lane', blocks: [fixture.change({
+            kind: 'step', id: fixture.stepId, document: { text: 'private step prompt', references: [], attachments: [] },
+            input: [], result: { kind: 'text' },
+          })],
+        }],
+      }],
+    }],
+  });
+
+  const expectedNestedIssue = (fixture: typeof nestedFaults[number]) => ({
+    code: fixture.code, path: '/' + [...nestedStepPath, ...fixture.field].join('/'),
+    blockId: fixture.stepId, message: expect.stringMatching(fixture.rule),
+  });
+
+  it.each(nestedFaults)('reports a nested $fault to an Agent starting an inline Workflow', async fixture => {
+    const { executor } = harness();
+    const result = await executor.execute('workflow.run.start', {
+      runId: definitionId, source: { kind: 'inline', definition: repairsFor(fixture) },
+    }, inlineActionContext);
+    expect(result).toMatchObject({
+      ok: false, errorCode: 'invalid_input', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.invalid_input.text,
+      failureCause: { phase: 'workflow.run.start' }, details: { issues: [{
+        ...expectedNestedIssue(fixture), path: '/source/definition/' + [...nestedStepPath, ...fixture.field].join('/'),
+      }] },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private step prompt|private unknown value/);
+  });
+
+  it('lets the Agent repair an inline input declaration without asking the person for a Run input value', async () => {
+    const { executor } = harness();
+    const result = await executor.execute('workflow.run.start', {
+      runId: definitionId, source: { kind: 'inline', definition: { ...definition,
+        inputs: [{ name: 'choice', valueType: 'string', required: 'private value' }],
+      } },
+    }, inlineActionContext);
+    if (result.ok) throw new Error('Expected the invalid input declaration to be refused');
+    const toolResult = formatHappierMcpToolFailure(result, { actionId: 'workflow.run.start' });
+    const [answer] = toolResult.content;
+    if (answer?.type !== 'text') throw new Error('Expected a refusal in the Agent tool response');
+    expect(JSON.parse(answer.text)).toMatchObject({
+      errorCode: 'invalid_input', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.invalid_input.text, details: { issues: [{
+        path: '/source/definition/inputs/0/required', message: expect.stringMatching(/expected boolean/i),
+      }] },
+    });
+    expect(answer.text).not.toContain('private value');
+  });
+
+  it('keeps content-bearing semantic diagnostics out of the Agent start refusal', async () => {
+    const { executor } = harness();
+    const input = { name: 'privateDeclaredInputName', valueType: 'string', required: false };
+    const result = await executor.execute('workflow.run.start', {
+      runId: definitionId, source: { kind: 'inline', definition: { ...definition, inputs: [input, input] } },
+    }, inlineActionContext);
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input',
+      failureCause: { phase: 'workflow.run.start' } });
+    expect(JSON.stringify(result)).not.toContain(input.name);
+  });
+
+  for (const action of ['workflow.definition.create', 'workflow.definition.update', 'workflow.validate'] as const) {
+    it.each(nestedFaults)(`reports a nested $fault through ${action}`, async fixture => {
+      const { executor } = harness();
+      const result = await executor.execute(action, {
+        definition: repairsFor(fixture),
+        ...(action === 'workflow.validate' ? {} : { definitionId, metadata }),
+        ...(action === 'workflow.definition.update' ? { expectedRevision } : {}),
+      }, agent);
+      const issues = [expectedNestedIssue(fixture)];
+      expect(result).toMatchObject(action === 'workflow.validate'
+        ? { ok: true, result: { valid: false, issues } }
+        : { ok: false, errorCode: 'invalid_input', details: { issues } });
+      expect(JSON.stringify(result)).not.toMatch(/private step prompt|private unknown value/);
+      expect(http.post).not.toHaveBeenCalled();
+    });
+  }
+
+  it.each(nestedFaults)('reports a nested $fault through workflow.definition.edit', async fixture => {
+    const { executor } = harness();
+    const [block] = repairsFor(fixture).blocks;
+    const result = await executor.execute('workflow.definition.edit', {
+      definitionId, expectedRevision, ops: [{ kind: 'replace_block', blockId: 'b1', block }],
+    }, agent);
+    const path = ['ops', 0, 'block', ...nestedStepPath.slice(2)];
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters', details: { issues: expect.arrayContaining([expect.objectContaining({
+        path: fixture.code === 'unknown_field' ? path : [...path, ...fixture.field],
+        message: expect.stringMatching(fixture.rule), code: expect.any(String),
+      })]) },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private step prompt|private unknown value/);
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['workflow.run.start', 'workflow.definition.create', 'workflow.definition.update',
+    'workflow.definition.edit', 'workflow.validate'] as const)('describes Workflow IDs in the %s input schema', action => {
+    const { inputSchema } = actionSpecToActionDefinitionV1(getActionSpec(action));
+    expect(JSON.stringify(inputSchema)).toMatch(/start with a letter.*check/i);
+  });
 
   it.each(['plain', 'e2ee'] as const)('preserves newer Workflow fields through an older editor save in %s', async mode => {
     const credentials = { token: 'test-token', encryption: mode === 'plain' ? null : {
