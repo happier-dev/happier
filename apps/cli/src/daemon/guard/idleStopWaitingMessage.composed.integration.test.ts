@@ -367,3 +367,73 @@ it('keeps the person’s stop when an idle notice is still settling', async () =
     holdGuardReply.current = undefined;
   }
 }, 300_000);
+
+it('dispatches Office selections for the owner and a Full guest on fresh and Guard-resumed Sessions', async () => {
+  const { fixture, readNative, readSession, startSession, submitInitialInput, observeStops, waitForIdleStop } = computer;
+  const guest = await fixture.home.createMachineMember('view');
+  const selection = 'Prices B6';
+  const structuredInput = {
+    v: 1,
+    composerAttachments: [{
+      v: 1, instanceId: 'prices-b6', attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+      key: 'prices-b6', presentation: { label: selection, typeLabel: 'Office selection' },
+      value: {
+        address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'prices', machineId: fixture.machineId, path: 'prices.xlsx' },
+          place: { format: 'xlsx', sheet: 'Prices', range: 'B6' }, sha256: 'a'.repeat(64), label: selection },
+        cells: [{ ref: 'B6', value: 24, text: '€24' }], outline: [],
+      },
+    }],
+  } satisfies import('@happier-dev/protocol').HappierStructuredInputV1;
+  const completed = { status: 'completed', issue: null };
+  const settledTurns = (sessionId: string, count: number, accountId?: string) => vi.waitFor(async () => {
+    const { turns, pending } = await readSession(sessionId, accountId);
+    expect(turns).toHaveLength(count);
+    expect(pending).toEqual([]);
+    expect(turns.every(turn => turn.status === 'completed' || turn.status === 'failed')).toBe(true);
+    return turns.map(turn => ({
+      status: turn.status,
+      issue: turn.lastRuntimeIssueJson ? JSON.parse(turn.lastRuntimeIssueJson) : null,
+    }));
+  }, { timeout: 60_000, interval: 250 });
+
+  let idleSession = '';
+  let exited = false;
+  const observed = observeStops((sessionId, moment) => { if (moment === 'exit' && sessionId === idleSession) exited = true; });
+  try {
+    idleSession = await startSession('IDLE_STOP_CUSTODY_BASELINE', undefined, guest);
+    expect(await settledTurns(idleSession, 1, guest.accountId), 'guest baseline').toEqual([completed]);
+    const freshOwner = await startSession('IDLE_STOP_CUSTODY_OWNER', undefined, undefined, structuredInput);
+    expect(await settledTurns(freshOwner, 1), 'fresh owner').toEqual([completed]);
+    const freshGuest = await startSession('IDLE_STOP_CUSTODY_GUEST', undefined, guest, structuredInput);
+    expect(await settledTurns(freshGuest, 1, guest.accountId), 'fresh guest').toEqual([completed]);
+
+    await waitForIdleStop(idleSession, () => exited);
+    const localId = randomUUID();
+    const response = await fetch(`${fixture.home.baseUrl}/v2/sessions/${idleSession}/pending`, { method: 'POST',
+      headers: { authorization: `Bearer ${guest.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'IDLE_STOP_CUSTODY_RESUME' },
+          meta: withSessionInputRequestV1({ happierStructuredInputV1: structuredInput },
+            { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
+    expect(response.status, await response.text()).toBe(200);
+    expect(await settledTurns(idleSession, 2, guest.accountId), 'resumed guest').toEqual([completed, completed]);
+
+    const native = await readNative();
+    expect(native.filter(row => row.inputIds.includes(localId)), 'resumed guest text delivery')
+      .toMatchObject([{ open: { kind: 'resume' }, text: expect.stringContaining('IDLE_STOP_CUSTODY_RESUME') }]);
+    const delivered = native.filter(row => row.text.includes('B6: €24 (stored value 24)'));
+    expect(delivered.map(row => ({ kind: row.open.kind,
+      input: row.text.match(/IDLE_STOP_CUSTODY_(?:OWNER|GUEST|RESUME)/u)?.[0] })), 'Office selection deliveries').toEqual([
+      { kind: 'create', input: 'IDLE_STOP_CUSTODY_OWNER' },
+      { kind: 'create', input: 'IDLE_STOP_CUSTODY_GUEST' },
+      { kind: 'resume', input: 'IDLE_STOP_CUSTODY_RESUME' },
+    ]);
+
+    const withdrawnGuest = await fixture.home.createMachineMember('view');
+    expect(await withdrawnGuest.withdrawAccess()).toEqual({ kind: 'removed', effectiveAccess: 'none' });
+    await expect(submitInitialInput('IDLE_STOP_CUSTODY_WITHDRAWN', withdrawnGuest, structuredInput))
+      .resolves.toMatchObject({ ok: false, effectAttempted: false });
+    expect((await fixture.home.readWorkflowSessionEffects(withdrawnGuest.accountId)).sessions).toEqual([]);
+    expect((await readNative()).some(row => row.text.includes('IDLE_STOP_CUSTODY_WITHDRAWN'))).toBe(false);
+  } finally { observed.mockRestore(); }
+}, 300_000);

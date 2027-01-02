@@ -10,6 +10,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionExecutorContext, MachineInstallationIdentityV1 } from '@happier-dev/protocol';
+import type { MachineAccessMutationResultV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -36,7 +37,11 @@ type FullDaemonHome = Readonly<{
   baseUrl: string;
   pauseInstalledMachineNetwork(): Promise<() => Promise<void>>;
   waitForMachineRpc(machineId: string, method: string, signal?: AbortSignal): Promise<void>;
-  createMachineMember(accessLevel: 'view' | 'admin', credentialKind?: 'account' | 'terminal'): Promise<Readonly<{ accountId: string; token: string }>>;
+  createMachineMember(accessLevel: 'view' | 'admin', credentialKind?: 'account' | 'terminal'): Promise<Readonly<{
+    accountId: string;
+    token: string;
+    withdrawAccess(): Promise<MachineAccessMutationResultV1>;
+  }>>;
   createForeignAccount(): Promise<Readonly<{ accountId: string; token: string }>>;
   readWorkflowSessionEffects(accountId?: string): Promise<Readonly<{
     sessions: readonly Readonly<{ id: string; metadata: string | null; pendingCount: number; pendingBlockedCount: number }>[];

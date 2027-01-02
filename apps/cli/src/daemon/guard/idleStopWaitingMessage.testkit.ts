@@ -6,7 +6,7 @@ import tweetnacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { expect, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
-  projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol';
+  projectSessionSpawnNewActionInputV2, type HappierStructuredInputV1 } from '@happier-dev/protocol';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -150,6 +150,16 @@ export async function startIdleStopComputer(options: Readonly<{
     runWithServerHttpBaseUrl(fixture.home.baseUrl, () => cli.execute(actionId, input, { ...inMachine, surface: 'cli' })) }
     : { execute: (actionId: string, input: unknown) => fixture.createActionExecutor().execute(actionId, input, inMachine) };
 
+  function submitInitialInput(text: string, actor?: Readonly<{ token: string }>, structuredInput?: HappierStructuredInputV1) {
+    const requester = actor ? fixture.createActionExecutor(actor) : app;
+    return requester.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+      creationKey: randomUUID(), executionTarget: { serverId: fixture.home.homeId, machineId: fixture.machineId },
+      directory: { kind: 'path', path: fixture.directory }, organizationPlacement: { folderId: null, tagIds: [] },
+      agentTarget: nativeAgentTarget,
+      connectedServices: { v: 2, bindingsByServiceId: {} }, initialInput: { text, structuredInput },
+    })));
+  }
+
   async function saveIdlePolicy(toolIdleCloseMs: number, beforeSave?: (revision: number) => Promise<void>) {
     const read = await app.execute('machines.resources.policy.get', { machineId: fixture.machineId });
     if (!read.ok) throw new Error(JSON.stringify(read));
@@ -226,7 +236,9 @@ export async function startIdleStopComputer(options: Readonly<{
   return {
     fixture, person, saveIdlePolicy, updateLaunchInputs,
     releaseHeldAgent: () => writeFile(releasePath, ''),
-    async startSession(text: string, withEnvironment?: true, actor?: Readonly<{ token: string }>): Promise<string> {
+    submitInitialInput,
+    async startSession(text: string, withEnvironment?: true, actor?: Readonly<{ token: string }>,
+      structuredInput?: HappierStructuredInputV1): Promise<string> {
       if (withEnvironment) {
         await prepareLaunchInputs();
         const stdout = vi.spyOn(process.stdout, 'write');
@@ -248,13 +260,7 @@ export async function startIdleStopComputer(options: Readonly<{
           stdout.mockRestore();
         }
       }
-      const requester = actor ? fixture.createActionExecutor(actor) : app;
-      const birth = await requester.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
-        creationKey: randomUUID(), executionTarget: { serverId: fixture.home.homeId, machineId: fixture.machineId },
-        directory: { kind: 'path', path: fixture.directory }, organizationPlacement: { folderId: null, tagIds: [] },
-        agentTarget: nativeAgentTarget,
-        connectedServices: { v: 2, bindingsByServiceId: {} }, initialInput: { text },
-      })));
+      const birth = await submitInitialInput(text, actor, structuredInput);
       if (!birth.ok) throw new Error(JSON.stringify(birth));
       const created = SessionSpawnNewActionResultV1Schema.parse(birth.result);
       if (created.type !== 'success') throw new Error('Session did not start');

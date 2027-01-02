@@ -67,7 +67,7 @@ import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
-import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from './accountEncryption';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -523,7 +523,13 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 const token = credentialKind === 'terminal'
                     ? (await createFixtureMachine('workflow-requester', member.id)).token
                     : await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-                return { accountId: member.id, token };
+                return {
+                    accountId: member.id,
+                    token,
+                    withdrawAccess: () => inTx(tx => removeMachineAccessGrantInTx(tx, {
+                        actorAccountId: account.id, machineId: machine.machineId, principal: { kind: 'account', accountId: member.id },
+                    })),
+                };
             },
             createForeignAccount: async () => {
                 const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
