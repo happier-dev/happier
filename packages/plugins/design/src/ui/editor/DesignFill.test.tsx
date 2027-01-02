@@ -1960,8 +1960,11 @@ describe('Design Fill', () => {
     source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
     const markup = (footer: string) => importDesignHtml(`<h1 data-design-param="headline">A heading</h1><p>${footer}</p>`);
     source.frames.og!.layerTree = markup('Original footer');
-    const latest = { ...source, frames: { ...source.frames, og: {
-      ...source.frames.og!, frameRevision: next.bodyVersion, layerTree: markup('Peer footer'),
+    const renamed = editDesignWorkLayers(source, 'og', [
+      { op: 'rename_parameter', from: 'headline', to: 'peerTitle' },
+    ], next.bodyVersion).work;
+    const latest = { ...renamed, frames: { ...renamed.frames, og: {
+      ...renamed.frames.og!, layerTree: importDesignHtml('<h1 data-design-param="peerTitle">Peer default</h1><p>Peer footer</p>'),
     } } };
     let notify: ((value: typeof revision) => void) | undefined;
     let current = revision;
@@ -2039,9 +2042,13 @@ describe('Design Fill', () => {
     expect([...saved.keys()]).toEqual(['Kept', 'Refused']);
     const reopened = await designActions[DESIGN_ACTION_IDS.read].run({ ref: { serverId: 'home', artifactId: 'Refused' } }, context);
     expect(JSON.stringify(reopened)).toContain('Original footer');
-    await kit.press('New batch');
-    await paste('headline\nNew row');
+    await paste('peerTitle\nPasted headline');
     expect(kit.drawn().join()).toContain('Peer footer');
+    expect(kit.drawn().join()).toContain('Pasted headline');
+    await kit.press('Create 1 design');
+    expect([...saved.keys()]).toEqual(['Kept', 'Refused', 'Pasted headline']);
+    const nextDesign = await designActions[DESIGN_ACTION_IDS.read].run({ ref: { serverId: 'home', artifactId: 'Pasted headline' } }, context);
+    expect(JSON.stringify(nextDesign)).toContain('Pasted headline');
   });
 
   it('keeps the result of a running Bulk retry when a peer rename changes the draft mapping', async () => {

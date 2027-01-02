@@ -686,7 +686,7 @@ export function createDesignFillDraft(currentParameters: () => DesignWorkV1['par
     },
     pasteBulkRows(text: string, load: LoadBulkRows) {
       cancelBulkFileRead();
-      loadBulkRows(text, say('plugins.design.ui.pastedRows', 'Pasted rows'), load);
+      loadBulkRows(text, say('plugins.design.ui.pastedRows', 'Pasted rows'), load, currentParameters());
     },
     clearBulk() {
       cancelBulkFileRead();
