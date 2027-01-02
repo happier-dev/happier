@@ -10,7 +10,7 @@ import { getActionSpec, isActionSpecSurfacedOn } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { projectActionInputIssues } from './executor/actionInputValidation.js';
-import { isBrowserRuntimeActionId } from './executor/browser.js';
+import { executeBrowserRuntimeAction, isBrowserRuntimeActionId } from './executor/browser.js';
 
 const request = {
   v: 1, automationRequestId: 'request', browserSessionId: 'browser', viewId: 'view',
@@ -140,5 +140,24 @@ describe('browser interaction Action contracts', () => {
         interactionResult: { ...interactionResult, machinePath: '/private/file' } }).success).toBe(false);
     }
     expect(BrowserAutomationActionResultV1Schema.safeParse(result).success).toBe(true);
+  });
+
+  it.each([
+    [{}, 'policy_denied', 'Nothing was sent.'],
+    [{ completion: 'uncertain' }, 'outcome_unknown', 'could not confirm'],
+  ] as const)('offers a form for review only when the step certainly sent nothing (%j)', async (resultSummary, errorCode, words) => {
+    const input = { v: 1, automationRequestId: 'tap-1', browserSessionId: 'session-1', viewId: 'view-1', navigationGeneration: 1,
+      requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent-1' }, actionKind: 'tap', payload: { locator: '#send' }, timeoutMs: 1_000 };
+    const result = await executeBrowserRuntimeAction({
+      actionId: 'browser.automation.tap', input, context: { surface: 'agent' },
+      // The computer's reply is the boundary.
+      runtimeActionExecute: async () => ({ v: 1, automationRequestId: 'tap-1', status: 'failed', durationMs: 1, adapterKind: 'chromiumSidecar',
+        fidelity: 'cdp', trustedInput: true, navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+        errorCode: 'policy_denied', diagnostics: {}, resultSummary,
+        interactionResult: { kind: 'form', locator: '#send', form: { destination: 'https://example.test/send', control: 'Send', fields: [] } } }),
+    });
+    expect(result).toMatchObject({ ok: false, errorCode, error: expect.stringContaining(words), details: { resultSummary } });
+    // A reader that finds a form asks the person about it.
+    expect('interactionResult' in (result as { details: object }).details).toBe(errorCode === 'policy_denied');
   });
 });

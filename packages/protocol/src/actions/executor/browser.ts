@@ -41,7 +41,7 @@ export function projectExternalActionBrowserSessionIdV1(actionId: string, input:
 }
 
 /**
- * The step sent nothing: whoever asked learns which form stopped it and the call that asks about it. What its fields
+ * The step stopped at a form. Once that is certain, nothing was sent: whoever asked learns which form stopped it and the call that asks about it. What its fields
  * hold is only for the person's question. An Agent's question reads the form itself. For Voice in a shared tab the App
  * asks with this very form, so it keeps the values; a step the share allows reaches the Machine as the person's own.
  */
@@ -49,6 +49,13 @@ function stoppedBeforeForm(details: BrowserAutomationActionResultV1, context: Ac
   const sent = details.interactionResult;
   if (sent?.kind !== 'form' || !sent.locator) return null;
   const { form, locator } = sent;
+  if (details.resultSummary.completion === 'uncertain') {
+    // What the page did is unknown, so there is no draft to ask about: whoever asked looks at the page first.
+    const { interactionResult: _stopped, ...unconfirmed } = details;
+    return { ok: false, errorCode: 'outcome_unknown',
+      error: `The browser could not confirm whether this step sent the form with ${JSON.stringify(form.control)}. Look at the page before you try again.`,
+      details: unconfirmed };
+  }
   const forPerson = isBrowserStepOfPresentPerson(context) || (context.approvedActionReplay?.origin?.surface ?? context.surface) === 'voice';
   return { ok: false, errorCode: 'policy_denied',
     error: `This step would send a form with ${JSON.stringify(form.control)}. Nothing was sent. `

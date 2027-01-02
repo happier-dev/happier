@@ -160,8 +160,12 @@ export async function executeBrowserAutomationAction(input: Readonly<{
   }
 
   const status: BrowserAutomationActionStatusV1 = adapterResult.status;
-  const { check, ...resultSummary } = redactDetails(adapterResult.resultSummary, { preserveLocatorValues: true });
-  const timelineResultSummary = hasPrivateInteractionContent(input.request) ? {} : redactDetails(adapterResult.resultSummary);
+  // Whoever reads the result learns that the step may have had its effect, also when nobody interrupted it.
+  const uncertainty = mutating && status !== 'succeeded' && adapterResult.interruptionCompletion === 'uncertain'
+    ? { completion: 'uncertain' } : {};
+  const { check, ...summary } = redactDetails(adapterResult.resultSummary, { preserveLocatorValues: true });
+  const resultSummary = { ...summary, ...uncertainty };
+  const timelineResultSummary = { ...(hasPrivateInteractionContent(input.request) ? {} : redactDetails(adapterResult.resultSummary)), ...uncertainty };
   const diagnostics = redactDetails(adapterResult.diagnostics);
 
   const result = BrowserAutomationActionResultV1Schema.parse({

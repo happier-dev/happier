@@ -164,6 +164,25 @@ describe('browser automation action runtime', () => {
     expect(timelineEntry.reasonCode).toBe('runtime_unavailable');
   });
 
+  it.each([
+    ['tap', 'uncertain', { completion: 'uncertain' }],
+    ['tap', 'stopped', {}],
+    ['snapshot', 'uncertain', {}],
+  ] as const)('says when a failed %s may have had its effect (%s)', async (actionKind, interruptionCompletion, expected) => {
+    const { result, timelineEntry } = await executeBrowserAutomationAction({
+      request: request({ actionKind, payload: actionKind === 'tap' ? { locator: '#save' } : {} } as Partial<BrowserAutomationActionRequestV1>),
+      adapter: adapter({ status: 'failed', fidelity: 'cdp', trustedInput: true, errorCode: 'runtime_unavailable', interruptionCompletion }),
+      controlEpoch: 1,
+      navigationGenerationBefore: 2,
+      now: () => 1_000,
+      generateTimelineEntryId: () => 'timeline_uncertain',
+    });
+
+    expect(result).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
+    expect(result.resultSummary).toEqual(expected);
+    expect(timelineEntry.resultSummary).toEqual(expected);
+  });
+
   it('redacts unsafe keys from adapter result summaries before they reach the timeline', async () => {
     const { result } = await executeBrowserAutomationAction({
       request: request(),
