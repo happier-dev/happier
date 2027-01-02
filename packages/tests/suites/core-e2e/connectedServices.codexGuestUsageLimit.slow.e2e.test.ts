@@ -35,6 +35,7 @@ import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitForApi } from '../../src/testkit/timing';
 
 type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
@@ -57,10 +58,20 @@ it.each([
   { name: 'encrypted guest after Cancel sends queued messages in order', encryption: 'e2ee', accessClass: 'full', action: 'cancel' },
   { name: 'encrypted guest on Automatic continues with the same loan', encryption: 'e2ee', accessClass: 'full', action: 'check', change: 'automatic' },
   { name: 'guest and computer owner with the same profile have separate native homes', encryption: 'e2ee', accessClass: 'full', action: 'reset', change: 'before-limit', sharedProfileId: true },
+  ...(['plain', 'e2ee'] as const).flatMap(encryption => (['app', 'cli'] as const).map(surface => ({
+    name: `later ${encryption} guest ${surface} message waits with its current explicit choice`,
+    encryption, accessClass: 'full', action: 'check', laterChoice: surface,
+  } as const))),
+  ...(['plain', 'e2ee'] as const).flatMap(encryption => (['app', 'cli'] as const).map(surface => ({
+    name: `shared ${encryption} Session with later ${surface} Sends`,
+    encryption, accessClass: 'full', action: 'check', laterChoice: surface, sharedSession: true,
+  } as const))),
 ] as const)('settles the connected-account usage-limit wait for $name', async scenario => {
   const { encryption, accessClass, action } = scenario;
   const change = 'change' in scenario ? scenario.change : undefined;
   const sharedProfileId = 'sharedProfileId' in scenario;
+  const laterChoice = 'laterChoice' in scenario ? scenario.laterChoice : undefined;
+  const sharedSession = 'sharedSession' in scenario;
   const checksEarly = action === 'check' || action === 'restart-and-check';
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
@@ -77,6 +88,7 @@ it.each([
   const replacementToken = `access-${replacementProfileId}`;
   const limitToken = `access-${limitProfileId}`;
   const interrupted = 'Finish the interrupted message.';
+  const ownerInterrupted = 'The owner asks at the account limit.';
   const ownerToken = 'access-owner-chatgpt';
   type VendorTurn = { accessToken: string | null; prompt: string; threadId: string; nativeHome: string; pid: number };
   const requests: VendorTurn[] = [];
@@ -95,8 +107,15 @@ it.each([
     }
     if (path !== '/turn') return { status: 503, body: {} };
     const request = JSON.parse(body) as (typeof requests)[number];
-    if (sharedProfileId && request.accessToken === ownerToken) {
+    if ((sharedProfileId || sharedSession) && request.accessToken === ownerToken) {
       ownerTurns.push(request);
+      if (sharedSession && (request.prompt.endsWith(ownerInterrupted) || request.prompt.endsWith(interrupted))) {
+        resetsAtMs ||= Date.now() + 240_000;
+        return { status: 429, body: {
+          message: 'You’ve hit your usage limit.', codexErrorInfo: 'usageLimitExceeded',
+          additionalDetails: null, misalignment: null, resetsAtMs,
+        } };
+      }
       return { status: 200, body: {} };
     }
     requests.push(request);
@@ -117,10 +136,17 @@ it.each([
   const testDir = createRunDirs({ runLabel: 'codex-guest-usage-limit' }).testDir(randomUUID());
   const fixture = await startProjectDaemonFixture({
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
-    ...(encryption === 'plain' ? { serverEnv: {
-      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-    } } : {}),
+    serverEnv: {
+      ...(encryption === 'plain' ? {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      } : {}),
+      ...(sharedSession ? {
+        HAPPIER_FEATURE_SHARING_SESSION__ENABLED: '1',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
+      } : {}),
+    },
   });
   onTestFinished(() => fixture.stop());
   const accountMode = encryption === 'plain' ? { encryptionMode: 'plain' as const } : {};
@@ -133,13 +159,32 @@ it.each([
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
 
   const baseUrl = fixture.server.baseUrl;
+  if (sharedSession) {
+    await setUsername(baseUrl, owner.auth.token, 'wait_owner');
+    await setUsername(baseUrl, guest.auth.token, 'wait_guest');
+    await addFriend(baseUrl, owner.auth.token, guestId);
+    await addFriend(baseUrl, guest.auth.token, readAccountIdFromToken(owner.auth.token));
+  }
   const serviceId = 'openai-codex' as const;
   const service = resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId);
   const serviceKey = buildQualifiedPluginContributionKey(service);
   const account = { serverBaseUrl: baseUrl, auth: guest.auth };
   const profile = { serviceId, profileId, providerEmail: 'guest@example.test', idToken: null };
   const profiles = change ? [profile, { ...profile, profileId: replacementProfileId, providerEmail: 'other@example.test' }] : [profile];
-  const settings = { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } } as const;
+  const savePreference = async (person: Person, preference: 'ask' | 'wait') => {
+    const settings = { usageLimitRecoveryPreference: preference, usageLimitRecoverySettingsV1: { v: 1, mode: 'ask' } } as const;
+    if (encryption === 'plain') {
+      await upsertPlainAccountSettingsV2({ baseUrl, token: person.auth.token, settings });
+      return;
+    }
+    const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
+    if (!material?.contentRoot) throw new Error('Expected the person’s encrypted Account material');
+    await upsertEncryptedAccountSettingsV2({ baseUrl, token: person.auth.token, material, settings });
+  };
+  if (laterChoice) await savePreference(owner, 'ask');
+  const settings = laterChoice
+    ? { usageLimitRecoveryPreference: 'ask', usageLimitRecoverySettingsV1: { v: 1, mode: 'ask' } } as const
+    : { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } } as const;
   if (encryption === 'plain') {
     await upsertPlainAccountSettingsV2({ baseUrl, token: guest.auth.token, settings });
     await createConnectedServiceProfile({ ...profile, fixture: { ...account, accountMode: 'plain' } });
@@ -160,11 +205,17 @@ it.each([
   const connectedServices = bindingsFor(profileId);
   const automaticBindings = { v: 2, bindingsByServiceId: { [serviceKey]: { source: 'native' } } } as const;
 
-  if (sharedProfileId) {
+  if (sharedSession && encryption === 'plain') {
+    await createConnectedServiceProfile({
+      ...profile, accessToken: ownerToken, providerEmail: 'owner@example.test',
+      fixture: { serverBaseUrl: baseUrl, auth: owner.auth, accountMode: 'plain' },
+    });
+  }
+  if (sharedProfileId || (sharedSession && encryption === 'e2ee')) {
     const ownerMaterial = resolveCliAccountScopedCryptoMaterial(owner.credentials);
     if (!ownerMaterial?.contentRoot) throw new Error('Expected the computer owner’s encrypted Account material');
     await createConnectedServiceProfile({
-      ...profile, profileId: replacementProfileId, accessToken: ownerToken, providerEmail: 'owner@example.test',
+      ...profile, profileId: sharedSession ? profileId : replacementProfileId, accessToken: ownerToken, providerEmail: 'owner@example.test',
       fixture: { serverBaseUrl: baseUrl, auth: owner.auth, accountSecret: owner.auth.accountSigningSeed,
         ...(ownerMaterial.type === 'dataKey' ? { machineKey: ownerMaterial.machineKey } : {}), contentRoot: ownerMaterial.contentRoot },
     });
@@ -210,12 +261,55 @@ it.each([
     });
   }
 
+  const surface = laterChoice === 'app' ? 'appShell' : 'coreAction';
+  const sendFromCli = async (person: Person, sessionId: string, message: string, localId: string) => {
+    const cli = await person.actionsFromAccountCli();
+    return cli.execute('session.message.send', { sessionId, message, localId, reply: 'none' });
+  };
+  const sharedStart = sharedSession ? await owner.withPersonActionClient(async (execute, compose) => {
+    const id = await spawn(execute, connectedServices);
+    expect(await execute('session.message.send', {
+      sessionId: id, message: 'Warm up in the shared owner session.', reply: 'none',
+    })).toMatchObject({ ok: true });
+    const read = () => fetchSessionV2(baseUrl, owner.auth.token, id);
+    await waitForApi(async () => (await read()).latestTurnStatus === 'completed',
+      { context: 'the shared Session’s initial Turn', timeoutMs: 110_000, failFast: true });
+    expect(await execute('session.access.grant.set', {
+      sessionId: id, subject: { kind: 'account', accountId: guestId }, accessLevel: 'edit', canApprovePermissions: false,
+    })).toMatchObject({ ok: true });
+    if (laterChoice === 'app') expect(await compose(id, ownerInterrupted)).toMatchObject({ type: 'success' });
+    else expect(await sendFromCli(owner, id, ownerInterrupted, randomUUID())).toMatchObject({ ok: true });
+    await waitForApi(async () => (await read()).latestTurnStatus === 'failed',
+      { context: 'the owner’s later Turn hits the account limit', timeoutMs: 110_000, failFast: true });
+    expect(ownerTurns.at(-1)?.prompt).toContain(ownerInterrupted);
+    expect((await read()).lastRuntimeIssue).toMatchObject({ source: 'usage_limit' });
+    const ownerTurnId = (await read()).latestTurnId;
+    const ownerResetAtMs = resetsAtMs;
+    const observeThrough = Date.now() + 8_000;
+    const readOwnerWait = async () => {
+      const wait = readSessionUsageLimitWaitFromMetadata((await owner.readSessionCrypto(id)).storedMetadata);
+      return wait?.resetAtMs === ownerResetAtMs && isPendingUsageLimitRecoveryStatus(wait.status) ? wait : null;
+    };
+    await waitForApi(async () => !!await readOwnerWait() || Date.now() >= observeThrough,
+      { context: 'the owner’s recovery decision', timeoutMs: 15_000, failFast: true });
+    const ownerWait = await readOwnerWait();
+    if (ownerWait) {
+      const { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId } = ownerWait;
+      expect(await execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel, {
+        sessionId: id, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId,
+      })).toMatchObject({ ok: true, result: { ok: true, status: 'cancelled' } });
+    }
+    resetsAtMs = 0;
+    return { id, ownerTurnId, ownerWaitStatus: ownerWait?.status ?? null };
+  }, { surface }) : undefined;
+
   await guest.withPersonActionClient(async (execute, compose) => {
-    const sessionId = await spawn(execute, connectedServices);
-    const token = guest.auth.token;
+    const sessionId = sharedStart?.id ?? await spawn(execute, connectedServices);
+    const reader = sharedSession ? owner : guest;
+    const token = reader.auth.token;
     const readSession = () => fetchSessionV2(baseUrl, token, sessionId);
     const readWait = async () => {
-      const { storedMetadata } = await guest.readSessionCrypto(sessionId);
+      const { storedMetadata } = await reader.readSessionCrypto(sessionId);
       return readSessionUsageLimitWaitFromMetadata(storedMetadata);
     };
     const isWaitingForReset = async () => {
@@ -235,8 +329,8 @@ it.each([
     const send = async (message: string) => {
       expect(await execute('session.message.send', { sessionId, message, reply: 'none' })).toMatchObject({ ok: true });
     };
-    expect((await guest.readSessionCrypto(sessionId)).metadata).toMatchObject({ connectedServices });
-    if (change !== 'before-limit' || sharedProfileId) {
+    expect((await reader.readSessionCrypto(sessionId)).metadata).toMatchObject({ connectedServices });
+    if (!sharedSession && (change !== 'before-limit' || sharedProfileId)) {
       await send('Warm up before reaching the account limit.');
       await until('the initial reply on the guest’s account', async () => (await readSession()).latestTurnStatus === 'completed');
     }
@@ -283,11 +377,30 @@ it.each([
           reason: /"reason":\s*"([a-z_]+)"/u.exec(line)?.[1],
         }));
     };
-    const composed = change === 'before-limit' ? await compose(sessionId, interrupted) : undefined;
+    const laterLocalId = randomUUID();
+    if (laterChoice) await savePreference(guest, 'wait');
+    const composed = change === 'before-limit' || laterChoice === 'app' ? await compose(sessionId, interrupted) : undefined;
     if (composed) expect(composed).toMatchObject({ type: 'success' });
+    else if (laterChoice === 'cli') expect(await sendFromCli(guest, sessionId, interrupted, laterLocalId)).toMatchObject({ ok: true });
     else await send(interrupted);
     try {
-      await until('the guest’s failed Turn', async () => (await readSession()).latestTurnStatus === 'failed');
+      await until('the guest’s failed Turn', async () => {
+        const session = await readSession();
+        return session.latestTurnStatus === 'failed'
+          && (!sharedStart || session.latestTurnId !== sharedStart.ownerTurnId)
+          && (sharedSession ? ownerTurns : requests).some(request => request.prompt.endsWith(interrupted));
+      });
+      if (sharedStart) {
+        expect((await readSession()).lastRuntimeIssue).toMatchObject({
+          source: 'usage_limit',
+          usageLimit: { resetAtMs: resetsAtMs, connectedService: { serviceId: serviceKey, profileId, groupId: null } },
+        });
+        expect.soft(sharedStart.ownerWaitStatus, 'Ask chosen by the owner at the preceding limit').toBeNull();
+        const untilObserved = Date.now() + 8_000;
+        await until('the guest’s recovery decision', async () => await isWaitingForReset() || Date.now() >= untilObserved);
+        expect(await isWaitingForReset(), 'Ask chosen by the owner also applies to the guest’s message').toBe(false);
+        return;
+      }
       if (encryption === 'plain') await until('the indexed wait for the vendor reset', hasIndexedPlainWait);
       await until('the Session card wait for the vendor reset', isWaitingForReset);
     } catch (error) {
@@ -307,16 +420,27 @@ it.each([
         })),
         latestTurnStatus, lastRuntimeIssue, wait: (await readWait())?.status, intent: !!await readIntent(),
         prompts: requests.length,
-        vendorReceivedInterruptedInput: requests.some(request => request.prompt.endsWith(interrupted)),
-        vendorAccounts: requests.map(request => request.accessToken),
-        resetsAtMs, recovery: await readRecoveryDiagnostics(),
+        vendorReceivedInterruptedInput: (sharedSession ? ownerTurns : requests).some(request => request.prompt.endsWith(interrupted)),
+        vendorAccounts: (sharedSession ? ownerTurns : requests).map(request => request.accessToken),
+        resetsAtMs, ownerWaitStatus: sharedStart?.ownerWaitStatus, recovery: await readRecoveryDiagnostics(),
       }), { cause: error });
+    }
+    if (laterChoice === 'cli') {
+      await until('the recorded recovery attempt', async () => !!(await readWait())?.runtimeAuthRecoveryAttemptId);
+      const before = await readWait();
+      await savePreference(guest, 'ask');
+      const repeat = await sendFromCli(guest, sessionId, interrupted, laterLocalId);
+      expect(repeat).toMatchObject({ ok: true, result: { status: 'alreadyAccepted', localId: laterLocalId } });
+      expect(await readWait()).toMatchObject({
+        runtimeAuthRecoveryAttemptId: before?.runtimeAuthRecoveryAttemptId, resetAtMs: before?.resetAtMs,
+      });
     }
     const failed = await readSession();
     expect(failed.lastRuntimeIssue).toMatchObject({
       source: 'usage_limit',
       usageLimit: { resetAtMs: resetsAtMs, connectedService: { serviceId: serviceKey, profileId: limitProfileId, groupId: null } },
     });
+    if (sharedSession) return;
     const crypto = await guest.readSessionCrypto(sessionId);
     expect(crypto.metadata).toMatchObject({ machineId: machine.target.machineId,
       connectedServices: change === 'automatic' ? automaticBindings : bindingsFor(limitProfileId) });
@@ -418,5 +542,5 @@ it.each([
     }
     expect(requests.map(request => request.accessToken)).toEqual([...accountsBeforeReset, limitToken]);
     expect(requests.at(-1)?.prompt).toContain('Continue where you left off');
-  });
+  }, { surface });
 }, 600_000);

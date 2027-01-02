@@ -9597,16 +9597,24 @@ export async function startDaemonSessionControlRuntime(
         return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs,
           ...(preservePoolWait ? { preservePoolWait: true as const } : {}) };
       }
-      if (admittedSource && modelSourceRefusal?.reported && !input.requestedSwitch
+      if (admittedSource && !input.requestedSwitch
         && input.recoveryInvocationSource !== 'scheduler_retry'
         && input.classification.kind === 'usage_limit' && input.classification.quotaScope === 'account'
-        && input.classification.groupId === null
-        && modelSourceRefusal.classification.profileId === input.classification.profileId
-        && modelSourceRefusal.classification.expectedCredentialRevision === input.classification.expectedCredentialRevision) {
-        const settings = accountContext
-          ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
-        if (!resolveAutomaticUsageLimitWait(settings?.usageLimitRecoverySettingsV1?.mode, input.classification.usageLimitRecoveryPreference)) {
+        && input.classification.groupId === null) {
+        const preference = input.classification.usageLimitRecoveryPreference;
+        if (preference !== undefined && preference !== 'inherit'
+          && !input.classification.rejectedInput && !input.classification.allowUnprovenUsageLimitRetry
+          && !resolveAutomaticUsageLimitWait(undefined, preference)) {
           return { status: 'awaiting_limit_reset' as const };
+        }
+        if (modelSourceRefusal?.reported
+          && modelSourceRefusal.classification.profileId === input.classification.profileId
+          && modelSourceRefusal.classification.expectedCredentialRevision === input.classification.expectedCredentialRevision) {
+          const settings = accountContext
+            ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
+          if (!resolveAutomaticUsageLimitWait(settings?.usageLimitRecoverySettingsV1?.mode, preference)) {
+            return { status: 'awaiting_limit_reset' as const };
+          }
         }
       }
       const sessionCredentials =
