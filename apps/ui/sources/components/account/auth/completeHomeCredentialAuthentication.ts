@@ -18,6 +18,7 @@ export async function discloseProvisionedRecoveryKey(
 ): Promise<'saved' | 'later' | 'interrupted'> {
     const disclosureSecret = recoverySecret.slice();
     recoverySecret.fill(0);
+    await TokenStorage.setRecoveryKeyReminderDismissed(false, target).catch(() => false);
 
     return await new Promise((resolve) => {
         let settled = false;
@@ -149,7 +150,6 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
     }
     if (persistence.kind !== 'completed' && !adopted) {
         if (params.outcome.recoverySecret) {
-            await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
             await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget, onlyCopy);
         }
         if (persistence.kind === 'kept' || persistence.kind === 'finish_encryption_setup') return 'retired';
@@ -165,7 +165,6 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
         // not cancel the one canonical disclosure. Only Save/Later completes
         // the intended destination; process/modal-host loss retires it while
         // the persisted Account remains recoverable through existing Settings.
-        await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
         const decision = await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget);
         if (decision === 'interrupted') return 'retired';
     } else if (params.signal?.aborted) {

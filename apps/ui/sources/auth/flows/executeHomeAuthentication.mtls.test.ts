@@ -491,8 +491,12 @@ describe('executeHomeAuthentication native mTLS', () => {
         };
     }
 
-    it.each(['direct', 'browser'] as const)('uses the server enrollment schemas for encrypted Directory sign-up by %s', async entry => {
-        const serverIdentityId = 'srv_directory_cert_encrypted_' + entry;
+    it.each([
+        { entry: 'direct', decision: 'saved' },
+        { entry: 'browser', decision: 'later' },
+        { entry: 'browser', decision: 'interrupted' },
+    ] as const)('uses the server enrollment schemas for encrypted Directory sign-up ($entry, disclosure: $decision)', async ({ entry, decision }) => {
+        const serverIdentityId = 'srv_directory_cert_encrypted_' + decision;
         const input = directoryIntent(serverIdentityId);
         const schemas = await certificateRouteSchemas();
         const code = 'encrypted-enrollment';
@@ -543,13 +547,20 @@ describe('executeHomeAuthentication native mTLS', () => {
             return Response.json({ success: true, token });
         });
         let createdPublicKey = '';
-        const shownKeys: Uint8Array[] = [];
-        vi.mocked(Modal.show).mockImplementation(({ component, props }) => {
+        const reminder = { kind: 'account_service' as const, serverIdentityId };
+        const shownPublicKeys: string[] = [];
+        let pendingAtDisclosure: Promise<boolean> | undefined;
+        vi.mocked(Modal.show).mockImplementation(({ component, props, onHostUnmount }) => {
             if (component !== SecretKeyBackupModal) return 'other-modal';
             const { secret, onSaved, onDefer } = props as ComponentProps<typeof SecretKeyBackupModal>;
             if (!(secret instanceof Uint8Array)) throw new Error('Expected the recovery key bytes');
-            shownKeys.push(secret.slice());
-            queueMicrotask(() => { void (entry === 'direct' ? onSaved?.() : onDefer?.()); });
+            shownPublicKeys.push(encodeBase64(deriveAccountSigningPublicKey(secret)));
+            pendingAtDisclosure = TokenStorage.getRecoveryKeyReminderPending(reminder);
+            void pendingAtDisclosure.then(async () => {
+                if (decision === 'interrupted') onHostUnmount?.();
+                else if (decision === 'saved') await onSaved?.();
+                else await onDefer?.();
+            });
             return 'recovery-key';
         });
         vi.mocked(Modal.confirm).mockResolvedValue(true);
@@ -567,9 +578,20 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(started.kind).toBe('authenticated');
         }
         expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim', 'challenge', 'final claim']);
-        // The new key is shown once; choosing Later keeps the reminder.
-        expect(shownKeys.map(key => encodeBase64(deriveAccountSigningPublicKey(key)))).toEqual([createdPublicKey]);
-        expect(await TokenStorage.getRecoveryKeyReminderPending({ kind: 'account_service', serverIdentityId })).toBe(entry === 'browser');
+        expect(shownPublicKeys).toEqual([createdPublicKey]);
+        expect(await pendingAtDisclosure, 'reminder persisted before the dialog opened').toBe(true);
+        expect(await TokenStorage.getRecoveryKeyReminderPending(reminder)).toBe(decision !== 'saved');
+        const discardPrompts = vi.mocked(Modal.confirm).mock.calls.filter(
+            ([title]) => title === t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'),
+        );
+        expect(discardPrompts).toHaveLength(decision === 'later' ? 1 : 0);
+        if (decision === 'interrupted') {
+            const { TokenStorage: reloadedStorage } = await vi.importActual<typeof import('@/auth/storage/tokenStorage')>(
+                '@/auth/storage/tokenStorage?reload',
+            );
+            expect(reloadedStorage === TokenStorage).toBe(false);
+            expect(await reloadedStorage.getRecoveryKeyReminderPending(reminder)).toBe(true);
+        }
         expect(enrollment.read()).toMatchObject({ binding: { mlDsa65Pk: expect.any(String), xWingDraft11Pk: expect.any(String) } });
         expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: serviceEndpoint, serverIdentityId }))).toBe(true);
     });

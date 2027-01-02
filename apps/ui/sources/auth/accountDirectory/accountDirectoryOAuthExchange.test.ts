@@ -500,15 +500,16 @@ describe('Account Directory OAuth exchange custody', () => {
         { scenario: 'the browser sent the request twice and the Account exists', answer: 'invalid-pending', accountExists: true, probes: 1, disclosed: true, kind: 'authenticated' },
         { scenario: 'the proof counts as used and the Account exists', answer: 'invalid-signature', accountExists: true, probes: 1, disclosed: true, kind: 'authenticated' },
         { scenario: 'the sign-in ran out before an Account was made', answer: 'invalid-pending', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'invalid-pending' },
-        { scenario: 'credential saving fails', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'credential-storage-failed', failSave: true },
+        { scenario: 'credential saving fails', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'credential-storage-failed', failSave: true, later: true },
         { scenario: 'page leaves after submission', answer: 'created', probes: 0, disclosed: true, kind: 'cancelled', leavePage: true },
         { scenario: 'created with an unusable answer', answer: 'invalid', probes: 0, disclosed: true, kind: 'failed', code: 'invalid-response' },
         { scenario: 'typed refusal', answer: 'refused', probes: 0, disclosed: false, kind: 'failed', code: 'not-eligible' },
         { scenario: 'ordinary success', answer: 'created', probes: 0, disclosed: true, kind: 'authenticated' },
         { scenario: 'the person saves the key later', answer: 'created', probes: 0, disclosed: true, kind: 'authenticated', later: true },
+        { scenario: 'the page closes while disclosure is open', answer: 'created', probes: 0, disclosed: true, kind: 'authenticated', interrupted: true },
         { scenario: 'enrollment is unavailable', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'token-exchange-failed', refuseEnrollment: true },
     ])('protects the generated key when $scenario', async ({
-        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage, refuseEnrollment, later,
+        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage, refuseEnrollment, later, interrupted,
     }) => {
         fixture = createDirectoryHttpFixture({ sameServiceHome: true });
         const input = await storedInput();
@@ -519,12 +520,19 @@ describe('Account Directory OAuth exchange custody', () => {
         let finalizations = 0;
         let existingAccountProbes = 0;
         let homeSilent = probeUnavailable;
+        const reminder = { kind: 'account_service' as const, serverIdentityId: input.serverIdentityId };
+        let pendingAtDisclosure: Promise<boolean> | undefined;
         const shownKeys: Uint8Array[] = [];
         vi.mocked(Modal.show).mockImplementation((modal) => {
             const { secret, onSaved, onDefer } = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
             if (!(secret instanceof Uint8Array) || !onSaved || !onDefer) throw new Error('Expected the generated key bytes and a save step');
             shownKeys.push(secret.slice());
-            queueMicrotask(() => { void (later ? onDefer() : onSaved()); });
+            pendingAtDisclosure = TokenStorage.getRecoveryKeyReminderPending(reminder);
+            void pendingAtDisclosure.then(async () => {
+                if (interrupted) modal.onHostUnmount?.();
+                else if (later) await onDefer();
+                else await onSaved();
+            });
             return 'recovery-key';
         });
         if (later) vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
@@ -584,13 +592,15 @@ describe('Account Directory OAuth exchange custody', () => {
             ...(probeUnavailable ? { retryable: false } : answer === 'lost' && !accountExists ? { retryable: true } : {}) });
         expect(finalizations).toBe(1);
         expect(existingAccountProbes).toBe(probes);
-        expect(shownKeys).toHaveLength(disclosed ? 1 : 0);
+        expect(shownKeys.length).toBe(disclosed ? 1 : 0);
         expect(Modal.confirm).toHaveBeenCalledTimes(later ? 1 : 0);
-        const reminder = { kind: 'account_service' as const, serverIdentityId: input.serverIdentityId };
-        expect(await TokenStorage.getRecoveryKeyReminderPending(reminder)).toBe(later === true);
+        expect(await TokenStorage.getRecoveryKeyReminderPending(reminder)).toBe(later === true || interrupted === true);
         if (disclosed) {
+            expect(await pendingAtDisclosure, 'reminder persisted before the dialog opened').toBe(true);
             expect(encodeBase64(deriveAccountSigningPublicKey(shownKeys[0]!))).toBe(signingPublicKey);
-            expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ secret: new Uint8Array(32) });
+            const modalProps = vi.mocked(Modal.show).mock.calls[0]?.[0].props as ComponentProps<typeof SecretKeyBackupModal> | undefined;
+            const displayedBytes = modalProps?.secret;
+            expect(displayedBytes instanceof Uint8Array && displayedBytes.every((byte) => byte === 0)).toBe(true);
         }
         if (probeUnavailable) {
             expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ description: expect.any(String) });
@@ -616,12 +626,19 @@ describe('Account Directory OAuth exchange custody', () => {
             const secret = consumed.input.session.takeKeyAuthSecret();
             expect(secret).not.toBeNull();
             expect(encodeBase64(deriveAccountSigningPublicKey(secret!))).toBe(signingPublicKey);
-            expect(consumed.input.session.takeKeyAuthSecret()).toBeNull();
+            expect(consumed.input.session.takeKeyAuthSecret() === null).toBe(true);
             secret?.fill(0);
         } else {
             expect(TokenStorage.readAccountDirectoryOAuthReturn({
                 ...target, intent: input.pending!.entryIntent, invokingSurface: '/setup/wizard',
             })).toBeNull();
+        }
+        if (interrupted) {
+            const { TokenStorage: reloadedStorage } = await vi.importActual<typeof import('@/auth/storage/tokenStorage')>(
+                '@/auth/storage/tokenStorage?reload',
+            );
+            expect(reloadedStorage === TokenStorage).toBe(false);
+            expect(await reloadedStorage.getRecoveryKeyReminderPending(reminder)).toBe(true);
         }
     });
 
