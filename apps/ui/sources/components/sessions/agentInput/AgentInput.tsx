@@ -23,6 +23,7 @@ import {
 } from 'react-native';
 import { layout } from '@/components/ui/layout/layout';
 import { useComposerKeyboardLayout as useComposerKeyboardLayoutContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
 import { ReportComposerBottomSheetHeightContext, useReportComposerOverlayOpen } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import {
@@ -5305,7 +5306,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     styles.container,
                     documentPanel ? styles.containerDocument : null,
                     { paddingHorizontal: column.paddingHorizontal },
-                    expressionSheetHeight > 0 ? { marginBottom: expressionSheetHeight } : null,
+                    expressionSheetHeight > 0 ? { marginBottom: resolveKeyboardHeightWithinScaffold(expressionSheetHeight,
+                        composerKeyboardLayoutForFocus?.layoutBottomInset ?? 0) } : null,
                 ]}
             >
             <View style={[

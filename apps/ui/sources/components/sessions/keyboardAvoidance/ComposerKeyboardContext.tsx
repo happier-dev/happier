@@ -11,6 +11,8 @@ export type ComposerKeyboardLayout = Readonly<{
     keyboardHeightForInset: SharedValue<number>;
     keyboardHeightLive: SharedValue<number>;
     keyboardProgress: SharedValue<number>;
+    /** The bottom bar the scaffold already stands above; a keyboard or a bottom sheet covers it first. */
+    layoutBottomInset?: number;
     listBottomInset: SharedValue<number>;
     getKeyboardHeight?: () => number;
     retainKeyboardLift?: () => () => void;

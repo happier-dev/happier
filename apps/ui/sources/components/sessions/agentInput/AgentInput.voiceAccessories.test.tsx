@@ -490,6 +490,34 @@ describe('AgentInput voice accessory slots', () => {
         await quiet.unmount();
     });
 
+    it('rests right above the open Expression sheet where a bottom bar stood under the composer', async () => {
+        platformState.os = 'web';
+        seedComposerSettings();
+        const { AgentInput } = await import('./AgentInput');
+        const { ComposerKeyboardProvider } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+        const { useComposerKeyboardLayout } = await import('@/components/sessions/keyboardAvoidance/useComposerKeyboardLayout.web');
+        const { ExpressionComposerControl } = await import('@/components/expressions/ExpressionComposerControl');
+        function AboveBar({ bar }: Readonly<{ bar: number }>) {
+            return <ComposerKeyboardProvider layout={useComposerKeyboardLayout({ layoutBottomInset: bar })}>
+                <AgentInput sessionId="session-1" value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+                    autocompleteKinds={[]} autocompleteSuggestions={async () => []} />
+            </ComposerKeyboardProvider>;
+        }
+        const screen = await renderScreen(<AboveBar bar={88} />);
+        const lift = () => Number(flattenStyle(screen.findByTestId('agent-input-composer')!.props.style).marginBottom ?? 0);
+        const sheetHeight = (height: number) => act(async () => {
+            screen.root.findByType(ExpressionComposerControl).props.onSheetHeightChange!(height);
+        });
+        await sheetHeight(420);
+        // The sheet covers the bar first, as a keyboard does.
+        expect(lift()).toBe(332);
+        await screen.update(<AboveBar bar={0} />);
+        expect(lift()).toBe(420);
+        await sheetHeight(0);
+        expect(lift()).toBe(0);
+        await screen.unmount();
+    });
+
     it('does not offer the library on a locked composer and preserves custom accessories', async () => {
         const locked = await renderComposer({ disabled: true });
         expect(locked.findByTestId('agent-input-prompt-library')).toBeNull();
