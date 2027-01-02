@@ -104,6 +104,7 @@ describe("runtime metric sampling demand", () => {
                         level: "warn",
                         durationMs: expect.any(Number),
                         cpuMs: expect.any(Number),
+                        mainCpuMs: expect.any(Number),
                         httpRoutes: [{ route: "/diagnostic/:id", startedAtMs: expect.any(Number) }],
                         socketEvents: [],
                     },
@@ -128,6 +129,9 @@ describe("runtime metric sampling demand", () => {
         let monotonicMs = 0;
         let cpuMs = 9_000;
         const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+        const threadClock = vi.spyOn(process, "threadCpuUsage").mockImplementation(
+            (since) => ({ user: cpuMs * 400 - (since?.user ?? 0), system: cpuMs * 100 - (since?.system ?? 0) }),
+        );
         const cpuClock = vi.spyOn(process, "cpuUsage").mockImplementation(
             (since) => ({ user: cpuMs * 750 - (since?.user ?? 0), system: cpuMs * 250 - (since?.system ?? 0) }),
         );
@@ -151,13 +155,14 @@ describe("runtime metric sampling demand", () => {
 
             const warnings = vi.mocked(log).mock.calls.filter(([, message]) => message === "Long event-loop block");
             expect(warnings).toEqual([[
-                expect.objectContaining({ durationMs: 650, cpuMs: usedCpuMs }),
+                expect.objectContaining({ durationMs: 650, cpuMs: usedCpuMs, mainCpuMs: usedCpuMs / 2 }),
                 "Long event-loop block",
             ]]);
         } finally {
             await app.close();
             clock.mockRestore();
             cpuClock.mockRestore();
+            threadClock.mockRestore();
             vi.useRealTimers();
         }
     });
@@ -236,6 +241,7 @@ describe("runtime metric sampling demand", () => {
                     level: "warn",
                     durationMs: expect.any(Number),
                     cpuMs: expect.any(Number),
+                    mainCpuMs: expect.any(Number),
                     httpRoutes: [],
                     socketEvents: [{ event: "diagnostic", startedAtMs: expect.any(Number) }],
                 },

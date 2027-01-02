@@ -29,19 +29,27 @@ const inFlightHttpRoutes = new Map<ServerResponse, { route: string; startedAtMs:
 const inFlightSocketEvents = new Set<{ event: string; startedAtMs: number }>();
 let lastSampleAt = 0;
 let lastSampleCpu: NodeJS.CpuUsage | undefined;
+let lastSampleMainCpu: NodeJS.CpuUsage | undefined;
 let lastLongBlock: Readonly<{ startedAt: number; endedAt: number }> | undefined;
 let allocatorReleaseStartedAt: number | undefined;
 let longBlockTimer: NodeJS.Timeout | undefined;
+
+// Not every runtime counts the processor time of its main thread by itself.
+function readMainThreadCpu(previous?: NodeJS.CpuUsage): NodeJS.CpuUsage | undefined {
+    return typeof process.threadCpuUsage === "function" ? process.threadCpuUsage(previous) : undefined;
+}
 
 function startLongBlockSampling(): void {
     if (longBlockTimer || isShutdown()) return;
     lastSampleAt = performance.now();
     lastSampleCpu = process.cpuUsage();
+    lastSampleMainCpu = readMainThreadCpu();
     longBlockTimer = setInterval(() => {
         const now = performance.now();
         reportLongBlock(now);
         lastSampleAt = now;
         lastSampleCpu = process.cpuUsage();
+        lastSampleMainCpu = readMainThreadCpu();
     }, EVENT_LOOP_SAMPLE_MS).unref();
 }
 
@@ -65,17 +73,20 @@ function reportLongBlock(now: number): void {
     if (!longBlockTimer) return;
     const durationMs = Math.round(now - lastSampleAt);
     if (durationMs <= LONG_BLOCK_MS) return;
-    // Close to the length: this process was working. Far below it: it waited for
-    // the computer or the disk. Counts every thread, so it can exceed the length.
+    // Main thread close to the length: it was working. Far below it: it waited for
+    // the computer or the disk. The whole process counts its helper threads too.
     const cpu = process.cpuUsage(lastSampleCpu);
+    const mainCpu = lastSampleMainCpu && readMainThreadCpu(lastSampleMainCpu);
     lastLongBlock = { startedAt: lastSampleAt, endedAt: now };
     lastSampleAt = now;
     lastSampleCpu = process.cpuUsage();
+    lastSampleMainCpu = readMainThreadCpu();
     log({
         module: "runtime-metrics",
         level: "warn",
         durationMs,
         cpuMs: Math.round((cpu.user + cpu.system) / 1000),
+        mainCpuMs: mainCpu && Math.round((mainCpu.user + mainCpu.system) / 1000),
         allocatorReleaseMs: allocatorReleaseStartedAt === undefined ? undefined : Math.round(now - allocatorReleaseStartedAt),
         httpRoutes: Array.from(inFlightHttpRoutes.values()),
         socketEvents: Array.from(inFlightSocketEvents),
