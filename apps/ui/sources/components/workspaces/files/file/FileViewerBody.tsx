@@ -91,12 +91,13 @@ function HtmlPreview(props: Readonly<{ title: string; text: string | null; testI
       title={props.title}
       state={state}
       onError={() => setFailedText(text)}
-      failure={<SurfaceStateCard
+      failure={deviceReason => <SurfaceStateCard
         testID={`${props.testID}:htmlPreviewFailed`}
         kind="error"
         size="pane"
         title={t('files.viewer.loadFailed', { name: props.title })}
-        action={{ label: t('common.retry'), onPress: () => setFailedText(null) }}
+        reason={deviceReason ?? undefined}
+        action={deviceReason ? undefined : { label: t('common.retry'), onPress: () => setFailedText(null) }}
         accessibilitySemantics="alert"
       />}
       loading={<SurfaceStateCard kind="loading" size="pane" title={t('common.loading')} />}

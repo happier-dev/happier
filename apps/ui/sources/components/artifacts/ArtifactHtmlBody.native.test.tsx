@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { ScrollView } from 'react-native';
+import { prepareArtifactVisualSnapshotV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plugins/hostedWeb/hostedInlineDocumentFrameTypes';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ModalProvider } from '@/modal';
@@ -12,7 +14,8 @@ import { ModalProvider } from '@/modal';
 import { ArtifactBodyActionsProvider } from './artifactBodyActions';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 
-const device = vi.hoisted(() => ({ backHandlers: [] as Array<() => boolean>, webViews: [] as string[] }));
+const device = vi.hoisted(() => ({ backHandlers: [] as Array<() => boolean>, webViews: [] as string[],
+    refuse: null as ((code: HostedInlineDocumentFrameUnavailableCode) => void) | null }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'android' }, {
@@ -30,13 +33,14 @@ vi.mock('expo-router', async () => {
 });
 // The web view is the device's own; each one that is mounted loads the page again.
 vi.mock('@/components/plugins/hostedWeb/PluginHostedWebFrame', () => ({
-    PluginHostedWebFrame: function DeviceWebView(props: Readonly<{ testID: string }>) {
+    PluginHostedWebFrame: function DeviceWebView(props: Readonly<{ testID: string; onNativeHostedHtmlUnavailable: (code: HostedInlineDocumentFrameUnavailableCode) => void }>) {
+        device.refuse = props.onNativeHostedHtmlUnavailable;
         React.useEffect(() => { device.webViews.push(props.testID); }, []);
         return React.createElement('WebView', { testID: props.testID });
     },
 }));
 
-beforeEach(() => { device.backHandlers = []; device.webViews = []; });
+beforeEach(() => { device.backHandlers = []; device.webViews = []; device.refuse = null; });
 afterEach(standardCleanup);
 
 const preview = { bundle: artifactHtmlBundleFromBodyV1('<h1>Report</h1>') };
@@ -106,5 +110,36 @@ describe('a page opened full screen on a phone or tablet', () => {
         await act(async () => { expect([...device.backHandlers].reverse().some(handler => handler())).toBe(true); });
         expect(screen.findByTestId('artifact:openedPage-screen')).toBeNull();
         expect(screen.findByTestId('artifact:htmlPreview')).not.toBeNull();
+    });
+});
+
+describe('a page this phone or tablet could not show', () => {
+    const refuse = async (code: HostedInlineDocumentFrameUnavailableCode, bundle = preview.bundle) => {
+        const screen = await renderScreen(<ArtifactHtmlBody artifactId="artifact-1" headerVersion={1} bodyVersion={1} body="<h1>Report</h1>" name="Report"
+            readPreview={async () => ({ bundle })} />);
+        await vi.waitFor(() => expect(device.refuse).not.toBeNull());
+        await act(async () => device.refuse?.(code));
+        return screen;
+    };
+
+    it('asks for a newer Android System WebView instead of another try when the device has an old one', async () => {
+        const screen = await refuse('hosted_web_profile_isolation_unavailable');
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Update Android System WebView');
+        expect(screen.findByTestId('artifact:htmlPreviewRetry')).toBeNull();
+    });
+
+    it('offers another try when only this page did not load', async () => {
+        const screen = await refuse('native_inline_document_load_failed');
+        expect(screen.getTextContent()).not.toContain('Android System WebView');
+        device.refuse = null;
+        await screen.pressByTestIdAsync('artifact:htmlPreviewRetry');
+        await vi.waitFor(() => expect(device.refuse).not.toBeNull());
+    });
+
+    it('still reads a page snapshot as words on a device with an old one', async () => {
+        const screen = await refuse('hosted_web_profile_isolation_unavailable', prepareArtifactVisualSnapshotV1('<h1>Stock</h1><p>2 bags left</p>'));
+        expect(screen.getTextContent()).toContain('2 bags left');
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
     });
 });

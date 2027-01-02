@@ -24901,6 +24901,7 @@ settingsSession: {
         disabledByPolicy: 'Diese Plugin-Ansicht ist durch aktuelle Einstellungen oder Kompatibilität deaktiviert.',
         hostedWebPolicyDenied: 'Diese Plugin-Ansicht gibt es auf dieser Oberfläche nicht. Prüfe ihre Verfügbarkeitseinstellungen oder nutze eine unterstützte Oberfläche.',
         hostedWebSandboxUnavailable: 'Dieses Plugin gibt die Isolationseinstellungen nicht an, die für diese Ansicht nötig sind. Aktualisiere das Plugin und versuche es noch einmal.',
+        androidWebViewOutdated: "Die Android System WebView auf diesem Gerät ist zu alt, um diese Seite sicher anzuzeigen. Aktualisiere Android System WebView und öffne die Seite dann erneut.",
         hostedWebSecurityUnavailable: 'Die Sicherheitseinstellungen des Plugins lassen sich in dieser Ansicht nicht durchsetzen. Aktualisiere das Plugin oder nutze einen unterstützten Host.',
         hostedWebFrameOriginUnavailable: 'Happier konnte für diese Ansicht keine vertrauenswürdige Adresse herstellen. Lade sie neu und versuche es noch einmal.',
         hostedWebBridgeNonceUnavailable: 'Happier konnte für diese Ansicht keine sichere Verbindung herstellen. Lade sie neu und versuche es noch einmal.',

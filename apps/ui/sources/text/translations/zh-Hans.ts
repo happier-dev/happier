@@ -24407,6 +24407,7 @@ settingsSession: {
         disabledByPolicy: '当前设置或兼容性已禁用此插件视图。',
         hostedWebPolicyDenied: '此插件视图无法在此界面中使用。请检查其可用性设置或使用受支持的界面。',
         hostedWebSandboxUnavailable: '此插件未声明显示此视图所需的隔离设置。请更新插件后重试。',
+        androidWebViewOutdated: "此设备上的 Android System WebView 版本过旧，无法安全显示此页面。请更新 Android System WebView，然后重新打开页面。",
         hostedWebSecurityUnavailable: '无法在此视图中强制执行该插件的安全设置。请更新插件或使用受支持的宿主。',
         hostedWebFrameOriginUnavailable: 'Happier 无法为此视图建立受信任的地址。请刷新后重试。',
         hostedWebBridgeNonceUnavailable: 'Happier 无法与此视图建立安全连接。请刷新后重试。',

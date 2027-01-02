@@ -80,13 +80,13 @@ export function ArtifactHtmlBody(props: Readonly<{
         <View style={height === null ? styles.unseen : null}><HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name} height={height ?? most}
         state={current?.phase === 'ready' ? current : { phase: current?.phase ?? 'loading' }}
         onError={fail}
-        failure={words ? <VisualSnapshotWords words={words} testID="artifact:htmlSnapshotWords" /> : <SurfaceStateCard
+        failure={deviceReason => words ? <VisualSnapshotWords words={words} testID="artifact:htmlSnapshotWords" /> : <SurfaceStateCard
             testID="artifact:htmlPreviewFailed"
             kind="error"
             title={artifactOpenFailedTitle('page')}
-            reason={resolveActionExecutionErrorMessage(current?.phase === 'failed' ? current.failure : undefined,
+            reason={deviceReason ?? resolveActionExecutionErrorMessage(current?.phase === 'failed' ? current.failure : undefined,
                 t('artifacts.browser.loadFailedBody'), { safeToRetry: true, transportTarget: 'home' })}
-            action={{ label: t('common.retry'), testID: 'artifact:htmlPreviewRetry', onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }}
+            action={deviceReason ? undefined : { label: t('common.retry'), testID: 'artifact:htmlPreviewRetry', onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }}
             accessibilitySemantics="alert"
         />}
         loading={<SurfaceStateCard

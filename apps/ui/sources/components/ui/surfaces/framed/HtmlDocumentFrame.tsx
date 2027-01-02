@@ -7,6 +7,7 @@ import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artif
 import { normalizeUiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 export type HtmlDocumentFrameState =
   | Readonly<{ phase: 'loading' | 'failed' }>
@@ -26,13 +27,15 @@ export function HtmlDocumentFrame(
     testID: string;
     frameTestID: string;
     onError: () => void;
-    failure: React.ReactNode;
+    /** Given why this device can't show any such page, when that is the cause: trying again changes nothing then. */
+    failure: React.ReactNode | ((deviceReason: string | null) => React.ReactNode);
     loading: React.ReactNode;
     height?: number;
   }>,
 ) {
   const { theme } = useUnistyles();
   const state = props.state;
+  const [deviceReason, setDeviceReason] = React.useState<string | null>(null);
   const requestedCapabilities =
     state.phase === 'ready' ? state.bundle.requestedCapabilities : undefined;
   const networkPolicy = React.useMemo(
@@ -47,7 +50,7 @@ export function HtmlDocumentFrame(
       backgroundColor={theme.colors.surface.base}
       state={state}
       onError={props.onError}
-      failure={props.failure}
+      failure={typeof props.failure === 'function' ? props.failure(deviceReason) : props.failure}
       loading={props.loading}
       height={props.height}
       host={{
@@ -87,7 +90,11 @@ export function HtmlDocumentFrame(
                 }}
                 onError={onError}
                 onUnexpectedNavigation={onError}
-                onNativeHostedHtmlUnavailable={onError}
+                onNativeHostedHtmlUnavailable={code => {
+                  setDeviceReason(code === 'hosted_web_profile_isolation_unavailable'
+                    ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).message : null);
+                  onError();
+                }}
                 onLoad={onLoad}
               />}</UntilLoaded>
             </View>

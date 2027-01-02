@@ -24662,6 +24662,7 @@ settingsSession: {
         disabledByPolicy: 'Cette vue de plugin est désactivée par les réglages actuels ou pour raison de compatibilité.',
         hostedWebPolicyDenied: 'Cette vue de plugin n’est pas disponible dans cette surface. Vérifie ses réglages de disponibilité ou utilise une surface prise en charge.',
         hostedWebSandboxUnavailable: 'Ce plugin ne déclare pas les réglages d’isolation nécessaires pour afficher cette vue. Mets le plugin à jour et réessaie.',
+        androidWebViewOutdated: "La version d’Android System WebView sur cet appareil est trop ancienne pour afficher cette page en toute sécurité. Mets à jour Android System WebView, puis rouvre la page.",
         hostedWebSecurityUnavailable: 'Les réglages de sécurité du plugin ne peuvent pas être appliqués dans cette vue. Mets le plugin à jour ou utilise un hôte pris en charge.',
         hostedWebFrameOriginUnavailable: 'Happier n’a pas pu établir une adresse de confiance pour cette vue. Actualise-la et réessaie.',
         hostedWebBridgeNonceUnavailable: 'Happier n’a pas pu établir une connexion sécurisée à cette vue. Actualise-la et réessaie.',

@@ -27331,6 +27331,7 @@ const enPluginRuntime = {
     'This plugin view is not available in this surface. Check its availability settings or use a supported surface.',
   hostedWebSandboxUnavailable:
     'This plugin does not declare the isolation settings needed to show this view. Update the plugin and try again.',
+  androidWebViewOutdated: "The Android System WebView on this device is too old to show this page safely. Update Android System WebView, then open the page again.",
   hostedWebSecurityUnavailable:
     'The plugin security settings cannot be enforced in this view. Update the plugin or use a supported host.',
   hostedWebFrameOriginUnavailable:

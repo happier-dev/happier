@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
@@ -1114,6 +1115,8 @@ function resolveKnownMessage(kind: ReasonCopyKind, reasonCode: string, servicesA
             return key ? t(key) : null;
         }
         case 'pluginRuntime': {
+            // Android keeps each page apart through its own web view, and only an older one can't.
+            if (reasonCode === 'hosted_web_profile_isolation_unavailable' && Platform.OS === 'android') return t('pluginRuntime.androidWebViewOutdated');
             const key = PLUGIN_RUNTIME_KEYS[reasonCode as keyof typeof PLUGIN_RUNTIME_KEYS];
             return key ? t(key) : null;
         }

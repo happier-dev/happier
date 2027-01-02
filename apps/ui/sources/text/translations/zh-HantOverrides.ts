@@ -19196,6 +19196,7 @@ settingsSession: {
       disabledByPolicy: '目前設定或相容性已停用此外掛檢視。',
       hostedWebPolicyDenied: '此外掛檢視無法在此介面中使用。請檢查其可用性設定或使用支援的介面。',
       hostedWebSandboxUnavailable: '此外掛未宣告顯示此檢視所需的隔離設定。請更新外掛後再試一次。',
+      androidWebViewOutdated: "此裝置上的 Android System WebView 版本過舊，無法安全顯示此頁面。請更新 Android System WebView，然後重新開啟頁面。",
       hostedWebSecurityUnavailable: '無法在此檢視中強制套用此外掛的安全性設定。請更新外掛或使用支援的主機。',
       hostedWebFrameOriginUnavailable: 'Happier 無法為此檢視建立受信任的位址。請重新整理後再試一次。',
       hostedWebBridgeNonceUnavailable: 'Happier 無法與此檢視建立安全連線。請重新整理後再試一次。',

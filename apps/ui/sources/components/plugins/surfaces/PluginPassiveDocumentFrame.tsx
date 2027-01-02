@@ -14,7 +14,7 @@ export function PluginPassiveDocumentFrame({ title, bundle, testID = 'plugin-pas
         testID={testID}
         frameTestID={`${testID}-frame`}
         onError={() => setFailedBundle(bundle)}
-        failure={<Text>{t('common.unavailable')}</Text>}
+        failure={deviceReason => <Text>{deviceReason ?? t('common.unavailable')}</Text>}
         loading={null}
     />;
 }

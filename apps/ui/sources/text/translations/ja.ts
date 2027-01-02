@@ -24695,6 +24695,7 @@ settingsSession: {
         disabledByPolicy: '現在の設定または互換性により、このプラグインビューは無効になっています。',
         hostedWebPolicyDenied: 'このプラグインビューはこの画面では利用できません。利用可能設定を確認するか、対応している画面を使用してください。',
         hostedWebSandboxUnavailable: 'このプラグインには、このビューを表示するために必要な分離設定が宣言されていません。プラグインを更新して、もう一度お試しください。',
+        androidWebViewOutdated: "このデバイスの Android System WebView は古いため、このページを安全に表示できません。Android System WebView を更新してから、もう一度ページを開いてください。",
         hostedWebSecurityUnavailable: 'このビューでは、プラグインのセキュリティ設定を適用できません。プラグインを更新するか、対応しているホストを使用してください。',
         hostedWebFrameOriginUnavailable: 'Happier はこのビューの信頼できるアドレスを確立できませんでした。更新して、もう一度お試しください。',
         hostedWebBridgeNonceUnavailable: 'Happier はこのビューへの安全な接続を確立できませんでした。更新して、もう一度お試しください。',

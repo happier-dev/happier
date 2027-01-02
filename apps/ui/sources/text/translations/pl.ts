@@ -24599,6 +24599,7 @@ settingsSession: {
         disabledByPolicy: 'Ten widok wtyczki jest wyłączony przez bieżące ustawienia lub zgodność.',
         hostedWebPolicyDenied: 'Ten widok wtyczki nie jest dostępny na tej powierzchni. Sprawdź ustawienia dostępności lub użyj obsługiwanej powierzchni.',
         hostedWebSandboxUnavailable: 'Ta wtyczka nie deklaruje ustawień izolacji potrzebnych do wyświetlenia tego widoku. Zaktualizuj wtyczkę i spróbuj ponownie.',
+        androidWebViewOutdated: "Android System WebView na tym urządzeniu jest zbyt stary, aby bezpiecznie pokazać tę stronę. Zaktualizuj Android System WebView, a potem otwórz stronę ponownie.",
         hostedWebSecurityUnavailable: 'Ustawień bezpieczeństwa tej wtyczki nie można zastosować w tym widoku. Zaktualizuj wtyczkę lub użyj obsługiwanego hosta.',
         hostedWebFrameOriginUnavailable: 'Happier nie mógł ustalić zaufanego adresu dla tego widoku. Odśwież i spróbuj ponownie.',
         hostedWebBridgeNonceUnavailable: 'Happier nie mógł ustanowić bezpiecznego połączenia z tym widokiem. Odśwież i spróbuj ponownie.',
