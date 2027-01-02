@@ -75,6 +75,9 @@ Only the findings given here were accepted for this fix. The Review can hold oth
 Fix the cause of each valid finding. Where you can, show the reported failure before the fix and that it is gone afterwards, and run again the checks your change can affect. Leave other people's changes alone. Say which checks you could not run. Then resolve all fixed comments together with one reviews.comments.bulkTransition toState "resolved" and each comment's current revision in expectedServerRevisions. ${evidence}${next} Report what was verified, fixed, dismissed, or could not be completed.`;
 }
 
+/** Sent with the question when several reviewers are asked. */
+export const INDEPENDENT_OPINION_INSTRUCTIONS_V1 = "Give your own opinion first. Don't write to the other reviewers before that.";
+
 export const REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 = buildReviewFindingsVerifyInstructionsV1(false);
 
 export function buildReviewFindingsVerifyInstructionsV1(checkFix: boolean): string {

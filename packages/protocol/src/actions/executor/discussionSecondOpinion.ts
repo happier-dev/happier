@@ -1,3 +1,4 @@
+import { INDEPENDENT_OPINION_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
@@ -84,14 +85,16 @@ export function readSecondOpinionWorkflowTargetV1(request: Pick<DiscussionSecond
 /** Mentions create the ordinary U2 addressed occurrence for each person and each reviewer. The quote is their exact parent. */
 export function prepareSecondOpinionQuestionV1(input: Readonly<{
   discussionId: string; sessionIds?: readonly string[]; participants?: DiscussionCreateInputV1['participants'];
-  question: string; questionLocalId: string; quoteMessageId: string;
+  question: string; questionLocalId: string; quoteMessageId: string; independentOpinion?: boolean;
 }>) {
   const addressed = [...(input.participants ?? []),
     ...(input.sessionIds ?? []).map(sessionId => ({ kind: 'session' as const, sessionId }))];
+  const question = input.independentOpinion && input.sessionIds?.length && addressed.length > 1
+    ? `${input.question}\n\n${INDEPENDENT_OPINION_INSTRUCTIONS_V1}` : input.question;
   return DiscussionPostInputV1Schema.parse({ discussionId: input.discussionId, localId: input.questionLocalId,
-    content: { v: 1, parts: addressed.length === 0 ? [{ t: 'text', text: input.question }]
+    content: { v: 1, parts: addressed.length === 0 ? [{ t: 'text', text: question }]
       : addressed.flatMap((participant, index) => [{ t: 'mention', participant },
-        { t: 'text', text: index === addressed.length - 1 ? ` ${input.question}` : ' ' }]) },
+        { t: 'text', text: index === addressed.length - 1 ? ` ${question}` : ' ' }]) },
     replyTarget: { kind: 'message', messageId: input.quoteMessageId },
   });
 }
@@ -278,7 +281,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     stage = 'ask';
     // Reviewers in Fresh opinions get the question from that Workflow; everybody else asked is addressed here.
     const question = prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId, participants: request.participants,
-      ...(workflowTarget ? {} : { sessionIds }), question: request.question,
+      ...(workflowTarget ? {} : { sessionIds, independentOpinion: true }), question: request.question,
       questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
     const asked = await child('discussion.post', question, authoredPublicationContext);
     if (!asked.ok) return pending(asked);

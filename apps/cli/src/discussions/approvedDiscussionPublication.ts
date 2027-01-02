@@ -285,7 +285,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
           sessionIds.push(participant.sessionId);
         }
         actionId = 'discussion.post';
-        actionInput = prepareSecondOpinionQuestionV1({ discussionId, sessionIds, participants: root.data.participants, question: root.data.question,
+        actionInput = prepareSecondOpinionQuestionV1({ discussionId, sessionIds, independentOpinion: true, participants: root.data.participants, question: root.data.question,
           questionLocalId: root.data.retry.questionLocalId, quoteMessageId });
       }
     }

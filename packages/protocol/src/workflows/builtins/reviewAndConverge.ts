@@ -13,7 +13,7 @@ import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
-import { REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
+import { INDEPENDENT_OPINION_INSTRUCTIONS_V1, REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { walkWorkflowBlocks } from '../workflowV1.js';
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
@@ -178,10 +178,12 @@ export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, review
       ? [input(REVIEW_WORKFLOW_DOCUMENT_INPUT, ['title']), input(REVIEW_WORKFLOW_DOCUMENT_INPUT, ['markdown'])]
       : legacyDocumentInput;
     const previous = stepIndex > 0 ? [result(`step-${stepIndex}-result`, [], { kind: 'outer', levels: 1 })] : [];
+    const ownOpinionFirst = stage.reviewers.length > 1 ? `\n${INDEPENDENT_OPINION_INSTRUCTIONS_V1}` : '';
     const baseInstructions = stage.kind === 'try' ? stage.instructions : stage.kind === 'verify'
-      ? `${REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1}\nRead this Review's canonical finding pages with reviews.comments.list and follow the cursor when more findings are needed.\n${stage.instructions}`
+      ? `${REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1}\nRead this Review's canonical finding pages with reviews.comments.list and follow the cursor when more findings are needed.\n${stage.instructions}${ownOpinionFirst}`
       : `${stage.instructions}\nReview read-only. Return structured findings, including a complete empty result when no defects are found.`
-        + (documentEdition ? '' : ' When the prepared Review lists files to review, review only those; its other files are supporting context, not an expansion of the selected change.');
+        + (documentEdition ? '' : ' When the prepared Review lists files to review, review only those; its other files are supporting context, not an expansion of the selected change.')
+        + ownOpinionFirst;
     const checkers = stage.reviewers.filter(reviewer => reviewer.kind !== 'person').length;
     const sharesFindings = stage.kind === 'verify' && 'shareFindings' in stage && stage.shareFindings === true && checkers > 1;
     let checkerIndex = 0;

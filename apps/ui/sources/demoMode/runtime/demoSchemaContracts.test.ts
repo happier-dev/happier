@@ -254,7 +254,7 @@ it('serves the built-in roles as the Demo Account role catalog', async () => {
     const listed = await action('roles.list', {});
     expect(listed.ok && listed.result).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ roleId: 'orchestrator' })]) });
     const read = await action('roles.get', { roleId: 'orchestrator' });
-    expect(read.ok && read.result).toMatchObject({ roleId: 'orchestrator', role: { name: 'Orchestrator' } });
+    expect(read.ok && read.result).toMatchObject({ roleId: 'orchestrator', role: { name: 'Lead' } });
 });
 
 it('toggles both mounted sidebars through the UI Action front door without an explicit Account', async () => {

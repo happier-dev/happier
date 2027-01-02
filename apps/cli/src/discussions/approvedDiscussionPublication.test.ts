@@ -264,7 +264,7 @@ it('posts an approved second opinion question only to the reviewers the person a
   const retry = { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' };
   const selectedQuote = '```\n  alder,\n    birch,\n```';
   const created = prepareAnchoredDiscussionCreateV1({ source, title: 'Second look', quote: selectedQuote, ...retry });
-  const askedOf = (sessionIds: readonly string[]) => prepareSecondOpinionQuestionV1({ discussionId: 'discussion', sessionIds, question: 'Check this answer',
+  const askedOf = (sessionIds: readonly string[]) => prepareSecondOpinionQuestionV1({ discussionId: 'discussion', sessionIds, independentOpinion: true, question: 'Check this answer',
     questionLocalId: retry.questionLocalId, quoteMessageId: 'quote' });
   const placement = { executionTarget: { serverId, machineId }, directory: { kind: 'path' as const, path: '/work' } };
   const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agents', localId: 'reviewer' } };

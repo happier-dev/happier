@@ -540,7 +540,7 @@ describe('Account Role artifact attribution', () => {
         },
       });
       const { entries } = await read();
-      expect(entries.find(entry => entry.roleId === 'orchestrator')?.role.name).toBe('Orchestrator');
+      expect(entries.find(entry => entry.roleId === 'orchestrator')?.role.name).toBe('Lead');
       expect(entries.find(entry => entry.roleId === 'plugin:example/review')?.role).toEqual(role);
       expect(entries.find(entry => entry.roleId === 'available')?.role).toEqual(role);
       expect(entries.some(entry => entry.roleId === 'unavailable')).toBe(false);

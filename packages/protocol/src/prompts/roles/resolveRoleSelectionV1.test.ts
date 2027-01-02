@@ -1,4 +1,4 @@
-import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { readStoredRoleBodyV1, RoleArtifactV1Schema, type RoleArtifactV1 } from './roleArtifactV1.js';
 import { WorkflowRoleV1Schema } from './rolesV1.js';
@@ -11,6 +11,29 @@ import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1,
 const role: RoleArtifactV1 = { name: 'UI work', instructions: roleInstructionsFromTextV1('Settings instructions'), engine: { agentTargetKey: 'agent:claude', modelId: 'settings-model' }, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
 
 describe('resolveRoleSelectionV1', () => {
+  it.each(['orchestrator', 'builder'] as const)('uses current shipped instructions and Independent check for %s while honoring sparse overrides', roleId => {
+    const customized = roleInstructionsFromTextV1('Before opening a pull request, run my chosen Workflow.');
+    const resolve = (override?: { instructionsOverride?: typeof customized; secondOpinion?: 'off' }) =>
+      resolveRoleSelectionV1({ roleId, settingsOverrides: override ? { [roleId]: { roleId, ...override } } : {} });
+    const opening = roleId === 'orchestrator'
+      ? 'Lead one piece of work. While hands-off, delegate instead of editing.'
+      : 'Implement the brief in the workspace and verify before claiming done.';
+    const shipped = resolve();
+    expect(shipped).toMatchObject({ ok: true, selection: {
+      roleId, name: roleId === 'orchestrator' ? 'Lead' : 'Builder', secondOpinion: 'encouraged',
+    } });
+    if (!shipped.ok) throw new Error('Expected the shipped role');
+    const instructions = readRoleInlineInstructionsV1(shipped.selection.instructions);
+    expect(instructions.startsWith(opening)).toBe(true);
+    expect(instructions).not.toContain('builtin:open-a-pull-request');
+    expect(resolve({ instructionsOverride: customized })).toMatchObject({ ok: true, selection: {
+      instructions: customized, secondOpinion: 'encouraged',
+    } });
+    expect(resolve({ secondOpinion: 'off' })).toMatchObject({ ok: true, selection: {
+      instructions: shipped.selection.instructions, secondOpinion: 'off',
+    } });
+  });
+
   it('keeps the instructions from a retained Role whose Profile link was retired', () => {
     const retained = { ...role, instructions: 'Settings instructions', profileId: 'earlier-profile' };
     expect(readStoredRoleBodyV1(JSON.stringify(retained))).toEqual(role);

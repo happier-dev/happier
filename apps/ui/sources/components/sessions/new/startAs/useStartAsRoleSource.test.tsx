@@ -76,7 +76,7 @@ describe('useStartAsRoleSource', () => {
     const backgroundRole = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     for (const [home, id, name, template] of [
       [homeA, roleA, 'Focused Reviewer', BUILT_IN_ROLES_V1.builder],
-      [homeB, roleB, 'Target Reviewer', { ...BUILT_IN_ROLES_V1.builder, workspaceWrites: 'ask' }],
+      [homeB, roleB, 'Target Reviewer', { ...BUILT_IN_ROLES_V1.builder, instructions: BUILT_IN_ROLES_V1.orchestrator.instructions, workspaceWrites: 'ask' }],
       [homeB, backgroundRole, 'Background Reviewer', BUILT_IN_ROLES_V1.reviewer],
     ] as const) {
       const role = { ...template, name };

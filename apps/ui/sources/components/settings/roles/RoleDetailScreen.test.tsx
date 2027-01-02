@@ -777,7 +777,7 @@ describe('Settings › Roles detail', () => {
         const orchestrator = { roleId: 'orchestrator', ...BUILT_IN_ROLES_V1.orchestrator, secondOpinion: 'encouraged' as const, changedAt: 'settings' as const };
         expect(previewText(screen)).toBe(renderSessionRoleBlockV1({ role: orchestrator, source: 'dispatch',
             availableRoles: items.map(item => item.roleId === 'orchestrator' ? orchestrator : { roleId: item.roleId, ...item.role }) }));
-        expect(previewText(screen)).toContain('Consider a second opinion');
+        expect(previewText(screen)).toContain('consider a second opinion');
         expect(previewText(screen)).toContain('session.spawn_new');
     });
     it('scopes Share, Copy to, Duplicate, Reset and Delete to the actual Artifact access', async () => {

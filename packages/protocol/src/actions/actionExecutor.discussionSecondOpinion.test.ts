@@ -816,7 +816,7 @@ describe('Second opinion canonical Action composition', () => {
     // Both of them were asked, so the question addresses both.
     expect(f.posts[0]).toMatchObject({ content: { parts: [
       { t: 'mention', participant: { kind: 'account', accountId: 'bob' } }, { t: 'text', text: ' ' },
-      { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}` },
+      { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}\n\nGive your own opinion first. Don't write to the other reviewers before that.` },
     ] } });
   });
 
@@ -1381,7 +1381,7 @@ describe('Second opinion canonical Action composition', () => {
       .toMatchObject({ ok: true, result: { status: 'asked', mode: 'ask' } });
     expect(f.posts).toEqual([expect.objectContaining({ content: { v: 1, parts: [
       { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ' ' },
-      { t: 'mention', participant: { kind: 'session', sessionId: 'other-reviewer' } }, { t: 'text', text: ` ${request.question}` }] } })]);
+      { t: 'mention', participant: { kind: 'session', sessionId: 'other-reviewer' } }, { t: 'text', text: ` ${request.question}\n\nGive your own opinion first. Don't write to the other reviewers before that.` }] } })]);
     expect(f.workflowAdmissions).toHaveLength(0);
   });
   it('keeps child policy admission ahead of the host Machine handoff', async () => {

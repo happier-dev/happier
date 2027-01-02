@@ -90,6 +90,8 @@ describe('a role as people read it', () => {
     setPreferredLanguageFromSettings('de');
     try {
       const names = BUILT_IN_ROLE_IDS_V1.map((roleId) => roleDisplayName({ roleId, name: BUILT_IN_ROLES_V1[roleId].name }));
+      expect(roleDisplayName({ roleId: 'orchestrator', name: 'Lead' })).toBe('Leitung');
+      expect(roleDisplayName({ roleId: 'orchestrator', name: 'My release lead' })).toBe('My release lead');
       expect(names[BUILT_IN_ROLE_IDS_V1.indexOf('reviewer')]).toBe('Prüfer');
       expect(names[BUILT_IN_ROLE_IDS_V1.indexOf('second_opinion')]).toBe('Unabhängige Prüfung');
       expect(new Set(names).size).toBe(BUILT_IN_ROLE_IDS_V1.length);

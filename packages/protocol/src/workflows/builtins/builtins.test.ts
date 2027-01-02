@@ -43,6 +43,33 @@ function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
   });
 }
 
+it('sends the same independent-opinion instruction to an existing Review Session, a Review Run, and a Fresh opinions participant', () => {
+  const advice = "Give your own opinion first. Don't write to the other reviewers before that.";
+  const { definition } = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+    target: { kind: 'detached' }, changeType: 'uncommitted', base: { kind: 'none' }, scope: 'repository',
+    instructions: 'Inspect the change.', reviewers: [
+      { kind: 'session', session: { serverId: 'home', sessionId: 'existing-reviewer' } },
+      { kind: 'engine', engineId: 'review-engine' },
+    ],
+  }), { reviewId: 'review', roundOrdinal: 1 });
+  const blocks = listBlocks(definition.blocks);
+  const reviewer = blocks.find(block => block.id === 'step-1-reviewer-1');
+  const nativeReviewer = blocks.find(block => block.id === 'step-1-reviewer-2');
+  const opinions = catalog.resolveBuiltinWorkflowDefinitionV1('fresh-opinions')!.definition;
+  const opinion = listBlocks(opinions.blocks).find(block => block.id === 'answer');
+  expect(reviewer).toMatchObject({ kind: 'step', document: { text: expect.stringContaining(advice) } });
+  expect(nativeReviewer).toMatchObject({ kind: 'action', input: { instructions: { document: { text: expect.stringContaining(advice) } } } });
+  expect(opinion).toMatchObject({ kind: 'step', document: { text: expect.stringContaining(advice) } });
+});
+
+it('leaves the instruction about other reviewers out of a Review with one reviewer', () => {
+  const { definition } = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+    target: { kind: 'detached' }, changeType: 'uncommitted', base: { kind: 'none' }, scope: 'repository',
+    instructions: 'Inspect the change.', reviewers: [{ kind: 'engine', engineId: 'review-engine' }],
+  }), { reviewId: 'review', roundOrdinal: 1 });
+  expect(JSON.stringify(definition)).not.toContain('other reviewers');
+});
+
 describe('Review habit', () => {
   const definition = catalog.resolveBuiltinWorkflowDefinitionV1('review-and-converge')!.definition;
   const ordinaryInputs = {

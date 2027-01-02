@@ -55,9 +55,13 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
   if (role) {
     if (!voice) lines.push(`role_id=${data(role.roleId)}`);
     lines.push(`name=${data(role.name)}`, escape(readRoleInlineInstructionsV1(role.instructions)));
-    if (role.secondOpinion === 'encouraged') lines.push(voice
-      ? 'Consider a second opinion when useful.'
-      : 'Consider a second opinion (Second opinion role) before a PR or before declaring done.');
+    if (role.secondOpinion === 'encouraged') {
+      if (voice) lines.push('Consider a second opinion when useful.');
+      else {
+        const pullRequest = 'Before a pull request, use the Workflow builtin:open-a-pull-request; it asks for a second opinion first.';
+        lines.push(context.worker ? pullRequest : `${pullRequest} Before you call other work done, consider a second opinion.`);
+      }
+    }
     if (role.workspaceWrites === 'deny') lines.push('Hands-off: do not change the workspace. Coordination and reads remain available.');
     if (!voice && role.canDelegateToOtherRoles === true) {
       lines.push('Available roles (discover the Action schema before supplying its other required input fields):');

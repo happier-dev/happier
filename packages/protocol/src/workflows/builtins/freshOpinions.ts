@@ -1,3 +1,4 @@
+import { INDEPENDENT_OPINION_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
@@ -45,7 +46,7 @@ export const FRESH_OPINIONS_WORKFLOW_V1: WorkflowDefinitionV1 = {
   ], blocks: [
     { kind: 'loop', id: 'opinions', name: 'Everyone answers on their own', repetition: { kind: 'items', items: input('participants'),
       execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [
-      { kind: 'step', id: 'answer', name: 'Fresh opinions', document: document('Answer the question independently using the supplied starting context.'),
+      { kind: 'step', id: 'answer', name: 'Fresh opinions', document: document(`Answer the question independently using the supplied starting context. ${INDEPENDENT_OPINION_INSTRUCTIONS_V1}`),
         execution: { participant: { kind: 'item', field: 'value' } },
         input: [input('question'), input('previousRoundContext')], result: { kind: 'text' } },
     ] },

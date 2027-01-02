@@ -100,7 +100,18 @@ describe('session role instruction blocks', () => {
       instructions: roleInstructionsFromTextV1('IMPLEMENT_CURRENT_BRIEF'), secondOpinion: 'encouraged' as const }, source: 'dispatch' as const };
     const rendered = renderSessionRoleBlockV1(context);
     expect(rendered).toContain('IMPLEMENT_CURRENT_BRIEF');
-    expect(rendered).toContain('Consider a second opinion');
+    const check = 'Before a pull request, use the Workflow builtin:open-a-pull-request; it asks for a second opinion first.';
+    const otherWork = 'Before you call other work done, consider a second opinion.';
+    expect(rendered).toContain(`${check} ${otherWork}`);
+    const helper = renderSessionRoleBlockV1({ ...context, worker: { leadSessionId: 'lead', taskBoundary: 'Review the parser' } });
+    expect(helper).toContain(check);
+    expect(helper).not.toContain(otherWork);
+    const off = renderSessionRoleBlockV1({ ...context, role: { ...context.role, secondOpinion: 'off' } });
+    expect(off).not.toContain(check);
+    expect(off).not.toContain(otherWork);
+    const voice = renderSessionRoleBlockV1({ ...context, modality: 'voice' });
+    expect(voice).toContain('Consider a second opinion when useful.');
+    expect(voice).not.toContain(check);
     expect(renderSessionRoleBlockV1({ ...context, role: { ...context.role, instructions: roleInstructionsFromTextV1('UPDATED_BRIEF') } }))
       .toContain('UPDATED_BRIEF');
     expect(renderSessionRoleBlockV1({ ...context, originKind: 'run_step' })).toBe('');
@@ -112,7 +123,7 @@ describe('session role instruction blocks', () => {
     const roles = Object.fromEntries(Object.entries(BUILT_IN_ROLES_V1).map(([roleId, role]) => [roleId, { ...role, roleId }]));
     const rendered = renderSessionRoleBlockV1({ role: roles.orchestrator,
       availableRoles: [...Object.values(roles), { ...roles.builder, roleId: 'disabled-builder', enabled: false }] });
-    expect(rendered).toContain('Open a pull request');
+    expect(rendered).toContain('Before a pull request, use the Workflow builtin:open-a-pull-request;');
     expect(rendered).toContain("Never approve your own request; approval decisions follow the Action's policy.");
     expect(rendered).toContain('session.spawn_new');
     expect(rendered).toContain('execution.run.start');
