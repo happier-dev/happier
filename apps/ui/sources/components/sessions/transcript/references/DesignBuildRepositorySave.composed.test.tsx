@@ -10,7 +10,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { decodeBinaryUploadMetadataV1 } from '@happier-dev/transfers';
@@ -70,8 +70,10 @@ async function reduceMcpFailure(
 }
 
 it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied', 'refused', 'offline', 'agent', 'agent-codex', 'restricted-codex', 'unexpected-claude',
-    'unexpected-codex', 'session-checkout', 'session-checkout-widened', 'posix-backslash', 'home-503', 'home-429'] as const)(
+    'unexpected-codex', 'session-checkout', 'session-checkout-widened', 'posix-backslash', 'withdrawn-warm', 'withdrawn-cold', 'home-503', 'home-429'] as const)(
     'handles a repository Build press for %s', async mode => {
+    const withdrawal = mode === 'withdrawn-warm' || mode === 'withdrawn-cold';
+    let shareWithdrawn = false;
     const ownCheckout = mode === 'session-checkout' || mode === 'session-checkout-widened';
     const widened = mode === 'widened' || mode === 'session-checkout-widened';
     const checkout = mode === 'other-checkout' ? secondCheckout : mode === 'posix-backslash' ? literalCheckout : firstCheckout;
@@ -172,6 +174,7 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const repositoryBoundary = await answerExternalActionAccountForHome(home, serverId, {
         machineId: repoMachineId, tokenEpoch: 0, actionId: ACTION_INVOKE_ACTION_ID_V1, requesterInvocation: 'optional',
         machine: { metadata, active: mode !== 'offline', activeAt: Date.now() },
+        ...(withdrawal ? { custodian: { accountId: 'studio-owner', displayName: 'Studio owner' }, accessClass: 'full' as const } : {}),
         execute(input, context) {
             expect(context.target).toEqual({ kind: 'machine', machineId: repoMachineId });
             expect(context.authorization?.binding.accountId).toBe(accountId);
@@ -186,11 +189,11 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
             : mode === 'denied' ? { errorCode: 'source_unavailable', error: 'Open this Project on the Machine with this checkout.', effectAttempted: false } : null,
     });
     for (const resource of ['/v1/machines', '/v1/machines?includeRevoked=true']) {
-        home.answer(serverId, resource, { body: [...machineRows, repositoryBoundary.machine] });
+        home.answer(serverId, resource, { select: () => ({ body: shareWithdrawn ? machineRows : [...machineRows, repositoryBoundary.machine] }) });
     }
     home.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, request) => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === repoMachineId
-            ? repositoryBoundary.projectMachineRow(request.init) : machineRows.find((row: { id: string }) => row.id === id)).json(),
+            ? shareWithdrawn ? null : repositoryBoundary.projectMachineRow(request.init) : machineRows.find((row: { id: string }) => row.id === id)).json(),
     }) });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [sessionMachine, repoMachine]);
     const declaration = manifest.contributes.actions?.find(action => action.id === DESIGN_ACTION_IDS.screenshot)!;
@@ -207,8 +210,16 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
     const originalRpc = rpc.machineRpcWithServerScope;
     const readRepositoryComputer = vi.fn();
+    const describeAtHome = vi.fn();
     vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(async request => {
         if (request.machineId !== repoMachineId) return originalRpc(request);
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) describeAtHome();
+        if (shareWithdrawn) {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error(`The withdrawn Machine received ${request.method}`);
+            }
+            throw createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+        }
         readRepositoryComputer(request.method);
         if (mode === 'offline') throw createRpcCallError({ error: 'RPC target unavailable', errorCode: 'target_unavailable',
             effectAttempted: false, details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
@@ -303,12 +314,76 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     expect(readRepositoryComputer).not.toHaveBeenCalled();
     expect(screenshot).not.toHaveBeenCalled();
     expect(home.requestsFor(savePath)).toHaveLength(0);
+    if (mode === 'withdrawn-warm') {
+        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { daemonProjectionPluginSectionId } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        expect(await loadDaemonMergedProjectionCacheEntry({ machineId: repoMachineId, serverId, accountLifetime: account.accountLifetime,
+            sections: [daemonProjectionPluginSectionId('actionsById', DESIGN_PLUGIN_ID)] })).toMatchObject({ kind: 'ready' });
+        readRepositoryComputer.mockClear();
+        describeAtHome.mockClear();
+    }
+    const machineReadPath = `/v1/machines/${repoMachineId}`;
+    const actionPath = `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`;
+    const machineReads = () => home.requestsFor(machineReadPath).length + home.requestsFor('/v1/machines/read-batch').length;
+    const initialMachineReads = machineReads();
+    const handovers = home.requestsFor(actionPath).length;
+    const authorizations = home.requestsFor(`${actionPath}/execution-authorization`).length;
+    if (withdrawal) {
+        shareWithdrawn = true;
+        for (const resource of [machineReadPath, `${machineReadPath}/access`]) {
+            home.answer(serverId, `GET ${resource}`, { status: 404, body: { error: 'not_found' } });
+        }
+    }
     let outcome: Awaited<ReturnType<typeof action.runDesignPreviewAction>> | undefined;
     await act(async () => {
         answer.resolve(mode !== 'cancel' && !ownCheckout);
         outcome = await dispatch.mock.results[0]?.value;
     });
     const nested = await dispatch.mock.results[dispatch.mock.calls.findIndex(call => call[1] === 'screenshot')]?.value;
+    if (withdrawal) {
+        if (mode === 'withdrawn-warm') {
+            expect(describeAtHome).not.toHaveBeenCalled();
+            expect(machineReads()).toBeGreaterThan(initialMachineReads);
+            expect(nested).toMatchObject({ ok: false, code: 'access_denied', effectAttempted: false,
+                failureCause: { phase: 'rpc.admission.machine' } });
+        } else {
+            expect(describeAtHome).toHaveBeenCalledOnce();
+        }
+        expect(home.requestsFor(actionPath)).toHaveLength(handovers);
+        expect(home.requestsFor(`${actionPath}/execution-authorization`)).toHaveLength(authorizations);
+        expect(readRepositoryComputer).not.toHaveBeenCalled();
+        expect(screenshot).not.toHaveBeenCalled();
+        expect(home.requestsFor(savePath)).toHaveLength(0);
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain(t('artifacts.browser.designBuild.notSavedYet'));
+            expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.computerNotShared', { machine: null }));
+        });
+        expect(outcome).toMatchObject({ ok: false, code: 'artifact_design_build_reference_unavailable',
+            details: { reason: 'access-denied' } });
+
+        shareWithdrawn = false;
+        home.answer(serverId, `GET ${machineReadPath}`, { select: (_input, request) => ({
+            body: { machine: repositoryBoundary.projectMachineRow(request.init) },
+        }) });
+        home.answer(serverId, `GET ${machineReadPath}/access`, { select: (_input, request) => {
+            const { access } = repositoryBoundary.projectMachineRow(request.init);
+            return { body: { machineId: repoMachineId, custodian: access.custodian, access, canManage: access.role === 'manage',
+                grants: [], ownDirectGrant: false, ownAccessSources: [] } };
+        } });
+        const restored = createDeferred<boolean>();
+        confirm.mockReturnValue(restored.promise);
+        await act(async () => screen.pressByTestId(saveButton));
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+        await act(async () => {
+            restored.resolve(true);
+            const retry = dispatch.mock.results.filter((_, index) => dispatch.mock.calls[index]?.[1] === 'builtSave').at(-1)?.value;
+            expect(await retry).toMatchObject({ ok: true, result: { number: 1 } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.designBuild.built', { n: 1 })));
+        expect(screenshot).toHaveBeenCalledOnce();
+        expect(uploads).toHaveLength(1);
+        return;
+    }
     if (mode === 'cancel' || ownCheckout) {
         await vi.waitFor(() => expect(screen.findByTestId(saveButton)?.props.disabled).toBe(false));
         expect(readRepositoryComputer).not.toHaveBeenCalled();

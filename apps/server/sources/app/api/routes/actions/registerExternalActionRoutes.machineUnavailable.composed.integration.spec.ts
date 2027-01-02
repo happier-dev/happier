@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionHttpErrorSchema, ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -17,7 +18,7 @@ import { createMachinePresenceDeadlineOwner, stopLocalMachinePresenceTimeout } f
 import { startTeamCredentialActionSocketPresence } from '@/testkit/teamCredentialActionSocketPresence.testkit';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { auth } from '@/app/auth/auth';
-import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -177,6 +178,48 @@ it('hands a granted requester\'s model refresh to the shared Machine under their
         expect((await mint(outsiderToken, crypto.randomUUID())).statusCode).not.toBe(200);
         expect(delivered).toEqual([ownerRequestId]);
         expect(await db.artifact.count({ where: { accountId: requester.id, approvalState: { not: null } } })).toBe(0);
+    });
+});
+
+it('refuses a new contributed Action after withdrawal while the Machine is still listening', async () => {
+    await withActionRelayFixture({ active: true }, async ({ account, app, machine, connectDaemon, delivered }) => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const grant = { actorAccountId: account.id, machineId: machine.id,
+            principal: { kind: 'account' as const, accountId: requester.id } };
+        await makeShareEligibleForTest(account.id, requester.id);
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: 'admin' }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const daemon = await connectDaemon();
+        const actionId = ACTION_INVOKE_ACTION_ID_V1;
+        const envelope = () => ({ v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
+            input: { action: { pluginId: 'happier.design', localId: 'screenshot' },
+                input: { ref: { kind: 'repo', workspaceId: 'checkout', machineId: machine.id, path: '.happier/designs/checkout/work.json' },
+                    repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} }, frameId: 'checkout', frameRevision: 7,
+                    viewportId: 'narrow', modeId: 'light' } } });
+        const press = async () => {
+            const request = envelope();
+            const headers = { authorization: `Bearer ${token}` };
+            const payload = { v: 1, machineId: machine.id, envelope: request };
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers, payload });
+            return { request, headers, payload, minted };
+        };
+
+        const control = await press();
+        expect(control.minted.statusCode, control.minted.body).toBe(200);
+        const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(control.minted.json());
+        const relayed = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: control.headers,
+            payload: { ...control.payload, executionAuthorization } });
+        expect(relayed.statusCode, relayed.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(relayed.json()).execution).toMatchObject({ ok: true });
+        expect(delivered).toEqual([control.request.requestId]);
+
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: 'removed' });
+        const refused = await press();
+        expect(refused.minted.statusCode, refused.minted.body).toBe(409);
+        expect(ExternalActionHttpErrorSchema.parse(refused.minted.json())).toMatchObject({ code: 'target_unavailable' });
+        expect(daemon.connected).toBe(true);
+        expect(delivered).toEqual([control.request.requestId]);
     });
 });
 

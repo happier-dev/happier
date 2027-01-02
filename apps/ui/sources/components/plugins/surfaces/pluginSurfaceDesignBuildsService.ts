@@ -4,12 +4,14 @@ import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Answ
     ArtifactDesignBuildStoredV1AnswerSchema, ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { ArtifactDesignBuildAdmissionResultV1AnswerSchema, ArtifactDesignBuildAudienceWidenedV1Schema,
     ArtifactDesignBuildUploadV1Schema, type ReviewedArtifactDesignBuildAudienceV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { resolveWorkspacePathBasenameV1, resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1, type BinaryUploadSegmentV1 } from '@happier-dev/transfers';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 
+import { readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { presentDesignBuildReview } from '@/components/approvals/designBuildReview';
 import { runDesignPreviewAction } from '@/components/sharing/documents/runDesignPreviewAction';
 import { Modal } from '@/modal';
@@ -43,7 +45,9 @@ const unavailable = () => new PluginError({ code: 'artifact_content_unavailable'
 
 function referenceUnavailable(error: unknown) {
     const code = 'artifact_design_build_reference_unavailable';
-    return new PluginError({ code, details: { reason: isPluginError(error) ? error.code : code }, effectAttempted: false });
+    const refusal = isPluginError(error) ? error : undefined;
+    return new PluginError({ code, details: { reason: refusal?.code ?? code },
+        effectAttempted: false, failureCause: refusal?.data.failureCause });
 }
 
 async function readBuildResponse(response: Response): Promise<unknown> {
@@ -284,7 +288,24 @@ export function createPluginSurfaceDesignBuildsService(
                     ? await runDesignPreviewAction(scope, 'screenshot', input, () => !signal.aborted && account.accountLifetime.isCurrent(), signal,
                         repo ? { machineId: repo.machineId } : undefined)
                     : { ok: true as const, result: local };
-                if (!outcome.ok) throw new PluginError({ code: outcome.code === 'unavailable' ? outcome.reason : outcome.code });
+                if (!outcome.ok) {
+                    const { code, failureCause } = outcome;
+                    if (code === 'access_denied' && failureCause?.phase === 'rpc.admission.machine') {
+                        throw new PluginError({ code: 'access-denied', failureCause });
+                    }
+                    // Only the unresolved repository screenshot needs the addressed Describe refusal.
+                    if (repo && code === 'unavailable' && outcome.actionHandlerInvocation === 'notStarted'
+                        && outcome.reason === 'plugin_surface_action_projection_unavailable') {
+                        const projection = readObservedDaemonMergedProjectionCacheEntry({
+                            machineId: repo.machineId, serverId: scope.serverId, accountLifetime: account.accountLifetime,
+                            sections: [daemonProjectionPluginSectionId('actionsById', DESIGN_PLUGIN_ID)],
+                        });
+                        if (projection?.kind === 'error' && projection.reason === 'access-denied') {
+                            throw new PluginError({ code: 'access-denied' });
+                        }
+                    }
+                    throw new PluginError({ code: code === 'unavailable' ? outcome.reason : code });
+                }
                 originals.splice(reference.index, 0, reference.openScreenshot(outcome.result));
             } catch (error) {
                 signal.throwIfAborted();
