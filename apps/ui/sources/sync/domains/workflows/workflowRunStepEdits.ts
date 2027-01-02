@@ -1,7 +1,7 @@
-import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunEditorV1, WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createWorkflowLeafBlock, findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, rewriteWorkflowBlocks, walkWorkflowBlocks, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { compareWorkflowRunDefinitionRevisionV1, projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { compareWorkflowRunDefinitionRevisionV1, projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowRunEditedEngineV1, WorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunStepSettingsV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
@@ -99,6 +99,41 @@ export function restoreWorkflowRunLeftOutSteps(
     leftOut: ReadonlySet<string>,
 ): WorkflowDefinitionV1 {
     return leftOut.size === 0 ? definition : withStepsFrom(definition, authored, id => leftOut.has(id));
+}
+
+/** What a change of a Run's steps starts from. */
+export type WorkflowRunStepsBase = Readonly<{
+    revision: number;
+    definition: WorkflowDefinitionV1;
+    leftOut: ReadonlySet<string>;
+    /** What counts now, with the left-out steps in their place. Only a person's edits go to the authored definition. */
+    displayDefinition: WorkflowDefinitionV1;
+}>;
+
+export function readWorkflowRunStepsBase(
+    { authoredDefinition }: Pick<WorkflowRunGetResultV1, 'authoredDefinition'>,
+    editor: Extract<WorkflowRunEditorV1, { kind: 'available' }>,
+): WorkflowRunStepsBase {
+    const leftOut: ReadonlySet<string> = new Set(editor.omittedSteps?.map(({ blockId }) => blockId));
+    const settings = editor.steps.flatMap(({ blockId, loopLimits }) => loopLimits === undefined
+        ? [] : [{ kind: 'loop' as const, blockId, ...loopLimits }]);
+    return { revision: editor.revision, definition: editor.definition, leftOut, displayDefinition: projectWorkflowRunDefinitionRevisionV1(
+        restoreWorkflowRunLeftOutSteps(editor.definition, authoredDefinition, leftOut), settings) };
+}
+
+/** What a person made of a Run's steps: what they saw, what stands there now, and the steps they take out. */
+export type WorkflowRunStepChange = Readonly<{ seen: WorkflowDefinitionV1; edited: WorkflowDefinitionV1; leftOut: readonly string[] }>;
+
+/** That change on what the Run has now: what goes out, and what the page shows of it. Null where the Run has all of it. */
+export function putWorkflowRunStepChangeOn(change: WorkflowRunStepChange, now: WorkflowRunStepsBase): Readonly<{
+    definition: WorkflowDefinitionV1; shown: WorkflowDefinitionV1; leftOut: readonly string[]; blockIds: readonly string[]; added: readonly string[];
+}> | null {
+    const leftOut = change.leftOut.filter(blockId => !now.leftOut.has(blockId));
+    const shown = projectWorkflowRunStepEdits(change.seen, change.edited, now.displayDefinition);
+    const { definition } = projectWorkflowRunStepEdits(change.seen, change.edited, now.definition, new Set(leftOut));
+    const blockIds = [...shown.blockIds, ...leftOut];
+    return blockIds.length === 0 || sameValue(definition, now.definition) ? null
+        : { definition, shown: shown.definition, leftOut, blockIds, added: shown.added };
 }
 
 /**

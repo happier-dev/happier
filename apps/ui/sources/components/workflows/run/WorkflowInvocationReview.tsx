@@ -36,6 +36,7 @@ import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { readHeldRunUpdate, readRefusedRunAnswer, useRunStepsGoAlong } from '@/components/experiments/experimentHeldChanges';
 import { useOpenResource } from '@/utils/url/openResource';
 import { requiresUncertainPriorEffectsAcknowledgement } from './workflowRunDetailPresentation';
 import { WorkflowReviewCard, decodeWorkflowReviewDraft, serializeWorkflowReviewValue, type WorkflowReviewChoice,
@@ -129,6 +130,10 @@ export function WorkflowInvocationReview(props: Readonly<{
             subtitle: props.stepTitle === undefined ? props.stepSubtitle : undefined, prompt: block.document.text,
             ...props.waitPresentation } : undefined;
     }, [block, props.stepSubtitle, props.stepTitle, props.waitPresentation, invocation, progress.blockKind, progress.input, approvalFacts]);
+    // Only the answer to a question carries changed steps; an Action to allow and a pull request to let in carry none.
+    const question = block?.kind === 'wait' && !actionApproval && !isWorkflowAdmissionReviewInvocationV1(invocation)
+        ? `${props.run.id}:${invocation.id}:${invocation.attempt}` : null;
+    const stepsGoAlong = useRunStepsGoAlong(props.run.id, accountLifetime?.scope ?? null, question);
     const mounted = useMountedRef();
     const [draft, setDraft] = React.useState(() => buffers.drafts.get(invocation.id));
     const visibleDraft = allowAuthoring || progress.blockKind === 'wait' ? draft : undefined;
@@ -333,15 +338,20 @@ export function WorkflowInvocationReview(props: Readonly<{
         setPending(true);
         setError(null);
         try { await operation(current); }
-        catch (cause) { if (current()) setError(resolveWorkflowProblemPresentation(cause)); }
+        catch (cause) { if (current()) setError(readRefusedRunAnswer(props.run.id, lifetime.scope, cause)); }
         finally { busy.current = false; if (current() && !awaitingHoldChange.current) setPending(false); }
     };
     const complete = async (choice: WorkflowReviewChoice) => perform(async (current) => {
         if (actionApproval && (!canAnswerActionApproval || choice.mode !== 'use_result')) return;
         if (choice.mode === 'generate' && (!canGenerate || (uncertaintyAcknowledgementRequired
             && props.acknowledgeUncertainPriorEffects?.contentRevision !== choice.expectedContentRevision))) return;
+        const scope = accountLifetime?.scope;
+        const update = question !== null && scope && choice.mode === 'use_result'
+            ? await readHeldRunUpdate({ runId: props.run.id, key: question, scope, actions: workflowRunDetailActions }) : undefined;
+        if (!current()) return;
         const result = await workflowRunDetailActions.completeReview({ runId: props.run.id,
             invocation: { recordId: invocation.id }, ...choice,
+            ...(choice.mode === 'use_result' && update ? { update } : {}),
             ...(actionApproval && choice.mode === 'use_result' ? { value: choice.value ?? 'allow' } : {}),
             ...(choice.mode === 'generate' && uncertaintyAcknowledgementRequired ? { acknowledgeUncertainPriorEffects: true as const } : {}),
             ...(choice.mode === 'use_result' && allowAuthoring && startedPlanRunId ? { followUp: { kind: 'run_started' as const, runId: startedPlanRunId } } : {}),
@@ -410,6 +420,7 @@ export function WorkflowInvocationReview(props: Readonly<{
                 accountLifetime.isCurrent() && props.current() ? openResource(intent) : false
             ) : undefined}
             waitIdentity={waitIdentity ? { ...waitIdentity,
+                alongside: stepsGoAlong && props.callerAccess.canEdit ? t('workflows.run.stepsEdit.goesWithAnswer') : undefined,
                 stopLabel: actionApproval ? t('workflows.review.actionApprovalDeny') : undefined,
                 onStop: actionApproval ? () => complete({ mode: 'use_result', value: 'deny', expectedContentRevision: reading.revision })
                     : waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}

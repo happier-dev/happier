@@ -188,7 +188,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === START_AGENT_UNAVAILABLE_CODE || result.errorCode === GITLAB_WEBHOOK_SIGNING_UNAVAILABLE
-    || isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
+    || isWorkflowCheckNowRefusalCodeV1(result.errorCode)
+    || result.errorCode === 'needs_new_start' || result.errorCode === 'unsupported_change' || result.errorCode === 'stale_revision') return result;
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
     || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || result.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'

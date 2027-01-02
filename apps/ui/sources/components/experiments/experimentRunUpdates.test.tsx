@@ -5,6 +5,7 @@ import { SCM_REMOTE_PUSH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/acti
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunEditorV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import { executeWorkflowExperimentV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import { findWorkflowBlock, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -22,7 +23,7 @@ import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/
 import { t } from '@/text';
 
 import { describeExperimentEndsAt } from './experimentCopy';
-import { dropHeldExperimentEdits } from './experimentHeldChanges';
+import { dropHeldExperimentEdits, dropHeldRunSteps, holdRunSteps } from './experimentHeldChanges';
 import { ExperimentRunPage } from './ExperimentRunPage';
 
 const boundary = vi.hoisted(() => ({ execute: vi.fn<(actionId: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>>() }));
@@ -100,7 +101,7 @@ async function createRows(asked?: Asked | Together) {
 
 type Unavailable = Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason'];
 /** The Home's Run: its accepted revision is what every device reads. */
-function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting' | Together; runId?: string; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
+function serve(options: Readonly<{ state?: WorkflowRunSummaryV1['state']; unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting' | Together; runId?: string; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
     const accepted = options.withoutLiteral ? { ...IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, blocks: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1.blocks.map((block) => block.id !== 'trials' || block.kind !== 'loop' ? block : {
         ...block, body: block.body.map((step) => {
             if (step.id !== 'what-counts-now' || step.kind !== 'action') return step;
@@ -124,7 +125,7 @@ function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: t
             }
             case 'workflow.run.get': {
                 const { editor, ...detail } = createWorkflowRunStepsFixture({ runId: options.runId ?? RUN, title: 'Product page', revision: home.revision, definition: home.definition, unavailable: home.unavailable, remaining: { trials: null, 'what-counts-now': null } });
-                return { ok: true, result: WorkflowRunGetResultV1Schema.parse({ ...detail, definition: accepted, authoredDefinition: accepted, editor: editor?.kind !== 'available' ? editor
+                return { ok: true, result: WorkflowRunGetResultV1Schema.parse({ ...detail, run: { ...detail.run, state: options.state ?? detail.run.state }, definition: accepted, authoredDefinition: accepted, editor: editor?.kind !== 'available' ? editor
                     : { ...editor, steps: editor.steps.map((step) => step.blockId === 'trials' ? { ...step, fields: ['maxIterations', 'maxElapsedMs'], loopLimits: limits() } : ({ ...step, fields: options.anotherStarter ? ['timeLimit'] : ['literalInputs'], ...(options.anotherStarter ? {} : { literalInputNames: ['updates'] }) })) } }) };
             }
             case 'workflow.run.update': {
@@ -304,6 +305,17 @@ describe('what a person says to a running experiment', () => {
         await send(screen);
         await vi.waitFor(() => expect(field(screen).value).toBe(''));
         expect(home.updates()).toMatchObject({ said: [{ text: 'Leave the pictures alone' }], dontTryAgain: [{ id: 'trials:0' }] });
+    });
+
+    it('says of a paused Run that it does not work now, never that the computer is away', async () => {
+        const home = serve({ state: 'paused' });
+        const screen = await open(undefined, { state: 'paused' });
+        home.beforeUpdate = () => ({ ok: true, result: { kind: 'coordinator_unavailable' } });
+        await type(screen, 'Leave the pictures alone');
+        await send(screen);
+        await shows(screen, t('workflows.run.stepsEdit.notWorkingNow'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.run.stepsEdit.computerAway'));
+        expect(field(screen).value).toBe('Leave the pictures alone');
     });
 
     it('keeps the words where the Run takes nothing while it waits', async () => {
@@ -505,6 +517,27 @@ describe('a change while it asks', () => {
         await vi.waitFor(() => expect(answers()).toHaveLength(1));
         expect(answers()[0]).toMatchObject({ value: answer });
         expect(answers()[0]).not.toHaveProperty('update');
+    });
+
+    it('takes steps along that were changed in the editor, together with its own change', async () => {
+        const home = serve({ asked: 'waiting' });
+        const seen = home.definition;
+        const edited = updateWorkflowBlock(seen, 'build', (block) => block.kind === 'step' ? { ...block, document: { ...block.document, text: 'Build it well' } } : block);
+        holdRunSteps(RUN, scope, { seen, edited, leftOut: [] });
+        try {
+            const screen = await open(undefined, asking, keepTrying);
+            await shows(screen, t('workflows.run.stepsEdit.goesWithAnswer'));
+            await openLimits(screen);
+            await write(screen, 'experiment-tries-value', '20');
+            await screen.pressByTestIdAsync('experiment-target-change');
+            await screen.pressByTestIdAsync('experiment-continue');
+            await vi.waitFor(() => expect(answers()).toHaveLength(1));
+            const { definition } = answers()[0]!.update as { definition: typeof home.definition };
+            expect(findWorkflowBlock(definition, 'build')).toMatchObject({ document: { text: 'Build it well' } });
+            expect(findWorkflowBlock(definition, 'trials')).toMatchObject({ repetition: { maxIterations: 20 } });
+        } finally {
+            dropHeldRunSteps(RUN, scope);
+        }
     });
 
     it('sends the same request again when the answer got lost', async () => {

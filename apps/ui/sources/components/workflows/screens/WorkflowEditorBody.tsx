@@ -2346,8 +2346,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         // The band has one facts line: a save that failed, that needs a name first or has one thing to fix, says why under
         // the band, never as a second line inside it.
         reason: props.saveConflict ? null : nameRequiredReason ?? (validityNode === null ? null : onlyIssueText)
-            ?? (saveStatusNode !== null && props.saveStatus?.kind === 'failed' && props.saveStatus.workflowSaved !== true
-                ? props.saveStatus.reason : null),
+            ?? (saveStatusNode !== null && ((props.saveStatus?.kind === 'failed' && props.saveStatus.workflowSaved !== true) || props.saveStatus?.kind === 'saved')
+                ? props.saveStatus.reason ?? null : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: bandFolded ? null : (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}

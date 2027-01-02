@@ -1,17 +1,19 @@
 import * as React from 'react';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunUpdateRequestV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunUpdateRequestV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { walkWorkflowBlocks, WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { WorkflowRunStepsEditor } from '@/components/workflows/screens/WorkflowRunStepsEditor';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
 import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflowAction';
 import { projectWorkflowRunStepEdits } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
-const SCENES = ['open', 'other', 'newStart', 'newer', 'away', 'view', 'ended', 'leftOut', 'leftOutSaved', 'stillUses', 'agent', 'added', 'addedRefused', 'addedFault'] as const;
+const SCENES = ['open', 'other', 'newStart', 'newer', 'away', 'view', 'ended', 'leftOut', 'leftOutSaved', 'stillUses', 'agent', 'added', 'addedRefused', 'addedFault', 'waiting', 'paused'] as const;
 export type WorkflowRunStepsScene = typeof SCENES[number];
 export const isWorkflowRunStepsScene = (scene: string | undefined): scene is WorkflowRunStepsScene => SCENES.some(known => known === scene);
 
@@ -34,7 +36,7 @@ const catalogue = (check: string, readsDescriptions = false) => WorkflowDefiniti
     ], repetition: { kind: 'items', items: { kind: 'literal', value: ['Berlin', 'Paris', 'Lyon'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' } },
 ] });
 
-/** Dev-only: the steps of a Run that is going on. Edit a step, or leave one out, and save to see the scene's answer; no RPC is issued. `stillUses` refuses to leave out the descriptions; `agent` is a Run an Agent began, `added` has a step somebody added, and `addedRefused`/`addedFault` refuse a new step. */
+/** Dev-only: the steps of a Run that is going on. Edit a step, or leave one out, and save to see the scene's answer; no RPC is issued. `stillUses` refuses to leave out the descriptions; `agent` is a Run an Agent began, `added` has a step somebody added, and `addedRefused`/`addedFault` refuse a new step. `waiting` asks a question and keeps the change for its answer; `paused` takes none until it goes on. */
 export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunStepsScene }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const accountId = lifetime?.scope.accountId;
@@ -57,14 +59,24 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
             ...(added.length === 0 ? [] : [{ revision: 4, blockIds: added, attribution: attribution(240_000) }]),
             ...(leftOut.length === 0 ? [] : [{ revision: 4, blockIds: leftOut, omittedBlockIds: leftOut, attribution: attribution(240_000) }])];
         const dispatch: WorkflowActionExecute['confirmed'] = async (actionId, input) => {
-            if (actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) return { ok: true, result: createWorkflowRunStepsFixture({ runId: RUN_ID, title: 'Spring catalogue', revision, definition, history, remaining,
+            if (actionId === 'workflow.run.invocations.list') {
+                const index = createWorkflowInvocationIndexFixture({ id: 'nora-looks', runId: RUN_ID, lifecycle: 'waiting_for_review' });
+                const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt, logicalInvocationRecordId: index.id,
+                    invocationPath: { blockId: 'approve', scope: [] }, blockKind: 'wait' });
+                return { ok: true, result: WorkflowInvocationListResultV1Schema.parse({ invocations: [index], parentRevision: 4, invocationDetails: [{ index, parentRevision: 4, progress }] }) };
+            }
+            if (actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
+                const opened = createWorkflowRunStepsFixture({ runId: RUN_ID, title: 'Spring catalogue', revision, definition, history, remaining,
                 ...(props.scene === 'agent' ? { startedBy: 'agent' as const } : {}),
                 ...(leftOut.length === 0 && added.length === 0 ? {} : { authored, omitted: leftOut.map(blockId => ({ blockId, remainingPieces: remaining[blockId] ?? null })) }),
                 ownerAccountId: props.scene === 'other' ? 'nora' : accountId, ...(props.scene === 'other' ? { held: { describe: [{}, { roleId: 'reviewer' }] } } : {}),
-                ...(props.scene === 'view' ? { unavailable: 'run_access_denied' } : props.scene === 'ended' ? { unavailable: 'ineligible_state' } : {}) }) };
+                ...(props.scene === 'view' ? { unavailable: 'run_access_denied' } : props.scene === 'ended' ? { unavailable: 'ineligible_state' } : {}) });
+                return { ok: true, result: props.scene === 'waiting' ? { ...opened, run: { ...opened.run, state: 'waiting_for_review' } }
+                    : props.scene === 'paused' ? { ...opened, run: { ...opened.run, state: 'paused' } } : opened };
+            }
             const request = WorkflowRunUpdateRequestV1Schema.parse(input);
             if (props.scene === 'newStart') return { ok: true, result: { kind: 'needs_new_start' } };
-            if (props.scene === 'away') return { ok: true, result: { kind: 'coordinator_unavailable' } };
+            if (props.scene === 'away' || props.scene === 'waiting' || props.scene === 'paused') return { ok: true, result: { kind: 'coordinator_unavailable' } };
             const newIds = idsOf(request.definition).filter(id => !idsOf(definition).includes(id));
             if (props.scene === 'addedRefused' && newIds[0] !== undefined) return { ok: true, result: { kind: 'needs_new_start', blockId: newIds[0] } };
             const faulty = request.definition.blocks.findIndex(({ id }) => id === newIds[0]);

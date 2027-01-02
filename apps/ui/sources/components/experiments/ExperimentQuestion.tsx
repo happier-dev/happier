@@ -28,6 +28,7 @@ export function ExperimentQuestion(props: ExperimentAnswering & Readonly<{ view:
                     <Text variant="body" emphasis="semiBold">{describeExperimentTryQuestion(view, item)}</Text>
                     <Text variant="body" style={styles.quiet}>{better ? t('experiments.rounds.fromThis')
                         : t('experiments.rounds.next', { reason: describeExperimentReason(item, view).replace(/[.\u3002]$/, '') })}</Text>
+                    {props.withSteps ? <Text testID="experiment-question-with-steps" variant="body" style={styles.quiet}>{t('workflows.run.stepsEdit.goesWithAnswer')}</Text> : null}
                     {props.problem ? <FieldErrorText testID="experiment-question-problem">{props.problem}</FieldErrorText> : null}
                 </View>
                 {onAnswer ? (

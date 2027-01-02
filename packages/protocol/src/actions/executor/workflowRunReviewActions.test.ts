@@ -395,6 +395,17 @@ describe('Account review Actions', () => {
       expect(h.rows.get(heldId)!.index.lifecycle).toBe('waiting_for_review');
     });
 
+    it('says why the change was refused, never that storage is unavailable, and leaves the question open', async () => {
+      const grouped = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [...definition.blocks,
+        { kind: 'group', id: 'together', body: [{ kind: 'wait', id: 'agree', document: { text: 'Agree', references: [], attachments: [] } }] }] });
+      const refused = await answer({ ...withUpdate, update: { ...withUpdate.update, definition: grouped } }, agent);
+      expect(refused.result).toMatchObject({ ok: false, errorCode: 'unsupported_change' });
+      expect(refused.stored).toEqual([]);
+      const late = await answer({ ...withUpdate, update: { ...withUpdate.update, expectedRevision: 3 } }, agent);
+      expect(late.result).toMatchObject({ ok: false, errorCode: 'stale_revision' });
+      expect(late.stored).toEqual([]);
+    });
+
     it('follows the stricter saved choice for the change when an Agent answers', async () => {
       const ask = setActionApprovalOverride({ settings: waived(answerId), actionId: editId, surface: 'agent', approvalRequired: true });
       const waiting = await answer(withUpdate, agent, ask);

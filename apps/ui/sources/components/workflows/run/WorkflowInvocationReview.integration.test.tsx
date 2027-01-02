@@ -60,6 +60,8 @@ import { WorkflowReviewCard } from './WorkflowReviewCard';
 import { WorkflowEditorHostScreen } from '../screens/WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from '../screens/WorkflowEditorBody';
 import { WorkflowRunScreen } from '../screens/WorkflowRunScreen';
+import { WorkflowRunStepsEditorRoute } from '../screens/WorkflowRunStepsEditor';
+import { dropHeldRunSteps, holdRunSteps } from '@/components/experiments/experimentHeldChanges';
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
@@ -183,7 +185,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onWorkspace?: (navigation: WorkspaceNavigationContextValue) => void; waitChoices?: readonly Readonly<{ id: string; label: string; requireNote?: boolean }>[]; textWait?: boolean; actionApproval?: boolean; heldAction?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ stepBehind?: boolean; editor?: 'canvas' | 'phone list'; onWorkspace?: (navigation: WorkspaceNavigationContextValue) => void; waitChoices?: readonly Readonly<{ id: string; label: string; requireNote?: boolean }>[]; textWait?: boolean; actionApproval?: boolean; heldAction?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -228,7 +230,8 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
             { id: 'alpha', blocks: [reviewBlock] },
             { id: 'beta', blocks: [{ ...reviewBlock, id: 'review-beta' }] },
         ] },
-    ] }) : definition;
+    ] }) : options.stepBehind ? WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [...definition.blocks,
+        ...proposal.blocks.map(block => ({ ...block, retry: { maxAttempts: 2, allowSideEffects: true } }))] }) : definition;
     const projectedResultContract = reviewBlock.kind === 'wait' ? reviewBlock.result : resultContract;
     const origin = { kind: 'direct' as const, ...(options.ownedOrigin ? { originSessionId } : {}) };
     const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, origin, state: options.endedRun ? 'failed' : options.paused ? 'paused' : 'waiting_for_review', revision: 7, machineId: 'machine-a',
@@ -313,7 +316,7 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
     }
     const operations: Readonly<Record<string, unknown>>[] = [];
     const events: string[] = [];
-    const boundary = { reviewReply: undefined as Promise<void> | undefined, refuse: false, failSubmit: false, loseResponse: false, workflowsEnabled: true, admittedPlan: options.admittedPlan === true, access: options.access ?? 'owner', exactRead: options.exactRead as 'pending' | 'failed' | undefined };
+    const boundary = { page: 'review' as 'review' | 'steps', reviewReply: undefined as Promise<void> | undefined, refuse: false, failSubmit: false, loseResponse: false, workflowsEnabled: true, admittedPlan: options.admittedPlan === true, access: options.access ?? 'owner', exactRead: options.exactRead as 'pending' | 'failed' | undefined };
     let runReadError: typeof options.runReadError;
     const exactRead = createDeferred<void>();
     const planRunId = deriveWorkflowPlanRunId(runId, heldId);
@@ -407,6 +410,9 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
                 displayEnvelopesByRunId: listed ? { [runId]: displayEnvelope } : {},
                 keyCensusByRunId: listed ? { [runId]: { ...keyCensus, access: boundary.access } } : {} });
         }
+        // A waiting Run has no worker, which is what the Home says of it (workflowRunAccess.sqlite.integration.spec.ts).
+        if (operation.operation === 'run-revisions.read') return json({ revisionRecord: null });
+        if (operation.operation === 'run-revisions.submit') return json({ kind: 'coordinator_unavailable' });
         if (operation.operation === 'run-key.census') return json(operation.runId === planRunId ? { ...keyCensus, runId: planRunId } : keyCensus);
         if (operation.operation === 'invocations.list') {
             const listed = operation.runId === runId ? [...rows.values()].filter(row => (operation.parentRecordId === undefined || row.index.parentRecordId === operation.parentRecordId)
@@ -516,6 +522,7 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
         </AppPaneProvider></InjectedAuthProvider>;
         if (options.runScreen) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider><WorkflowRunScreen /></AppPaneProvider></InjectedAuthProvider>;
         if (editorSeedId !== null) return <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new', reviewedRunSeedId: editorSeedId }} /></AppPaneProvider>;
+        if (boundary.page === 'steps') return <InjectedAuthProvider credentials={credentials}><AppPaneProvider><WorkflowRunStepsEditorRoute /></AppPaneProvider></InjectedAuthProvider>;
         const row = rows.get(reviewId)!;
         return <WorkflowInvocationReview run={run} callerAccess={callerAccess} acceptedContext={detail.acceptedContext!} definition={detail.definition} invocation={row.index}
             progress={readProgress()} contentRevision={row.index.contentRevision} buffers={buffers} active confirmed={options.confirmed !== false} compact={options.compact === true}
@@ -1023,6 +1030,56 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.readProgress().result).toBeUndefined();
         expect(h.readProgress().review?.decision?.kind).toBe('use_result');
         expect(machineRpc).not.toHaveBeenCalled();
+    });
+    describe('with steps changed while the Run asks', () => {
+        const goesAlong = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.getTextContent().includes('workflows.run.stepsEdit.goesWithAnswer');
+        const answers = (h: Awaited<ReturnType<typeof harness>>) => h.operations.filter(op => op.operation === 'invocations.complete_review');
+        const scopeOf = async () => ({ serverId: (await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot().serverId, accountId });
+        // Held for as long as the App is open; these cases share one Run.
+        afterEach(async () => dropHeldRunSteps(runId, await scopeOf()));
+
+        it('keeps what was changed and saved, says so at the question, and sends it in with the answer', async () => {
+            viewport.window = { width: 1440, height: 900, scale: 1, fontScale: 1 };
+            const h = await harness({ wait: true, fieldlessWait: true, stepBehind: true });
+            expect(goesAlong(h.screen)).toBe(false);
+            h.boundary.page = 'steps';
+            await h.refresh();
+            const editor = 'workflow-run-steps-editor';
+            await vi.waitFor(() => expect(h.screen.findByTestId(`${editor}-step-implement-label`)).not.toBeNull());
+            await h.screen.pressByTestIdAsync(`${editor}-step-implement-label`);
+            await h.screen.pressByTestIdAsync(`${editor}-step-implement-customize`);
+            await h.screen.pressByTestIdAsync(`${editor}-inspector-retry.increment`);
+            await h.screen.pressByTestIdAsync(`${editor}-save`);
+            await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('workflows.run.stepsEdit.keptForAnswer'));
+            expect(h.screen.getTextContent()).not.toContain('workflows.run.stepsEdit.computerAway');
+
+            h.boundary.page = 'review';
+            await h.refresh();
+            expect(goesAlong(h.screen)).toBe(true);
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+            const decision = h.readProgress().review?.decision;
+            const update = decision?.kind === 'use_result' ? decision.update : undefined;
+            expect(update?.revisionRecord.revision).toBe(1);
+            expect(update?.revisionRecord.contentEnvelope).toContain('maxAttempts');
+            expect(answers(h)).toEqual([expect.objectContaining({ mode: 'use_result', updateRequestId: update?.requestId })]);
+        });
+
+        it('says why the Run can\'t take them, and answers without them the next time', async () => {
+            const h = await harness({ wait: true, fieldlessWait: true, stepBehind: true });
+            const scope = await scopeOf();
+            const seen = h.detail.authoredDefinition;
+            await act(async () => holdRunSteps(runId, scope, { seen, leftOut: [], edited: { ...seen,
+                blocks: [...seen.blocks, { kind: 'group', id: 'together', body: [{ kind: 'wait', id: 'agree', document: { text: 'Agree first', references: [], attachments: [] } }] }] } }));
+            expect(goesAlong(h.screen)).toBe(true);
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('workflows.run.stepsEdit.needsNewStartBody'));
+            expect(answers(h)).toEqual([]);
+            expect(goesAlong(h.screen)).toBe(false);
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+            expect(answers(h)[0]).not.toHaveProperty('updateRequestId');
+        });
     });
     it('keeps fieldless Wait Continue visible but refuses mutation without confirmed evidence', async () => {
         const h = await harness({ wait: true, fieldlessWait: true, confirmed: false });

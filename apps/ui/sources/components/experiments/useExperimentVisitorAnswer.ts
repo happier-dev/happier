@@ -1,7 +1,6 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 
-import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -10,6 +9,7 @@ import type { ExperimentVisitorWait } from '@/sync/domains/workflows/experimentV
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
+import { readHeldRunUpdate, readRefusedRunAnswer, useRunStepsGoAlong } from './experimentHeldChanges';
 import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
 import type { ExperimentVisitorAnswer } from './experimentVisitorView';
 
@@ -28,6 +28,8 @@ export function useExperimentVisitorAnswer(input: Readonly<{
 }>): ExperimentVisitorAnswering {
     const { experiment, accountLifetime, canAnswer } = input;
     const question = experiment?.visitorAnswer;
+    const held = question ? `${question.address.runId}:${question.address.invocationRecordId}` : null;
+    const withSteps = useRunStepsGoAlong(question?.address.runId ?? '', accountLifetime.scope, held);
     const mounted = useMountedRef();
     const key = question && `${question.address.invocationRecordId}:${question.contentRevision}`;
     const [given, setGiven] = React.useState<Readonly<{ key: string; answer: ExperimentVisitorAnswer; problem?: string }> | null>(null);
@@ -36,22 +38,24 @@ export function useExperimentVisitorAnswer(input: Readonly<{
     const current = given !== null && given.key === key ? given : null;
     const answering = current && current.problem === undefined ? current.answer : null;
     const answer = async (choice: ExperimentVisitorAnswer, versionId?: string) => {
-        if (!question || !key || answering !== null || !accountLifetime.isCurrent()) return;
+        if (!question || !key || !held || answering !== null || !accountLifetime.isCurrent()) return;
         const value = writeAnswer(question.blockId, choice, versionId);
         if (value === undefined) return;
         setGiven({ key, answer: choice });
         try {
             const { runId, invocationRecordId: recordId } = question.address;
-            const { run } = await workflowRunDetailActions.completeReview({ runId, invocation: { recordId }, mode: 'use_result', expectedContentRevision: question.contentRevision, value });
+            const update = await readHeldRunUpdate({ runId, key: held, scope: accountLifetime.scope });
+            const { run } = await workflowRunDetailActions.completeReview({ runId, invocation: { recordId }, mode: 'use_result', expectedContentRevision: question.contentRevision, value, ...(update ? { update } : {}) });
             if (accountLifetime.isCurrent()) getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], accountLifetime.scope);
         } catch (error) {
-            if (mounted.current && accountLifetime.isCurrent()) setGiven({ key, answer: choice, problem: resolveWorkflowProblemPresentation(error).message });
+            if (mounted.current && accountLifetime.isCurrent()) setGiven({ key, answer: choice, problem: readRefusedRunAnswer(question.address.runId, accountLifetime.scope, error).message });
         }
     };
     return {
         onAnswer: canAnswer && question ? (choice, versionId) => { void answer(choice, versionId); } : null,
         answering,
         problem: current?.problem ?? null,
+        withSteps,
         chosenId: chosen !== null && chosen.recordId === recordId ? chosen.versionId : null,
         onChoose: (versionId) => { if (recordId !== undefined) setChosen({ recordId, versionId }); },
     };

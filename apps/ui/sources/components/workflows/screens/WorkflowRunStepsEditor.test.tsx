@@ -3,9 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions';
-import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { WorkflowRunRevisionRangeV1Schema, WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunRevisionRangeV1Schema, WorkflowRunRevisionRecordV1Schema, workflowActionApprovalIdV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
@@ -36,6 +36,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import { formatWorkflowTimeLimit } from '../editor/WorkflowNumberField';
 import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
+import { readHeldRunUpdate } from '@/components/experiments/experimentHeldChanges';
 import { WorkflowRunStepsEditor } from './WorkflowRunStepsEditor';
 
 const boundary = vi.hoisted(() => ({
@@ -73,12 +74,25 @@ type Answer = Readonly<{ kind: string; revision?: number }> | Readonly<{ ok: fal
 const announceRunChange = () => act(async () => publishHomeAccountChange('home-1', ['workflow-run:' + RUN]));
 type Opened = Pick<Parameters<typeof createWorkflowRunStepsFixture>[0], 'revision' | 'definition' | 'history' | 'unavailable' | 'ownerAccountId' | 'held' | 'authored' | 'omitted' | 'startedBy'>;
 
-function serve(state: { run: Opened; answer?: (input: Record<string, unknown>) => Answer; remaining?: Readonly<Record<string, number | null>> }) {
+/** What a Run without a worker is at, and the steps of it that wait for somebody. */
+type At = Readonly<{ state: 'waiting_for_review' | 'paused' | 'queued' | 'running'; asks?: readonly string[]; approval?: true }>;
+const asking = (recordId: string, approval?: true) => {
+    const id = approval ? workflowActionApprovalIdV1(recordId) : recordId;
+    const index = createWorkflowInvocationIndexFixture({ id, runId: RUN, lifecycle: 'waiting_for_review', ...(approval ? { parentRecordId: recordId } : {}) });
+    return { index, parentRevision: 4, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
+        logicalInvocationRecordId: id, invocationPath: { blockId: 'approve', scope: [] }, blockKind: 'wait' }) };
+};
+function serve(state: { run: Opened; at?: At; answer?: (input: Record<string, unknown>) => Answer; remaining?: Readonly<Record<string, number | null>> }) {
     boundary.execute.mockImplementation(async (actionId, input) => {
         if (actionId === 'workflow.run.update') return state.answer!(input);
+        if (actionId === 'workflow.run.invocations.list') {
+            const invocationDetails = (state.at?.asks ?? []).map(recordId => asking(recordId, state.at?.approval));
+            return WorkflowInvocationListResultV1Schema.parse({ invocations: invocationDetails.map(({ index }) => index), parentRevision: 4, invocationDetails });
+        }
         if (actionId !== 'workflow.run.get') throw new Error(`Unexpected ${actionId}`);
-        return createWorkflowRunStepsFixture({ runId: RUN, title: 'Release notes', ...state.run,
+        const opened = createWorkflowRunStepsFixture({ runId: RUN, title: 'Release notes', ...state.run,
             remaining: state.remaining ?? { collect: 0, write: 3, check: null, approve: 1, tell: 1 } });
+        return state.at === undefined ? opened : WorkflowRunGetResultV1Schema.parse({ ...opened, run: { ...opened.run, state: state.at.state } });
     });
 }
 
@@ -770,6 +784,107 @@ describe('WorkflowRunStepsEditor', () => {
         await screen.pressByTestIdAsync(`${P}-save-retry`);
         expect(sent()).toHaveLength(2);
         expect(sent()[1]!.requestId).toBe(sent()[0]!.requestId);
+    });
+
+    describe('while the Run has no worker', () => {
+        const away = (): Answer => ({ kind: 'coordinator_unavailable' });
+        const scope = { serverId: 'home-1', accountId: 'account-1' };
+        const QUESTION = 'question-1';
+        const goesWith = (question = QUESTION) => readHeldRunUpdate({ runId: RUN, key: `${RUN}:${question}:0`, scope });
+        const kept = (screen: Screen) => screen.getTextContent().includes(t('workflows.run.stepsEdit.keptForAnswer'));
+        const saveRow = (screen: Screen) => screen.findByTestId(`${P}-save`);
+        afterEach(async () => {
+            // Held for as long as the App is open; these cases share one Run.
+            const { dropHeldRunSteps } = await import('@/components/experiments/experimentHeldChanges');
+            dropHeldRunSteps(RUN, scope);
+        });
+
+        it('keeps the change for the answer to the question the Run waits on, and says so', async () => {
+            serve({ run: { revision: 4, definition: definition() }, at: { state: 'waiting_for_review', asks: [QUESTION] }, answer: away });
+            const screen = await open();
+            await tryOnceMore(screen);
+            await save(screen);
+            await vi.waitFor(() => expect(kept(screen)).toBe(true));
+            expect(screen.getTextContent()).not.toContain(t('workflows.run.stepsEdit.computerAway'));
+            expect(saveRow(screen)).toBeNull();
+            const update = await goesWith();
+            expect(update).toMatchObject({ expectedRevision: 4 });
+            expect(triesOf(update!)).toBe(3);
+            // A lost answer given again is the same request.
+            expect((await goesWith())!.requestId).toBe(update!.requestId);
+        });
+
+        it('shows the kept change again after the page was left, and lets it be taken back', async () => {
+            serve({ run: { revision: 4, definition: definition() }, at: { state: 'waiting_for_review', asks: [QUESTION] }, answer: away });
+            const first = await open();
+            await tryOnceMore(first);
+            await save(first);
+            await vi.waitFor(() => expect(kept(first)).toBe(true));
+            await first.unmount();
+            const again = await open();
+            expect(kept(again)).toBe(true);
+            expect(saveRow(again)).toBeNull();
+            await again.pressByTestIdAsync(`${P}-step-write-label`);
+            await again.pressByTestIdAsync(`${P}-step-write-customize`);
+            await again.pressByTestIdAsync(`${P}-inspector-retry.decrement`);
+            expect(kept(again)).toBe(false);
+            expect(await goesWith()).toBeUndefined();
+        });
+
+        it('gives the change back to Save when the question was answered somewhere else', async () => {
+            const state: Parameters<typeof serve>[0] = { run: { revision: 4, definition: definition() }, at: { state: 'waiting_for_review', asks: [QUESTION] }, answer: away };
+            serve(state);
+            const screen = await open();
+            await tryOnceMore(screen);
+            await save(screen);
+            await vi.waitFor(() => expect(kept(screen)).toBe(true));
+            state.at = { state: 'running' };
+            state.answer = () => ({ kind: 'accepted', revision: 5 });
+            await announceRunChange();
+            await vi.waitFor(() => expect(kept(screen)).toBe(false));
+            await save(screen);
+            expect(triesOf(sent().at(-1)!)).toBe(3);
+            await vi.waitFor(() => expect(screen.findByTestId(`${P}-accepted`)).not.toBeNull());
+            expect(await goesWith('question-2')).toBeUndefined();
+        });
+
+        it('says that the change is in once the Run took it with the answer, and sends it with no later answer', async () => {
+            const state: Parameters<typeof serve>[0] = { run: { revision: 4, definition: definition() }, at: { state: 'waiting_for_review', asks: [QUESTION] }, answer: away };
+            serve(state);
+            const screen = await open();
+            await tryOnceMore(screen);
+            await save(screen);
+            await vi.waitFor(() => expect(kept(screen)).toBe(true));
+            const update = await goesWith();
+            expect(await goesWith('question-2')).toBeUndefined();
+            state.at = { state: 'running' };
+            state.run = { revision: 5, definition: update!.definition };
+            await announceRunChange();
+            await vi.waitFor(() => expect(screen.findByTestId(`${P}-accepted`)).not.toBeNull());
+            expect(saveRow(screen)).toBeNull();
+            expect(screen.findByTestId(`${P}-keep-mine`)).toBeNull();
+        });
+
+        it.each<readonly [string, At]>([
+            ['paused', { state: 'paused' }],
+            ['waiting for a place or its computer', { state: 'queued' }],
+            ['waiting for an Action to be allowed', { state: 'waiting_for_review', asks: [QUESTION], approval: true }],
+        ])('says of a Run that is %s that it does not work now, and takes the change when it goes on', async (_name, at) => {
+            const state: Parameters<typeof serve>[0] = { run: { revision: 4, definition: definition() }, at, answer: away };
+            serve(state);
+            const screen = await open();
+            await tryOnceMore(screen);
+            await save(screen);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.notWorkingNow')));
+            expect(screen.getTextContent()).not.toContain(t('workflows.run.stepsEdit.computerAway'));
+            expect(kept(screen)).toBe(false);
+            expect(await goesWith()).toBeUndefined();
+            state.at = { state: 'running' };
+            state.answer = () => ({ kind: 'accepted', revision: 5 });
+            await screen.pressByTestIdAsync(`${P}-save-retry`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${P}-accepted`)).not.toBeNull());
+            expect(sent()[1]!.requestId).toBe(sent()[0]!.requestId);
+        });
     });
 
     it('tells somebody who may only look why there is nothing to change', async () => {

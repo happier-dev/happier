@@ -65,7 +65,8 @@ export type WorkflowSaveStatusState =
     | Readonly<{ kind: 'checkingAutomations'; onCancel: () => void }>
     /** `savedAtMs` is the accepted revision time when available. */
     /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
-    | Readonly<{ kind: 'saved'; savedAtMs: number | null; savedBy?: WorkflowDefinitionGetResultV1['savedBy']; byAgent?: boolean; discarded?: boolean;
+    /** `reason`: kept, but not in use yet; it says when. */
+    | Readonly<{ kind: 'saved'; savedAtMs: number | null; reason?: string; savedBy?: WorkflowDefinitionGetResultV1['savedBy']; byAgent?: boolean; discarded?: boolean;
         agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
     /** `choices`: only the person can settle it. They take Try again's place, because saving again would only ask again. */
     /** `workflowSaved`: only what came after the Workflow's own save failed. The reason says so, so nothing says "Could not save". */
@@ -759,7 +760,7 @@ export function WorkflowSaveStatus(props: Readonly<{
                 ) : null}
                 {props.readout ?? null}
             </StatusLine>
-            {state.kind === 'failed' && state.reason !== null && props.hideReason !== true ? (
+            {(state.kind === 'failed' || state.kind === 'saved') && state.reason && props.hideReason !== true ? (
                 <Text style={[styles.detail, alignStart ? styles.detailStart : null]}>{state.reason}</Text>
             ) : null}
         </View>

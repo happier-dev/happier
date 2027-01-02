@@ -78,6 +78,8 @@ export type WorkflowReviewCardProps = Readonly<{
         title?: string;
         subtitle?: string | null;
         prompt: string;
+        /** What goes in with the answer, besides the answer itself. */
+        alongside?: string;
         waitingLabel?: string;
         primaryLabel?: string;
         consequence?: string;
@@ -680,6 +682,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     </>;
     const problemText = props.problem ? <Text testID={`${prefix}-action-error`} style={styles.error}
         {...resolveHappierStateAnnouncement(props.problem.accessibilitySemantics)}>{props.problem.message}</Text> : null;
+    const alongside = props.waitIdentity?.alongside && held ? <Text testID={`${prefix}-alongside`} style={styles.secondary}>{props.waitIdentity.alongside}</Text> : null;
     if (props.presentation === 'card') {
         const offered = wait?.choices ?? [];
         // Choices that explain themselves or carry pictures are compared in their list; plain ones are the buttons.
@@ -696,6 +699,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
         const readsValue = !hasChoices && !editing && shown !== undefined;
         return <View testID={prefix} style={styles.card}>
             {props.waitIdentity?.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.cardPrompt} /> : null}
+            {alongside}
             {waitEndsAt === undefined ? null : <Text style={styles.cardPrompt}>{waitBody}</Text>}
             {readsValue ? <View>
                 <View testID={`${prefix}-preview`} style={styles.cardValue}><ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" constrainToContentWidth={false}>
@@ -731,6 +735,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
                 <View style={styles.head}>
                     {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
+                    {alongside}
                     {waitBody !== undefined && !wait?.settlement
                         && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
                         ? <Text style={styles.secondary}>{waitBody}</Text> : null}

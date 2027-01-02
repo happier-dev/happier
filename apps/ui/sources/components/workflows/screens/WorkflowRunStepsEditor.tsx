@@ -2,12 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { WorkflowRunEditorV1, WorkflowRunGetResultV1, WorkflowRunUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { classifyWorkflowHoldV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowActionApprovalInvocationV1, isWorkflowAdmissionReviewInvocationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, removeWorkflowBlock, updateWorkflowBlock, walkWorkflowBlocks, workflowListOwnerId, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { projectWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useDestinationParams, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { dropHeldRunSteps, holdRunSteps, readHeldRunSteps } from '@/components/experiments/experimentHeldChanges';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -26,7 +28,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, readWorkflowRunHeldLaunch, readWorkflowRunListsTakingSteps, readWorkflowRunMissedResults, restoreWorkflowRunLeftOutSteps, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, putWorkflowRunStepChangeOn, readWorkflowRunHeldLaunch, readWorkflowRunListsTakingSteps, readWorkflowRunMissedResults, readWorkflowRunStepsBase, type WorkflowRunStepChange, type WorkflowRunStepsBase, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -42,6 +44,7 @@ import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
 import type { WorkflowSaveConflict, WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
+import { describeWorkflowStepsNotTaken } from '../presentation/workflowReviewUpdateRefusal';
 import { presentWorkflowRunTitle, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
@@ -158,7 +161,9 @@ function EditorState(props: Pick<React.ComponentProps<typeof SurfaceStateCard>, 
 type StepsProblem = Readonly<{ kind: 'needsNewStart'; blockIds: readonly string[]; begunBlockId?: string }> | Readonly<{ kind: 'failed'; reason: string;
     missedResults?: ReadonlyMap<string, string>;
     /** What is wrong with a step, in the words its own editor has for it. */
-    stepIssues?: ReadonlyMap<string, string> }>;
+    stepIssues?: ReadonlyMap<string, string> }>
+    /** The Run waits for an answer, and this change goes in with it. */
+    | Readonly<{ kind: 'kept' }>;
 /** What this person wrote, and the steps they take out of the Run with the next save. Those stay in the draft, in their place. */
 type StepsDraft = Readonly<{ draft: WorkflowEditorDraft; leftOut: readonly string[] }>;
 
@@ -167,13 +172,14 @@ const HELD_STEP_FIELDS: NonNullable<WorkflowDocumentStepSlots['openFields']> = n
 
 const stepIdsOf = (definition: WorkflowDefinitionV1) => walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(({ id }) => id);
 
-function readEditorBase({ detail, editor }: OpenedRun) {
-    const leftOut: ReadonlySet<string> = new Set(editor.omittedSteps?.map(({ blockId }) => blockId));
-    const settings = editor.steps.flatMap(({ blockId, loopLimits }) => loopLimits === undefined
-        ? [] : [{ kind: 'loop' as const, blockId, ...loopLimits }]);
-    // The draft shows what counts now. Save sends only the person's edits to the authored definition.
-    return { revision: editor.revision, definition: editor.definition, leftOut, displayDefinition: projectWorkflowRunDefinitionRevisionV1(
-        restoreWorkflowRunLeftOutSteps(editor.definition, detail.authoredDefinition, leftOut), settings) };
+const readEditorBase = ({ detail, editor }: OpenedRun): WorkflowRunStepsBase => readWorkflowRunStepsBase(detail, editor);
+
+/** Whether a step of the Run asks somebody something. Its answer takes changed steps along; a date, an Action to allow or a pull request to let in doesn't. */
+async function asksForAnswer(actions: Pick<ReturnType<typeof createWorkflowRunDetailActions>, 'listInvocations'>, runId: string): Promise<boolean> {
+    const { invocationDetails = [] } = await actions.listInvocations({ runId, lifecycles: ['waiting_for_review'], includeContent: true });
+    return invocationDetails.some(({ index, progress }) => progress?.blockKind === 'wait' && index.waitDateOnly !== true
+        && !isWorkflowActionApprovalInvocationV1(index) && !isWorkflowAdmissionReviewInvocationV1(index)
+        && classifyWorkflowHoldV1({ lifecycle: index.lifecycle, isCurrent: true, progress }) === 'awaiting_person');
 }
 
 function OpenedStepsEditor(props: Readonly<{
@@ -199,30 +205,41 @@ function OpenedStepsEditor(props: Readonly<{
     /** The revision these edits stand on: the newest one, until there is something of the person's own to keep. */
     const [base, setBase] = React.useState(() => readEditorBase(opened));
     const baseRef = React.useRef(base);
-    const [draftStore] = React.useState(() => createWorkflowEditorReadable(draftOf(base.displayDefinition)));
-    const [leftOut, setLeftOut] = React.useState(NO_STEPS);
+    /** What this person changed before while the Run asked, where the Run doesn't have it yet. */
+    const [before] = React.useState(() => {
+        const held = readHeldRunSteps(runId, lifetime.scope);
+        const put = held && putWorkflowRunStepChangeOn(held.change, base);
+        return put ? { ...put, kept: held.question === undefined && detail.run.state === 'waiting_for_review' } : null;
+    });
+    const [draftStore] = React.useState(() => createWorkflowEditorReadable(draftOf(before?.shown ?? base.displayDefinition)));
+    const [leftOut, setLeftOut] = React.useState(before?.leftOut ?? NO_STEPS);
     const leftOutRef = React.useRef(leftOut);
     const moveLeftOut = (next: readonly string[]) => { leftOutRef.current = next; setLeftOut(next); };
-    const [changed, setChanged] = React.useState<readonly string[]>([]);
+    const [changed, setChanged] = React.useState<readonly string[]>(before?.blockIds ?? NO_STEPS);
     /** This person's own new steps, until the Run has them. */
-    const [added, setAdded] = React.useState(NO_STEPS);
+    const [added, setAdded] = React.useState(before?.added ?? NO_STEPS);
     const follow = (edited: Readonly<{ blockIds: readonly string[]; added: readonly string[] }>) => {
         setChanged(current => current.join('|') === edited.blockIds.join('|') ? current : edited.blockIds);
         setAdded(current => current.join('|') === edited.added.join('|') ? current : edited.added);
     };
     const [saving, setSaving] = React.useState(false);
     const [savedAtMs, setSavedAtMs] = React.useState<number | null>(null);
-    const [problem, setProblem] = React.useState<StepsProblem | null>(null);
+    const [problem, setProblem] = React.useState<StepsProblem | null>(before?.kept ? { kind: 'kept' } : null);
     const [newer, setNewer] = React.useState<OpenedRun | null>(null);
     const request = React.useRef<Readonly<{ content: string; requestId: string }> | null>(null);
 
     const edits = () => projectWorkflowRunStepEdits(baseRef.current.displayDefinition,
         buildWorkflowDefinitionCandidate(draftStore.get()), baseRef.current.definition, new Set(leftOutRef.current));
-    const moveBase = (next: ReturnType<typeof readEditorBase>) => { baseRef.current = next; setBase(next); };
+    const written = (): WorkflowRunStepChange => ({ seen: baseRef.current.displayDefinition,
+        edited: buildWorkflowDefinitionCandidate(draftStore.get()), leftOut: leftOutRef.current });
+    const moveBase = (next: WorkflowRunStepsBase) => { baseRef.current = next; setBase(next); };
     const restore = useEventCallback((next: StepsDraft) => {
         draftStore.set(next.draft);
         if (next.leftOut !== leftOutRef.current) moveLeftOut(next.leftOut);
-        follow(edits());
+        const edited = edits();
+        follow(edited);
+        // Everything taken back: nothing waits for an answer any more.
+        if (edited.blockIds.length === 0) dropHeldRunSteps(runId, lifetime.scope);
         setProblem(null);
         setSavedAtMs(null);
     });
@@ -260,20 +277,38 @@ function OpenedStepsEditor(props: Readonly<{
     const putBack = useEventCallback((blockId: string) => change({ draft: draftStore.get(),
         leftOut: leftOutRef.current.filter(id => id !== blockId) }, t('workflows.run.stepsEdit.putBack'), true));
     const dirty = changed.length > 0;
-    // Nothing of their own yet: the page follows the newest revision.
+    // Nothing of their own yet, or the Run has all of it by now: the page follows the newest revision.
     React.useEffect(() => {
-        if (dirty || saving || editor.revision <= baseRef.current.revision) return;
+        if (saving || editor.revision <= baseRef.current.revision) return;
         const current = readEditorBase(opened);
+        if (dirty) {
+            if (putWorkflowRunStepChangeOn(written(), current) !== null) return;
+            dropHeldRunSteps(runId, lifetime.scope);
+            moveLeftOut(NO_STEPS);
+            follow({ blockIds: NO_STEPS, added: NO_STEPS });
+            setProblem(null);
+            setSavedAtMs(Date.now());
+        }
         moveBase(current);
         setNewer(null);
         draftStore.set(draftOf(current.displayDefinition));
         resetHistory();
     }, [dirty, opened, editor, resetHistory, saving]);
+    const kept = problem?.kind === 'kept' && props.unavailable === null;
+    // Somebody else may answer first. Then the change is this person's to save, like any other.
+    React.useEffect(() => {
+        if (!kept) return;
+        let current = true;
+        void asksForAnswer(actions, runId).then(asks => {
+            if (current && !asks) setProblem(shown => shown?.kind === 'kept' ? null : shown);
+        }, () => { /* What can't be read now is asked again with the Run's next change. */ });
+        return () => { current = false; };
+    }, [actions, kept, opened, runId]);
 
     const save = useEventCallback(async () => {
         if (saving || !dirty) return;
         history.commit();
-        const written = buildWorkflowDefinitionCandidate(draftStore.get());
+        const sent = written();
         const { definition, blockIds, added: adding } = edits();
         const taken = leftOutRef.current;
         const expectedRevision = baseRef.current.revision;
@@ -289,8 +324,8 @@ function OpenedStepsEditor(props: Readonly<{
             switch (result.kind) {
                 case 'accepted': {
                     // The page shows what went out, with whatever was written meanwhile on top.
-                    const displayDefinition = projectWorkflowRunStepEdits(baseRef.current.displayDefinition, written).definition;
-                    const shown = projectWorkflowRunStepEdits(written, buildWorkflowDefinitionCandidate(draftStore.get()), displayDefinition);
+                    const displayDefinition = projectWorkflowRunStepEdits(baseRef.current.displayDefinition, sent.edited).definition;
+                    const shown = projectWorkflowRunStepEdits(sent.edited, buildWorkflowDefinitionCandidate(draftStore.get()), displayDefinition);
                     moveBase({ revision: result.revision, definition, displayDefinition, leftOut: new Set([...baseRef.current.leftOut, ...taken]) });
                     const stillLeavingOut = leftOutRef.current.filter(blockId => !taken.includes(blockId));
                     moveLeftOut(stillLeavingOut);
@@ -300,6 +335,7 @@ function OpenedStepsEditor(props: Readonly<{
                     if (JSON.stringify(buildWorkflowDefinitionCandidate(shownDraft)) !== JSON.stringify(buildWorkflowDefinitionCandidate(draftStore.get()))) draftStore.set(shownDraft);
                     follow({ blockIds: [...shown.blockIds, ...stillLeavingOut], added: shown.added });
                     setSavedAtMs(Date.now());
+                    dropHeldRunSteps(runId, lifetime.scope);
                     void props.read();
                     break;
                 }
@@ -316,7 +352,16 @@ function OpenedStepsEditor(props: Readonly<{
                         : { kind: 'needsNewStart', blockIds: [result.blockId], begunBlockId: result.blockId });
                     break;
                 case 'unsupported_change': setProblem({ kind: 'needsNewStart', blockIds }); break;
-                case 'coordinator_unavailable': setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.computerAway') }); break;
+                case 'coordinator_unavailable': {
+                    const state = (await props.read())?.detail.run.state;
+                    const asks = state === 'waiting_for_review' && await asksForAnswer(actions, runId);
+                    if (!lifetime.isCurrent()) return;
+                    if (asks) holdRunSteps(runId, lifetime.scope, sent);
+                    // What was written meanwhile still has to be saved.
+                    if (!asks) setProblem({ kind: 'failed', reason: describeWorkflowStepsNotTaken(state) });
+                    else if (JSON.stringify(written()) === JSON.stringify(sent)) setProblem({ kind: 'kept' });
+                    break;
+                }
                 case 'run_access_denied': setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.notAllowed') }); break;
                 case 'invalid_input': {
                     const sent = draftOf(definition);
@@ -355,7 +400,11 @@ function OpenedStepsEditor(props: Readonly<{
     }, [dirty, keepMine, lastChange, newerBase]);
 
     const navigation = useNavigation();
-    const guard = useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onLeave: props.onBackToRun, tag: 'WorkflowRunStepsEditor.beforeRemove' });
+    const guard = useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty && !kept, onLeave: props.onBackToRun,
+        // A change that was kept and that no answer took is discarded with the page's own.
+        onDiscard: () => {
+            if (JSON.stringify(readHeldRunSteps(runId, lifetime.scope)?.change) === JSON.stringify(written())) dropHeldRunSteps(runId, lifetime.scope);
+        }, tag: 'WorkflowRunStepsEditor.beforeRemove' });
 
     const stepEdits = React.useMemo(() => readWorkflowStepEdits(detail.definitionRevisionHistory, detail.authoredDefinition),
         [detail.authoredDefinition, detail.definitionRevisionHistory]);
@@ -496,6 +545,7 @@ function OpenedStepsEditor(props: Readonly<{
     const headerMeta = React.useMemo(() => [{ key: 'run', text: t('workflows.run.stepsEdit.action') }], []);
     const saveStatus: WorkflowSaveStatusState = saving ? { kind: 'saving' }
         : problem?.kind === 'failed' ? { kind: 'failed', reason: problem.reason }
+        : kept ? { kind: 'saved', savedAtMs: null, reason: t('workflows.run.stepsEdit.keptForAnswer') }
         : dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs };
     return <WorkflowEditorBody
         accountLifetime={lifetime} draftStore={draftStore} onChange={onChange} history={history.controls} onCommitChange={history.commit}

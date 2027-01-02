@@ -1636,6 +1636,9 @@ export function isWorkflowCheckNowRefusalCodeV1(value: unknown): value is Workfl
   return WorkflowCheckNowRefusalCodeV1Schema.safeParse(value).success;
 }
 
+/** Why an answer that also changes the Run's steps was refused: nothing was written, and the same answer without the change goes through. */
+export const WorkflowReviewUpdateRefusalCodeV1Schema = lazyZodSchema(() => z.enum(['needs_new_start', 'unsupported_change', 'stale_revision']));
+
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
   // remain closed by the owning variant below.
@@ -1645,6 +1648,9 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: WorkflowCheckNowRefusalCodeV1Schema,
     effectAttempted: z.literal(false),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowReviewUpdateRefusalCodeV1Schema,
   }),
   z.extend(envelope, {
     errorCode: z.literal('feature_disabled'),

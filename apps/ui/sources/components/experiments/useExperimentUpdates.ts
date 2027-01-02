@@ -3,6 +3,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowStepsNotTaken } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import { readAdmittedExperimentUpdates, readExperimentEditor, readExperimentUpdates, withAcceptedExperimentAgreement, writeExperimentAgreement, type ExperimentAgreement, type ExperimentEditor, type ExperimentUpdates } from '@/sync/domains/workflows/experimentUpdates';
@@ -84,9 +85,9 @@ export function useExperimentUpdates(input: Readonly<{
             }
             if (result.kind === 'run_access_denied') return { kind: 'not_the_starter' };
             // What stands now is shown beside the refusal.
-            await read().catch(() => undefined);
+            const latest = await read().catch(() => undefined);
             return { kind: 'refused', message: result.kind === 'stale_revision' ? t('experiments.changes.meanwhile')
-                : result.kind === 'coordinator_unavailable' ? t('workflows.run.stepsEdit.computerAway') : t('experiments.changes.notTaken') };
+                : result.kind === 'coordinator_unavailable' ? describeWorkflowStepsNotTaken(latest?.run.state) : t('experiments.changes.notTaken') };
         } catch (error) {
             return { kind: 'refused', message: resolveWorkflowProblemPresentation(error, 'run').message };
         }

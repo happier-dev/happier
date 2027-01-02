@@ -17,6 +17,7 @@ import { describeExperimentVisitorQuestion } from './experimentQuestionTitles';
 import type { ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorShown, ExperimentVisitorVersion } from './experimentVisitorView';
 
 export type ExperimentVisitorAnswering = Readonly<{ /** With the version it is about, where one is kept. */ onAnswer: ((answer: ExperimentVisitorAnswer, versionId?: string) => void) | null; answering: ExperimentVisitorAnswer | null; problem: string | null;
+    /** Steps changed while it waits go in with this answer. */ withSteps?: boolean;
     /** The version the person picked. It belongs to the question, so it outlives a change between the wide page and the phone. */ chosenId: string | null; onChoose: (versionId: string) => void }>;
 
 /** After a round: one question for both, whether the better one stays and whether the next ones may be shown. */
@@ -61,6 +62,7 @@ export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Re
                     <Text variant={beside ? 'label' : 'heading'} emphasis="semiBold" accessibilityRole="header">{title}</Text>
                     {brought || then ? <Text variant="body" style={styles.quiet}>{[brought, then].filter(Boolean).join(' ')}</Text> : null}
                     <Text variant="body" style={styles.quiet}>{t('experimentVisitors.question.keeps', { date: testDayWords(question.answerUntilMs) })}</Text>
+                    {props.withSteps ? <Text testID="experiment-visitor-question-with-steps" variant="body" style={styles.quiet}>{t('workflows.run.stepsEdit.goesWithAnswer')}</Text> : null}
                     {props.problem ? <FieldErrorText testID="experiment-visitor-question-problem">{props.problem}</FieldErrorText> : null}
                 </View>
                 <View style={beside ? styles.pictures : styles.rows}>
