@@ -593,8 +593,10 @@ it.each([1, 6])('drops earlier parts for an empty new round while Try again carr
     }
     expect(retry.text).toContain(hypothesis);
     expect(retry.text).toContain('Pricing comparison');
-    const retryInputs = admitted;
-    await designPanelStartAction.run(designPanelRegenerationInput(retryInputs, session.sessionId), context);
+    expect(retry.text).toContain('Plans are reviewed on Mondays.');
+    const regeneration = designPanelRegenerationInput(admitted, session.sessionId);
+    expect(regeneration).toHaveProperty('evidence', evidence);
+    await designPanelStartAction.run(regeneration, context);
     expect((await task(admitted)).text).toBe(retry.text);
 
     async function explore(before: string, mode: 'styles' | 'approaches', next: string) {

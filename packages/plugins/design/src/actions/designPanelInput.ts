@@ -35,6 +35,13 @@ const pinnedArtifact = {
     ref: pinnedArtifactRef,
     revision: ArtifactRevisionV1Schema,
 };
+// Accepted references can also carry their prompt text. A new Start takes only the pin.
+const acceptedPinnedArtifact = z.object(pinnedArtifact);
+
+export function readDesignPanelAcceptedSystem(system: unknown) {
+    return acceptedPinnedArtifact.optional().parse(system ?? undefined);
+}
+
 export const designPanelEngineSelection = z.union([
     z.string().regex(/^agent:/u, 'Use the value of an execution.backends.enabled option.').describe('The value of an execution.backends.enabled option, such as agent:happier.agent.codex/codex.'),
     z.looseObject({}),
@@ -94,7 +101,7 @@ export function readDesignPanelAcceptedInput(accepted: unknown) {
     if (!isRecord(accepted) || !Array.isArray(accepted.judgeSelection)) {
         throw new PluginError({ code: 'design_content_unavailable', message: 'The original Design panel inputs are unavailable.' });
     }
-    const { mode, target, system, evidence, engines, judgeSelection: [judgeEngine], previous } = accepted;
+    const { mode, target, engines, judgeSelection: [judgeEngine], previous } = accepted;
     const request = isRecord(accepted.request) ? accepted.request : undefined;
     const brief = request?.brief ?? accepted.brief;
     if (typeof brief !== 'string') {
@@ -102,8 +109,10 @@ export function readDesignPanelAcceptedInput(accepted: unknown) {
     }
     const note = typeof accepted.note === 'string' ? accepted.note : undefined;
     const keep = request?.references;
+    const system = readDesignPanelAcceptedSystem(accepted.system);
+    const evidence = acceptedPinnedArtifact.array().optional().parse(accepted.evidence);
     const visitorTest = readDesignPanelVisitorTest(accepted);
-    return { brief, ...(note === undefined ? {} : { note }), ...(mode === undefined ? {} : { mode }), target, ...(system == null ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
+    return { brief, ...(note === undefined ? {} : { note }), ...(mode === undefined ? {} : { mode }), target, ...(system === undefined ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
         judgeEngine: judgeEngine ?? null, ...(visitorTest ? { visitorTest } : {}), ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
 }
 

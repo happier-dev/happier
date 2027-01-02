@@ -21,6 +21,7 @@ import {
     designPanelStartInput as input,
     designPanelWorkflowReference,
     readDesignPanelAcceptedInput,
+    readDesignPanelAcceptedSystem,
     readDesignPanelGeneration,
     readDesignPanelRunResult,
 } from './designPanelInput.js';
@@ -58,8 +59,9 @@ async function readImprovedDesignInput(context: PluginAccountActionContext, acce
     }
     // One engine improved it. A new round draws several designs with that engine.
     const [engine] = Array.isArray(accepted.engines) ? accepted.engines : [];
+    const system = readDesignPanelAcceptedSystem(accepted.system);
     return { brief: brief ?? '', target,
-        ...(accepted.system == null ? {} : { system: accepted.system }),
+        ...(system === undefined ? {} : { system }),
         engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine,
         visitorTest: readDesignPanelVisitorTest(accepted) };
 }
@@ -113,7 +115,7 @@ export const designPanelStartAction = {
                         { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                     const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
                     visitorTest ??= readDesignPanelVisitorTest(acceptedContext.inputs);
-                    system ??= panelInputs.shape.system.parse(acceptedContext.inputs.system ?? undefined);
+                    system ??= readDesignPanelAcceptedSystem(acceptedContext.inputs.system);
                     brief ??= readImprovementBrief(acceptedContext.inputs);
                     if (brief === undefined) {
                         const round = readDesignPanelAcceptedInput(acceptedContext.inputs);
@@ -183,13 +185,16 @@ export const designPanelStartAction = {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
                     message: 'Select Design references on this Home.' });
             }
-            const [systemGuidance, evidenceText] = await Promise.all([
+            const [promptSystem, promptEvidence] = await Promise.all([
                 system ? openDesignArtifactRef(context, { kind: 'artifact', ...system.ref }, system.revision)
-                    .then(({ artifact, bytes }) => projectDesignPromptText(artifact.body, bytes)) : undefined,
+                    .then(({ artifact, bytes }) => {
+                        const guidance = projectDesignPromptText(artifact.body, bytes);
+                        return guidance ? { ...system, guidance } : system;
+                    }) : null,
                 Promise.all((evidence ?? []).map(async pin => {
                     const { artifact } = await openDesignArtifactRef(context, { kind: 'artifact', ...pin.ref }, pin.revision);
-                    return typeof artifact.body === 'string' ? artifact.body : undefined;
-                })).then(rows => rows.filter((body): body is string => body !== undefined)),
+                    return typeof artifact.body === 'string' ? { ...pin, text: artifact.body } : pin;
+                })),
             ]);
             const priorEngineCount = previousInputs?.mode === mode && Array.isArray(previousInputs.engines)
                 ? previousInputs.engines.length : undefined;
@@ -212,9 +217,8 @@ export const designPanelStartAction = {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
                 inputs: { request: { brief, mode, ...(roundNote?.trim() ? { note: roundNote } : {}),
-                    ...roundGeneration,
-                    ...(systemGuidance ? { systemGuidance } : {}), ...(evidenceText.length ? { evidenceText } : {}),
-                    references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
+                    ...roundGeneration, references: keep, ...kept },
+                    mode, target: drawnOn, system: promptSystem, evidence: promptEvidence, engines: drawing,
                     judgeSelection: judging, ...(visitorTest ? { visitorTest } : {}),
                     ...(roundNote === undefined ? {} : { note: roundNote }),
                     ...(previous ? { previous: { runId: previous.runId, round: previous.round } } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),

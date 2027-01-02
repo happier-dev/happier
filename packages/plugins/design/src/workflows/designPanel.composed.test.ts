@@ -167,17 +167,25 @@ it.each([
     { judge: 'seven_approaches', allFailed: false },
     { judge: 'seven_styles', allFailed: false },
     { judge: 'pinned_context', allFailed: false },
+    { judge: 'oversized_pinned_evidence', allFailed: false },
+    { judge: 'oversized_pinned_system', allFailed: false },
     { judge: 'improve_concurrent_edit_after_rejection', allFailed: false },
     { judge: 'improve_capture_denied', allFailed: false },
     { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
     const seven = judge === 'seven_approaches' || judge === 'seven_styles';
     const candidateDirections = new Map<number, string>();
-    const pinnedContext = judge === 'pinned_context';
+    const oversizedEvidence = judge === 'oversized_pinned_evidence';
+    const oversizedSystem = judge === 'oversized_pinned_system';
+    const oversizedContext = oversizedEvidence || oversizedSystem;
+    const pinnedContext = judge === 'pinned_context' || oversizedContext;
     const system = { ref: { serverId: 'home', artifactId: 'selected-brand' }, revision: { headerVersion: 1, bodyVersion: 5 } };
     const evidence = { ref: { serverId: 'home', artifactId: 'research-document' }, revision: { headerVersion: 1, bodyVersion: 2 } };
     const systemText = 'Put the copper triangle beside the primary action.';
     const evidenceText = 'Returning visitors scan plans from the bottom up.';
+    // The pinned document fits when admitted but exceeds the budget once escaped into the child prompt.
+    const excessText = `Opening appendix ${'"'.repeat(workflowPromptBudget / 2)}`;
+
     const runId = randomUUID();
     let boardRunId = runId;
     const changingWidths = judge === 'setup_widths_changed';
@@ -279,7 +287,7 @@ it.each([
         || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly || projectViewport || improvementBrowserComparison;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
-    const keepParts = judge === 'absent' || oversizedParts || nearLimit;
+    const keepParts = judge === 'absent' || oversizedParts || nearLimit || oversizedContext;
     const cancelledWhileFollowed = judge === 'cancelled_while_followed';
     const arriving = judge === 'arriving' || cancelledWhileFollowed;
     const originalText = oversizedScene ? 'Compare plans and limits. '.repeat(11_000)
@@ -1031,8 +1039,8 @@ it.each([
             expect(requests).toHaveLength(1);
             expect(params.input.values).toContainEqual(seed);
             if (keepParts) expect(params.input.values).toContainEqual(expectedRequest);
-            if (nearLimit) {
-                const requestLine = params.input.text.split('\n').find(line => line.includes('End of header'));
+            if (nearLimit || oversizedContext) {
+                const requestLine = params.input.text.split('\n').find(line => line.includes(keptText.slice(0, 15)));
                 expect(requestLine).toBeDefined();
                 expect(JSON.parse(JSON.parse(requestLine!).text)).toEqual(expectedRequest);
             }
@@ -1099,12 +1107,13 @@ it.each([
                     expect(read.revision).toEqual(system.revision);
                     return { artifact: { artifactId: read.artifactId, revision: system.revision,
                         header: { kind: 'design_system.v1' }, body: JSON.stringify({ v: 1, kind: 'design_system.v1',
-                            designMarkdown: systemText, tokenModes: [], provenance: [], specimens: [], assets: [] }) } };
+                            designMarkdown: oversizedSystem ? excessText + systemText : systemText,
+                            tokenModes: [], provenance: [], specimens: [], assets: [] }) } };
                 }
                 if (pinnedContext && read.artifactId === evidence.ref.artifactId) {
                     expect(read.revision).toEqual(evidence.revision);
                     return { artifact: { artifactId: read.artifactId, revision: evidence.revision,
-                        header: { kind: 'document' }, body: evidenceText } };
+                        header: { kind: 'document' }, body: oversizedEvidence ? excessText + evidenceText : evidenceText } };
                 }
                 keepReads.push(read);
                 expect(read).toEqual({ artifactId: keptFrame.ref.artifactId, revision: keptFrame.revision });
@@ -1866,8 +1875,10 @@ ${disclosure}` : text;
     } } }, context)).rejects.toMatchObject({ code: 'session_target_unavailable' });
     expect(store.list()).toEqual([]);
     const request = { ...start,
+        ...(keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : {}),
         ...(pinnedContext ? { system, evidence: [evidence], judgeEngine: null }
-            : seven ? { mode: judge === 'seven_styles' ? 'styles' as const : 'approaches' as const, judgeEngine: null } : keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
+            : seven ? { mode: judge === 'seven_styles' ? 'styles' as const : 'approaches' as const, judgeEngine: null }
+                : keepParts || largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
     };
     const result = designPanelStartAction.run(request, context);
     await expect(result).resolves.toBeDefined();
@@ -1879,11 +1890,21 @@ ${disclosure}` : text;
         return;
     }
     if (pinnedContext) {
+        expect(outcome).toMatchObject({ finalOutput: { variants: expect.arrayContaining([expect.objectContaining({ status: 'completed' })]) } });
         expect(childTexts).toHaveLength(engines.length);
         for (const launch of launches) expect(launch).toMatchObject({ tools: [], unlisted: 'deny' });
         for (const text of childTexts) {
             expect(text).toContain(systemText);
             expect(text).toContain(evidenceText);
+            if (oversizedContext) {
+                expect(text).not.toContain('Opening appendix');
+                const metadata = text.split('\n').filter(line => line.includes('"kind":"host_reference_metadata"'))
+                    .map(line => JSON.parse(JSON.parse(line).text));
+                expect(metadata).toContainEqual(expect.objectContaining({
+                    reference: expect.objectContaining({ kind: 'input', name: oversizedEvidence ? 'evidence' : 'system' }),
+                    incomplete: true,
+                }));
+            }
         }
         return;
     }
