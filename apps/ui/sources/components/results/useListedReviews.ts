@@ -149,8 +149,8 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         const showing = new Map<string, DocumentReviewOutcome>();
         for (const [artifactId, address] of documentReviews) {
             const previous = previousOutcomes.get(artifactId);
-            // A new evidence request can start before it has rows. Keep this edition's admitted outcome while it reads.
-            if (previous?.bodyVersion === address.bodyVersion && previous.reviewAddress.reviewId === address.reviewId) {
+            // Keep the outcome and its own Review address together while this edition's new evidence is read.
+            if (previous?.bodyVersion === address.bodyVersion) {
                 showing.set(artifactId, previous);
             }
         }

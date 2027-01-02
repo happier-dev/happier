@@ -1053,15 +1053,21 @@ describe('/projects/results', () => {
         expect(asked.find(query => query.reviewIds)?.includeRoundEvidence).toContainEqual({ reviewId: 'r-notice', roundOrdinal: 1 });
     });
 
-    it('keeps a document’s outcome until the addressed replacement arrives', async () => {
+    it.each([
+        { change: 'a new round', sameReview: true, reply: 'outcome' },
+        { change: 'a new Review', sameReview: false, reply: 'outcome' },
+        { change: 'a new Review', sameReview: false, reply: 'absence' },
+        { change: 'a new Review', sameReview: false, reply: 'failure' },
+    ] as const)('keeps the document outcome for $change until the addressed read settles with $reply', async ({ sameReview, reply }) => {
         const { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1 } = await import('@happier-dev/protocol/reviews/reviewListV1');
         const artifact = document(1, 'Letter', { returned }, 1);
         fixture.inventory = [artifact];
-        const reviewId = 'letter-checks';
-        const first = ofDocument(reviewId, artifact.id, 1, updatedAt + 1);
-        const later = ofDocument(reviewId, artifact.id, 1, updatedAt + 3, { startedAt: updatedAt + 2, toDecide: 1 });
-        let listed = first;
+        const first = ofDocument('letter-checks', artifact.id, 1, updatedAt + 1);
+        const later = ofDocument(sameReview ? first.reviewId : 'letter-checks-again', artifact.id, 1, updatedAt + 3,
+            { startedAt: updatedAt + 2, toDecide: 1 });
+        const laterOrdinal = sameReview ? 2 : 1;
+        let listed = [first];
         let requested = false;
         const changes: import('@happier-dev/protocol/changes').ChangeEntry[] = [];
         const release = createDeferred<void>();
@@ -1072,19 +1078,21 @@ describe('/projects/results', () => {
             }
             if (url.pathname !== '/v1/reviews/list' || !init?.body) return null;
             const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
-            const matches = query.reviewIds ? query.reviewIds.includes(reviewId) : query.subjectKind === 'document';
-            const selected = listed;
-            if (query.includeRoundEvidence?.some(address => address.reviewId === reviewId && address.roundOrdinal === 2)) {
+            let selected = query.reviewIds ? listed.filter(row => query.reviewIds?.includes(row.reviewId))
+                : query.subjectKind === 'document' ? listed : [];
+            if (query.includeRoundEvidence?.some(address => address.reviewId === later.reviewId && address.roundOrdinal === laterOrdinal)) {
                 requested = true;
                 await release.promise;
+                if (reply === 'failure') return Response.json({ error: 'forbidden' }, { status: 403 });
+                if (reply === 'absence') selected = [];
             }
-            const result = createReviewListResponseFixture(matches ? [selected] : [], fixture.accountId, null, query.includeRoundEvidence);
+            const result = createReviewListResponseFixture(selected, fixture.accountId, null, query.includeRoundEvidence);
             const includeEvidence = query.includeRoundEvidence || url.searchParams.get(REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1) === 'true';
             return Response.json({ ...result, items: result.items.map(item => ({
                 ...item, roundEvidence: includeEvidence ? item.roundEvidence : undefined,
             })) });
         };
-        const page = await openPage({ serverId: serverId(), sessionId });
+        const page = await openPage({ serverId: serverId(), sessionId }, 390);
         const standing = () => {
             const node = page.findHostByTestId(`${row(1)}:standing`);
             return node ? textOf(node) : '';
@@ -1097,24 +1105,40 @@ describe('/projects/results', () => {
         });
         try {
             await vi.waitFor(() => expect(standing()).toContain(previous));
-            listed = { ...later, rounds: [...first.rounds, ...later.rounds] };
+            listed = sameReview ? [{ ...later, rounds: [...first.rounds, ...later.rounds] }] : [later, first];
             const socket = fixture.network.socketBoundaries.filter(boundary => boundary.socket.onAny.mock.calls.length > 0).at(-1);
             if (!socket) throw new Error('Expected the Account socket');
             const cursor = ++fixture.currentCursor;
             const kind = deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 });
-            changes.push({ cursor, changedAt: updatedAt + 3, kind: 'artifact', entityId: reviewId,
+            changes.push({ cursor, changedAt: updatedAt + 3, kind: 'artifact', entityId: later.reviewId,
                 hint: { artifactKinds: [kind], reviewScope: { v: 1, projectSourceId: null, workflowId: null } } });
             await act(async () => {
                 socket.trigger('update', { id: 'letter-checks-change', seq: cursor, createdAt: updatedAt + 3,
-                    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [reviewId],
+                    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [later.reviewId],
                         artifactKinds: [kind] } });
             });
             await vi.waitFor(() => expect(requested).toBe(true));
             expect.soft(standing()).toContain(previous);
             expect(standing()).not.toContain(replacement);
+            await page.pressByTestIdAsync(row(1));
+            expect.soft(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(artifactViewRoute(artifact.id, {
+                serverId: serverId(), bodyVersion: 1, reviewAddress: { reviewId: first.reviewId, roundOrdinal: 1 },
+            }));
+
             release.resolve();
-            await vi.waitFor(() => expect(standing()).toContain(replacement));
+            if (reply === 'outcome') {
+                await vi.waitFor(() => expect(standing()).toContain(replacement));
+            } else if (reply === 'absence') {
+                await vi.waitFor(() => expect(standing()).toContain(t('runs.runDetails.savedReviewUnavailable')));
+            } else {
+                await vi.waitFor(() => expect(page.findHostByTestId('results:stale')).not.toBeNull());
+            }
             expect(standing()).not.toContain(previous);
+            await page.pressByTestIdAsync(row(1));
+            expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(artifactViewRoute(artifact.id, {
+                serverId: serverId(), bodyVersion: 1,
+                reviewAddress: reply === 'failure' ? undefined : { reviewId: later.reviewId, roundOrdinal: laterOrdinal },
+            }));
         } finally { release.resolve(); }
     });
 
