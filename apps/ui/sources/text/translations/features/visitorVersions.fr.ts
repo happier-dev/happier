@@ -434,6 +434,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     lastOne: "Dernier : {when}",
     usedMore: "{count} de plus",
     partMissing: "{address}, constaté {when}",
+    partMissed: "Il manquait chez quelqu’un : {address}, constaté {when}",
     eventPageview: "Quelqu’un ouvre une page",
     partGone: "Ce n’est plus sur la page",
     firstArrived: "Le premier vient d’arriver",

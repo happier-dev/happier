@@ -3,6 +3,7 @@ import type { DeploymentChangeView } from '@happier-dev/deployments';
 import type { DeploymentTelemetryNamedFunnelV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
+import { TEST_DAY_MS } from './testPlan';
 import { comparisonMeasures } from './testReading';
 import type { DeploymentEventView } from './useDeploymentEvents';
 
@@ -18,6 +19,9 @@ export function hasDeploymentEventArrival(
 ): row is DeploymentEventArrival {
     return row.days?.length === 7 && row.lastArrivedAtMs !== undefined;
 }
+
+/** When each page event was last noticed missing for a visitor, and when that was read together with the arrivals. */
+export type DeploymentEventGaps = Readonly<{ sinceByRule: ReadonlyMap<string, number>; readAtMs: number }>;
 
 export type DeploymentEventReference = Readonly<{ name: string; use: DeploymentEventView['uses'][number] }>;
 /** A page event with the saved change that counts it. */
@@ -77,7 +81,7 @@ export function projectDeploymentEvents(
     funnels: readonly DeploymentTelemetryNamedFunnelV1[],
     references: readonly DeploymentEventReference[] = [],
     declarations: readonly DeploymentPageEventDeclaration[] = [],
-    missingByRule?: ReadonlyMap<string, number>,
+    gaps?: DeploymentEventGaps,
 ): DeploymentEventView[] {
     const items = new Map<string, DeploymentEventView>();
     const itemFor = (name: string) => {
@@ -97,10 +101,12 @@ export function projectDeploymentEvents(
     for (const { name, meaning, address, ruleId, key } of declarations) {
         const item = itemFor(name);
         Object.assign(item, { meaning, source: 'page', place: { address, key } });
-        const sinceMs = missingByRule?.get(ruleId);
-        if (sinceMs !== undefined && (item.lastArrivedAtMs === null || item.lastArrivedAtMs <= sinceMs)
-            && (item.missing === null || item.missing.sinceMs < sinceMs)) {
-            item.missing = { address, sinceMs };
+        const sinceMs = gaps?.sinceByRule.get(ruleId);
+        if (gaps && sinceMs !== undefined && (item.missing === null || item.missing.sinceMs < sinceMs)) {
+            const arrivedSince = item.lastArrivedAtMs !== null && item.lastArrivedAtMs > sinceMs;
+            // A later press by somebody else doesn't close the gap. It is told as long as the seven UTC days of the count hold it.
+            const firstDay = Math.floor(gaps.readAtMs / TEST_DAY_MS) - (item.days.length - 1);
+            if (!arrivedSince || sinceMs >= firstDay * TEST_DAY_MS) item.missing = { address, sinceMs, arrivedSince };
         }
     }
     const uses = new Map<string, Map<string, DeploymentEventReference['use']>>();

@@ -33,7 +33,7 @@ import { useDeploymentChangesRead, useDeploymentEnvironmentRecord } from '../use
 import { useTelemetryCaptureStatus } from '../useTelemetryCaptureStatus';
 import {
     deploymentProductViewEventNames, deploymentVersionEvents, hasDeploymentEventArrival, projectDeploymentEvents,
-    type DeploymentEventArrival, type DeploymentEventReference,
+    type DeploymentEventArrival, type DeploymentEventGaps, type DeploymentEventReference,
 } from './projectDeploymentEvents';
 import { readDeploymentEventProductViews } from './readDeploymentEventProductViews';
 
@@ -45,7 +45,8 @@ export type DeploymentEventView = {
     total: number;
     lastArrivedAtMs: number | null;
     waitsForFirst: boolean;
-    missing: { address: string; sinceMs: number } | null;
+    /** Where and when a visitor last didn't have the part. Once it arrived since, others still have it. */
+    missing: { address: string; sinceMs: number; arrivedSince: boolean } | null;
     /** Where it is counted, and the saved change that counts it. */
     place: { address: string; key: string } | null;
     uses: readonly (
@@ -70,13 +71,14 @@ const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
 
 type EventCatalog = {
     arrivals: readonly DeploymentEventArrival[] | null;
-    missingByRule?: ReadonlyMap<string, number>;
+    gaps?: DeploymentEventGaps;
     failure: DeploymentReadFailureV1 | null;
 };
 
 async function readArrivals(reads: TelemetryCaptureReads, signal: AbortSignal): Promise<EventCatalog> {
     const arrivals: DeploymentEventArrival[] = [];
-    const window = { since: 0, until: Date.now() + 1, limit: CATALOG_PAGE_SIZE };
+    const readAtMs = Date.now();
+    const window = { since: 0, until: readAtMs + 1, limit: CATALOG_PAGE_SIZE };
     let supportsObservations = false;
     let offset = 0;
     for (;;) {
@@ -97,15 +99,15 @@ async function readArrivals(reads: TelemetryCaptureReads, signal: AbortSignal): 
 
     try {
         if (!supportsObservations) throw new HappyError('telemetry_unavailable', true, { code: 'telemetry_unavailable' });
-        const missingByRule = new Map<string, number>();
+        const sinceByRule = new Map<string, number>();
         for (let offset = 0;;) {
             const page = await reads.analytics('names', { ...window, offset, pageEventObservations: true }, signal);
             const observations = page.pageEventObservations;
             if (!observations || (page.hasMore && observations.length === 0)) {
                 throw new HappyError('telemetry_unavailable', true, { code: 'telemetry_unavailable' });
             }
-            for (const { ruleId, sinceMs } of observations) missingByRule.set(ruleId, sinceMs);
-            if (!page.hasMore) return { arrivals, missingByRule, failure: null };
+            for (const { ruleId, sinceMs } of observations) sinceByRule.set(ruleId, sinceMs);
+            if (!page.hasMore) return { arrivals, gaps: { sinceByRule, readAtMs }, failure: null };
             offset += observations.length;
         }
     } catch (error) {
@@ -303,8 +305,8 @@ export function useDeploymentEvents(
         : snapshot.status === 'ready' && !eventsEnabled ? 'off'
         : held?.arrivals && versions.status === 'ready' && viewSnapshot?.value && checkStatus === 'ready' ? 'ready' : 'loading';
     const items = React.useMemo(() => held?.arrivals
-        ? projectDeploymentEvents(held.arrivals, funnels, references, versionEvents.declarations, held.missingByRule) : EMPTY_EVENTS,
-    [held?.arrivals, held?.missingByRule, funnels, references, versionEvents.declarations]);
+        ? projectDeploymentEvents(held.arrivals, funnels, references, versionEvents.declarations, held.gaps) : EMPTY_EVENTS,
+    [held?.arrivals, held?.gaps, funnels, references, versionEvents.declarations]);
     return { status, items: status === 'denied' || status === 'off' ? EMPTY_EVENTS : items,
         code: failure?.code ?? null, failure, retry, refresh };
 }

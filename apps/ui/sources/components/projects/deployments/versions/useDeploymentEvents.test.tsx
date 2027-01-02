@@ -80,7 +80,7 @@ async function fixture(queryHostedAnalytics: HostedAnalyticsQuery) {
 
 afterEach(async () => {
     await standardCleanup();
-    homes.reset();
+    await homes.reset();
     vi.resetAllMocks();
 });
 
@@ -94,20 +94,43 @@ describe('Deployment Events', () => {
         }] }));
     });
 
-    it('joins the latest missing observation by rule until a later arrival and hides version telemetry', async () => {
+    it('keeps saying where and when a visitor missed the part after somebody else pressed it, and hides version telemetry', async () => {
         transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: [version(environmentId, 'offer', { pageEvents })] } });
-        let lastArrivedAtMs = 100;
+        const sinceMs = Date.now() - 1000;
+        let lastArrivedAtMs = sinceMs;
+        const query: HostedAnalyticsQuery = async ({ input }) => (
+            typeof input === 'object' && input !== null && 'pageEventObservations' in input
+                ? { events: [], hasMore: false, pageEventObservations: [{ ruleId: 'show-offer', sinceMs }] }
+                : { events: [arrival('offer_opened', lastArrivedAtMs), arrival(missingName, sinceMs),
+                    arrival('$version_shown', sinceMs + 1), arrival('$version', sinceMs + 1)], hasMore: false, pageEventObservations: [] }
+        );
+        const hook = await fixture(query);
+        await vi.waitFor(() => expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened',
+            lastArrivedAtMs: sinceMs, waitsForFirst: false, missing: { address, sinceMs, arrivedSince: false } }]));
+        // The gap belongs to the visit that had it: a press by somebody else doesn't close it.
+        lastArrivedAtMs = sinceMs + 1;
+        await act(async () => hook.getCurrent().refresh());
+        const expected = [{ name: 'offer_opened', total: 1, lastArrivedAtMs: sinceMs + 1, missing: { address, sinceMs, arrivedSince: true } }];
+        expect(hook.getCurrent().items).toMatchObject(expected);
+        await hook.unmount();
+        const reopened = await fixture(query);
+        await vi.waitFor(() => expect(reopened.getCurrent().items).toMatchObject(expected));
+    });
+
+    it.each([
+        { noticed: 'on the first of the seven days', daysAgo: 6, pressed: true, missing: { arrivedSince: true } },
+        { noticed: 'before the seven days', daysAgo: 7, pressed: true, missing: null },
+        { noticed: 'before the seven days', daysAgo: 7, pressed: false, missing: { arrivedSince: false } },
+    ])('a part noticed missing $noticed (pressed since: $pressed)', async ({ daysAgo, pressed, missing }) => {
+        transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: [version(environmentId, 'offer', { pageEvents })] } });
+        const now = Date.now(), sinceMs = now - daysAgo * 86_400_000;
         const hook = await fixture(async ({ input }) => (
             typeof input === 'object' && input !== null && 'pageEventObservations' in input
-                ? { events: [], hasMore: false, pageEventObservations: [{ ruleId: 'show-offer', sinceMs: 100 }] }
-                : { events: [arrival('offer_opened', lastArrivedAtMs), arrival(missingName, 100),
-                    arrival('$version_shown', 101), arrival('$version', 101)], hasMore: false, pageEventObservations: [] }
+                ? { events: [], hasMore: false, pageEventObservations: [{ ruleId: 'show-offer', sinceMs }] }
+                : { events: [arrival('offer_opened', pressed ? now : sinceMs - 1), arrival(missingName, sinceMs)], hasMore: false, pageEventObservations: [] }
         ));
-        await vi.waitFor(() => expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened',
-            lastArrivedAtMs: 100, waitsForFirst: false, missing: { address, sinceMs: 100 } }]));
-        lastArrivedAtMs = 101;
-        await act(async () => hook.getCurrent().refresh());
-        expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened', lastArrivedAtMs: 101, missing: null }]);
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', failure: null }));
+        expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened', missing: missing && { address, sinceMs, ...missing } }]);
     });
 
     it.each([false, true])('uses one published declaration for the event label, place and missing notice (reversed: %s)', async (reversed) => {

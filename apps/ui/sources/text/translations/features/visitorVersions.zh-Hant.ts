@@ -434,6 +434,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     lastOne: "最近一次：{when}",
     usedMore: "另外 {count} 個",
     partMissing: "{address}，發現於 {when}",
+    partMissed: "有人沒看到它：{address}，發現於 {when}",
     eventPageview: "有人開啟頁面",
     partGone: "頁面上已沒有它",
     firstArrived: "第一個剛剛到達",

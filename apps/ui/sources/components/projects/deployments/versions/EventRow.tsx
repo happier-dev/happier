@@ -50,7 +50,10 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
     const tests = event.uses.filter((use) => use.kind === 'test');
     // Somebody added it on the page to use it, so the next step stays until something counts on it.
     const unused = event.uses.length === 0 && (arrivedNow || (event.source === 'page' && !event.waitsForFirst));
-    const links: EventLink[] = event.missing && (onPointAgain || onMakePartOfCode) ? [
+    // Others still press it: the row stays an ordinary one and only tells where and when a visitor didn't have it.
+    const gone = event.missing?.arrivedSince ? null : event.missing;
+    const missed = event.missing?.arrivedSince ? event.missing : null;
+    const links: EventLink[] = gone && (onPointAgain || onMakePartOfCode) ? [
         ...(onPointAgain ? [{ key: 'again', icon: 'cursor-click' as const, title: t('visitorVersions.pointAgain'), onPress: () => onPointAgain(event) }] : []),
         ...(onMakePartOfCode ? [{ key: 'code', icon: 'code' as const, title: t('visitorVersions.makePartOfCode'), onPress: () => onMakePartOfCode(event) }] : []),
     ] : [
@@ -59,20 +62,20 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
         ...(unused && onUseInTest ? [{ key: 'use', icon: USE_ICONS.test, title: t('visitorVersions.useInTest'), onPress: () => onUseInTest(event.name) }] : []),
         ...(unused && onTellMe ? [{ key: 'tell', icon: USE_ICONS.check, title: t('visitorVersions.tellMe'), onPress: () => onTellMe(event) }] : []),
     ];
-    const quietWeek = event.waitsForFirst || arrivedNow || event.missing;
+    const quietWeek = event.waitsForFirst || arrivedNow || gone;
     const words = (
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{meaning ?? event.name}</Text>
             {meaning ? <Text style={styles.name} numberOfLines={1}>{event.name}</Text> : null}
         </View>
     );
-    const often = event.missing ? (
+    const often = gone ? (
         <View testID={`visitor-events.${event.name}.missing`} style={styles.words}>
             <View style={styles.line}>
                 <Icon name="warning-circle" size={15} color={theme.colors.state.warning.foreground} />
                 <Text variant="body" emphasis="medium" style={styles.title}>{t('visitorVersions.partGone')}</Text>
             </View>
-            <Text variant="meta" style={styles.quiet}>{t('visitorVersions.partMissing', { address: event.missing.address, when: formatMoment(event.missing.sinceMs, nowMs) })}</Text>
+            <Text variant="meta" style={styles.quiet}>{t('visitorVersions.partMissing', { address: gone.address, when: formatMoment(gone.sinceMs, nowMs) })}</Text>
         </View>
     ) : arrivedNow ? (
         <Text testID={`visitor-events.${event.name}.first`} variant="body" emphasis="medium" style={styles.arrived} accessibilityLiveRegion="polite">{t('visitorVersions.firstArrived')}</Text>
@@ -87,6 +90,9 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
             <Text variant="meta" style={styles.quiet}>{event.lastArrivedAtMs === null ? t('visitorVersions.notSeenYet') : t('visitorVersions.lastOne', { when: formatMoment(event.lastArrivedAtMs, nowMs) })}</Text>
         </View>
     );
+    const missedLine = missed ? (
+        <Text testID={`visitor-events.${event.name}.missed`} variant="meta" style={styles.quiet}>{t('visitorVersions.partMissed', { address: placeWords(missed.address), when: formatMoment(missed.sinceMs, nowMs) })}</Text>
+    ) : null;
     const uses = links.length > 0 ? (
         <View style={phone ? styles.usesPhone : styles.uses}>
             {links.map((link) => (
@@ -110,14 +116,19 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
     return (
         <View testID={`visitor-events.${event.name}`} style={[styles.row, first ? styles.rowFirst : null]}>
             {tile}
-            {phone ? <View style={styles.stack}>{words}{often}{uses}</View> : <>
+            {phone ? <View style={styles.stack}>{words}{often}{missedLine}{uses}</View> : <>
                 <View style={styles.what}>{words}</View>
-                {quietWeek ? null : (
-                    <View style={styles.week} aria-hidden importantForAccessibility="no-hide-descendants">
-                        {event.days.map((day, index) => <View key={index} style={[styles.bar, { height: Math.max(3, Math.round(day / Math.max(...event.days, 1) * BARS_PX)) }]} />)}
+                {quietWeek ? <View style={styles.oftenWide}>{often}{missedLine}</View> : (
+                    <View style={styles.counted}>
+                        <View style={styles.countedLine}>
+                            <View style={styles.week} aria-hidden importantForAccessibility="no-hide-descendants">
+                                {event.days.map((day, index) => <View key={index} style={[styles.bar, { height: Math.max(3, Math.round(day / Math.max(...event.days, 1) * BARS_PX)) }]} />)}
+                            </View>
+                            <View style={styles.often}>{often}</View>
+                        </View>
+                        {missedLine}
                     </View>
                 )}
-                <View style={quietWeek ? styles.oftenWide : styles.often}>{often}</View>
                 <View style={styles.usesColumn}>{uses}</View>
             </>}
         </View>
@@ -142,7 +153,10 @@ const styles = StyleSheet.create((theme) => ({
     words: { flexShrink: 1, minWidth: 0 },
     week: { width: 74, flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: BARS_PX },
     bar: { flex: 1, borderRadius: 2, backgroundColor: theme.colors.text.primary, opacity: 0.8 },
-    often: { flexGrow: 0.8, flexShrink: 1, flexBasis: 0, minWidth: 130 },
+    // The bars and the count beside them, as wide as their two columns, so that a line below has room for an address.
+    counted: { flexGrow: 0.8, flexShrink: 1, flexBasis: 74 + theme.space.s20, minWidth: 224, gap: theme.space.s8 },
+    countedLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s20 },
+    often: { flex: 1, minWidth: 0 },
     oftenWide: { flexGrow: 1.15, flexShrink: 1, flexBasis: 0, minWidth: 224 },
     usesColumn: { flexGrow: 1.25, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     uses: { gap: 2, alignItems: 'flex-start' },

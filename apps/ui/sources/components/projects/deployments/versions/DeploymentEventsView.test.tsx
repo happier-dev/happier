@@ -66,6 +66,23 @@ it('opens what counts on an event, and brings many tests together', async () => 
     expect(inCode).toHaveBeenCalledWith(events.find((event) => event.name === 'basket_added'));
 });
 
+it('keeps an ordinary row when others still press a part that a visitor missed, and says where and when', async () => {
+    const openUse = vi.fn();
+    const events = createVisitorEvents();
+    const missed = events.find((event) => event.name === 'newsletter_signed_up')!;
+    const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} onOpenUse={openUse} onPointAgain={vi.fn()} onMakePartOfCode={vi.fn()} />);
+    const row = () => screen.getTextContent(screen.findByTestId('visitor-events.newsletter_signed_up')!);
+    expect(row()).toContain(t('visitorVersions.perWeek', { count: '370' }));
+    expect(screen.getTextContent(screen.findByTestId('visitor-events.newsletter_signed_up.missed')!)).toContain(new URL(missed.missing!.address).pathname);
+    expect(row()).not.toContain(t('visitorVersions.partGone'));
+    await screen.pressByTestIdAsync('visitor-events.newsletter_signed_up.test.sign-up');
+    expect(openUse).toHaveBeenCalledTimes(1);
+    // Nothing came after the other one was noticed: its warning stands alone.
+    expect(screen.findByTestId('visitor-events.basket_added.missing')).not.toBeNull();
+    expect(screen.findByTestId('visitor-events.basket_added.missed')).toBeNull();
+    expect(screen.findByTestId('visitor-events.order_placed.missed')).toBeNull();
+});
+
 it('keeps what arrived when something about it could not be read, with one way to try again', async () => {
     const retry = vi.fn();
     const events = createVisitorEvents();
