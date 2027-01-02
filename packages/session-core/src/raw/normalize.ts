@@ -283,12 +283,32 @@ export function readRawTranscriptEventPayload({ content }: RawTranscriptEventEnv
 
 type VisitorTranscriptEventVisibility = 'visible' | 'hidden' | 'waiting' | 'settled';
 
-const OWNER_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
-    'connected-service-account-switch', 'connected-service-account-switch-attempt', 'connected-service-account-switch-deferral',
+const USAGE_EVIDENCE_EVENT_TYPES = [
+    'mcp-binding-usage', 'prompt-composition',
+] as const satisfies readonly AgentEvent['type'][];
+
+const HIDDEN_OWNER_EVENT_TYPES = [
+    'connected-service-account-switch-attempt', 'connected-service-account-switch-deferral',
     'connected-service-account-switch-deferral-completed', 'connected-service-account-switch-deferral-superseded',
-    'connected-service-runtime-auth-recovery', 'agent-quota-wait', 'agent-quota-recovered', 'limit-reached', 'agent-state-sharing-degraded',
-    'terminal-composer-draft-blocked',
+    'agent-state-sharing-degraded',
+] as const satisfies readonly AgentEvent['type'][];
+
+const ALWAYS_HIDDEN_VISITOR_EVENT_TYPES: ReadonlySet<string> = new Set([
+    ...USAGE_EVIDENCE_EVENT_TYPES, ...HIDDEN_OWNER_EVENT_TYPES,
 ]);
+
+const OWNER_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+    ...HIDDEN_OWNER_EVENT_TYPES, 'connected-service-account-switch', 'connected-service-runtime-auth-recovery',
+    'agent-quota-wait', 'agent-quota-recovered', 'limit-reached', 'terminal-composer-draft-blocked',
+]);
+
+/** This is usable without opening the envelope only for kinds that are always hidden. */
+export function isAlwaysHiddenVisitorTranscriptEventLocalId(localId: string | null): boolean {
+    if (!localId) return false;
+    const separator = localId.indexOf(':');
+    return separator > 0 && separator < localId.length - 1
+        && ALWAYS_HIDDEN_VISITOR_EVENT_TYPES.has(localId.slice(0, separator));
+}
 
 /** A wait before one of these is over: the limit or sign-in is back, or another account took over. */
 const SETTLES_WAIT: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
@@ -307,7 +327,7 @@ export function classifyVisitorTranscriptEvent(event: AgentEvent, localId?: stri
         || (event.type === 'terminal-composer-draft-blocked' && event.reason === 'idle_draft_guard')
         || (event.type === 'connected-service-runtime-auth-recovery' && event.status !== 'recovered')) return 'waiting';
     if (SETTLES_WAIT.has(event.type)) return 'settled';
-    if (event.type === 'mcp-binding-usage' || event.type === 'prompt-composition') return 'hidden';
+    if (ALWAYS_HIDDEN_VISITOR_EVENT_TYPES.has(event.type)) return 'hidden';
     return isOwnerOnlyEvent(event, localId) ? 'hidden' : 'visible';
 }
 

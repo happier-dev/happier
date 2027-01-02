@@ -10,7 +10,7 @@ import { SESSION_INPUT_AUTHORITY_META_KEY } from '@happier-dev/protocol/sessions
 import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { isSessionReactionWakeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import {
-    classifyVisitorTranscriptEvent, isRawTranscriptEventRecord, readStoredRawTranscriptEvent, type AgentEvent,
+    classifyVisitorTranscriptEvent, isAlwaysHiddenVisitorTranscriptEventLocalId, isRawTranscriptEventRecord, readStoredRawTranscriptEvent, type AgentEvent,
 } from '@happier-dev/session-core/raw';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { isPublicLinkOmittedSessionEventLocalId, isSessionAllowedActionEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -248,7 +248,8 @@ function readVisitorTranscriptEvent(message: Row) {
     if (!isRow(content)) return null;
     const localId = typeof message.localId === 'string' ? message.localId : null;
     if (content.t === 'encrypted') {
-        return message.messageRole === 'event' && isSessionAllowedActionEventLocalId(localId)
+        return message.messageRole === 'event'
+            && (isSessionAllowedActionEventLocalId(localId) || isAlwaysHiddenVisitorTranscriptEventLocalId(localId))
             ? { raw: null, localId } : null;
     }
     if (content.t !== 'plain') return null;

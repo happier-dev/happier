@@ -546,7 +546,11 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             } finally {
                 await runner.close();
             }
-            const eventTypes = ['allowed-action'] as const;
+            const eventTypes = [
+                'allowed-action', 'mcp-binding-usage', 'prompt-composition', 'connected-service-account-switch-attempt',
+                'connected-service-account-switch-deferral', 'connected-service-account-switch-deferral-completed',
+                'connected-service-account-switch-deferral-superseded', 'agent-state-sharing-degraded',
+            ] as const;
             const existing = await db.session.findUniqueOrThrow({ where: { id: current }, select: { seq: true } });
             const encryptedRows = await Promise.all(eventTypes.map(async (type, index) => {
                 const localId = buildAgentEventLocalId(type, [randomUUID()]);

@@ -144,7 +144,11 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         const metadata = await cipher.encryptRaw({ v: 1 });
         const authorizations: string[] = [];
         const { buildAgentEventLocalId } = await import('@happier-dev/protocol/sessions/messages/transcriptRawRecordV1');
-        const hiddenKinds = ['allowed-action'] as const;
+        const hiddenKinds = [
+            'allowed-action', 'mcp-binding-usage', 'prompt-composition', 'connected-service-account-switch-attempt',
+            'connected-service-account-switch-deferral', 'connected-service-account-switch-deferral-completed',
+            'connected-service-account-switch-deferral-superseded', 'agent-state-sharing-degraded',
+        ] as const;
         const privateEvent = async (type: typeof hiddenKinds[number], seq: number) => {
             const id = 'private-' + seq;
             const envelope = { role: 'agent', content: { type: 'event', id, data: {

@@ -191,6 +191,34 @@ describe("what the frame knows from a visitor's reduced answer", () => {
         expect(projectHttpAnswerForRequester(request, { messages: [ordinary] })).toEqual({ messages: [ordinary] });
     });
 
+    it.each([
+        { type: 'mcp-binding-usage', usage: { v: 1, evidenceId: 'usage', sessionId: 's1', turnId: 'turn',
+            observedAtMs: 0, window: { startMs: 0, endMs: 0 }, coverage: 'partial', bindings: [] } },
+        { type: 'prompt-composition', composition: { evidenceId: 'composition' } },
+        { type: 'connected-service-account-switch-attempt', ok: false, action: 'none' },
+        { type: 'connected-service-account-switch-deferral', policy: 'after_turn', timeoutMs: 100 },
+        { type: 'connected-service-account-switch-deferral-completed', policy: 'after_turn', reason: 'turn_completed' },
+        { type: 'connected-service-account-switch-deferral-superseded', policy: 'after_turn' },
+        { type: 'agent-state-sharing-degraded', code: 'state_unavailable' },
+    ] as const)('keeps only the encrypted $type position when the writer supplies its kind', async data => {
+        const localId = buildAgentEventLocalId(data.type, ['example']);
+        const row = await sealEvent(data, localId, 8);
+        const revised = await sealEvent({ ...data, ...{ revision: 1 } }, localId, 8);
+        checkSealedVisitorEvent(row, { ...revised, updatedAt: 9 });
+    });
+
+    it('retains the ciphertext of waits, visible events, unknown kinds and unmarked legacy usage', async () => {
+        const events = await Promise.all([
+            'agent-quota-wait', 'limit-reached', 'agent-quota-recovered', 'connected-service-account-switch',
+            'connected-service-runtime-auth-recovery', 'terminal-composer-draft-blocked', 'message',
+            'worker-update', 'worker-report', 'context-compaction', 'unknown-future-kind',
+        ].map((type, seq) => sealEvent({ type }, type + ':example', seq + 1)));
+        for (const localId of ['session-notice:example', 'mcp-binding-usage-evidence-id']) {
+            events.push(await sealEvent({ type: 'mcp-binding-usage' }, localId, events.length + 1));
+        }
+        expect(projectHttpAnswerForRequester(request, { messages: events })).toEqual({ messages: events });
+    });
+
     it('keeps the stopped turn in the visitor transcript', () => {
         const data = TranscriptRawAgentEventV1Schema.parse({ type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' });
         const messages = [eventMessage(data)];
