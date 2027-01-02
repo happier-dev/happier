@@ -135,7 +135,6 @@ import { readHomeConnectionDescriptor, readPreparedHomeCredentialDestination } f
 
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 export function resolveApiListenHost(env: Record<string, string | undefined>): string {
     const host = (env.HAPPIER_SERVER_HOST ?? env.HAPPY_SERVER_HOST ?? '').toString().trim();
@@ -159,7 +158,6 @@ export const API_CORS_ALLOWED_HEADERS = [
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
     DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1,
     MACHINE_ACCESS_CLASS_READ_HEADER_V1,
-    savedSecretMaterialsPredecessorReadV1.headerName,
     'idempotency-key',
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,

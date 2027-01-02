@@ -40,7 +40,6 @@ import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from "
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import { savedSecretMaterialsPredecessorReadV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import { registerRemoteHostCatalogRoutes } from "@/app/account/remoteHosts/registerRemoteHostCatalogRoutes";
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
@@ -189,21 +188,20 @@ describe("Saved Secret material route (SQLite integration)", () => {
         } });
         const app = createAuthenticatedTestApp();
         registerSavedSecretResourceRoutes(app);
-        const { headerName, headerValue } = savedSecretMaterialsPredecessorReadV1;
         const read = (expectedRevision: number, predecessor = false) => app.inject({ method: 'GET',
             url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=${expectedRevision}`,
-            headers: { 'x-test-user-id': recipient.accountId, ...(predecessor ? { [headerName]: headerValue } : {}) } });
+            headers: { 'x-test-user-id': recipient.accountId, ...(predecessor ? { 'x-happier-saved-secret-predecessor': 'read' } : {}) } });
         try {
-            const ordinary = await read(1, true);
+            const ordinary = await read(1);
             expect(ordinary.statusCode, ordinary.body).toBe(200);
             expect(ordinary.json().resources[0].recipientEnvelope?.encryptedDataKey === predecessorEnvelope).toBe(true);
             const catalog = await app.inject({ method: 'GET', url: homeDomainActionPathForMethod('secrets.shared.list', 'GET'),
                 headers: { 'x-test-user-id': recipient.accountId } });
             expect(catalog.statusCode).toBe(200);
             expect(catalog.json().resources[0].capabilities).toMatchObject({ reveal: true, use: true });
-            const current = await read(1);
-            expect(current.statusCode).toBe(200);
-            expect(current.json().resources[0].recipientEnvelope?.encryptedDataKey === predecessorEnvelope).toBe(true);
+            const withRetiredHeader = await read(1, true);
+            expect(withRetiredHeader.statusCode).toBe(200);
+            expect(withRetiredHeader.body === ordinary.body).toBe(true);
             expect((await read(2)).statusCode).toBe(409);
             expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: owner.id, resourceId,
                 expectedRevision: 1, accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });

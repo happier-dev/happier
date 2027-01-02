@@ -15,7 +15,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSe
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
   SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
@@ -172,7 +172,6 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         headers: {
           Authorization: `Bearer ${input.token}`,
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-          ...(ownerRepair ? { [savedSecretMaterialsPredecessorReadV1.headerName]: savedSecretMaterialsPredecessorReadV1.headerValue } : {}),
         },
         signal: input.signal,
         ...(input.includeReferenceCensus || resourceIds ? { params: {

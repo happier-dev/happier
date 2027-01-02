@@ -1,5 +1,5 @@
 import {
-    SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1,
+    SavedSecretResourceMaterialsResponseV1Schema,
     type SavedSecretResourceMaterialV1,
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -213,13 +213,10 @@ export async function readHostedWorkerAccountSecretChoices(
 export async function readSavedSecretCatalog(
     scope: ServerAccountScope,
     signal?: AbortSignal,
-    /** Envelope repair only: opens this Account's own envelope sealed for a recovery key it has replaced. */
-    predecessor?: 'read',
 ): Promise<SavedSecretCatalogReadResult> {
     const result = await requestHomeDomain({
         scope,
         path: SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
-        ...(predecessor ? { preference: savedSecretMaterialsPredecessorReadV1 } : {}),
         effect: 'read',
         method: 'GET',
         input: undefined,
@@ -236,7 +233,6 @@ export async function readSavedSecretCatalogInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
     signal?: AbortSignal,
     selection?: SavedSecretResourceMaterialSelectionV1,
-    predecessor?: 'read',
 ): Promise<SavedSecretCatalogReadResult> {
     const resources: SavedSecretResourceMaterialV1[] = [];
     for (const { query } of buildSavedSecretResourceMaterialReadPartsV1(selection)) {
@@ -245,7 +241,6 @@ export async function readSavedSecretCatalogInContext(
             path: `${SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1}${query ? `?${query}` : ''}`, effect: 'read', method: 'GET',
             input: undefined, schema: SavedSecretResourceMaterialsResponseV1Schema, signal,
             requestAuthority: context,
-            ...(predecessor ? { preference: savedSecretMaterialsPredecessorReadV1 } : {}),
         });
         if (!result.ok) return { ok: false, failure: result.failure };
         for (const resource of result.value.resources) resources.push(resource);
@@ -435,7 +430,6 @@ type SavedSecretContentsAdmission = Readonly<{
     expectedRevision?: number;
     requireManage?: boolean;
     requireExternalSource?: true;
-    predecessor?: 'read';
     isCurrent?: () => boolean;
 }>;
 
@@ -498,7 +492,7 @@ async function readSavedSecretContents(
             parsedRef?.kind === 'shared_resource' ? { resourceId: parsedRef.resourceId,
                 ...(admission?.expectedRevision !== undefined ? { expectedRevision: admission.expectedRevision } : {}),
                 ...(admission?.requireManage ? { requireManage: true } : {}) }
-                : selectedResourceIds.length > 0 ? { resourceIds: selectedResourceIds } : undefined, admission?.predecessor);
+                : selectedResourceIds.length > 0 ? { resourceIds: selectedResourceIds } : undefined);
         assertCurrent();
         if (!result.ok) return { ok: false, reason: result.failure.kind === 'conflict' ? 'changed' : 'unavailable', failure: result.failure };
         const selectedRefs = new Set(references);

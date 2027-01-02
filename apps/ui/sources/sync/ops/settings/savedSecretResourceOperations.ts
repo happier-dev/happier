@@ -498,9 +498,7 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
     // A replaced recovery key leaves this Account's own envelope owed; its retained copy opens through recovery history.
     const ownEnvelopeOwed = owed.value.resources.some(census =>
         census.recipients.some(recipient => recipient.account.accountId === params.scope.accountId));
-    let catalog = await readSavedSecretCatalog(params.scope, signal, ownEnvelopeOwed ? 'read' : undefined);
-    // A browser refuses the preference on an earlier Home at another origin; other people's envelopes are still repaired.
-    if (!catalog.ok && ownEnvelopeOwed && !signal?.aborted) catalog = await readSavedSecretCatalog(params.scope, signal);
+    const catalog = await readSavedSecretCatalog(params.scope, signal);
     if (!catalog.ok) return;
     const admissions = await readItemShareAdmissions(params.scope, 'saved_secret', signal);
     for (const census of owed.value.resources) {

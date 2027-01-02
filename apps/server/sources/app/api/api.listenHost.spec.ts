@@ -5,7 +5,6 @@ import { CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes'
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
 import {
@@ -66,7 +65,6 @@ describe('API_CORS_ALLOWED_HEADERS', () => {
       'if-none-match',
       'x-happier-session-list-timing',
       SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
-      savedSecretMaterialsPredecessorReadV1.headerName,
     ]));
   });
 });
@@ -86,6 +84,12 @@ describe('createApiCorsOptions', () => {
       method: 'POST',
       path: '/v1/sessions',
       headers: ['authorization', 'content-type', SESSION_LAUNCH_HEADER_V1],
+    },
+    {
+      request: 'read Saved Secret materials',
+      method: 'GET',
+      path: '/v1/account/saved-secrets/resources/materials',
+      headers: ['authorization'],
     },
     {
       request: 'recheck the readers of a Discussion draft',
@@ -115,6 +119,27 @@ describe('createApiCorsOptions', () => {
       expect(preflight.statusCode).toBe(204);
       expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/u))
         .toEqual(expect.arrayContaining(headers));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('does not advertise the retired Saved Secret materials header in preflight', async () => {
+    const app = fastify();
+    app.register(import('@fastify/cors'), createApiCorsOptions({}));
+    try {
+      const preflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/v1/account/saved-secrets/resources/materials',
+        headers: {
+          origin: 'https://app.example.test',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'authorization,x-happier-saved-secret-predecessor',
+        },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/u))
+        .not.toContain('x-happier-saved-secret-predecessor');
     } finally {
       await app.close();
     }

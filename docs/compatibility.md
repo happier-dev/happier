@@ -534,10 +534,9 @@ load together.
 ## Saved Secrets after a recovery-key replacement (unreleased 0.3)
 
 The Home returns the Saved Secret recipient envelope stored for the admitted Account.
-The app and CLI can open it with authenticated recovery history. The app can still send
-the optional `x-happier-saved-secret-predecessor: read` header for compatibility with earlier 0.3
-Homes, where shared Secrets can show "Preparing encrypted access" until the owner reseals
-their envelopes. The stored format is unchanged.
+The app and CLI use authenticated recovery history to open envelopes sealed for earlier
+recovery keys in the existing stored format. Released 0.2 clients read Saved Secrets
+through Account Settings.
 
 ## New Sessions after Account PQ enrollment (unreleased 0.3)
 

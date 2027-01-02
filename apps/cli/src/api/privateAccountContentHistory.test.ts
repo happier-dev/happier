@@ -17,7 +17,6 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SavedSecretResourceEnvelopeRepairInputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowMutationV1Schema, sealProviderConnectionsContentV1,
@@ -88,6 +87,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
     let currentEnvelope: NonNullable<typeof prepared.keyEnvelopes>[number] | undefined;
     let repairs = 0;
     let writes = 0;
+    let sentRetiredMaterialsHeader = false;
     const ordinaryRead = operation === 'read' || operation === 'recipient read';
     const recipient = operation === 'recipient' || operation === 'recipient read';
     const entry = (ready: boolean) => ({
@@ -96,10 +96,9 @@ describe('ordinary CLI private Account content after two replacements', () => {
       materialStatus: ready ? 'ready' : 'preparing_encrypted_access',
       capabilities: { use: ready, reveal: ready, rename: !recipient, rotate: !recipient, manageAccess: !recipient, delete: !recipient },
     });
-    const preference = savedSecretMaterialsPredecessorReadV1;
     app.get('/v1/account/saved-secrets/resources/materials', async request => {
-      const envelope = currentEnvelope ?? (!state.replaced || ordinaryRead
-        || request.headers[preference.headerName] === preference.headerValue ? prepared.keyEnvelopes?.[0] : undefined);
+      sentRetiredMaterialsHeader ||= request.headers['x-happier-saved-secret-predecessor'] !== undefined;
+      const envelope = currentEnvelope ?? prepared.keyEnvelopes?.[0];
       return { resources: [{
         resourceId, encryptionMode: prepared.encryptionMode, storedContent: prepared.storedContent,
         recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
@@ -236,6 +235,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
         }
         expect(repairs).toBe(1);
         expect(writes).toBe(1);
+        expect(sentRetiredMaterialsHeader).toBe(false);
       } finally {
         env.restore();
         reloadConfiguration();
