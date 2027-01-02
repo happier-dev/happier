@@ -1,6 +1,6 @@
 import { reportOpening } from '../deliveryFacts.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
-import { triageJobPhaseCanStart, triageJobPhaseStatus } from './jobWords.js';
+import { triageJobPhaseCanStart, triageJobPhaseStatus, triageJobPhaseTally } from './jobWords.js';
 
 type ReturnedTask = Readonly<{
   task: TriageJobTask;
@@ -36,18 +36,18 @@ export function readFinishedPhaseMembers(model: TriageJobModel) {
   if (model.readPhaseMembers === undefined || (!model.complete && model.root.state !== 'completed')) return null;
   const members = model.readPhaseMembers();
   const tasks = members.filter(task => task.groupTask !== true);
-  if (model.complete && (tasks.length === 0 || tasks.some(task => task.state !== 'completed' && task.state !== 'canceled'))) return null;
-  return { members, tasks };
+  const tally = triageJobPhaseTally(tasks);
+  if (model.complete && (tally.total === 0 || tally.settled !== tally.total)) return null;
+  return { members, tasks, tally };
 }
 
 /** Read the phase's visible members. Only complete membership proves a count, last date or following phase. */
 export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel,
   finishedPhase = readFinishedPhaseMembers(model)): PhaseCameBackModel | null {
   if (finishedPhase === null) return null;
-  const { tasks } = finishedPhase;
+  const { tasks, tally: { done, canceled } } = finishedPhase;
   const members = [...finishedPhase.members].sort(comparePhaseFinishTime);
   const completed = tasks.filter(task => task.state === 'completed');
-  const canceled = tasks.length - completed.length;
 
   const say = reportOpening(model.root.report, 2);
   const returned = members.filter(task => task.state === 'completed').map(task => ({
@@ -63,10 +63,10 @@ export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel
   });
   if (!model.complete) return { say, finished, returned };
 
-  const lastAt = completed.length > 0 && completed.every(task => task.completedAt !== undefined)
+  const lastAt = done > 0 && completed.every(task => task.completedAt !== undefined)
     ? completed.reduce((latest, task) => Math.max(latest, task.completedAt ?? latest), 0)
     : undefined;
-  const completion = { done: completed.length, canceled, ...(lastAt === undefined ? {} : { lastAt }) };
+  const completion = { done, canceled, ...(lastAt === undefined ? {} : { lastAt }) };
   if (!around.complete) return { say, finished, returned, completion };
   const at = around.childPhases.findIndex(phase => phase.key === model.root.key);
   const next = at < 0 ? undefined : around.childPhases[at + 1];

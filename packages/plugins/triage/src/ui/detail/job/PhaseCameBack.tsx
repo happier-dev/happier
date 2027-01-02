@@ -4,7 +4,7 @@ import { PieceMark } from '@happier-dev/plugin-ui/components';
 
 import { formatTriageDateTime } from '../../triageIntlCache.js';
 import type { TriageJobTask } from './jobModel.js';
-import type { TriageJobWords } from './jobWords.js';
+import { formatTriageJobSettled, type TriageJobWords } from './jobWords.js';
 import type { PhaseCameBackModel } from './phaseCameBackModel.js';
 
 const MARK_PX = 14;
@@ -54,7 +54,7 @@ export function PhaseCameBack({ model, words, onOpen, narrow }: Readonly<{
   const { completion, next } = model;
   if (completion !== undefined) {
     const { done, canceled, lastAt } = completion;
-    lines.push({ done: true, say: canceled > 0 ? text('plugins.triage.tasks.phaseCameBack.settled', '{done} done · {canceled} canceled', { done, canceled })
+    lines.push({ done: true, say: canceled > 0 ? formatTriageJobSettled(completion, text)
       : lastAt === undefined ? count('tasks.phaseCameBack.done', done, { one: 'Its one Task is done', other: 'All {count} Tasks are done' })
         : count('tasks.phaseCameBack.doneOn', done, { one: 'Its one Task was done on {date}', other: 'All {count} Tasks are done, the last one on {date}' },
           { date: formatTriageDateTime(locale, 'day-month', { day: 'numeric', month: 'long' }, lastAt) }) });

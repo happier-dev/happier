@@ -42,6 +42,7 @@ export function readPhaseReuse(model: TriageJobModel, phase = readFinishedPhaseM
     }
     const seen = new Set<string>();
     const blockedBy = new Set<string>();
+    let hasOutsideWait = false;
     for (const ref of blockers) {
       const blockerKey = triageEntryRowKey(ref);
       if (seen.has(blockerKey)) continue;
@@ -56,9 +57,10 @@ export function readPhaseReuse(model: TriageJobModel, phase = readFinishedPhaseM
           if (memberId !== undefined) blockedBy.add(memberId);
         }
       } else if (!internalKeys.has(blockerKey) && (isInternalTaskReferenceV1(ref) ? model.canReadPhaseBlocker?.(ref) : options?.readIssue?.(ref))) {
-        waitsLeftOut++;
+        hasOutsideWait = true;
       }
     }
+    if (hasOutsideWait) waitsLeftOut++;
     return { id: ids.get(key)!, title,
       ...(howTested === undefined ? {} : { howTested }),
       ...(blockedBy.size === 0 ? {} : { blockedBy: [...blockedBy] }),

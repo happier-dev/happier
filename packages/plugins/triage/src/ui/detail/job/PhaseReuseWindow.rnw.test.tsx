@@ -35,12 +35,17 @@ it('says what goes along and names people and issues only among what is put in a
   const words = await open({ model: many });
   const [along, again] = words.split('You put in again');
   expect(along).toContain('3 Tasks, not begun');
-  expect(along).toContain('1 of them waits for another one. 1 wait for a Task outside this phase stays behind');
+  expect(along).toContain("1 of them waits for another one. 1 Task waited for something outside this phase. That wait isn't copied.");
   expect(along).toContain('Codex 2 and chosen at Start 1');
   expect(along).toContain('How the result is looked atTen real orders');
   expect(along).not.toContain('Sam');
   expect(again).toContain('SHOP-12 and SHOP-14 stay with this job');
   expect(again).toContain('Sam sees it when you share it');
+});
+
+it('counts several Tasks whose outside waits are left behind', async () => {
+  const words = await open({ model: { ...many, waitsLeftOut: 2 } });
+  expect(words).toContain("2 Tasks waited for something outside this phase. Those waits aren't copied.");
 });
 
 it('says nothing about tests, issues or people a phase of one Task does not have', async () => {

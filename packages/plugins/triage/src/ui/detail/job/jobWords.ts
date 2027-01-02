@@ -46,14 +46,31 @@ export const TRIAGE_JOB_GROUP_STATUS: Readonly<Record<TriageJobGroup, TaskStatus
 const DONE_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
 const NOW_ORDER = ['needs_you', 'ready_for_review', 'working', 'can_start', 'stopped', 'failed'] as const satisfies readonly TriageJobGroup[];
 
-export function triageJobPhaseTally(pieces: readonly Pick<TriageJobPiece, 'group'>[]): Readonly<{ done: number; total: number; begun: boolean }> {
+export type TriageJobPhaseTally = Readonly<{
+  done: number;
+  canceled: number;
+  settled: number;
+  total: number;
+  begun: boolean;
+}>;
+
+export function triageJobPhaseTally(tasks: readonly (Pick<TriageJobTask, 'state'> & Partial<Pick<TriageJobPiece, 'group'>>)[]): TriageJobPhaseTally {
   let done = 0;
+  let canceled = 0;
   let begun = false;
-  for (const piece of pieces) {
-    if (isFinishedTriageJobGroup(piece.group)) done += 1;
-    else if (piece.group === 'working' || piece.group === 'ready_for_review') begun = true;
+  for (const task of tasks) {
+    if (task.state === 'completed') done++;
+    else if (task.state === 'canceled') canceled++;
+    else if (task.group === 'working' || task.group === 'ready_for_review') begun = true;
   }
-  return { done, total: pieces.length, begun: begun || done > 0 };
+  const settled = done + canceled;
+  return { done, canceled, settled, total: tasks.length, begun: begun || settled > 0 };
+}
+
+export function formatTriageJobSettled(
+  { done, canceled }: Pick<TriageJobPhaseTally, 'done' | 'canceled'>, text: TriageJobWords['text'],
+): string {
+  return text('plugins.triage.tasks.phaseCameBack.settled', '{done} done · {canceled} canceled', { done, canceled });
 }
 
 export function triageJobTaskStatus(task: TriageJobTask): TaskStatusCategory {
@@ -67,8 +84,8 @@ export function triageJobPhaseCanStart(phase: TriageJobPhase): boolean {
 /** The phase's own state, as the list and the Task Actions read it; Tasks outside every phase only have what they are. */
 export function triageJobPhaseStatus({ task, pieces }: Pick<TriageJobPhase, 'task' | 'pieces'>, complete: boolean): TaskStatusCategory {
   if (task !== null) return triageJobTaskStatus(task);
-  const { done, total, begun } = triageJobPhaseTally(pieces);
-  return complete && total > 0 && done === total ? 'completed' : begun ? 'started' : 'unstarted';
+  const { settled, total, begun } = triageJobPhaseTally(pieces);
+  return complete && total > 0 && settled === total ? 'completed' : begun ? 'started' : 'unstarted';
 }
 
 /** A phase as one mark: done, all that is left came back, begun, or not begun. */
@@ -167,25 +184,27 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       phaseTitle: phase => phase.task?.title ?? (model.phases.length === 1 ? '' : text('plugins.triage.tasks.job.outsidePhases', 'No phase')),
       phaseSummary: phase => {
         if (!model.complete) return '';
-        const { done, total } = triageJobPhaseTally(readTriageJobProgressPieces(phase));
+        const { settled, total } = triageJobPhaseTally(readTriageJobProgressPieces(phase));
         if (total === 0) return text('plugins.triage.tasks.job.empty', 'Empty');
         const mark = triageJobPhaseMark(phase, model.complete);
         if (mark === 'done' || mark === 'canceled' || mark === 'ready_for_review') return group[mark];
-        return done > 0 || triageJobPhaseStatus(phase, model.complete) === 'started' ? share(done, total) : String(total);
+        return settled > 0 || triageJobPhaseStatus(phase, model.complete) === 'started' ? share(settled, total) : String(total);
       },
       phaseCount: phase => {
         if (!model.complete) return '';
-        const { done, total } = triageJobPhaseTally(readTriageJobProgressPieces(phase));
-        return total === 0 ? text('plugins.triage.tasks.job.empty', 'Empty') : share(done, total);
+        const { settled, total } = triageJobPhaseTally(readTriageJobProgressPieces(phase));
+        return total === 0 ? text('plugins.triage.tasks.job.empty', 'Empty') : share(settled, total);
       },
       now,
       phaseNow: phase => {
         const pieces = readTriageJobProgressPieces(phase);
         if (phase.questionWaiting) return now(pieces, 1);
         if (!model.complete) return now(pieces);
-        const { done, total } = triageJobPhaseTally(pieces);
-        return total === 0 ? text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')
-          : done === total && triageJobPhaseStatus(phase, model.complete) === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(pieces);
+        const tally = triageJobPhaseTally(pieces);
+        if (tally.total === 0) return text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet');
+        if (tally.settled !== tally.total || triageJobPhaseStatus(phase, model.complete) !== 'completed') return now(pieces);
+        return tally.canceled > 0 ? formatTriageJobSettled(tally, text)
+          : text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done');
       },
       phaseNeed: phase => {
         const pieces = readTriageJobProgressPieces(phase);

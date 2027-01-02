@@ -55,7 +55,7 @@ describe('Triage job model', () => {
     ]), ref('job'))!;
     expect(model.counts).toMatchObject({ can_start: 1, backlog: 1 });
     expect(triageJobPhaseMarks(model.phases[0]!).map(mark => mark.state)).toEqual(['can_start', 'waiting']);
-    expect(triageJobPhaseTally(model.pieces)).toEqual({ done: 0, total: 2, begun: false });
+    expect(triageJobPhaseTally(model.pieces)).toEqual({ done: 0, canceled: 0, settled: 0, total: 2, begun: false });
   });
 
   it('keeps the existing flat job tally and piece identities after a refresh', () => {
@@ -207,7 +207,7 @@ it('says which job a Task belongs to, and counts a phase only while all its Task
   ]);
   const place = (id: string, from: TaskList | undefined = list) => readTriageTaskPlaceV1(from, ref(id));
   const progress = triageJobPhaseTally(readTriageJobProgressPieces(buildTriageJob(list, ref('build'))!));
-  expect(progress).toMatchObject({ total: 3, done: 1 });
+  expect(progress).toMatchObject({ total: 3, done: 0, canceled: 1, settled: 1 });
   expect(place('build')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: progress.total });
   expect(place('empty')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 0 });
   expect(place('basket')).toEqual({ job: 'New checkout', ref: ref('job'), phase: false, tasks: null });

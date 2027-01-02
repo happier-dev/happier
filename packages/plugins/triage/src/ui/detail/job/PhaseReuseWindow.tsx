@@ -79,7 +79,8 @@ function PhaseReuseLines({ model, text, kept }: Readonly<{ model: PhaseReuseMode
         <ReuseLine mark={<Icon name="checklist" size="small" tone="secondary" />}
           title={count('tasks.job.reuseTasks', total, { one: '{count} Task, not begun', other: '{count} Tasks, not begun' })}
           say={leftOut === 0 ? waits : `${waits}. ${count('tasks.job.reuseLeftOut', leftOut, {
-            one: '{count} wait for a Task outside this phase stays behind', other: '{count} waits for Tasks outside this phase stay behind' })}`} />
+            one: "{count} Task waited for something outside this phase. That wait isn't copied.",
+            other: "{count} Tasks waited for something outside this phase. Those waits aren't copied." })}`} />
         <ReuseLine mark={brand === undefined ? <Icon name="assigned" size="small" tone="secondary" /> : <BrandMark pluginId={brand} size="small" externallyLabelled />}
           title={one ? text('plugins.triage.tasks.job.reuseWho', 'Who does it') : text('plugins.triage.tasks.job.reuseWhoMany', 'Who does how many')}
           say={capitalized(who, locale)} />

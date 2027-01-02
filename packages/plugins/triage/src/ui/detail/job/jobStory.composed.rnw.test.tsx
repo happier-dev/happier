@@ -1684,17 +1684,35 @@ it.each(['owner', 'reader'] as const)('offers phase reuse only with complete mem
   }
 });
 
+it('agrees on completed and canceled Tasks in a finished phase', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const finished = [1, 2, 3, 4].map(at => task('finish-' + at, 'Finished ' + at, {
+    parentId: phase.id, state: 'completed', done: true, completedAt: at,
+  }));
+  const canceled = task('canceled', 'Skip the launch', { parentId: phase.id, state: 'canceled', done: true });
+  const ui = await openStory(phase, [job, phase, ...finished, canceled]);
+  try {
+    expect(section('triage-job-top').textContent).toContain('4 done · 1 canceled');
+    expect(document.body.textContent).not.toContain('5 of 5 done');
+  } finally { await ui.dispose(); }
+});
+
 it('keeps phase reuse and the new Job in oldest finish order', async () => {
   const phase: Task = { ...build, state: 'completed', done: true };
   const finished = [3, 1, 4, 2].map(at => task(`finish-${at}`, `Finished ${at}`, {
-    parentId: phase.id, state: 'completed', done: true, completedAt: at, howTested: `Check ${at}`,
+    parentId: phase.id, state: 'completed', done: true, completedAt: at, ...(at === 1 ? { settledClaim: { attempt: { sessionId: 'stopped-session' } },
+      blockedBy: ['outside-one', 'outside-two'] } : at === 2 ? { blockedBy: ['finish-1'] } : {}),
+    howTested: `Check ${at}`,
   }));
   const expected = [1, 2, 3, 4].map(at => `Finished ${at}`);
   let keptInput: unknown;
-  const done = await openStory(phase, [job, phase, ...finished]);
+  const done = await openStory(phase, [job, phase, ...finished,
+    task('outside-one', 'Outside delivery'), task('outside-two', 'Outside review')]);
+  let reuseCopy: string | null = null;
   try {
     await act(async () => { done.getMenu().find(item => item.id === 'reuse')!.onPress(); });
     expect(section('triage-phase-reuse').textContent).toContain('Check 1');
+    reuseCopy = section('triage-phase-reuse').textContent;
     await pressLabel('Keep it');
     expect(done.keptWorkflows).toHaveLength(1);
     keptInput = done.keptWorkflows[0];
@@ -1732,6 +1750,15 @@ it('keeps phase reuse and the new Job in oldest finish order', async () => {
     return row !== undefined && row.parentId === applied.jobTaskId
       ? [{ title: row.title, state: row.state, startWorkspaceRefId: row.startWorkspaceRefId }] : [];
   })).toEqual(expected.map(title => ({ title, state: 'unstarted', startWorkspaceRefId: 'target-project' })));
+  const root = created.get(applied.jobTaskId!)!;
+  const copied = await openStory(root, list.todos);
+  try {
+    const tasks = section('triage-job-sub-tasks');
+    expect(tasks.querySelector('[aria-label^="Finished 1,"]')?.getAttribute('aria-label')).toContain('Can start');
+    expect(tasks.querySelector('[aria-label^="Finished 2,"]')?.getAttribute('aria-label')).toContain('Waiting');
+    expect(tasks.textContent).toContain('After “Finished 1”');
+    expect(reuseCopy).toContain("1 Task waited for something outside this phase. That wait isn't copied.");
+  } finally { await copied.dispose(); }
 });
 
 

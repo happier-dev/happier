@@ -244,8 +244,8 @@ function JobStory(props: StoryProps & Readonly<{
     label: (title: string) => text('plugins.triage.tasks.job.newNamed', 'New Task “{title}”', { title }),
     onCreate: (title: string) => editing.addBeside(order.here, home, title, place),
   } };
-  // Only a phase whose other Tasks are all done was finished before this one was opened again.
-  const phaseOpenAgain = phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total < 2 || phaseTally.total - phaseTally.done !== 1 ? null
+  // The other Tasks of a reopened phase were all settled.
+  const phaseOpenAgain = phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total < 2 || phaseTally.total - phaseTally.settled !== 1 ? null
     : text('plugins.triage.tasks.reopen.phase', '{phase} is open again too.', { phase: phase.task.title });
   const builtOnIt = order === null ? 0 : order.followers.filter(({ status }) => status === 'completed').length;
   const reopened = [phaseOpenAgain, builtOnIt === 0 ? null : words.count('tasks.reopen.builtOnIt', builtOnIt, {
@@ -262,13 +262,13 @@ function JobStory(props: StoryProps & Readonly<{
     place: piece === undefined ? null : {
       ...(piece.heldCount === 0 ? {} : { waits: words.count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' }) }),
       // Somebody who sees only part of the job never reads that this is the last one.
-      ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.done !== 1 ? {} : { lastOf: phase.task.title }),
+      ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.settled !== 1 ? {} : { lastOf: phase.task.title }),
     },
     top: model === null ? null
       : <TriageJobTop narrow={narrow} model={model} mergeFailure={props.mergeFailure ?? null} around={around} cameBack={cameBack} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={props.readingEntry ? null : start} renderWho={renderWho} doerOf={doerOf}
         readingEntry={props.readingEntry} leadNeedsYou={leadNeedsYou} questionSessionId={props.readingEntry ? undefined : questionSessionId}
         addressedQuestionSessionId={props.readingEntry ? undefined : addressedQuestionSessionId} accept={props.canEdit ? editing.accept : null} />,
-    picture: model === null || cameBack === null ? null : <TriageFinishedPhasePicture model={model} around={around} words={words} onOpen={open} />,
+    picture: model === null || finishedPhase === null ? null : <TriageFinishedPhasePicture model={model} around={around} tally={finishedPhase.tally} words={words} onOpen={open} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} tracker={props.read.tracker ?? null} editing={props.canEdit ? editing : null} />,

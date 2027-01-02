@@ -15,7 +15,7 @@ import type { PhaseCameBackModel } from './phaseCameBackModel.js';
 import { TriageJobMissing } from './JobMissing.js';
 import { TriageJobStartResults } from './JobStart.js';
 import { presentTriageJobStartPiece, type useTriageJobStart } from './useTriageJobStart.js';
-import { triageJobPhaseTally, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
+import { formatTriageJobSettled, triageJobPhaseTally, type TriageJobDoer, type TriageJobPhaseTally, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_TOP_TEST_ID_V1 = 'triage-job-top';
 /** What can start is named here, and the rest one press away; beside a question it leaves the question its height. */
@@ -112,18 +112,20 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   );
 }
 
-function doneWords(model: TriageJobModel, { text, count }: TriageJobWords) {
-  const { done, total } = triageJobPhaseTally(readTriageJobProgressPieces(model));
-  return { done, total, head: model.complete ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
-    : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' }) };
+function doneWords(complete: boolean, tally: TriageJobPhaseTally, { text, count }: TriageJobWords): string {
+  const { done, total, canceled } = tally;
+  if (canceled > 0) return formatTriageJobSettled(tally, text);
+  return complete ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
+    : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
 }
 
 /** A finished phase keeps its picture, with its Tasks (lab 13-8). */
-export function TriageFinishedPhasePicture({ model, around, words, onOpen }: Pick<TriageJobTopProps, 'model' | 'around' | 'words' | 'onOpen'>): React.ReactElement {
-  const { done, total, head } = doneWords(model, words);
+export function TriageFinishedPhasePicture({ model, around, tally, words, onOpen }:
+  Pick<TriageJobTopProps, 'model' | 'around' | 'words' | 'onOpen'> & Readonly<{ tally: TriageJobPhaseTally }>): React.ReactElement {
+  const head = doneWords(model.complete, tally, words);
   return <Stack gap="large">
     <Row gap="small" align="center">
-      {model.complete ? <ProgressRing completed={done} total={total} tone="neutral" /> : null}
+      {model.complete ? <ProgressRing completed={tally.settled} total={tally.total} tone="neutral" /> : null}
       <Text variant="label" emphasis="semiBold" value={head} />
     </Row>
     <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head} openPhaseKey={model.root.key} onOpen={onOpen} />
@@ -133,7 +135,10 @@ export function TriageFinishedPhasePicture({ model, around, words, onOpen }: Pic
 function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   const { model, words, around, narrow = false } = props;
   const { text } = words;
-  const { done, total, head } = doneWords(model, words);
+  const progress = readTriageJobProgressPieces(model);
+  const tally = triageJobPhaseTally(progress);
+  const { settled, total } = tally;
+  const head = doneWords(model.complete, tally, words);
   // One screen for each agent, also when it took several Tasks.
   const atWork = new Map<string, TriageJobPiece>();
   for (const piece of model.pieces) {
@@ -141,7 +146,6 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   }
   const additionalQuestions = model.phases.reduce((count, phase) => count + Number(phase.questionWaiting === true), Number(props.leadNeedsYou === true));
   const readyKeys = props.start?.readyKeys;
-  const progress = readTriageJobProgressPieces(model);
   const pieces = readyKeys === undefined ? progress : progress.map(piece => presentTriageJobStartPiece(piece, readyKeys));
   const now = words.now(pieces, additionalQuestions);
   const empty = model.complete && total === 0;
@@ -213,7 +217,7 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
       {empty ? null : <Stack gap="xsmall">
         <Row gap="small" align="center">
           {/* Somebody who sees only part of the job never reads how large the whole is, nor sees its share drawn. */}
-          {model.complete ? <ProgressRing completed={done} total={total} tone="neutral" /> : null}
+          {model.complete ? <ProgressRing completed={settled} total={total} tone="neutral" /> : null}
           <Row align="baseline" wrap style={COUNTS}>
             <Text variant="label" emphasis="semiBold" value={head} />
             {now === '' || narrow ? null : <Text variant="label" emphasis="regular" tone="secondary" value={`· ${now}`} />}
@@ -230,7 +234,7 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
         : <TaskWorkerScreens workers={[...atWork].map(([sessionId, piece]) => ({ key: piece.key, title: piece.title, sessionId, onOpen: () => props.onOpen(piece) }))} otherwise={picture} />}
       {props.start == null ? null
         : <TriageJobMissing start={props.start} showComputer={phase || isShortTriageJob(model)} words={words} narrow={narrow} />}
-      {back === undefined ? null : <Returned {...props} piece={back} last={model.complete && total - done === 1} />}
+      {back === undefined ? null : <Returned {...props} piece={back} last={model.complete && total - settled === 1} />}
       {asks.length === 0 && next === null ? null : (
         <Row align="flex-start" wrap style={COLUMNS}>
           {asks.length === 0 ? null : <Stack gap="none" style={asked ? COLUMN : HIDDEN}><SessionQuestion candidates={asks} /></Stack>}

@@ -4,6 +4,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
+    TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
     TriageConfiguredSourceInstanceV1Schema,
@@ -27,6 +28,7 @@ import {
     TriageSetEntryPinnedInputV1Schema,
     type TriageListPinnedEntriesResultV1,
 } from '../actions/userMarksProtocol.js';
+import { TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
@@ -36,6 +38,9 @@ import {
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
+import type { TaskList } from '../internalTasks/source.js';
 import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
 import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from './navigation/location.js';
 import { refreshTriageListWindow } from './window/mountedWindow.js';
@@ -151,6 +156,7 @@ type Harness = Readonly<{
         cycleMarksCursor: boolean;
     };
     ephemeralSharedScope: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+    surfaceContext?: ReturnType<typeof createSurfaceContextFixture>;
 }>;
 
 /**
@@ -294,7 +300,7 @@ async function mountShell(harness: Harness, subPath?: string): Promise<PluginUiT
             identity: { instanceId: 'fixture-instance-178', mountNonce: 'fixture-mount-178' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             surface: renderShellSurface,
-            surfaceContext: createSurfaceContextFixture(),
+            surfaceContext: harness.surfaceContext ?? createSurfaceContextFixture(),
             ...(subPath === undefined ? {} : { subPath }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({
                 ephemeralSharedScope: harness.ephemeralSharedScope,
@@ -396,6 +402,75 @@ describe('the mounted window continuations', () => {
                     .resolves.toEqual({ content: '112 loaded' });
             });
         });
+    });
+
+    it('reaches the remaining own Tasks in Ready after retrying a rejected page', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const ownTasks: TaskList['todos'] = Array.from({ length: 88 }, (_, index) => ({
+            id: 'own-task-' + index, title: 'Own Task ' + index, state: 'unstarted', done: false,
+            createdAt: index + 1, updatedAt: index + 1, version: 1,
+            readiness: index >= 6 ? { ready: true } : { ready: false, reason: 'blocker_not_terminal' },
+        }));
+        const ownSource = {
+            ...admittedSources[0]!,
+            contributor: { ...admittedSources[0]!.contributor, pluginId: INTERNAL_TASK_SOURCE_V1.pluginId,
+                contributionId: INTERNAL_TASK_SOURCE_V1.localId },
+            descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+        };
+        let rejectPage = true;
+        const shell = await mountShell({
+            state: { sourceUnreachable: false, repeatMarksCursor: false, cycleMarksCursor: false },
+            ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
+            surfaceContext: createSurfaceContextFixture({
+                mount: { kind: 'destination', container: 'appPage',
+                    destination: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } },
+                accountScope: { serverId: 'home', accountId: 'account' },
+                targetedContributions: {
+                    target: {
+                        pluginId: ownSource.contributor.pluginId,
+                        occurrenceId: ownSource.contributor.occurrenceId,
+                        sourceCustody: ownSource.contributor.sourceCustody,
+                    },
+                    points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+                        protocols: [{ protocol: ownSource.protocol, contributions: [{
+                            contributor: ownSource.contributor, protocol: ownSource.protocol,
+                            descriptor: ownSource.descriptor, operations: [], surfaces: [],
+                        }] }] }],
+                },
+            }),
+            executeAction: async ({ action, input }) => {
+                if (String(action) === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) {
+                    return Promise.resolve({ v: 1, pins: [] } satisfies TriageListPinnedEntriesResultV1);
+                }
+                const request = TriageListEntriesInputV1Schema.parse(input);
+                if (request.resume?.length && rejectPage) throw new Error('Task page transport unavailable');
+                return listTriageEntries(request, {
+                    sourceInstances: collections.sourceInstances,
+                    readSourceSnapshot: async () => ({ contributions: [ownSource] }),
+                    executeScan: async () => { throw new Error('No external Task source is configured'); },
+                    readInternalTasks: async () => ({
+                        status: 'ok', scope: { serverId: 'home', accountId: 'account' },
+                        todos: ownTasks, undoneOrder: ownTasks.map(({ id }) => id), completedOrder: [],
+                    }),
+                    nowMs: Date.now,
+                    taskOnly: request.tasks !== undefined,
+                });
+            },
+        }, 'tasks,everyone/fr,unstarted');
+
+        await expect(shell.getByText('50 loaded')).resolves.toBeDefined();
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: 'Load more' }));
+        });
+        await expect(shell.getByText('More entries could not be loaded')).resolves.toBeDefined();
+        await expect(shell.getByText('50 loaded')).resolves.toBeDefined();
+
+        rejectPage = false;
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: 'Try again' }));
+        });
+        await expect(shell.getByText('82 loaded')).resolves.toBeDefined();
+        await expect(shell.getByText('complete')).resolves.toBeDefined();
     });
 
     it('reaches a pin past the bounded page, and lets the reader remove it', async () => {
