@@ -1065,6 +1065,92 @@ describe('useNewSessionConnectedServices', () => {
         await open.unmount();
         await hook.unmount();
     });
+    it('names every account in the open menu as the person named it, with one read and only once it is open', async () => {
+        const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        // Accounts without a provider name or email: only the person's own names tell them apart. The last
+        // one carries an id as 0.3 creates it, the others an id kept from an earlier version.
+        const names = {
+            alpha: 'fixture-alpha', bravo: 'fixture-bravo', work: 'work',
+            'ca_6f0d1c52-7c0e-4b51-9d0b-0b7f5f0f7a11': 'alex@example.test',
+        };
+        const accountIds = Object.keys(names);
+        profileState.current = {
+            connectedAccountsV4: accountIds.map(accountId => v4Account({ ...service, accountId, kind: 'token' })),
+            connectedAccountGroupsV4: [{
+                v: 1, ref: { service, groupId: 'pool' }, displayName: 'Pool', incarnation: 'pool:1', generation: 1,
+                runtimeStateRevision: 1, activeConnectedAccountId: 'alpha', state: { status: 'ready' }, createdAt: 0, updatedAt: 0,
+                policy: { v: 1, strategy: 'least_limited', autoSwitch: true, switchOn: { usageLimit: true, authExpired: true, accountChanged: false, refreshFailure: true } },
+                members: [{ v: 1, connectedAccountId: 'alpha', priority: 1, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+            }],
+        };
+        const request = await arrangeAccountGroupFeatures();
+        const metadataReads: string[] = [];
+        const homeRequest: typeof fetch = async (input, init) => {
+            const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+            if (!path.startsWith('/v1/account/entity-rows/connected-metadata/')) return request(input, init);
+            metadataReads.push(path);
+            const entries = path.endsWith('/presentation') ? [
+                ...Object.entries(names).map(([accountId, label]) => ({
+                    v: 1, subject: { kind: 'account', account: { service, accountId } }, label,
+                })),
+                { v: 1, subject: { kind: 'group', service, groupId: 'pool' }, label: 'Our pool' },
+            ] : [];
+            return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries } } });
+        };
+        setRuntimeFetch(homeRequest);
+        vi.stubGlobal('fetch', homeRequest);
+        const hook = await renderHook(() => {
+            const [agentOptionState, setAgentOptionState] = React.useState<Record<string, unknown>>({
+                [CONNECTED_SERVICES_BINDINGS_KEY]: { [CLAUDE_SERVICE_KEY]: { source: 'native' } },
+            });
+            return {
+                binding: useServerCredentialAccountScopeBinding(activeHomeId),
+                value: useNewSessionConnectedServices({ agentCore: null, defaultAuthAgentId: 'claude',
+                    defaultAuthConsumer: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                    connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS, agentOptionState,
+                    settings: { connectedServicesDefaultProfileByServiceId: {} }, targetServerId: activeHomeId,
+                    router: { push() {} },
+                    setAgentOptionStateForCurrentAgent: (key, value) => setAgentOptionState(current => ({ ...current, [key]: value })),
+                }),
+            };
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().binding.resolution.kind).toBe('bound'));
+        await act(async () => {});
+        expect(metadataReads).toEqual([]);
+
+        const content = requireCollapsedContentPopover(hook.getCurrent().value.connectedServicesAuthChip).renderContent;
+        if (typeof content !== 'function') throw new Error('Expected account picker content');
+        const open = await renderScreen(<AuthProvider initialCredentials={legacyConnection!.credentials}>
+            {content({ requestClose() {}, maxHeight: 420 })}
+        </AuthProvider>);
+        const readOptions = () => {
+            const step: SelectionListStep = open.findByType(SelectionList).props.rootStep;
+            return step.sections.flatMap(section => 'options' in section ? section.options : []);
+        };
+        const accountOptionIds = accountIds.map(accountId => createConnectedServiceOptionId(CLAUDE_SERVICE_KEY, accountId));
+        const readAccountLabels = () => readOptions().filter(option => accountOptionIds.includes(option.id)).map(option => option.label);
+        const groupOptionId = createConnectedServiceGroupOptionId(CLAUDE_SERVICE_KEY, 'pool');
+        await waitForHomeGovernance(() => expect(readOptions().find(option => option.id === groupOptionId)?.label).toBe('Our pool'));
+        expect(readAccountLabels()).toEqual(Object.values(names));
+        expect(metadataReads).toEqual(['/v1/account/entity-rows/connected-metadata/presentation']);
+
+        // "Hide account emails and IDs" hides a name that is an address; other names stay.
+        await act(async () => { storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }, { source: 'ui' }); });
+        expect(readAccountLabels()).toEqual(['fixture-alpha', 'fixture-bravo', 'work', 'al•••@e•••.test']);
+
+        await act(async () => { await readOptions().find(option => option.id === accountOptionIds[1])?.onSelect?.(); });
+        // The composer's own row names the chosen account the same way.
+        await waitForHomeGovernance(() => expect(hook.getCurrent().value).toMatchObject({
+            connectedAccountDefaultsStatus: 'ready', nativeSourceLabel: 'Anthropic API key · fixture-bravo',
+        }));
+        expect(requireCollapsedContentPopover(hook.getCurrent().value.connectedServicesAuthChip).label)
+            .toBe('Runs through Anthropic API key · fixture-bravo');
+        await open.unmount();
+        await hook.unmount();
+    });
     it('authors only the picked purpose and retains underlying intent while another purpose is locked', async () => {
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         const target = 'happier.agent.claude/claude';

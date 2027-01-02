@@ -10,8 +10,7 @@ import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersisten
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
-import { useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
-import type { ConnectedMetadataCatalogSnapshot } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { applyProjectedCredentialKindRestrictions, buildQualifiedConnectedAccountGroupOptionsByServiceId,
@@ -118,7 +117,8 @@ export function useNewSessionConnectedServiceOptions(
             const serviceSelections = selectionsByServiceId.get(serviceId);
             if (!serviceSelections) return false;
             return serviceSelections.some(({ binding }) => {
-                if (binding.selection === 'profile') return !binding.profileId || binding.profileId === account.ref.accountId;
+                // A stored account pick carries no `selection`; only a group pick names itself.
+                if (binding.selection !== 'group') return !binding.profileId || binding.profileId === account.ref.accountId;
                 // The canonical auth classifier also distinguishes an unavailable
                 // pool from a disabled pool with available accounts in its service.
                 // One witness per observed kind/status preserves that fact without
@@ -132,22 +132,10 @@ export function useNewSessionConnectedServiceOptions(
             });
         });
     }, [selections, source]);
-    const selectLabels = useShallow(React.useCallback((snapshot: ConnectedMetadataCatalogSnapshot) => {
-        const labels: Record<string, string | undefined> = {};
-        for (const account of source.accounts) {
-            const key = connectedEntitySubjectKeyV1({ kind: 'account', account: account.ref });
-            labels[key] = snapshot.labelsByKey[key];
-        }
-        for (const group of source.groups) {
-            const key = connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref });
-            labels[key] = snapshot.labelsByKey[key];
-        }
-        return labels;
-    }, [source]));
     const hasConnectedEntities = source.accounts.length > 0 || source.groups.length > 0;
     const labelsByKey = useConnectedMetadataCatalog(
         input ? input.scope : null,
-        selectLabels,
+        selectConnectedMetadataLabels,
         { enabled: input !== null && selectedTargets === undefined && hasConnectedEntities },
     );
     const { present } = useConnectedAccountIdentityPrivacy();
