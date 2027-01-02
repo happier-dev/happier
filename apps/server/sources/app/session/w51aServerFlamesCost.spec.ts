@@ -409,6 +409,7 @@ describe("W51-A Server V8 Flame Cost Contracts", () => {
                         pendingActivationManagedTarget: null,
                         pendingActivationStatus: null,
                         runtimeActivityState: "unknown",
+                        runtimeActivityObservedAt: null,
                     },
                 },
             });
