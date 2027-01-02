@@ -609,6 +609,7 @@ validate_requested_install_version() {
 
 # Only rejected credentials trigger anonymous fallback. Buffer each response so a
 # failed transfer cannot leave partial metadata in the caller's next retry.
+# A failure leaves its HTTP status (000 without an answer) in GITHUB_HTTP_STATUS.
 curl_auth() {
   local response=""
   local status=0
@@ -622,20 +623,33 @@ curl_auth() {
     else
       status=$?
     fi
-    if [[ "${response##*$'\n'}" != "401" ]]; then
+    GITHUB_HTTP_STATUS="${response##*$'\n'}"
+    if [[ "${GITHUB_HTTP_STATUS}" != "401" ]]; then
       return "${status}"
     fi
     echo "WARNING: GitHub rejected GITHUB_TOKEN/HAPPIER_GITHUB_TOKEN (401); retrying without the token..." >&2
   fi
-  if response="$(curl -fsSL --show-error "$@")"; then
-    printf '%s' "${response}"
+  if response="$(curl -fsSL --show-error --write-out $'\n%{http_code}' "$@")"; then
+    printf '%s' "${response%$'\n'[0-9][0-9][0-9]}"
   else
-    return $?
+    status=$?
+    GITHUB_HTTP_STATUS="${response##*$'\n'}"
+    return "${status}"
   fi
+}
+
+explain_release_request_failure() {
+  case "${GITHUB_HTTP_STATUS}" in
+    404) echo "No $(display_channel_label "${CHANNEL}") releases found for $1." ;;
+    403|429) echo "GitHub limits requests from this network for now (HTTP ${GITHUB_HTTP_STATUS}), so nothing was installed. Try again later." ;;
+    4??|5??) echo "GitHub answered with an error (HTTP ${GITHUB_HTTP_STATUS}), so nothing was installed. Try again later." ;;
+    *) echo "GitHub could not be reached, so nothing was installed. Check the internet connection and try again later." ;;
+  esac
 }
 
 fetch_release_metadata_with_retry() {
   local source="$1"
+  local name="${2:-}"
   local attempts="${HAPPIER_INSTALLER_DOWNLOAD_RETRY_ATTEMPTS:-3}"
   local retry_delay="${HAPPIER_INSTALLER_DOWNLOAD_RETRY_DELAY_SECONDS:-2}"
   local attempt=1
@@ -643,7 +657,9 @@ fetch_release_metadata_with_retry() {
     if curl_auth "${source}"; then
       return 0
     fi
-    if [[ "${attempt}" -ge "${attempts}" ]]; then
+    # A limit stays for a while; asking again at once doesn't help.
+    if [[ "${attempt}" -ge "${attempts}" || "${GITHUB_HTTP_STATUS}" =~ ^(403|429)$ ]]; then
+      explain_release_request_failure "${name}" >&2
       return 1
     fi
     attempt=$((attempt + 1))
@@ -1768,8 +1784,7 @@ action_version() {
   info "Fetching ${tag} release metadata..."
   local release_json=""
   if [[ -z "${RELEASE_ASSETS_DIR}" ]]; then
-    if ! release_json="$(fetch_release_metadata_with_retry "${api_url}")"; then
-      echo "Failed to fetch release metadata for ${name}." >&2
+    if ! release_json="$(fetch_release_metadata_with_retry "${api_url}" "${name}")"; then
       return 1
     fi
   fi
@@ -2640,14 +2655,7 @@ installer_phase "Download"
 API_URL="https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${TAG}"
 RELEASE_JSON=""
 if [[ -z "${RELEASE_ASSETS_DIR}" ]]; then
-  if ! capture_installer_step_output "Fetching ${TAG} release metadata" RELEASE_JSON fetch_release_metadata_with_retry "${API_URL}"; then
-    if [[ "${CHANNEL}" == "stable" ]]; then
-      echo "No stable releases found for ${INSTALL_NAME}." >&2
-    elif [[ "${CHANNEL}" == "publicdev" ]]; then
-      echo "No dev releases found for ${INSTALL_NAME}." >&2
-    else
-      echo "No preview releases found for ${INSTALL_NAME}." >&2
-    fi
+  if ! capture_installer_step_output "Fetching ${TAG} release metadata" RELEASE_JSON fetch_release_metadata_with_retry "${API_URL}" "${INSTALL_NAME}"; then
     exit 1
   fi
 fi

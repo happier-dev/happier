@@ -146,6 +146,7 @@ test('install.sh prints a stable-channel missing message when stable tag is abse
     curlStubPath,
     `#!/usr/bin/env bash
 set -euo pipefail
+printf '\\n404'
 exit 22
 `,
     'utf8',
