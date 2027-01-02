@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { expect, onTestFinished } from 'vitest';
 import { readStoredCredentialsForServerId, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema, type AgentRuntimeDaemonServiceRequestV1, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -63,7 +64,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
     & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'accountActionEncryptionMode' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'additionalAccountCredentials' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
-      freshRequesterCustody?: true;
+      freshRequesterCustody?: true; useInstalledConnectedServiceCredentialApi?: true;
       unassociatedDirectoryName?: string;
       /** The sign-in this installation itself holds, when that isn't the person's own. */
       installedSignIn?: (installationId: string) => StoredCredentials | Promise<StoredCredentials>;
@@ -187,6 +188,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     await skillStore.releaseSkillSessionDirs(sessionId);
     await skillStore.collectSkillCache({ libraryDigests: [] });
   });
+  const installedConnectedServiceApi = requesterOptions?.useInstalledConnectedServiceCredentialApi
+    ? createConnectedServiceCredentialApi(daemonCredentials) : null;
   const daemonParams: Parameters<typeof startDaemonSessionControlRuntime>[0] = { machineId: 'machine', serverId, serverBaseUrl: serverUrl,
     resolveSessionSpawnDirectTargetTransport: requesterOptions?.resolveSessionSpawnDirectTargetTransport,
     externalSessionHostOperationOwner: requesterOptions?.externalSessionHostOperationOwner,
@@ -213,7 +216,10 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support,
     requesterSessionCustodyServerId: requesterOptions?.requesterSessionCustodyServerId,
     externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials,
-    api: { getOrCreateSession: requesterOptions?.getOrCreateSession } as never,
+    api: { getOrCreateSession: requesterOptions?.getOrCreateSession,
+      ...(installedConnectedServiceApi
+        ? { getAccountEncryptionMode: installedConnectedServiceApi.getAccountEncryptionMode.bind(installedConnectedServiceApi) } : {}),
+    } as never,
     deviceLocalSecretStorage,
     pluginRuntimeController: plugin.controller, connectedServiceRuntimeRegistry,
     daemonSessionMutationCustody: { stageTranscriptMessage: async () => { throw new Error('No transcript mutation'); },

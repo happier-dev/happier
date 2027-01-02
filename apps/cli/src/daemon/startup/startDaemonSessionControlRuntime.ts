@@ -2869,6 +2869,7 @@ export async function startDaemonSessionControlRuntime(
           if (!profile || profile.revisionSemantics !== 'revisioned') continue;
           const material = await readQualifiedConnectedAccountCredentialMaterial({
             credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+            savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
             account: profile.ref,
             requestPurpose: 'connected-accounts:usage-persistence',
             getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
@@ -8138,6 +8139,7 @@ export async function startDaemonSessionControlRuntime(
               withSessionAccountHome(accountContext, async () => {
                 const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
                 const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials,
+                  savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                   account: { service, accountId: input.profileId },
                   getAccountEncryptionMode: signal => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
                   signal: input.signal });
@@ -9706,6 +9708,7 @@ export async function startDaemonSessionControlRuntime(
             if (!service) return null;
             const material = await readQualifiedConnectedAccountCredentialMaterial({
               credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+              savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
               account: { service, accountId: profileId },
               requestPurpose: 'connected-accounts:auth-group',
               getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
@@ -10742,6 +10745,7 @@ export async function startDaemonSessionControlRuntime(
               // A transport failure must reach the scheduler's retry owner, never a legacy fallback.
               const material = await readQualifiedConnectedAccountCredentialMaterial({
                 credentials, account: { service, accountId: profileId },
+                savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                 requestPurpose: 'connected-accounts:quota-qualification',
                 getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(
                   accountContext?.api ?? params.api, { signal },
@@ -17134,6 +17138,7 @@ export async function startDaemonSessionControlRuntime(
                 },
                 resolveProviderAccountIdentity: async profileId => {
                   const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials,
+                    savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                     account: { service: observation.service, accountId: profileId }, requestPurpose: 'connected-accounts:auth-group',
                     getAccountEncryptionMode: signal => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
                   });
@@ -20089,6 +20094,7 @@ export async function startDaemonSessionControlRuntime(
                   if (!service) return null;
                   const material = await readQualifiedConnectedAccountCredentialMaterial({
                     credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+                    savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                     account: { service, accountId: profileId },
                     requestPurpose: 'connected-accounts:auth-group',
                     getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
@@ -20197,6 +20203,7 @@ export async function startDaemonSessionControlRuntime(
                 if (!service || !binding?.credentialRevision) return null;
                 const material = await readQualifiedConnectedAccountCredentialMaterial({
                   credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+                  savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                   account: { service, accountId: source.profileId }, requestPurpose: 'connected-accounts:usage-persistence',
                   getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
                 });
