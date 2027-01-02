@@ -50,7 +50,7 @@ export function shouldSchedulePresentationNoticeRetirement(notice: PresentationN
 
 // One notice at a time holds a place: it carries a control or is sticky. Plain transient messages stand beside it and
 // beside each other, so a passing message never takes an Undo away.
-function holdsPlace(notice: PresentationNotice): boolean {
+export function holdsPlace(notice: PresentationNotice): boolean {
     return Boolean(notice.sticky || notice.undo || notice.action || notice.approval);
 }
 const EMPTY_NOTICES: readonly PresentationNotice[] = [];

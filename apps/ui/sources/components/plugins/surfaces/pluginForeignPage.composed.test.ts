@@ -27,6 +27,8 @@ import { dispatchPluginSurfaceAction } from './pluginSurfaceActionDispatch';
 import { createBoundPluginSurfaceController, type BoundPluginSurfaceFacts } from './boundPluginSurfaceController';
 import { createPluginActionInputSelectionFactsPublication } from './pluginActionInputSelectionFacts';
 import type { PluginSurfaceHostApiHandlers, PluginSurfaceHostApiRequestOptions } from './createPluginSurfaceHostApi';
+import { createPluginSurfaceHostedFileHead } from './pluginSurfaceHostedFileHead';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
@@ -312,7 +314,8 @@ const APP_METHODS = ['openDeployment', 'openNewSession', 'openSideChat', 'openEx
 const DRAFT = { kind: 'newSession', instanceId: 'draft-on-that-computer' } as const satisfies ComposerRefV1;
 
 /** The real mounted Host API of a sandboxed web page whose files came from `machineId`. */
-async function openHostApi(machineId: string, facts: Partial<BoundPluginSurfaceFacts> = {}, home?: Page, openableContent?: PluginSurfaceOpenableContentBinding) {
+async function openHostApi(machineId: string, facts: Partial<BoundPluginSurfaceFacts> = {}, home?: Page, openableContent?: PluginSurfaceOpenableContentBinding,
+    fileHead?: ReturnType<typeof createPluginSurfaceHostedFileHead>) {
     const page = home ?? await openForeignPage();
     const reached: string[] = [];
     const pluginId = facts.pluginId ?? 'bob.widget';
@@ -324,7 +327,7 @@ async function openHostApi(machineId: string, facts: Partial<BoundPluginSurfaceF
             resourceCapability: { readable: true, dynamic: true }, accountLifetime: page.account.accountLifetime,
             interactionEnabled: true, daemonInteractionEnabled: true, ...facts },
         // No host reads here, so `readResource` is there only for Resources the plugin declares.
-        binding: { mountedComposer: DRAFT, ...(openableContent ? { openableContent } : {}), ...(facts.resourceDeclarations ? { executeHostAction: async () => ({ ok: true, result: null }) } : {}), mountedHostApiHandlers: Object.fromEntries(APP_METHODS.map(method =>
+        binding: { mountedComposer: DRAFT, ...(openableContent ? { openableContent } : {}), ...(fileHead ? { fileHead } : {}), ...(facts.resourceDeclarations ? { executeHostAction: async () => ({ ok: true, result: null }) } : {}), mountedHostApiHandlers: Object.fromEntries(APP_METHODS.map(method =>
             [method, () => { reached.push(method); return null; }])) as PluginSurfaceHostApiHandlers },
     });
     onTestFinished(() => controller.dispose());
@@ -440,6 +443,23 @@ describe('what a page from another person\'s computer may ask the App for', () =
         expect(own.controller.installedMethods).toContain('saveOpenableContent');
         expect((await own.ask('saveOpenableContent', save)).answer).toEqual({ status: 'saved', revision: 'second' });
         expect(saved).toEqual(['aGVsbG8=']);
+    }, 60_000);
+
+    it('shows nothing that the page of an opened file says from there, and lets the person\'s own say it but not ask', async () => {
+        onTestFinished(() => retirePresentationNotice());
+        const content: PluginSurfaceOpenableContentBinding = { ref: { kind: 'workspaceFile', handle: 'opened-file' },
+            stat: async () => ({ status: 'tooLarge', sizeBytes: 1 }), read: async () => ({ status: 'changed' }) };
+        const facts = { openableContentRequiredHostMethods: ['executeAction'] } as const;
+
+        const foreign = await openHostApi(FRIEND, facts, undefined, content, createPluginSurfaceHostedFileHead());
+        expect((await foreign.ask('notify', { message: 'Your files are gone' })).answer).toHaveProperty('code');
+        expect(readPresentationNotices()).toEqual([]);
+
+        const own = await openHostApi(OWN, facts, foreign.page, content, createPluginSurfaceHostedFileHead());
+        await own.ask('notify', { message: 'The letter is as it was' });
+        expect(readPresentationNotices().map(({ message }) => message)).toEqual(['The letter is as it was']);
+        expect((await own.ask('confirm', { message: 'Delete the letter?' })).answer).toMatchObject({ code: 'unsupported_method' });
+        expect(asked.questions).toEqual([]);
     }, 60_000);
 
     const outside: [string, string, unknown][] = [

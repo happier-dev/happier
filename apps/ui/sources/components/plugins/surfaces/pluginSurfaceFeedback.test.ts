@@ -2,6 +2,7 @@ import {
     type PluginUiSurfaceContextV1,
     type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,7 +59,9 @@ const { createCanonicalPluginReactNativeHostApiAdapter } = await import(
 );
 const { createAppPageActionHostApi: createPluginSurfaceActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
 const {
+    publishPresentationNotice,
     readPresentationNotice,
+    readPresentationNotices,
     retirePresentationNotice,
 } = await import('@/components/sessions/presentation/presentationNotices');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
@@ -115,7 +118,7 @@ const canonicalSurface = createPluginSurfaceContextFixture({
  * with a real user decision.
  */
 function createMountedSurface(isCurrent?: () => boolean, dangerLevel: PluginProjectedActionV2['dangerLevel'] = 'writesLocal', actionLocalId = 'update', lifetimeSignal?: AbortSignal,
-    review?: Pick<PluginProjectedActionV2, 'confirmation' | 'inputHints'>) {
+    review?: Pick<PluginProjectedActionV2, 'confirmation' | 'inputHints'>, accountLifetime?: ServerAccountScopeLifetime) {
     const action = PluginProjectedActionV2Schema.parse({
         pluginId: surfaceContext.pluginId, id: actionLocalId, occurrenceId: 'occurrence-1', title: 'Update preview',
         dangerLevel, scopes: ['global'], surfaces: ['ui'],
@@ -134,6 +137,7 @@ function createMountedSurface(isCurrent?: () => boolean, dangerLevel: PluginProj
         },
         ...(isCurrent ? { isCurrent } : {}),
         ...(lifetimeSignal ? { resourceLifetimeSignal: lifetimeSignal } : {}),
+        ...(accountLifetime ? { accountLifetime } : {}),
     });
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
         surface: canonicalSurface,
@@ -142,6 +146,17 @@ function createMountedSurface(isCurrent?: () => boolean, dangerLevel: PluginProj
         installedMethods: host.installedMethods,
     });
     return { host, adapter, action };
+}
+
+/** The signed-in Account a page belongs to, until the person leaves it or its Home. */
+function createAccount() {
+    const cancels = new Set<() => void>();
+    let current = true;
+    const lifetime: ServerAccountScopeLifetime = {
+        scope: { serverId: 'home', accountId: 'me' }, isCurrent: () => current,
+        onRetire(cancel) { cancels.add(cancel); return { dispose() { cancels.delete(cancel); } }; },
+    };
+    return { lifetime, waiting: () => cancels.size, leave() { current = false; for (const cancel of [...cancels]) cancel(); } };
 }
 
 /**
@@ -401,11 +416,53 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         adapter.dispose();
     });
 
-    it('retires its notice when the surface retires', async () => {
-        const { host, adapter } = createMountedSurface();
-        await adapter.api.notify('Still working');
-        expect(readPresentationNotice()).not.toBeNull();
+    it('lets a plain notice stand when its page closes, and says nothing more for that page', async () => {
+        const account = createAccount();
+        const { host, adapter } = createMountedSurface(undefined, undefined, undefined, undefined, undefined, account.lifetime);
+        await adapter.api.notify('Letter to our shops is as it was');
+        host.dispose?.();
+        expect(readPresentationNotices().map(notice => notice.message)).toEqual(['Letter to our shops is as it was']);
+        await expect(adapter.api.notify('Too late')).rejects.toMatchObject({ code: 'stale_surface' });
+        expect(readPresentationNotices()).toHaveLength(1);
+        adapter.dispose();
 
+        // The same page opened again says its own notice beside the one that still stands.
+        const again = createMountedSurface(undefined, undefined, undefined, undefined, undefined, account.lifetime);
+        await again.adapter.api.notify('Open day is as it was');
+        expect(readPresentationNotices().map(notice => notice.message)).toEqual(['Letter to our shops is as it was', 'Open day is as it was']);
+        again.host.dispose?.();
+        again.adapter.dispose();
+        // Nothing waits for the Account any more once the notices have gone.
+        retirePresentationNotice();
+        expect(account.waiting()).toBe(0);
+    });
+
+    it('takes a notice that offers a step away with its page', async () => {
+        const { host, adapter } = createMountedSurface(undefined, undefined, undefined, undefined, undefined, createAccount().lifetime);
+        await adapter.api.notify('Task deleted');
+        publishPresentationNotice({ ...readPresentationNotice()!, undo: { label: 'Undo', run() {} } });
+        host.dispose?.();
+        expect(readPresentationNotice()).toBeNull();
+        adapter.dispose();
+    });
+
+    it.each(['while the page is open', 'after the page has closed'])('takes its notice away at once when the Account or Home changes %s', async (when) => {
+        const account = createAccount();
+        const { host, adapter } = createMountedSurface(undefined, undefined, undefined, undefined, undefined, account.lifetime);
+        await adapter.api.notify('Letter to our shops is as it was');
+        if (when === 'after the page has closed') host.dispose?.();
+        expect(readPresentationNotice()).not.toBeNull();
+        account.leave();
+        expect(readPresentationNotice()).toBeNull();
+        host.dispose?.();
+        adapter.dispose();
+    });
+
+    it('takes its notice away with a page that closes because the Account has gone', async () => {
+        const account = createAccount();
+        const { host, adapter } = createMountedSurface(undefined, undefined, undefined, undefined, undefined, { ...account.lifetime, onRetire: () => ({ dispose() {} }) });
+        await adapter.api.notify('Letter to our shops is as it was');
+        account.leave();
         host.dispose?.();
         expect(readPresentationNotice()).toBeNull();
         adapter.dispose();

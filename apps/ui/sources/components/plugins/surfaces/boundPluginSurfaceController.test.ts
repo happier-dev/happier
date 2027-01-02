@@ -4719,6 +4719,19 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(fileHead.read()).toBeNull();
     });
 
+    it('opens and reads a file whose page asks for nothing and has no head while the computer is off', async () => {
+        const ref = { kind: 'workspaceFile' as const, handle: 'opened_file' };
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, rendererKind: 'hostedWeb', interactionEnabled: true, daemonInteractionEnabled: false },
+            binding: { openableContent: { ref,
+                stat: async () => ({ status: 'tooLarge' as const, sizeBytes: 1 }), read: async () => ({ status: 'changed' as const }) } },
+        });
+        onTestFinished(() => viewer.dispose());
+        expect([...viewer.installedMethods].sort()).toEqual(['context', 'presentActionFailure', 'readOpenableContent', 'statOpenableContent']);
+        await expect(Promise.resolve(viewer.hostApi.handleRequest(request('statOpenableContent', { ref })))).resolves.toEqual({ status: 'tooLarge', sizeBytes: 1 });
+        await expect(Promise.resolve(viewer.hostApi.handleRequest(request('readOpenableContent', { ref, expectedRevision: 'opened' })))).resolves.toEqual({ status: 'changed' });
+    });
+
     it('takes what is pointed at in a kept file, and offers it no head of its own', async () => {
         const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
         const pointedAt = createPluginSurfaceHostedFileHead({ presses: false });

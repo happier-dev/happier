@@ -14,12 +14,14 @@ import { typedWordsOnDevice } from '../../../../../../packages/plugins/document-
 import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { clearPluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded,
     replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/hostApi';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { createPluginSurfaceHostedFileHead } from './pluginSurfaceHostedFileHead';
 import type { PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
 
 // The browser's own store takes no backslash in a key.
@@ -65,7 +67,7 @@ async function openPage(letter: ReturnType<typeof createLetter>, scope = NORA, m
             accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             openableContentRequiredHostMethods: renderer.requiredHostMethods,
         },
-        binding: { openableContent: letter.content },
+        binding: { openableContent: letter.content, fileHead: createPluginSurfaceHostedFileHead() },
     });
     const { api: host, dispose } = createCanonicalPluginReactNativeHostApiAdapter({
         surface: createPluginSurfaceContextFixture({ target: { kind: 'app' },
@@ -92,7 +94,7 @@ async function openPage(letter: ReturnType<typeof createLetter>, scope = NORA, m
     const close = () => { dispose(); controller.dispose(); };
     onTestFinished(close);
     return {
-        controller, typing, words,
+        controller, host, typing, words,
         typed: () => typing.get().drafts.map(draft => draft.typed),
         async type(text: string) {
             await typing.begin(place, 'Greeting');
@@ -155,6 +157,15 @@ it('gives words typed in a file back after a reload and forgets them after Save'
     await vi.waitFor(() => expect(keptOnDevice()).toEqual([]));
 
     expect(await (await openPage(letter)).words.read()).toBeNull();
+});
+
+it('says in the App what a file page tells the person, also once another file has taken its place', async () => {
+    onTestFinished(() => retirePresentationNotice());
+    const page = await openPage(createLetter());
+    await page.host.notify('Letter to our shops is as it was');
+    page.close();
+    await expect(page.host.notify('Said too late')).rejects.toBeDefined();
+    expect(readPresentationNotices().map(({ message }) => message)).toEqual(['Letter to our shops is as it was']);
 });
 
 it('keeps the words of two Homes, two Accounts and two files apart', async () => {

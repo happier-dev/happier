@@ -22,7 +22,7 @@ import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions/int
 import { INTERNAL_TASK_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { canSkipHeldTaskDeletionQuestion, readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
 import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
@@ -42,8 +42,11 @@ import { resolvePluginUiClientExecutablePlatform, type PluginUiProjectionModel }
 import { readSourceTaskTransitionOperandFormatter } from '@/components/approvals/sourceTaskTransitionOperandNames';
 import { formatWorkItemTransitionOperand, readWorkItemTransitionSubject } from '@/components/boards/model/workItemTransitionNames';
 import {
+    holdsPlace,
     publishPresentationNotice,
+    readPresentationNotices,
     retirePresentationNotice,
+    subscribePresentationNotices,
     type PresentationNoticeSeverity,
 } from '@/components/sessions/presentation/presentationNotices';
 
@@ -113,6 +116,8 @@ export type CreatePluginSurfaceFeedbackHandlersInput = Readonly<{
     /** The surface whose retirement retires this plugin's pending feedback. */
     surfaceId: string;
     accountScope?: ServerAccountScope;
+    /** The Account the page belongs to; its notices never outlast it. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /**
      * The mount's admitted UI projection, used only to resolve the author's
      * declared Action-confirmation wording for the current locale.
@@ -445,10 +450,13 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     };
 }
 
+// Two pages of one contribution share a surface id, and a notice can outlast its page.
+let noticeSequence = 0;
+
 export function createPluginSurfaceFeedbackHandlers(
     input: CreatePluginSurfaceFeedbackHandlersInput,
 ): PluginSurfaceFeedbackHandlers {
-    let sequence = 0;
+    const accountLifetime = input.accountLifetime ? readServerAccountScopeOwnerLifetime(input.accountLifetime) : null;
     let disposed = false;
     const publishedKeys = new Set<string>();
     const isCurrent = (): boolean => !disposed && input.isCurrent?.() !== false;
@@ -473,10 +481,18 @@ export function createPluginSurfaceFeedbackHandlers(
         const message = readMessage(payload);
         if (!message) return invalidPayload('plugin_surface_notify_message_invalid');
         if (!isCurrent()) return staleSurface();
-        sequence += 1;
-        const key = `plugin-surface:${input.surfaceId}:${sequence}`;
+        noticeSequence += 1;
+        const key = `plugin-surface:${input.surfaceId}:${noticeSequence}`;
         publishedKeys.add(key);
         publishPresentationNotice({ key, message, severity: readSeverity(payload) });
+        if (accountLifetime) {
+            const retirement = accountLifetime.onRetire(() => retirePresentationNotice(key));
+            const unsubscribe = subscribePresentationNotices(() => {
+                if (readPresentationNotices().some((notice) => notice.key === key)) return;
+                unsubscribe();
+                retirement.dispose();
+            });
+        }
         return null;
     };
 
@@ -555,7 +571,11 @@ export function createPluginSurfaceFeedbackHandlers(
             // made. Then abort, which dismisses a dialog still on screen.
             disposed = true;
             retirement.abort();
-            for (const key of publishedKeys) retirePresentationNotice(key);
+            // A plain notice keeps its usual short time after the page, as long as its Account is the current one.
+            const staysAfterPage = accountLifetime?.isCurrent() === true;
+            for (const notice of readPresentationNotices()) {
+                if (publishedKeys.has(notice.key) && (!staysAfterPage || holdsPlace(notice))) retirePresentationNotice(notice.key);
+            }
             publishedKeys.clear();
         },
     });

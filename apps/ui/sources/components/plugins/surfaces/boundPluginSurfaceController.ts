@@ -1098,6 +1098,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     if (fileHead) {
         viewerMethods.add('setHead');
         if (fileHead.handlers.onHeadPress) viewerMethods.add('onHeadPress');
+        // Offered, never declared: a declared method would keep the page shut in an App without it.
+        viewerMethods.add('notify');
     }
 
     // Semantic mount handlers are derived only after this controller owns the

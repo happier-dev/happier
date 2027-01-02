@@ -4292,6 +4292,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         pluginUiProjection: input.pluginUiProjection,
         surfaceId: input.surfaceContext.surfaceId,
         accountScope: input.actionAccountLifetime?.scope,
+        accountLifetime: input.accountLifetime,
         resolveActionPolicy: (reference) => {
             const identity = normalizePluginUiMountedContributedActionReferenceV1({
                 callerPluginId: input.surfaceContext.pluginId,
@@ -4570,6 +4571,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                     if (method === 'context') continue;
                     const handler = method === 'executeAction' ? executeAction
                         : method === 'writeClipboard' || method === 'deviceState' ? localHostHandlers[method]
+                        : method === 'notify' ? feedback.notify
                         : method === 'selectActionInput' ? machineHandlers.selectActionInput : mounted[method];
                     if (handler) handlers[method] = handler;
                 }
