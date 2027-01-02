@@ -5244,6 +5244,81 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(composer).toMatch(/^Next: .*[Rr](eboot|estart)/);
             expect(composer).not.toMatch(/\d/);
         });
+
+        describe('the numbers on Home and in the Inbox', () => {
+            async function renderNumbers() {
+                const { HubStatusLine } = await import('@/components/hub/header/HubStatusLine');
+                const { HubAttentionSection } = await import('@/components/hub/HubAttentionSection');
+                const { InboxPopoverContent } = await import('@/components/inbox/InboxPopover');
+                const { InboxView } = await import('@/components/navigation/shell/InboxView');
+                const { router } = await import('expo-router');
+                const push = vi.mocked(router.push);
+                push.mockClear();
+                const openInbox = vi.fn();
+                const screen = await renderScreen(<ActivityPersonalSessionMembershipProvider enabled><InboxSummaryProvider>
+                    <HubStatusLine home={() => null} /><HubAttentionSection />
+                    <InboxPopoverContent close={() => {}} onOpenInbox={openInbox} /><InboxView />
+                </InboxSummaryProvider></ActivityPersonalSessionMembershipProvider>);
+                const attention = 'settings-overview-attention.inbox';
+                return { screen, push, openInbox, says: () => ({
+                    statusLine: screen.findByTestId('home-hub.status.inbox')?.props.accessibilityLabel ?? null,
+                    attention: screen.findAll(node => node.props.testID === attention && typeof node.props.title === 'string')[0]?.props.title ?? null,
+                    popover: screen.findByTestId('inbox.popover.count')?.props.children ?? null,
+                    tab: screen.findByTestId('inbox.view:needs_you')?.props.accessibilityLabel ?? null,
+                }) };
+            }
+            const settled = { statusLine: '5 waiting in your Inbox', attention: '5 waiting in your Inbox', popover: '5', tab: 'Needs you 5' };
+
+            it.each(['Sessions', 'Workflow Runs'] as const)('say that something waits, and how much only once the %s are read', async source => {
+                const held = createDeferred<void>();
+                const started = createDeferred<void>();
+                const hold = async () => { started.resolve(); await held.promise; };
+                answerSessions({ before: source === 'Sessions' ? hold : undefined });
+                listRuns.mockImplementation(async () => {
+                    if (source === 'Workflow Runs') await hold();
+                    return page([]);
+                });
+                try {
+                    const { screen, says, push } = await renderNumbers();
+                    await started.promise;
+                    for (const count of [1, 2, 5]) {
+                        await arrive(waitingSessions(count));
+                        await vi.waitFor(() => expect(says()).toEqual({ statusLine: 'Open Inbox', attention: 'Inbox', popover: null, tab: 'Needs you' }));
+                    }
+                    // What waits can be opened meanwhile.
+                    await screen.pressByTestIdAsync('home-hub.status.inbox');
+                    await screen.pressByTestIdAsync('settings-overview-attention.inbox.action');
+                    expect(push.mock.calls).toEqual([['/inbox'], ['/inbox']]);
+
+                    await act(async () => held.resolve());
+                    await vi.waitFor(() => expect(says()).toEqual(settled));
+                } finally {
+                    held.resolve();
+                }
+            });
+
+            it.each(['holds more Workflow Runs', 'refuses the Workflow Runs'] as const)('stand as far as known when the Home %s, and through a later read', async never => {
+                answerSessions();
+                listRuns.mockImplementation(async () => {
+                    if (never === 'refuses the Workflow Runs') throw new Error('The Home refuses this read');
+                    return { ...page([]), nextCursor: 'more-runs' };
+                });
+                const { says } = await renderNumbers();
+                await vi.waitFor(() => expect(says()).toEqual(settled));
+
+                const held = createDeferred<void>();
+                const started = createDeferred<void>();
+                try {
+                    listRuns.mockImplementation(async () => { started.resolve(); await held.promise; return page([]); });
+                    await act(async () => publishHomeAccountChange(appliedSnapshot().serverId));
+                    await started.promise;
+                    await act(async () => { await flushHookEffects(); });
+                    expect(says()).toEqual(settled);
+                } finally {
+                    held.resolve();
+                }
+            });
+        });
     });
 
     it.each(['accepted', 'refused', 'superseded'] as const)('marks a Workflow failure via Mark all when %s', async outcome => {

@@ -39,6 +39,8 @@ export type HomeAttention = Readonly<{
     /** A way to help, while no question waits. */
     way: Readonly<{ entry: AccountNoticeArtifact; serverId: string }> | null;
     otherCount: number | null;
+    /** `otherCount` still grows: others wait, how many is not known yet. */
+    otherCountLoading?: true;
     incomplete: boolean;
 }>;
 
@@ -53,7 +55,7 @@ export function useHomeAttention(presented = true, shownAccountCauseKeys?: Reado
     const layoutActive = useLayoutPresentationActive();
     const focused = useIsFocused();
     const visible = layoutActive && focused && presented;
-    const { needsYouCount } = useSharedInboxSummary(visible, { exactArtifactCounts: true });
+    const { needsYouCount, needsYouLoading } = useSharedInboxSummary(visible, { exactArtifactCounts: true });
     const { rows: accountCauses } = useInboxAccountCauses();
     const shownAccountCount = React.useMemo(() => shownAccountCauseKeys?.size
         ? accountCauses.filter(({ key }) => shownAccountCauseKeys.has(key)).length : 0,
@@ -138,6 +140,7 @@ export function useHomeAttention(presented = true, shownAccountCauseKeys?: Reado
         question, way,
         otherCount: needsYouCount === null ? null
             : Math.max(0, needsYouCount - shownAccountCount - Number(question !== null && countedQuestion || way !== null)),
+        ...(needsYouLoading ? { otherCountLoading: needsYouLoading } : {}),
         incomplete: needsYouCount === null || incomplete,
     };
 }

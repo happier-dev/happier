@@ -45,8 +45,8 @@ const OpenInboxPopoverContent = React.memo(function OpenInboxPopoverContent(prop
     const { close, onOpenInbox } = props;
     const openInbox = React.useCallback(() => { close(); onOpenInbox(); }, [close, onOpenInbox]);
     const openUpdates = React.useCallback(() => { close(); onOpenInbox(inboxViewHref('updates')); }, [close, onOpenInbox]);
-    // The number the rail badge that opened this shows: everything in the Inbox.
-    const inboxCount = model.artifactSource.phase === 'current' ? countInbox(model) : null;
+    // Everything in the Inbox, once its first read no longer adds to it.
+    const inboxCount = !model.needsYouLoading && model.artifactSource.phase === 'current' ? countInbox(model) : null;
     const header = (
         <View style={styles.header}>
             <Text accessibilityRole="header" style={styles.title}>{t('tabs.inbox')}</Text>

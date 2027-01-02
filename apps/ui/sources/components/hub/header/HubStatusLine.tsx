@@ -31,18 +31,21 @@ export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     const inbox = useSharedInboxSummary(true, { exactArtifactCounts: !props.inboxPresented });
     const router = useRouter();
     const openInbox = React.useCallback(() => router.push('/inbox'), [router]);
-    return <HubStatusLineView working={summary.workingCount} inbox={inbox.needsYouCount} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} onTakeTour={props.empty && tourUnread ? takeTour : undefined} isDataReady={summary.isDataReady} home={props.home} />;
+    return <HubStatusLineView working={summary.workingCount} inbox={inbox.needsYouCount} inboxLoading={inbox.needsYouLoading} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} onTakeTour={props.empty && tourUnread ? takeTour : undefined} isDataReady={summary.isDataReady} home={props.home} />;
 });
 
 /**
  * The line as drawn for given counts (the `/dev/home` fixture draws it too): what is working and
  * what waits in the Inbox, then which Home this is. With nothing running and nothing waiting it says
- * so, then the Home and where it lives in full (J1). An Inbox count still being read is left out.
+ * so, then the Home and where it lives in full (J1). While the Inbox is read for the first time, its link
+ * names it without a number.
  */
 export function HubStatusLineView(props: Readonly<{
     working: number;
     /** The Inbox's Needs you count; `null` while it is still being read. */
     inbox: number | null;
+    /** `inbox` still grows: something waits, how much is not known yet. */
+    inboxLoading?: boolean;
     /** The attention section or open brief already presents the Inbox count. */
     inboxPresented?: boolean;
     onOpenInbox?: () => void;
@@ -54,7 +57,7 @@ export function HubStatusLineView(props: Readonly<{
     const { working } = props;
     const inbox = props.inbox ?? 0;
     const idle = working === 0 && inbox === 0;
-    const inboxLabel = t('homeIndex.inboxWaiting', { count: inbox });
+    const inboxLabel = props.inboxLoading ? t('inbox.openInbox') : t('homeIndex.inboxWaiting', { count: inbox });
     return (
         <View testID="home-hub.status" style={styles.line}>
             {props.onTakeTour ? (

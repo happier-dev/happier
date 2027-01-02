@@ -121,7 +121,8 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
         else router.replace({ pathname: '/inbox', params: { view } } as never);
     }, [router, view]);
     const open = React.useCallback((route: string) => { router.push(route as never); }, [router]);
-    const needsYouCount = countInboxNeedsYou(model);
+    // While the Inbox is read for the first time its rows arrive, and no number grows with them.
+    const needsYouCount = model.needsYouLoading ? 0 : countInboxNeedsYou(model);
     const updatesCount = countInboxUpdates(model);
     const mentionsCount = countInboxMentions(model);
     const mentionsBadge = model.discussionAttention.coverage === 'partial' ? `${mentionsCount}+` : String(mentionsCount);

@@ -69,19 +69,18 @@ export type AttentionContent = Readonly<{ key: string; content: React.ReactNode 
 
 /**
  * Home shows the Inbox's first question and says how many other items Needs you holds, the view Review opens;
- * unread Updates wait for nobody. The shared census finishes while the count is visible; an unfinished count
- * stays hidden.
+ * unread Updates wait for nobody. While the Inbox is read for the first time the row names it without a number.
  */
-function useInboxNeedingAttention({ question, way, otherCount: count }: HomeAttention, review: () => void): (AttentionItem | AttentionContent)[] {
+function useInboxNeedingAttention({ question, way, otherCount: count, otherCountLoading }: HomeAttention, review: () => void): (AttentionItem | AttentionContent)[] {
     const { theme } = useUnistyles();
     const asks = question !== null || way !== null;
     const others = React.useMemo(() => count !== null && count > 0 ? [{
         key: 'inbox',
         mark: <Icon name="chat-circle" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-        title: asks ? t('inbox.work.question.more', { count }) : t('homeIndex.inboxWaiting', { count }),
+        title: otherCountLoading ? t('tabs.inbox') : asks ? t('inbox.work.question.more', { count }) : t('homeIndex.inboxWaiting', { count }),
         actionLabel: t('settingsOverview.review'),
         onAction: review,
-    }] : [], [asks, count, review, theme.colors.text.secondary]);
+    }] : [], [asks, count, otherCountLoading, review, theme.colors.text.secondary]);
     return question ? [{ key: 'question', content: <HubQuestionRow question={question} /> }, ...others]
         : way ? [{ key: 'way', content: <HubWayRow key={way.entry.artifact.id} way={way} /> }, ...others] : others;
 }
