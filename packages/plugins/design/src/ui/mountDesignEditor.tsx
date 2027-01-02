@@ -1865,7 +1865,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         target: 'repoSaveBasis' in pin ? { ...target, ...pin, frameRevision: frame.frameRevision,
           viewportId: frame.viewportId, modeId: frame.modeId } : designCanvasNodeRef(saved.work, pin, target), note }, { ...options, host: input.hostApi });
       if (!root || input.signal.aborted) return;
-      input.onStatus(result.handoff.outcome);
+      // The feedback composer keeps and settles its own approval receipt.
+      if (!result.handoff.approvalPending) input.onStatus(result.handoff.outcome);
       return result;
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'));

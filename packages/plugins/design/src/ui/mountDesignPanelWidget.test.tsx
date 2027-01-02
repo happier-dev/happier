@@ -4869,7 +4869,7 @@ describe('Design Panel journeys from the mounted card', () => {
         if (cause === 'unavailable') {
             expect(applyComposer).not.toHaveBeenCalled();
             await card.click('Open Session');
-            expect(openSideChat).toHaveBeenCalledExactlyOnceWith({ kind: 'existing', ...targetSession }, expect.anything());
+            expect(openSideChat).toHaveBeenCalledExactlyOnceWith({ kind: 'existing', ...targetSession, record: null }, expect.anything());
         }
         refusing = false;
         await card.click('Change parts');
@@ -5214,7 +5214,7 @@ describe('Design Panel journeys from the mounted card', () => {
         await card.click('Explore again');
         expect(openSideChat).not.toHaveBeenCalled();
         await card.click('Open Session');
-        expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', ...targetSession }, expect.anything());
+        expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', ...targetSession, record: null }, expect.anything());
         expect(findVariantTab(card.element, 1)?.getAttribute('aria-label')).toContain('1 selected');
         expect(applyComposer).not.toHaveBeenCalled();
         expect(native.sends).toHaveLength(0);
@@ -5273,9 +5273,17 @@ describe('Design Panel journeys from the mounted card', () => {
         });
     });
 
-    it.each(['Select this part', 'Ask the agent about this', 'Comment'] as const)(
-        'uses the pressed part from the mounted card menu for %s', async label => {
-        const native = await createDesignMixFixture({ targetSession });
+    it.each([
+        { label: 'Select this part' },
+        { label: 'Ask the agent about this' },
+        { label: 'Ask the agent about this', decision: 'approve' },
+        { label: 'Ask the agent about this', decision: 'reject' },
+        { label: 'Comment' },
+    ] as const)('uses the pressed part from the mounted card menu for $label ($decision)', async ({ label, ...approval }) => {
+        const decision = 'decision' in approval ? approval.decision : undefined;
+        const decided = Promise.withResolvers<void>();
+        onTestFinished(() => decided.resolve());
+        const native = await createDesignMixFixture({ targetSession, requireHandoffApproval: Boolean(decision) });
         onTestFinished(native.dispose);
         const source = pinned('destination');
         const variants = [{ index: 0, status: 'completed', results: { variant: {
@@ -5284,6 +5292,14 @@ describe('Design Panel journeys from the mounted card', () => {
         const deviceValues = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
         const page = await mountJourney(runId, {
             async watchResource() { return { dispose() {} }; },
+            async readResource(reference) {
+                if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
+                    throw new Error('Unexpected Resource in this journey');
+                }
+                await decided.promise;
+                return { bytes: new TextEncoder().encode(JSON.stringify(native.readHandoffApproval(reference.input.artifactId))),
+                    contentType: 'application/json', digest: 'sha256:fixture' };
+            },
             async deviceState(request) {
                 if (request.operation === 'update') {
                     const prior = deviceValues.get(request.key);
@@ -5340,7 +5356,22 @@ describe('Design Panel journeys from the mounted card', () => {
             const send = page.element.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Send"]');
             expect(send?.disabled).toBe(false);
             await act(async () => send?.click());
-            expect(native.sends).toHaveLength(label === 'Comment' ? 0 : 1);
+            if (decision) {
+                const waiting = 'Waiting for approval before it is sent.';
+                expect(page.element.textContent).toContain(waiting);
+                expect(native.sends).toHaveLength(0);
+                await act(async () => {
+                    const result = await native.decideHandoff(decision);
+                    expect(result).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+                    decided.resolve();
+                });
+                expect.soft(page.element.textContent).not.toContain(waiting);
+                if (decision === 'reject') {
+                    expect.soft(page.element.textContent).toContain('Approval was declined.');
+                    expect(page.element.querySelector('textarea')).toHaveProperty('value', note);
+                }
+            }
+            expect(native.sends).toHaveLength(label === 'Comment' || decision === 'reject' ? 0 : 1);
             expect(native.proposals).toHaveLength(label === 'Comment' ? 1 : 0);
         }
     });
