@@ -546,7 +546,7 @@ export async function loadAdmittedRunnerAgentCommandCatalog(bootstrapFilePath: s
   return catalog;
 }
 
-async function resolveBundledAgentCommandBinding(commandRoot: string | undefined) {
+export async function resolveBundledAgentCommandBinding(commandRoot: string | undefined) {
   if (!commandRoot) return undefined;
   const [
     { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA },

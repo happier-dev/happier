@@ -8,6 +8,7 @@ import {
   isAgentCliCommandRoot,
   loadAdmittedRunnerAgentCommandCatalog,
   resolveAdmittedActionCliCommand,
+  resolveBundledAgentCommandBinding,
   resolvePluginCommandTmux,
   type CommandContext,
 } from '@/cli/commandRegistry';
@@ -707,30 +708,47 @@ async function dispatchSelectedCli(
           : formatHomeSignInAgain(readCliToolName()));
       return;
     }
-    if (subcommand && await failClosedReservedRootCommand(args, subcommand)) {
-      return;
-    }
     const interactiveTerminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     const isSingleUnknownWord = args.length === 1 && subcommand !== undefined
       && !subcommand.startsWith('-') && /^\S+$/u.test(subcommand.trim());
-    // An installed Agent can be withheld, for example while the Home can't be reached. That isn't an unknown command.
-    const withheldAgent = subcommand ? standaloneAgentCatalog?.unavailableAgentPluginsByBackendId?.[subcommand] : undefined;
-    if (subcommand && withheldAgent && !isHelpOrVersionRequest) {
-      const { describeUnavailableAgentPlugin, isPluginCensusHomeUnreachable } = await import('@/plugins/projection/registry/builtIn/enablement');
-      const startedBy = readStartedByArg(globalOptionArgs);
-      const agent = interactiveTerminal && !sessionStart && (!startedBy.present || startedBy.value === 'terminal')
-        && isPlainTerminalCommand(args) && isPluginCensusHomeUnreachable(withheldAgent)
-        ? (await import('@happier-dev/agents/manifest')).getAgentCore(subcommand)
-        : null;
-      const recovery = agent?.resume.terminalRecovery;
-      const terminalDetails = agent && recovery ? [
-        `To work now, run: ${agent.detectKey}`,
-        `When your Home is back, continue it in Happier from the same folder: ${readCliToolName()} ${agent.cliSubcommand} ${recovery.arguments}`,
-      ] : undefined;
-      await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand },
-        recovery ? `Couldn't reach your Home, so Happier can't start ${recovery.agentName} yet.`
-          : describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'),
-        terminalDetails);
+    const unavailableAgents = standaloneAgentCatalog?.unavailableAgentPluginsByBackendId;
+    if (subcommand && unavailableAgents && !isHelpOrVersionRequest) {
+      // The command index relates a CLI spelling to its backend's admission fact.
+      const agentId = unavailableAgents[subcommand] ? subcommand
+        : (await resolveBundledAgentCommandBinding(subcommand))?.implementationOwnerId ?? subcommand;
+      const withheldAgent = unavailableAgents[agentId];
+      if (withheldAgent) {
+        const { describeUnavailableAgentPlugin, isPluginCensusHomeUnreachable } = await import('@/plugins/projection/registry/builtIn/enablement');
+        let message = describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.');
+        const terminalDetails: string[] = [];
+        if (isPluginCensusHomeUnreachable(withheldAgent)) {
+          const { readBundledAgentPresentation } = await import('@happier-dev/agents/presentation');
+          const name = readBundledAgentPresentation(agentId)?.name;
+          if (name) message = `Couldn't reach your Home, so Happier can't start ${name} yet.`;
+
+          const startedBy = readStartedByArg(globalOptionArgs);
+          if (interactiveTerminal && !sessionStart && (!startedBy.present || startedBy.value === 'terminal')
+            && isPlainTerminalCommand(args)) {
+            const [{ getAgentCore }, { getAgentCliRuntimeSpec }] = await Promise.all([
+              import('@happier-dev/agents/manifest'),
+              import('@happier-dev/agents/cli/runtime'),
+            ]);
+            const agent = getAgentCore(agentId);
+            // Catalog launchers may have a detection key without a fixed native executable.
+            if (agent && getAgentCliRuntimeSpec(agentId)) {
+              terminalDetails.push(`To work now, run: ${agent.detectKey}`);
+              const resumeArguments = agent.resume.terminalRecovery?.arguments;
+              if (resumeArguments) {
+                terminalDetails.push(`When your Home is back, continue it in Happier from the same folder: ${readCliToolName()} ${subcommand} ${resumeArguments}`);
+              }
+            }
+          }
+        }
+        await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand }, message, terminalDetails);
+        return;
+      }
+    }
+    if (subcommand && await failClosedReservedRootCommand(args, subcommand)) {
       return;
     }
     const releasedAgent = await resolveReleasedRegistryAgentCommand(subcommand, signal);

@@ -8,14 +8,17 @@ import { describe, expect, it, vi } from 'vitest';
 
 describe('typed Agent start when the plugin census fails', () => {
   it.each([
-    { agent: 'claude', failure: 'network', interactive: true, showsRecovery: true },
-    { agent: 'claude', failure: 'timeout', interactive: true, showsRecovery: true },
-    { agent: 'claude', failure: 503, interactive: true, showsRecovery: true },
-    { agent: 'claude', failure: 403, interactive: true, showsRecovery: false },
-    { agent: 'claude', failure: 503, interactive: false, showsRecovery: false },
-    { agent: 'opencode', failure: 'network', interactive: true, showsRecovery: false },
-  ])('reports $agent census failure $failure in a terminal ($interactive)', async ({
-    agent, failure, interactive, showsRecovery,
+    { reason: 'recovers from a broken connection', agent: 'claude', failure: 'network', interactive: true, name: 'Claude', native: 'claude', continues: true },
+    { reason: 'recovers from a transport timeout', agent: 'claude', failure: 'timeout', interactive: true, name: 'Claude', native: 'claude', continues: true },
+    { reason: 'recovers from an unavailable Home', agent: 'claude', failure: 503, interactive: true, name: 'Claude', native: 'claude', continues: true },
+    { reason: 'preserves a Home refusal', agent: 'claude', failure: 403, interactive: true, name: null },
+    { reason: 'names the Agent without terminal hints in a script', agent: 'claude', failure: 503, interactive: false, name: 'Claude' },
+    { reason: 'recognizes a reserved provider placeholder', agent: 'codex', failure: 'network', interactive: true, name: 'Codex', native: 'codex' },
+    { reason: 'prints a native command independently of idless resume', agent: 'opencode', failure: 'network', interactive: true, name: 'OpenCode', native: 'opencode' },
+    { reason: 'resolves a command whose spelling differs from its backend id', agent: 'ohmypi', failure: 'network', interactive: true, name: 'Oh My Pi', native: 'omp' },
+    { reason: 'omits a native command for a configurable launcher', agent: 'custom-acp', failure: 'network', interactive: true, name: 'Custom ACP Agent' },
+  ])('$reason', async ({
+    agent, failure, interactive, name, native, continues,
   }) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-agent-recovery-copy-'));
     const app = fastify();
@@ -49,9 +52,16 @@ describe('typed Agent start when the plugin census fails', () => {
 
       expect(process.exitCode).toBe(1);
       const message = stderr.mock.calls.flat().join('\n');
-      expect(message).toContain(showsRecovery
-        ? "Couldn't reach your Home, so Happier can't start Claude yet." : "Couldn't check your plugins with your Home.");
-      expect(message.includes('To work now, run:')).toBe(showsRecovery);
+      expect(message).toContain(name
+        ? `Couldn't reach your Home, so Happier can't start ${name} yet.`
+        : "Couldn't check your plugins with your Home.");
+      expect(message.match(/To work now, run: ([^\s]+)/)?.[1]).toBe(native);
+      const continuation = 'When your Home is back, continue it in Happier from the same folder:';
+      if (continues) {
+        expect(message).toContain(`${continuation} happier claude --continue`);
+      } else {
+        expect(message).not.toContain(continuation);
+      }
     } finally {
       process.exitCode = originalExitCode;
       streams.forEach((stream, index) => {
