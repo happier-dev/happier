@@ -96,6 +96,10 @@ async function renderSignedIn() {
     );
 }
 
+function signedOutRoute() {
+    return <InjectedAuthProvider credentials={null}><Screen /></InjectedAuthProvider>;
+}
+
 let localStorage: ReturnType<typeof installLocalStorageMock> | undefined;
 afterEach(() => {
     resetServerProfilesRuntimeForTests();
@@ -128,7 +132,7 @@ describe('/restore (web phone)', () => {
             source: 'account-directory', descriptorAuthority: 'current_connection_observation',
         });
 
-        const screen = await renderScreen(<Screen />);
+        const screen = await renderScreen(signedOutRoute());
         await flushHookEffects();
         expect(screen.findAllByProps({ 'data-testid': 'RestoreScanComputerQrView' })).toHaveLength(1);
         expect(screen.findAllByProps({ 'data-testid': 'RestoreQrView' })).toHaveLength(0);
@@ -159,7 +163,7 @@ describe('/restore (web phone)', () => {
         const routeUrl = new URL(restorePath!, 'https://app.example.test');
         restoreRouteIngressState.params = Object.fromEntries(routeUrl.searchParams.entries());
 
-        await renderScreen(<Screen />);
+        await renderScreen(signedOutRoute());
 
         expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(
             pairingLink,
@@ -187,11 +191,11 @@ describe('/restore (web phone)', () => {
                 expiresAtMs: Date.now() + 60_000,
             },
         });
-        const screen = await renderScreen(<Screen />);
+        const screen = await renderScreen(signedOutRoute());
         const restorePath = buildHomeQrInviteRestoreRoutePath(pairingLink, 'add_home');
         const routeUrl = new URL(restorePath!, 'https://app.example.test');
         restoreRouteIngressState.params = Object.fromEntries(routeUrl.searchParams.entries());
-        await screen.update(<Screen />);
+        await screen.update(signedOutRoute());
 
         expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(pairingLink);
         const chrome = screen.getTextContent();
@@ -230,13 +234,13 @@ describe('/restore (web phone)', () => {
             new URL(buildHomeQrInviteRestoreRoutePath(link, intent)!, 'https://app.example.test').searchParams.entries(),
         );
         restoreRouteIngressState.params = route(firstLink, 'add_home');
-        const screen = await renderScreen(<Screen />);
+        const screen = await renderScreen(signedOutRoute());
         const reportLock = restoreRouteIngressState.scannerProps?.onNavigationLockChange as (locked: boolean) => void;
         const finishScanner = restoreRouteIngressState.showScannerResult!;
 
         await act(async () => { reportLock(true); });
         restoreRouteIngressState.params = route(secondLink, 'enter_home');
-        await screen.update(<Screen />);
+        await screen.update(signedOutRoute());
 
         expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBe(firstLink);
         expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('add_home');
@@ -295,7 +299,7 @@ describe('/restore (web phone)', () => {
             else params.entryIntent = 'focus_home';
             restoreRouteIngressState.params = params;
 
-            const screen = await renderScreen(<Screen />);
+            const screen = await renderScreen(signedOutRoute());
 
             expect(restoreRouteIngressState.scannerProps?.initialPairingLink).toBeNull();
             expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('enter_home');
@@ -325,7 +329,7 @@ describe('/restore (web phone)', () => {
     it('disables the wizard Back action while the joining enrollment is past its commit boundary', async () => {
         vi.stubGlobal('navigator', { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)' } as any);
 
-        const screen = await renderScreen(<Screen />);
+        const screen = await renderScreen(signedOutRoute());
         await act(async () => {
             const setNavigationLocked = restoreRouteIngressState.scannerProps?.onNavigationLockChange;
             expect(setNavigationLocked).toBeInstanceOf(Function);
