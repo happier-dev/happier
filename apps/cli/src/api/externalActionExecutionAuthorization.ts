@@ -26,7 +26,7 @@ import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from
 import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
-import { WORKFLOW_START_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
+import { SESSION_START_IN_APP_MESSAGE, WORKFLOW_START_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -1658,10 +1658,10 @@ export async function dispatchOriginalAccountAction(input: OriginalAccountAction
     if (input.detachedWorkObservation) input.detachedWorkObservation.includeHistory = true;
     result = await attempt({ ...input, requestId: randomUUID() });
   }
-  // The general refusal names only the person's own Machines; a Workflow can also start there from the app.
-  if (result && !result.ok && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+  // The general refusal names only the person's own Machines; a Workflow or Session can also start there from the app.
+  if (result && !result.ok && (input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
     && result.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && result.error === PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE) {
-    return { ...result, error: WORKFLOW_START_IN_APP_MESSAGE };
+    return { ...result, error: input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? WORKFLOW_START_IN_APP_MESSAGE : SESSION_START_IN_APP_MESSAGE };
   }
   if (!result || result.ok || !requiresDetachedRunLaunchRequester(input.actionId, input.input)) return result;
   return projectExecutionRunMachineAdmissionFailure(result);

@@ -69,9 +69,11 @@ describe('session run start failure details through API Token transport', () => 
     process.exitCode = previousExitCode;
   });
 
-  it('explains unavailable Session encryption material on both Run start commands', async () => {
+  it.each([
+    ['encryption_material_unavailable', 'Session encryption material is unavailable'],
+    ['requester_account_material_unavailable', "This Run can't start from here. Start it from the Session in the Happier app."],
+  ])('explains %s on both Run start commands', async (errorCode, message) => {
     runCreation = 'noRunCreated';
-    const errorCode = 'encryption_material_unavailable';
     refusal = { errorCode, error: errorCode };
     const sessionId = 'c123456789012345678901234';
     const deps = {
@@ -91,7 +93,6 @@ describe('session run start failure details through API Token transport', () => 
           backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         })] },
     ];
-    const message = 'Session encryption material is unavailable';
     for (const { handle, kind, argv } of commands) {
       const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
       const output = captureConsoleJsonOutput();

@@ -31,6 +31,7 @@ export function projectExternalActionIssuerFailure(refusal: ExternalActionIssuer
 export const REVIEW_NEW_ROUND_IN_APP_MESSAGE = 'Open this Review in the app and press New round.';
 /** A terminal can't seal this Account's keys for a Workflow there; the app can. */
 export const WORKFLOW_START_IN_APP_MESSAGE = `${PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE} Or start this Workflow there from the Happier app.`;
+export const SESSION_START_IN_APP_MESSAGE = "Start this Session from the Happier app, or on one of your own Machines. This Machine belongs to another person and can't open this Account's encrypted data.";
 
 /** Existing Action failure vocabulary carries the issuer's decision to the agent. */
 export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerRefusal,
@@ -48,7 +49,7 @@ export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerR
   if (refusal.phase === 'mint' && errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     const upgradeRequired = !('kind' in failureCause) && failureCause.nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON;
     return { ok: false, errorCode,
-      error: upgradeRequired ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
+      error: upgradeRequired ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE : SESSION_START_IN_APP_MESSAGE,
       ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
       details: { reason: errorCode, phase },
       failureCause };

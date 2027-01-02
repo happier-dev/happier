@@ -18,7 +18,7 @@ import { useSessionSelector } from '@/sync/domains/state/storage';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
-import { presentRunFailure } from './subAgentRunFailure';
+import { isRunStoppedWithoutReason, presentRunFailure } from './subAgentRunFailure';
 
 
 type FindingsDigest = Readonly<{
@@ -94,6 +94,7 @@ export const projectSubAgentRunDisplayText: ToolDisplayTextProjector = (tool, _m
         ...toolTextBlock('tool-digest-title', t('tools.subAgentRunView.reviewDigestTitle')),
         ...digest.items.flatMap((item, index) => toolTextBlock(`tool-finding-${index}`, item.title)),
     ];
+    if (isRunStoppedWithoutReason(tool.result)) return [];
     const intent = readString(tool.input, 'intent') ?? readString(tool.result, 'intent');
     return [
         ...(intent === 'plan' || intent === 'delegate' ? [
@@ -172,6 +173,7 @@ export const SubAgentRunView = React.memo<ToolViewProps>(({ tool, messages: rawM
 
     const digest = getFindingsDigest(tool.result);
     if (!digest || digest.items.length === 0) {
+        if (isRunStoppedWithoutReason(tool.result)) return null;
         if (intent === 'plan') {
             const summary = readString(tool.result, 'summary') ?? '';
             return (

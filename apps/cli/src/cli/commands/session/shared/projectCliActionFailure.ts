@@ -1,6 +1,6 @@
 import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { stripVTControlCharacters } from 'node:util';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isIntentRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -269,10 +269,14 @@ export function resolveActionFailureMessage(
   }
   if (isDeploymentTelemetryNotSetUpV1(errorCode, details) && (!message || message === errorCode)
     && typeof details === 'object' && details !== null && 'remedy' in details && typeof details.remedy === 'string') return details.remedy;
-  if (options?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+  const startsRun = options?.actionId !== undefined
+    && (isExecutionRunStartActionIdV1(options.actionId) || isIntentRunStartActionIdV1(options.actionId));
+  if ((startsRun || options?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1)
     && errorCode === 'requester_account_material_unavailable' && (!message || message === errorCode)) {
     const projected = projectActionFailureForAgentV1({ ok: false, errorCode, error: errorCode, failureCause });
-    return projected.error === errorCode ? WORKFLOW_OPERATION_PROBLEM_COPY_V1[errorCode].text : projected.error;
+    if (projected.error !== errorCode) return projected.error;
+    return startsRun ? "This Run can't start from here. Start it from the Session in the Happier app."
+      : WORKFLOW_OPERATION_PROBLEM_COPY_V1[errorCode].text;
   }
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;

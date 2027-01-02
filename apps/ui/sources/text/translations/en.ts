@@ -11147,6 +11147,8 @@ const enSession = {
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    runCredentialUnavailable: "This run couldn’t start: the sign-in or key for its model wasn’t available to it on this computer. You can send the same request as a message in a session instead.",
+    agentProcessStopped: "The agent’s process was stopped on the computer before it finished. Try again.",
     agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
       `The agent closed while it was starting${exitCode === undefined ? '' : ` (exit code ${exitCode})`}. Check its command in Settings → Agents, then try again.`,
     poolWithoutAccount: ({ pool }: { pool: string }) =>

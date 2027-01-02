@@ -217,17 +217,23 @@ export function presentUnreadableAccountPluginIntent(cause: ActionFailureCauseV1
 /** Happier's own note about a program that ended during its start, with what that program printed last. */
 const ENDED_PROGRAM_NOTE = /process exit: (?:Exit code|Signal): [^;)]+(?:; recent stderr: (.*?))?(?:; stderr artifact: .*)?\)?$/su;
 
-/** The Agent's own sentence about its failed start, never Happier's note. */
+/** The plain line kept when the program printed nothing: it only repeats the exit code or signal. */
+const ENDED_PROGRAM_STATUS = /^[^\n]* process exited during initialization(?: \([^)\n]*\))?$/u;
+
+/** Signals that stop a program from outside. A crash has its own. */
+const STOP_SIGNALS: ReadonlySet<unknown> = new Set(['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGHUP']);
+
+/** The Agent's own sentence about its failed start, never Happier's note. A stopped program didn't choose its last words. */
 function readAgentStartWords(cause: SessionRuntimeIssueV1['failureCause']): string {
     const words = cause?.providerErrorMessage?.trim() ?? '';
-    return ENDED_PROGRAM_NOTE.test(words) ? '' : words;
+    return STOP_SIGNALS.has(cause?.providerErrorCode) || ENDED_PROGRAM_NOTE.test(words) || ENDED_PROGRAM_STATUS.test(words) ? '' : words;
 }
 
 function presentAgentStartTransportFailure(cause: SessionRuntimeIssueV1['failureCause']): string {
     // The Agent never ran: the computer's read of the Home went unanswered.
     if (cause?.actionCause?.phase === 'session.home.read') return t('workflows.readState.storageBody');
     const exitCode = cause?.providerErrorCode;
-    const closed = t('session.startFailure.agentClosedWhileStarting', {
+    const closed = STOP_SIGNALS.has(exitCode) ? t('session.startFailure.agentProcessStopped') : t('session.startFailure.agentClosedWhileStarting', {
         exitCode: typeof exitCode === 'number' && exitCode >= 0 ? exitCode : undefined,
     });
     const printed = ENDED_PROGRAM_NOTE.exec(redactBugReportSensitiveText(cause?.providerErrorMessage ?? '').trim())?.[1]?.trim();
@@ -724,6 +730,13 @@ export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFail
     return refusal ? presentRunTeamCredentialRejection(refusal.reason) : null;
 }
 
+/** The Run was refused before its Agent got any input. Its report in the Session has the cause in the runtime issue only. */
+export function presentExecutionRunCredentialUnavailable(error: ExecutionRunFailureInput): string | null {
+    const cause = error.failureCause ?? error.runtimeIssueV1?.failureCause?.actionCause;
+    return cause?.phase === 'dispatch' && 'errorCode' in cause && cause.errorCode === 'credential_scope_denied'
+        ? t('session.startFailure.runCredentialUnavailable') : null;
+}
+
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
  * error code names, else a plain "stopped with an error" with that code, unless the code only says it failed.
@@ -742,7 +755,8 @@ export function presentExecutionRunFailure(
     const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
     if (workspaceRefusal) return { message: workspaceRefusal, reset: null, recovery: null };
     const credentialFailure = presentPoolWithoutAccount(error.code, ownPoolName)
-        ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
+        ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error)
+        ?? presentExecutionRunCredentialUnavailable(error);
     if (credentialFailure) return { message: credentialFailure, reset: null, recovery: null };
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
     if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
@@ -801,7 +815,8 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
         const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
         if (workspaceRefusal) return { summary: workspaceRefusal, reset: null };
         const credentialFailure = presentPoolWithoutAccount(error.code, ownPoolName)
-            ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
+            ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error)
+            ?? presentExecutionRunCredentialUnavailable(error);
         if (credentialFailure) return { summary: credentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         if (issue.summary && !readExecutionRunIssueReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };

@@ -9834,6 +9834,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
+          runCredentialUnavailable: "Aquesta execució no s’ha pogut iniciar: l’inici de sessió o la clau del seu model no estaven disponibles per a ella en aquest ordinador. En lloc seu, pots enviar la mateixa petició com a missatge en una sessió.",
+          agentProcessStopped: "El procés de l’agent s’ha aturat a l’ordinador abans d’acabar. Torna-ho a provar.",
           agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
             `L’agent s’ha tancat mentre s’iniciava${exitCode === undefined ? '' : ` (codi de sortida ${exitCode})`}. Revisa’n l’ordre a Configuració → Agents i torna-ho a provar.`,
           poolWithoutAccount: ({ pool }: { pool: string }) =>

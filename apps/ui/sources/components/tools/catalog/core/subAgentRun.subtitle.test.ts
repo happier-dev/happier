@@ -37,4 +37,10 @@ describe('SubAgentRun row subtitle', () => {
     it('keeps a finished Run\'s own summary', () => {
         expect(subtitle(delegateRun({ status: 'succeeded', summary: 'Delegated output.' }, 'completed'))).toBe('Delegated output.');
     });
+
+    it('adds nothing to a stopped Run but a reason that says more', () => {
+        const stopped = (summary: string) => subtitle(delegateRun({ status: 'cancelled', summary, runId: 'run_1', intent: 'delegate' }, 'completed'));
+        expect(stopped('Cancelled')).toBeNull();
+        expect(stopped('Cancelled: the folder was removed.')).toBe('Cancelled: the folder was removed.');
+    });
 });

@@ -32,6 +32,7 @@ import { useExecutableParticipantLabels } from '@/components/sessions/authoring/
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 
 import { followReviewContinuation } from './reviewContinuation';
+import { useKeepsFirstReviewer } from './useKeepsFirstReviewer';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPullRequest, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
@@ -289,13 +290,15 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const [reviewerRequired, requireReviewer] = React.useState(false);
     const needsReviewer = reviewerRequired && !changed;
     const ready = Boolean(run && !needsReviewer && (engineCheck.ready || changed) && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
-    const reviewer = run ? engines.present({ id: run.runId,
+    const keepsFirstReviewer = useKeepsFirstReviewer(props.reference, props.lifetime);
+    const reviewerRow = run ? { id: run.runId,
         label: resolveExecutionRunBackendLabel(run.backendTarget) ?? resolveExecutionRunTitle(run),
         mark: <ExecutionRunAgentMark agentId={resolveExecutionRunAgentMarkId(run.backendTarget, theme)} size={18} />,
         // A finite engine resuming its interrupted scan says so; the Run owner decides it (reviewSavedWorkAvailable).
-        continuity: !continuity?.ok ? 'unavailable' : continuity.savedWork ? 'continues_saved_work' : continuity.continuity }, readReviewerRoleEngine(run.backendTarget,
+        continuity: !continuity?.ok ? 'unavailable' as const : continuity.savedWork ? 'continues_saved_work' as const : continuity.continuity } : null;
+    const reviewer = run && reviewerRow && !keepsFirstReviewer ? engines.present(reviewerRow, readReviewerRoleEngine(run.backendTarget,
         run.resolvedSelection?.modelSelection ?? run.resolvedSelection?.teamCredentialModel?.modelId ?? run.resolvedSelection?.modelId,
-        run.requestedConfiguration?.reasoningEffort), readReviewerSessionModelSelection(run.resolvedSelection)) : null;
+        run.requestedConfiguration?.reasoningEffort), readReviewerSessionModelSelection(run.resolvedSelection)) : reviewerRow;
     // Another Agent or model never asks whether the one it replaces can run.
     const engineFailure = changed ? undefined : engineCheck.failure;
     const onStart: ReviewNewRoundStart = async () => {

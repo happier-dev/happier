@@ -63,7 +63,7 @@ it.each(['dataKey', 'rotatedContent'] as const)('preserves Home PQ Session admis
     requestId: `pq-${type}`, target: { kind: 'machine', machineId: 'foreign' },
     credentials: { token, encryption }, serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_home' });
   expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false,
-    error: "This Machine belongs to another person and can't open this Account's encrypted data. Start on one of your own Machines.",
+    error: "Start this Session from the Happier app, or on one of your own Machines. This Machine belongs to another person and can't open this Account's encrypted data.",
     failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'pq_account_foreign_machine' } });
   expect(result).toMatchObject({ requestId: `pq-${type}` });
   expect(sent).toHaveBeenCalledTimes(1);

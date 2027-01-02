@@ -10205,6 +10205,8 @@ export const zhHans: TranslationStructure = {
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
+      runCredentialUnavailable: "此运行无法开始：它在这台电脑上无法使用其模型的登录信息或密钥。你可以改为在会话中以消息发送同样的请求。",
+      agentProcessStopped: "智能体的进程在完成之前已在电脑上被停止。请重试。",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `智能体在启动时退出${exitCode === undefined ? '' : `（退出代码 ${exitCode}）`}。请在“设置 → 智能体”中检查它的命令，然后重试。`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

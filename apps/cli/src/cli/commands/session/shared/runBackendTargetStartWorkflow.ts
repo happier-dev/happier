@@ -133,7 +133,7 @@ export async function runBackendTargetStartWorkflow(
   const normalized = normalizeSessionStartActionResults(started);
 
   if (!normalized.ok) {
-    const failure = projectCliActionFailure(normalized);
+    const failure = projectCliActionFailure(normalized, undefined, { actionId: workflow.actionId });
     if (json) {
       await printJsonEnvelope({
         ok: false,
@@ -142,7 +142,7 @@ export async function runBackendTargetStartWorkflow(
       });
       return;
     }
-    console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, normalized));
+    console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, normalized, { actionId: workflow.actionId }));
     process.exit(1);
   }
 

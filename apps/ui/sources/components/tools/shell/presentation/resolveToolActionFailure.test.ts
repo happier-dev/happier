@@ -10,6 +10,7 @@ import { resolveToolActionFailure } from './resolveToolActionFailure';
 import { resolveToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveToolErrorSummary } from './resolveToolErrorSummary';
+import { presentRunFailure } from '@/components/tools/renderers/workflow/subAgentRunFailure';
 
 /** A first-party Action call as the transcript stores it: the MCP text envelope around the typed outcome. */
 function actionCall(actionId: string, outcome: unknown): ToolCall {
@@ -190,6 +191,22 @@ describe('resolveToolActionFailure', () => {
             code: 'codex_tool_restriction_unsupported_auth', summary: expect.any(String) });
         expect(resolveToolActionFailure(tool)?.summary).not.toContain('codex_tool_restriction_unsupported_auth');
     });
+
+    // Seen live 01-02: this row read "Refused · Permission denied", though nobody had denied anything.
+    it('reads a Run whose model had no sign-in or key as failed, and a real refusal as refused', () => {
+        const run = (phase?: string): ToolCall => ({ ...actionCall('execution.run.start', {}), name: 'SubAgentRun', state: 'error',
+            input: { runId: 'run_1', intent: 'delegate' }, result: { status: 'failed', runId: 'run_1', callId: 'call_1', sidechainId: 'call_1',
+                summary: 'credential_scope_denied', error: { code: 'credential_scope_denied', message: 'credential_scope_denied',
+                    ...(phase ? { failureCause: { phase, errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } } : {}) } } });
+        expect(resolveToolActionFailure(run('dispatch'))).toMatchObject({ outcome: 'failed', summary: null });
+        expect(resolveToolErrorSummary(run('dispatch'))).toBe(t('toolView.actionOutcome.failed'));
+        expect(presentRunFailure(run('dispatch'))).toBe(t('session.startFailure.runCredentialUnavailable'));
+        for (const refusal of [run(), run('execution_authorization')]) {
+            expect(resolveToolActionFailure(refusal)).toMatchObject({ outcome: 'refused', summary: 'Permission denied' });
+            expect(resolveToolErrorSummary(refusal)).toBe(t('toolView.actionOutcome.refused'));
+        }
+    });
+
     it.each(['approval_rejected', 'approval_canceled'])('presents a declined approval (%s) as refused: the person said no, nothing failed', (code) => {
         const tool: ToolCall = { ...actionCall('mcp.servers.signIn.start', { errorCode: code, error: code }), state: 'error' };
         expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code });

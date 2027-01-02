@@ -52,6 +52,21 @@ it('tells the Session that started a Run why it failed, in the words its Run rec
   expect(update?.runtimeIssueV1?.failureCause).toMatchObject({ httpStatus: 400, providerErrorMessage: reason });
 });
 
+it('keeps the refusal before the Agent’s first input in the report to the Session that started the Run', () => {
+  const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } as const;
+  const error = projectExecutionRunError(Object.assign(new Error('Provider stream failed'), { code: 'claude_sdk_stream_error', runtimeIssueV1: {
+    v: 1, scope: 'primary_session', status: 'failed', code: 'claude_sdk_stream_error', source: 'stream_error', occurredAt: 2,
+    failureCause: { phase: 'turn', failureReason: 'unknown', actionCause: failureCause } } }));
+  const update = composeExecutionRunWorkerUpdate({ runId: 'refused-run', callId: 'call', sidechainId: 'sidechain', sessionId: 'source', depth: 0,
+    intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    launch: { launchOrigin: { kind: 'session', sessionId: 'source' } },
+    status: 'failed', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true, error }, 'refused-terminal')?.update;
+  expect(update?.runtimeIssueV1?.failureCause?.actionCause).toMatchObject(failureCause);
+  expect(update?.workerKind === 'execution_run' && update.result).toBe('Provider stream failed');
+  expect(update?.workerKind === 'execution_run' && update.executionRunOutcome?.error?.message).toBe(update?.result);
+});
+
 it.each(['host_loss', 'usage_limit'] as const)('delivers a followed Run %s outcome at final input without a native source read or early ACK', async cause => {
   const state = { runId: 'failed-run', callId: 'call', sidechainId: 'sidechain', sessionId: 'source', depth: 0,
     intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: '',

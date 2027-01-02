@@ -12,7 +12,7 @@ import type { ActionFailurePresentationV1 } from '@happier-dev/protocol/actions/
 import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
-import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunCredentialUnavailable, presentExecutionRunResultFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isDesignBuildSaveHandedToPerson } from '@/components/sessions/transcript/references/designBuildActionResultModel';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -131,11 +131,15 @@ export function resolveToolActionFailure(
         return { outcome: 'refused', code: failure.code, cause: failure.cause, message: null,
             summary: t(OTHER_PERSON_REFUSAL_COPY[otherPersonRefusal]) };
     }
-    const refused = undecided ? false : failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
+    // Nobody refused a Run whose model had no sign-in or key: it couldn't start, and the Run's own sentence says so.
+    const runFailure = failure.code === 'credential_scope_denied' ? readExecutionRunResultFailure(tool.result) : null;
+    const runCredentialUnavailable = runFailure !== null && presentExecutionRunCredentialUnavailable(runFailure.error) !== null;
+    const refused = undecided || runCredentialUnavailable ? false : failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
     const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
     // A Run whose Agent couldn't start says itself what was missing; the general sentence would contradict it.
-    const runGivesReason = isMachineAgentStartRefusalCode(failure.code) && presentExecutionRunResultFailure(tool.result) !== null;
+    const runGivesReason = runCredentialUnavailable
+        || (isMachineAgentStartRefusalCode(failure.code) && presentExecutionRunResultFailure(tool.result) !== null);
     // This refusal tells the Agent in words what works instead. Failures stored earlier carry the update code.
     const agentToldWhatInstead = (failure.code === 'execution_run_invalid_action_input' || failure.code === 'session_input_target_update_required')
         && readHappierActionCallId(tool.name, tool.input) === EXECUTION_RUN_SEND_ACTION_ID_V1

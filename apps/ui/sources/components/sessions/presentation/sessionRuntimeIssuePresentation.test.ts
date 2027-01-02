@@ -35,6 +35,48 @@ it('names the refused shared Pool in both views of the failed Run', async () => 
     expect(presentExecutionRunFailureSummary(refused)?.summary).toBe(copy);
 });
 
+it('says in both views that a Run never started because its sign-in was not available to it', async () => {
+    await useLanguage('en');
+    const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } as const;
+    const refused = ExecutionRunErrorSchema.parse({ code: 'credential_scope_denied', failureCause,
+        runtimeIssueV1: issue({ code: 'claude_sdk_stream_error', source: 'stream_error', agentId: 'claude',
+            failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause: failureCause } }) });
+    const copy = 'This run couldn’t start: the sign-in or key for its model wasn’t available to it on this computer. You can send the same request as a message in a session instead.';
+    expect(presentExecutionRunFailure(refused)?.message).toBe(copy);
+    expect(presentExecutionRunFailureSummary(refused)?.summary).toBe(copy);
+    // The report in the Session carries the cause in its runtime issue only.
+    expect(presentExecutionRunFailure({ code: 'claude_sdk_stream_error', runtimeIssueV1: refused.runtimeIssueV1 })?.message).toBe(copy);
+    // The same code from a later step is still a refused permission.
+    const later = ExecutionRunErrorSchema.parse({ ...refused, failureCause: { ...failureCause, phase: 'execution_run.start' } });
+    expect(presentExecutionRunFailure(later)?.message).not.toBe(copy);
+});
+
+it('says that the process of a helper was stopped, never the internal line about its initialization', async () => {
+    const stopped = (providerErrorMessage: string, providerErrorCode: string | number = 'SIGKILL') => issue({
+        code: 'claude_sdk_stream_error', source: 'stream_error', agentId: 'claude', sanitizedPreview: providerErrorMessage,
+        failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+            failureReason: 'unclassified_provider_error', providerErrorCode, providerErrorMessage } });
+    const internal = 'Claude Agent SDK process exited during initialization (signal=SIGKILL)';
+    await useLanguage('en');
+    expect(t('session.startFailure.agentProcessStopped')).toBe('The agent’s process was stopped on the computer before it finished. Try again.');
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const copy = t('session.startFailure.agentProcessStopped');
+        const failed = stopped(internal);
+        expect(presentSessionRuntimeIssue(failed).summary, language).toBe(copy);
+        expect(presentSessionRuntimeIssue(failed).details, language).toContain(internal);
+        const run = ExecutionRunErrorSchema.parse({ code: 'claude_sdk_stream_error', message: internal, runtimeIssueV1: failed });
+        expect(presentExecutionRunFailure(run)?.message, language).toBe(copy);
+        expect(presentExecutionRunFailureSummary(run)?.summary, language).toBe(copy);
+        // An Agent that ended by itself keeps its exit code, also without the internal line.
+        expect(presentSessionRuntimeIssue(stopped('Claude Agent SDK process exited during initialization (exitCode=47)', 47)).summary, language)
+            .toBe(t('session.startFailure.agentClosedWhileStarting', { exitCode: 47 }));
+    }
+    await useLanguage('en');
+    // What the program itself printed still speaks.
+    expect(presentSessionRuntimeIssue(stopped('Your plan does not include this model.', 1)).summary).toBe('Your plan does not include this model.');
+});
+
 it('names the empty Pool the computer refused in both views of the failed Run', async () => {
     await useLanguage('en');
     const error = ExecutionRunErrorSchema.parse({ code: 'no_eligible_member', poolName: 'A name from an older computer',
@@ -350,9 +392,9 @@ it('says in a Session, a Run and a start that the Agent closed while starting, w
         expect(presentSessionStartupFailureCause(code, printed), language).toBe(`${copy}\n\nunknown flag --acp (see help)`);
         const unknown = t('session.startFailure.agentClosedWhileStarting', {});
         expect(unknown, language).not.toMatch(/undefined|\d/u);
-        for (const facts of [{}, { providerErrorCode: 'SIGKILL' }]) {
-            expect(presentSessionStartupFailureCause(code, closed(facts)), language).toBe(unknown);
-        }
+        expect(presentSessionStartupFailureCause(code, closed({})), language).toBe(unknown);
+        expect(presentSessionStartupFailureCause(code, closed({ providerErrorCode: 'SIGKILL' })), language)
+            .toBe(t('session.startFailure.agentProcessStopped'));
         expect(presentSessionStartupFailureCause(code), language).toBe(unknown);
     }
 });

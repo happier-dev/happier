@@ -8972,6 +8972,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             inputStopped: "未傳送：目前輪次已停止",
           },
           startFailure: {
+            runCredentialUnavailable: "此執行無法開始：它在這台電腦上無法使用其模型的登入資訊或金鑰。你可以改為在工作階段中以訊息傳送同樣的請求。",
+            agentProcessStopped: "代理程式的處理程序在完成之前已在電腦上被停止。請再試一次。",
             agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
               `代理程式在啟動時結束${exitCode === undefined ? '' : `（結束代碼 ${exitCode}）`}。請在「設定 → 智慧體」中檢查它的命令，然後再試一次。`,
             poolWithoutAccount: ({ pool }: { pool: string }) =>

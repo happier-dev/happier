@@ -46,6 +46,18 @@ describe('SubAgentRunView', () => {
         expect(text).toContain('Working...');
     });
 
+    it.each(['delegate', 'plan'])('shows nothing below a stopped %s Run but a reason that says more', async (intent) => {
+        const { projectSubAgentRunDisplayText } = await import('./SubAgentRunView');
+        const shown = async (summary: string) => {
+            const tool: ToolCall = { name: 'SubAgentRun', state: 'completed', input: { runId: 'run_1', intent },
+                result: { status: 'cancelled', summary, runId: 'run_1', intent }, createdAt: 1, startedAt: 1, completedAt: 2, description: null };
+            const screen = await renderScreen(<SubAgentRunView tool={tool} metadata={null} messages={[]} detailLevel="full" />);
+            return [screen.getTextContent(), projectSubAgentRunDisplayText(tool, null, { messages: [] }).map(block => block.text).join(' ')];
+        };
+        expect(await shown('Cancelled')).toEqual(['', '']);
+        for (const text of await shown('Cancelled: the folder was removed.')) expect(text).toContain('Cancelled: the folder was removed.');
+    });
+
     it('uses the Run visibility projection for parent previews and Find text', async () => {
         const tool: ToolCall = { name: 'SubAgentRun', state: 'running', input: { runId: 'run_7425823b-704c-445f-aa46-a2ceb57bcfa1' },
             result: null, createdAt: 1, startedAt: 1, completedAt: null, description: null };

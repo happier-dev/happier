@@ -10514,6 +10514,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {
+      runCredentialUnavailable: "Esta ejecución no pudo empezar: el inicio de sesión o la clave de su modelo no estaba disponible para ella en este ordenador. En su lugar, puedes enviar la misma petición como mensaje en una sesión.",
+      agentProcessStopped: "El proceso del agente se detuvo en el ordenador antes de terminar. Vuelve a intentarlo.",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `El agente se cerró mientras se iniciaba${exitCode === undefined ? '' : ` (código de salida ${exitCode})`}. Revisa su comando en Configuración → Agentes y vuelve a intentarlo.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

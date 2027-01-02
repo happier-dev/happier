@@ -10612,6 +10612,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       inputStopped: "Não enviada: o turno foi interrompido",
     },
     startFailure: {
+      runCredentialUnavailable: "Esta execução não pôde começar: o login ou a chave do modelo não estava disponível para ela neste computador. Em vez disso, você pode enviar o mesmo pedido como mensagem em uma sessão.",
+      agentProcessStopped: "O processo do agente foi interrompido no computador antes de terminar. Tente novamente.",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `O agente fechou enquanto iniciava${exitCode === undefined ? '' : ` (código de saída ${exitCode})`}. Verifique o comando dele em Configurações → Agentes e tente novamente.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

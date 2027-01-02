@@ -6,12 +6,13 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { runBackendTargetStartWorkflow } from './runBackendTargetStartWorkflow';
 
-it.each(['action', 'backend', 'partial'] as const)('prints a typed %s start refusal after public Action transport', async (refusalAt) => {
+it.each(['action', 'backend', 'partial', 'other_computer'] as const)('prints a typed %s start refusal after public Action transport', async (refusalAt) => {
   const actionId = 'subagents.delegate.start';
   const failure = { ok: false, errorCode: 'credential_scope_denied', error: 'Start refused',
     requestId: 'start-refusal-request', effectAttempted: false, failureCause: {
       phase: 'execution_run.start', errorClass: 'Error', errorCode: 'RPC_FORBIDDEN', httpStatus: 403,
     } } as const;
+  const otherComputerCode = 'requester_account_material_unavailable';
   let startRequestId = '';
   // Only the public HTTP boundary and process exit are substituted. Parsing,
   // credential routing, result normalization and text presentation stay real.
@@ -29,6 +30,7 @@ it.each(['action', 'backend', 'partial'] as const)('prints a typed %s start refu
     response.end(JSON.stringify({ v: 1, actionId: options ? 'action.options.resolve' : actionId, requestId,
       execution: options ? { ok: true, result: { actionId, fieldPath: 'backendTargetKeys',
         optionsSourceId: 'execution.backends.enabled', options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] } }
+        : refusalAt === 'other_computer' ? { ok: false, errorCode: otherComputerCode, error: otherComputerCode, effectAttempted: false }
         : refusalAt === 'action' ? failure : { ok: true, result: { intent: 'delegate', sessionId: 'c123456789012345678901234',
           results: [
             { ...failure, requestId, key: 'agent:happier.agent.codex/codex' },
@@ -60,6 +62,13 @@ it.each(['action', 'backend', 'partial'] as const)('prints a typed %s start refu
           expect(output.json()).toMatchObject({ ok: true, data: { results: [
             { ok: false, errorCode: failure.errorCode }, { ok: true, result: { runId: 'live-run' } },
           ] } });
+          return;
+        }
+        if (refusalAt === 'other_computer') {
+          const message = "This Run can't start from here. Start it from the Session in the Happier app.";
+          expect.soft(output.json()).toMatchObject({ ok: false, error: { code: otherComputerCode, message } });
+          await expect(runBackendTargetStartWorkflow(workflow, argv, deps)).rejects.toThrow('fixture-process-exit');
+          expect(stderr.mock.calls.flat().join(' ')).toContain(message);
           return;
         }
         expect(output.json()).toMatchObject({ ok: false, error: { code: failure.errorCode,

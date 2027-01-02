@@ -10748,6 +10748,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {
+      runCredentialUnavailable: "Questa esecuzione non è potuta iniziare: l’accesso o la chiave del suo modello non era disponibile per l’esecuzione su questo computer. Puoi invece inviare la stessa richiesta come messaggio in una sessione.",
+      agentProcessStopped: "Il processo dell’agente è stato arrestato sul computer prima che finisse. Riprova.",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `L’agente si è chiuso durante l’avvio${exitCode === undefined ? '' : ` (codice di uscita ${exitCode})`}. Controlla il suo comando in Impostazioni → Agenti, poi riprova.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

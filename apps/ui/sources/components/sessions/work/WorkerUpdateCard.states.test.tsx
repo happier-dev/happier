@@ -460,6 +460,21 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t(words));
         expect(card.getTextContent()).not.toContain(t('approvals.failureNoReason'));
     });
+    it('says once, in the words of the Run’s own page, that the Run never got the sign-in for its model', async () => {
+        const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } as const;
+        const runtimeIssueV1: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'claude_sdk_stream_error',
+            source: 'stream_error', occurredAt: 1000, failureCause: { phase: 'turn', failureReason: 'unknown',
+                code: 'credential_scope_denied', providerErrorCode: 'credential_scope_denied', actionCause: failureCause } };
+        const update = composeExecutionRunWorkerUpdateV1({ runId: 'refused-run', sessionId: 'lead', status: 'failed', canInspect: true, runtimeIssueV1,
+            result: 'Provider stream failed', executionRunOutcome: { error: { code: 'credential_scope_denied', message: 'Provider stream failed' } } });
+        const page = presentExecutionRunFailure({ code: 'credential_scope_denied', failureCause, runtimeIssueV1 }, 'Claude')?.message;
+        expect(page).toBe(t('session.startFailure.runCredentialUnavailable'));
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(page);
+        expect(card.getTextContent()).not.toContain('Provider stream failed');
+        await card.pressByTestIdAsync('worker-update-details-toggle');
+        expect(card.getTextContent()).toContain('Provider stream failed');
+    });
     const failedRun = (issue: Partial<SessionRuntimeIssueV1>): SessionRuntimeIssueV1 => ({ v: 1, scope: 'primary_session',
         status: 'failed', code: 'agent_session_error', source: 'agent_session_error', occurredAt: 1000, agentId: 'codex', ...issue });
     // What the Run's computer sends to the Session that started it: the recovery facts and the Team's typed reason.

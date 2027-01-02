@@ -10827,6 +10827,8 @@ localTailscale: {
       inputStopped: "未送信：ターンが停止されました",
     },
     startFailure: {
+      runCredentialUnavailable: "この実行を開始できませんでした。このコンピューターでは、モデルのサインインまたはキーをこの実行で使用できませんでした。代わりに、同じ依頼をセッションのメッセージとして送信できます。",
+      agentProcessStopped: "エージェントのプロセスは、完了する前にコンピューター上で停止されました。もう一度お試しください。",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `エージェントが起動中に終了しました${exitCode === undefined ? '' : `（終了コード ${exitCode}）`}。「設定 → エージェント」でコマンドを確認してから、もう一度お試しください。`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

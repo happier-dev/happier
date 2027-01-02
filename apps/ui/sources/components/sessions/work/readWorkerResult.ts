@@ -9,8 +9,9 @@ import { readWorkflowResultReviewId } from '@/components/workflows/run/workflowR
 /** The producer put the runtime failure in the result field. */
 export function isWorkerResultFailure(update: WorkerUpdateV1, unreadableAnswer: string | null): boolean {
     const preview = update.runtimeIssueV1?.sanitizedPreview;
+    const failure = update.workerKind === 'execution_run' ? update.executionRunOutcome?.error?.message : undefined;
     return Boolean(update.runtimeIssueV1 && update.result
-        && (update.result === unreadableAnswer || update.result === update.runtimeIssueV1.code || update.result === preview
+        && (update.result === unreadableAnswer || update.result === update.runtimeIssueV1.code || update.result === preview || update.result === failure
             || (preview && update.result.includes(preview))));
 }
 

@@ -25,6 +25,7 @@ import { readReviewCheckout } from './useReviewCheckout';
 import { reviewRosterOf, reviewRoundCrew, type ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { ReviewNewRoundPullRequest, ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 import { followReviewContinuation } from './reviewContinuation';
+import { useKeepsFirstReviewer } from './useKeepsFirstReviewer';
 
 type Round = ReviewArtifactV1['rounds'][number];
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
@@ -117,6 +118,7 @@ export function useReviewNewRound(input: Readonly<{
     const available = input.canEdit && execution.ready && previous?.state !== 'running'
         && (!previous?.subject || input.subject !== undefined) && (personOnly || Boolean(workflow)
         || Boolean(native && (sessionId === null || ownsNativeSession || (foreignReviewMachine && mode === 'e2ee'))));
+    const keepsFirstReviewer = useKeepsFirstReviewer(native, execution.binding);
     // A started round appears only once it is prepared: until then its Run is followed here, so the page can say it is
     // starting or why it could not start.
     const [startAttempt, setStartAttempt] = React.useState<Readonly<{
@@ -254,5 +256,5 @@ export function useReviewNewRound(input: Readonly<{
         startAgain: comparisonAgain && execution.ready ? startAgain : null,
         // The dialog where a stopped reviewer gets another Agent or model: its own retry, or a directly started Run's New round.
         changeEngine: retryAvailable ? retry
-            : available && native ? () => open() : null, approval: execution.approval };
+            : available && native && !keepsFirstReviewer ? () => open() : null, approval: execution.approval };
 }

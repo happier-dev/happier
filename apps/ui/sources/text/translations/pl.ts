@@ -10352,6 +10352,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {
+      runCredentialUnavailable: "To uruchomienie nie mogło się rozpocząć: logowanie lub klucz do jego modelu nie były dla niego dostępne na tym komputerze. Zamiast tego możesz wysłać tę samą prośbę jako wiadomość w sesji.",
+      agentProcessStopped: "Proces agenta został zatrzymany na komputerze, zanim skończył. Spróbuj ponownie.",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `Agent zamknął się podczas uruchamiania${exitCode === undefined ? '' : ` (kod zakończenia ${exitCode})`}. Sprawdź jego polecenie w Ustawienia → Agenci i spróbuj ponownie.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

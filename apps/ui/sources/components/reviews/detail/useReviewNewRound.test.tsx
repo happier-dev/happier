@@ -73,7 +73,8 @@ function Harness({ scope, record = review, reviewers = people, newCommits }: Rea
   return <ModalProvider><Pressable testID="open-new-round" accessibilityRole="button"
     accessibilityState={{ disabled: !round.available }} disabled={!round.available}
     onPress={() => round.open(...(newCommits ? ['new_commits'] as const : []))}>
-    <Text>New round</Text></Pressable></ModalProvider>;
+    <Text>New round</Text></Pressable>
+    <Pressable testID="change-engine" accessibilityRole="button" disabled={!round.changeEngine} /></ModalProvider>;
 }
 
 async function restoreRoundAccount() {
@@ -537,6 +538,33 @@ it('asks a Restricted computer for the reviewers of the Session a Run belongs to
   try {
     await screen.pressByTestIdAsync('open-new-round');
     await vi.waitFor(() => expect(targets, screen.getTextContent()).toEqual([{ kind: 'session', sessionId: 'own-session' }]));
+  } finally { await screen.unmount(); }
+});
+
+it.each(['e2ee', 'plain'] as const)('offers another reviewer on a Restricted computer only where it takes one (%s Account)', async mode => {
+  const custodian = { accountId: 'computer-owner', displayName: 'Owner' };
+  await account.restore({ machines: [{ ...machines[0]!, isShared: true, accessClass: 'restricted',
+    access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } }], currentAccount: true, serverIdentityId: 'srv_new_round',
+    ...(mode === 'e2ee' ? { e2eeSecret: new Uint8Array(32).fill(7) } : {}),
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  storage.getState().applySessions([createSessionFixture({ id: 'own-session', serverId: scope.serverId, active: true, activeAt: Date.now(),
+    metadata: { machineId: 'selected-machine', path: '/repo', host: 'selected' } })]);
+  modelReads.set(`own-session:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`, ExecutionRunGetResponseSchema.parse({
+    run: { runId: 'retained-run', callId: 'call', sidechainId: 'sidechain', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 } }));
+  const inSession: ReviewArtifactV1 = { ...review, rounds: [{ ...review.rounds[0]!,
+    runs: [{ kind: 'execution', machineId: 'selected-machine', runId: 'retained-run', sessionId: 'own-session' }] }] };
+  const screen = await renderScreen(<Harness scope={scope} record={inSession} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('open-new-round')?.props.disabled).toBe(false));
+    await vi.waitFor(() => expect(screen.findHostByTestId('change-engine')?.props.disabled).toBe(mode === 'e2ee'));
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('OpenCode'));
+    expect(screen.findHostByTestId('review-new-round:reviewer:retained-run:engine') === null).toBe(mode === 'e2ee');
   } finally { await screen.unmount(); }
 });
 

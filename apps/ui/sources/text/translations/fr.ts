@@ -10357,6 +10357,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       inputStopped: "Non envoyé : le tour a été arrêté",
     },
     startFailure: {
+      runCredentialUnavailable: "Cette exécution n’a pas pu démarrer : la connexion ou la clé de son modèle n’était pas disponible pour elle sur cet ordinateur. Tu peux envoyer la même demande comme message dans une session à la place.",
+      agentProcessStopped: "Le processus de l’agent a été arrêté sur l’ordinateur avant d’avoir terminé. Réessaie.",
       agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
         `L’agent s’est fermé pendant son démarrage${exitCode === undefined ? '' : ` (code de sortie ${exitCode})`}. Vérifie sa commande dans Réglages → Agents, puis réessaie.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>

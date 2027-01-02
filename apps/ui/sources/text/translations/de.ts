@@ -10562,6 +10562,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
+          runCredentialUnavailable: "Dieser Lauf konnte nicht starten: Die Anmeldung oder der Schlüssel für sein Modell stand ihm auf diesem Computer nicht zur Verfügung. Du kannst dieselbe Anfrage stattdessen als Nachricht in einer Session senden.",
+          agentProcessStopped: "Der Prozess des Agenten wurde auf dem Computer beendet, bevor er fertig war. Versuche es erneut.",
           agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
             `Der Agent wurde beim Starten beendet${exitCode === undefined ? '' : ` (Exit-Code ${exitCode})`}. Prüfe seinen Befehl unter Einstellungen → Agenten und versuche es dann erneut.`,
           poolWithoutAccount: ({ pool }: { pool: string }) =>
