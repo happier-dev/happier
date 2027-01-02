@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { build, type BuildOptions, type OutputFile } from 'esbuild';
 import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
+import type { OfficeChange, OfficeInspectResult } from '../../src/office/contracts.js';
 
 import { buildUniversalPluginUiArtifacts } from '../../../../plugin-sdk/src/ui/build/buildUniversalUiArtifacts.js';
+import { isSvgAndroidTouchSoundImport } from '../../../../plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport.js';
 import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets.js';
 import { buildArtifactHtmlDocumentV1 } from '../../../../protocol/src/artifacts/artifactHtmlDocumentV1.js';
 import { buildWebAppContentSecurityPolicy } from '../../../../protocol/src/webAppCsp.js';
@@ -16,6 +18,8 @@ import type { OfficeAdapter, OfficeMissingFont, OfficeRemarks, OfficeSelection }
 
 declare global {
     interface Window {
+        openWordReview(review: OfficeInspectResult, arrival: 'opening' | 'open'): Promise<void>;
+        receiveWordReview(next?: OfficeInspectResult): void;
         word: { typeOver(text: string): void; adapter: OfficeAdapter; selection: OfficeSelection | null; remarks: OfficeRemarks | null; allPlaceless?: boolean[]; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
     }
 }
@@ -24,27 +28,47 @@ const requireTests = createRequire(new URL('../../../../tests/package.json', imp
 const { chromium }: typeof import('@playwright/test') = requireTests('@playwright/test');
 const requireUi = createRequire(new URL('../../../../../apps/ui/package.json', import.meta.url));
 
+type WordBrowser = import('@playwright/test').Page;
+
 async function withWordBrowser(
     fixtures: Record<string, Uint8Array>,
-    run: (page: import('@playwright/test').Page, external: readonly string[]) => Promise<void>,
+    run: (page: WordBrowser, external: readonly string[]) => Promise<void>,
+    hostedReview = false,
+    rejectWordFormatting = false,
 ) {
     const adapterFile = fileURLToPath(new URL('../../src/office/viewer/docx.ts', import.meta.url));
     const typingField = fileURLToPath(new URL('../../src/ui/office/lineStyle.ts', import.meta.url));
+    const officePage = fileURLToPath(new URL('../../src/ui/office/OfficePage.tsx', import.meta.url));
+    const surfaceFixture = fileURLToPath(new URL('../../../../plugin-sdk/src/ui/surfaceContext.fixture.ts', import.meta.url));
     const pageStyles = ['office', 'typing', 'word'].map(name => fileURLToPath(new URL(`../../src/ui/office/${name}.css`, import.meta.url)));
     const configureZod = fileURLToPath(new URL('../../../../plugin-sdk/src/ui/configureZodLocale.ts', import.meta.url));
     const outdir = resolve(dirname(adapterFile), 'word-browser');
     const assets = new Map<string, OutputFile>();
     const config: BuildOptions = {
         bundle: true, write: false, format: 'esm', conditions: ['happier-source'],
-        target: ['es2022'], outdir, ...hostedWebModuleOutputNames,
-        alias: { react: dirname(requireUi.resolve('react/package.json')), 'react-dom': dirname(requireUi.resolve('react-dom/package.json')) },
+        target: ['es2022'], jsx: 'automatic', outdir, ...hostedWebModuleOutputNames,
+        alias: {
+            react: dirname(requireUi.resolve('react/package.json')), 'react-dom': dirname(requireUi.resolve('react-dom/package.json')),
+            'react-native': requireUi.resolve('react-native-web/dist/index.js'),
+            '@react-native/assets-registry/registry': requireUi.resolve('react-native-web/asset-registry'),
+        },
         nodePaths: process.env.NODE_PATH?.split(delimiter),
-        define: { 'process.env.NODE_ENV': '"production"' },
+        resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
+        define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
     };
     const plugin = hostedWebModuleAssets(async entry => (await build({
         ...config, entryPoints: { worker: entry }, plugins: [plugin],
     })).outputFiles!, outdir, assets);
-    const bundle = await build({ ...config, splitting: true, plugins: [plugin], stdin: {
+    const bundle = await build({ ...config, splitting: true, plugins: [plugin, {
+        name: 'hosted-ui-browser-resolution',
+        setup(build) {
+            if (rejectWordFormatting) build.onResolve({ filter: /^@betteroffice\/docx\/styles$/ }, ({ importer }) =>
+                importer === adapterFile ? { path: '/review-formatting.mjs', external: true } : undefined);
+            build.onResolve({ filter: /NativeSvgSoundModule/ }, ({ path, importer }) =>
+                isSvgAndroidTouchSoundImport(path, importer) ? { path, namespace: 'svg-android-sound' } : undefined);
+            build.onLoad({ filter: /.*/, namespace: 'svg-android-sound' }, () => ({ contents: 'export default undefined;' }));
+        },
+    }], stdin: {
         sourcefile: 'entry.ts', resolveDir: dirname(adapterFile), loader: 'ts', contents: `
             import ${JSON.stringify(configureZod)};
             import { createOfficeAdapter } from ${JSON.stringify(adapterFile)};
@@ -52,6 +76,42 @@ async function withWordBrowser(
             import { createRoot } from 'react-dom/client';
             import { lineStyle } from ${JSON.stringify(typingField)};
             ${pageStyles.map(file => `import ${JSON.stringify(file)};`).join('\n')}
+            ${hostedReview ? `window.openWordReview = async (review, arrival) => {
+                const [{ officeSurface }, { createSurfaceContextFixture }] = await Promise.all([
+                    import(${JSON.stringify(officePage)}), import(${JSON.stringify(surfaceFixture)}),
+                ]);
+                const response = await fetch('/letter.docx');
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                const ref = { kind: 'workspaceFile', handle: 'letter' };
+                const { source, changeId } = review.change;
+                let pending = arrival === 'opening', refresh;
+                window.receiveWordReview = next => {
+                    pending = true;
+                    if (next) review = next;
+                    refresh(review.change.changeId);
+                };
+                const page = officeSurface({
+                    file: { ref, source, format: 'docx', ...(pending && { changeId }) },
+                    loadAdapter: async () => createOfficeAdapter,
+                    watchFile(listener) { refresh = listener; return () => {}; },
+                });
+                createRoot(document.getElementById('word')).render(page({
+                    surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+                    plugin: { id: 'com.acme.fixture', version: '1' },
+                    signal: new AbortController().signal,
+                    hostApi: {
+                        async statOpenableContent() {
+                            return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', revision: 'letter' };
+                        },
+                        async readOpenableContent() {
+                            return { status: 'ready', revision: 'letter', content: { kind: 'base64', base64: btoa(String.fromCharCode(...bytes)) } };
+                        },
+                        async executeAction() { return pending ? review : { kind: 'no_review' }; },
+                        async watchContext() { return { async dispose() {} }; },
+                        async readResource() { throw new Error("Unexpected resource read"); },
+                    },
+                }));
+            };` : ''}
             const adapter = createOfficeAdapter(document.getElementById('word'), {
                 signal: new AbortController().signal, beforeLabel: 'Before', remarksLabel: 'Comments', onMissingFonts: families => { window.word.fonts = families; },
             });
@@ -501,6 +561,315 @@ test('a changed paragraph is followed by its earlier words, and the rest of the 
         await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'consequence' }]), laterPlace);
         await expect.poll(async () => (await next.boundingBox())!.y).toBeCloseTo(untouched.y, 0);
         await page.evaluate(() => window.word.adapter.dispose());
+    });
+}, 60_000);
+
+test.each([
+    ['opening', 'loads'],
+    ['opening', 'fails'],
+    ['open', 'loads'],
+] as const)('at phone width, review arrives while the letter is %s and its stand-in typeface %s', async (arrival, outcome) => {
+    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const earlier = 'The market is closed on Monday, and stalls have to be cleared by noon on the Sunday before.';
+    const current = 'We are closed on Monday, the holiday.';
+    const later = 'We hope to see you there.';
+    const letter = await wordFixture(line('Dear neighbours,') + line(current) + line(later));
+    const review = {
+        kind: 'review', state: 'prepared', change: {
+            changeId: 'c0d0e0f0-1234-1234-1234-123456789012',
+            source: { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'letter.docx' },
+            before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+            changes: [{ place: { format: 'docx', paragraph: 1, text: current }, label: current, before: earlier, after: current }],
+            consequences: [{ place: { format: 'docx', paragraph: 2, text: later }, label: later, before: null, after: later }], notices: [],
+        },
+    } satisfies OfficeInspectResult;
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        const pageErrors: string[] = [];
+        page.on('pageerror', error => pageErrors.push(error.message));
+        // The worker draws with the compressed font bytes. Hold the page's registration of the
+        // same face independently so the fixture can distinguish a drawn letter from its old words.
+        const face = '**/register-review-font';
+        const release = Promise.withResolvers<void>();
+        await page.route(face, async route => {
+            await release.promise;
+            if (outcome === 'fails') await route.abort();
+            else await route.fulfill({ status: 204 });
+        });
+        await page.evaluate(() => {
+            const load = FontFace.prototype.load;
+            FontFace.prototype.load = async function () {
+                if (this.family.includes('Serif') && this.weight === '400') await fetch('/register-review-font');
+                return load.call(this);
+            };
+        });
+        const requested = page.waitForRequest(face, { timeout: 12_000 }).catch(() => undefined);
+        await page.evaluate(() => {
+            const visible = (element: Element | null | undefined) => element?.checkVisibility({ visibilityProperty: true }) ?? false;
+            const frames: { at: number; letter: boolean; preview: boolean; card: boolean; bar: boolean; height: number; bottom: number; next: number }[] = [];
+            (window as Window & { reviewFrames?: typeof frames }).reviewFrames = frames;
+            {
+                function sample() {
+                    const before = document.querySelector('[data-testid="office-paragraph-before"]');
+                    const next = [...document.querySelectorAll('.office-viewer .layout-run-text')]
+                        .find(element => element.textContent?.includes('We hope to see you there.'));
+                    const nextMark = document.querySelector('.office-docx-mark[data-kind="consequence"][data-paragraph="2"]');
+                    const box = visible(before) ? before!.getBoundingClientRect() : undefined;
+                    const scroll = document.querySelector<HTMLElement>('.office-viewer .docx-editor__scroll-container');
+                    const origin = scroll ? scroll.getBoundingClientRect().top - scroll.scrollTop : 0;
+                    const following = (nextMark ?? next)?.getBoundingClientRect();
+                    frames.push({
+                        at: performance.now(), letter: visible(next),
+                        preview: visible(document.querySelector('.office-quick')),
+                        card: visible(document.querySelector('[data-testid="office-change-card"]')),
+                        bar: visible(document.querySelector('.office-docx-mark[data-kind="change"]')),
+                        height: box?.height ?? 0, bottom: box ? box.bottom - origin : 0, next: following ? following.top - origin : 0,
+                    });
+                    if (!(window as Window & { finishReviewFrames?: boolean }).finishReviewFrames) requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+            }
+        });
+        await page.evaluate(({ review, arrival }) => window.openWordReview(review, arrival), { review, arrival });
+        if (arrival === 'open') {
+            await page.locator('.office-viewer[data-ready]').waitFor({ state: 'attached', timeout: 12_000 }).catch(async error => {
+                console.log('Office page', await page.locator('body').innerText());
+                throw error;
+            });
+            await page.evaluate(() => window.receiveWordReview());
+        }
+        const request = await requested;
+        if (!request) throw new Error('No bundled face was requested. ' + pageErrors.join('; ') + ' Office page: ' + await page.locator('body').innerText());
+        const started = await page.evaluate(() => performance.now());
+        const held = await page.evaluate(async () => {
+            for (let frame = 0; frame < 30; frame++) await new Promise(requestAnimationFrame);
+            return performance.now();
+        });
+        const preview = page.locator('.office-quick iframe');
+        const readablePreview = await preview.isVisible()
+            && (await preview.contentFrame().locator('body').innerText()).includes(current);
+        release.resolve();
+        const before = page.getByTestId('office-paragraph-before');
+        await before.waitFor();
+        await page.getByTestId('office-change-card').waitFor();
+        await page.evaluate(async () => {
+            for (let frame = 0; frame < 30; frame++) await new Promise(requestAnimationFrame);
+            Object.assign(window, { finishReviewFrames: true });
+        });
+        const frames = await page.evaluate(() => (window as Window & {
+            reviewFrames: { at: number; letter: boolean; preview: boolean; card: boolean; bar: boolean; height: number; bottom: number; next: number }[];
+        }).reviewFrames);
+        const early = frames.filter(frame => frame.at <= held);
+        const visible = frames.filter(frame => frame.height > 0);
+        const first = visible[0]!;
+        console.log(`Review font ${new URL(request.url()).pathname} (${arrival}, ${outcome}), held ${(held - started).toFixed(0)}ms, first visible at ${first.at.toFixed(0)}ms (${(first.at - held).toFixed(0)}ms after release)`);
+        expect(await before.innerText()).toContain(earlier);
+        expect(early.some(frame => frame.letter)).toBe(arrival === 'open');
+        expect(early.filter(frame => frame.card || frame.bar || frame.height > 0)).toEqual([]);
+        expect(frames.find(frame => frame.card)).toEqual(first);
+        expect(frames.find(frame => frame.bar)).toEqual(first);
+        if (arrival === 'opening') {
+            expect(readablePreview, 'the simple preview shows the letter text while its review face loads').toBe(true);
+            expect(early.at(-1)?.preview).toBe(true);
+            expect(first.preview).toBe(false);
+            expect(frames.find(frame => frame.letter)).toEqual(first);
+        }
+        else expect(first.next).toBeGreaterThan(early.filter(frame => frame.letter).at(-1)!.next);
+        const moved = frames.slice(frames.indexOf(first)).find(frame =>
+            frame.height !== first.height || Math.abs(frame.next - first.next) > 1 || frame.bottom > frame.next + 1);
+        expect(moved, `First review frame ${JSON.stringify(first)}`).toBeUndefined();
+    }, true);
+}, 60_000);
+
+type LetterChange = OfficeChange['changes'][number];
+
+function letterChange(paragraph: number, after: string | null, before: string | null): LetterChange {
+    return { place: { format: 'docx', paragraph, text: after ?? '' }, label: after || before || 'Paragraph', before, after };
+}
+
+function waitingLetter(changes: LetterChange[], changeId = 'c0d0e0f0-1234-1234-1234-123456789012'): OfficeInspectResult {
+    return {
+        kind: 'review', state: 'prepared', change: {
+            changeId, source: { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'letter.docx' },
+            before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) }, changes, consequences: [], notices: [],
+        },
+    };
+}
+
+function letterParagraph(text: string, fonts = '') {
+    return `<w:p><w:r>${fonts}<w:t>${text}</w:t></w:r></w:p>`;
+}
+
+async function assertLetterReview(page: WordBrowser) {
+    await page.locator('.office-viewer[data-ready]').waitFor({ state: 'visible', timeout: 14_000 });
+    const card = page.getByTestId('office-change-card');
+    await card.waitFor({ timeout: 5_000 });
+    expect(await card.getByTestId('office-change-keep').isEnabled()).toBe(true);
+    expect(await card.getByTestId('office-change-undo').isEnabled()).toBe(true);
+}
+
+async function reviewInWordStories() {
+    const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>'
+        + letterParagraph('In a table cell.') + '</w:tc></w:tr></w:tbl>';
+    const box = '<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:160pt;height:40pt">'
+        + '<v:textbox><w:txbxContent>' + letterParagraph('In a text box.') + '</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>';
+    const noteRef = '<w:p><w:r><w:t>The note below.</w:t><w:footnoteReference w:id="1"/></w:r></w:p>';
+    const word = unzipSync(await wordFixture(letterParagraph('Body control text.') + table + box + noteRef));
+    const encode = (name: string, text: string) => { word[name] = new TextEncoder().encode(text); };
+    const append = (name: string, end: string, text: string) => encode(name, strFromU8(word[name]!).replace(end, text + end));
+    const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    append('word/_rels/document.xml.rels', '</Relationships>',
+        `<Relationship Id="rIdHeaderCase" Type="${relationships}/header" Target="headerReview.xml"/>`
+        + `<Relationship Id="rIdFootnoteCase" Type="${relationships}/footnotes" Target="footnotes.xml"/>`);
+    append('[Content_Types].xml', '</Types>',
+        '<Override PartName="/word/headerReview.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
+        + '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>');
+    encode('word/document.xml', strFromU8(word['word/document.xml']!).replace(/<w:sectPr[^>]*>/gu,
+        start => start + '<w:headerReference w:type="default" r:id="rIdHeaderCase"/>'));
+    encode('word/headerReview.xml', `<w:hdr ${ns}>${letterParagraph('In a header.')}</w:hdr>`);
+    encode('word/footnotes.xml', `<w:footnotes ${ns}><w:footnote w:id="1">${letterParagraph('In a footnote.')}</w:footnote></w:footnotes>`);
+    return zipSync(word);
+}
+
+const readyCases = ['outside the letter', 'in Word stories', 'sharing one paragraph', 'added or deleted', 'in a hidden pane', 'without formatting'] as const;
+
+test.each(readyCases)('a waiting Word review becomes ready with changes %s', async which => {
+    const current = 'Current letter text.';
+    const earlier = 'Earlier letter text.';
+    let letter = await wordFixture(letterParagraph(current));
+    let changes = [letterChange(0, current, earlier)];
+    switch (which) {
+        case 'outside the letter':
+            changes = [letterChange(64, 'Words that disappeared.', earlier)];
+            break;
+        case 'in Word stories':
+            letter = await reviewInWordStories();
+            changes = ['In a table cell.', 'In a text box.', 'In a header.', 'In a footnote.']
+                .map((text, index) => letterChange(index + 1, text, earlier));
+            break;
+        case 'sharing one paragraph':
+            changes.push(letterChange(0, current, 'Another earlier version.'));
+            break;
+        case 'added or deleted':
+            letter = await wordFixture(letterParagraph(current) + '<w:p/>');
+            changes = [letterChange(0, current, ''), letterChange(1, null, earlier)];
+            break;
+    }
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        const pane = page.locator('#word');
+        const hidden = which === 'in a hidden pane';
+        if (hidden) await pane.evaluate(element => { element.style.display = 'none'; });
+        const started = hidden && page.waitForRequest('**/docx_edit_bg*', { timeout: 14_000 });
+        let rejectedFormatting = false;
+        if (which === 'without formatting') {
+            await page.route('**/review-formatting.mjs', route => { rejectedFormatting = true; return route.abort(); });
+        }
+        await page.evaluate(review => window.openWordReview(review, 'opening'), waitingLetter(changes));
+        if (started) {
+            await started;
+            expect(await pane.boundingBox()).toBeNull();
+            await pane.evaluate(element => { element.style.removeProperty('display'); });
+        }
+        await assertLetterReview(page);
+        if (which === 'without formatting') {
+            expect(rejectedFormatting).toBe(true);
+            expect(await page.getByTestId('office-paragraph-before').count()).toBe(0);
+        }
+        if (which === 'sharing one paragraph') {
+            const before = page.getByTestId('office-paragraph-before');
+            expect(await before.count()).toBe(1);
+            expect(await before.innerText()).toContain(earlier);
+        }
+    }, true, which === 'without formatting');
+}, 60_000);
+
+test('a waiting Word review becomes ready when a newer change arrives during its first typeface', async () => {
+    const first = 'The Tuesday market.';
+    const second = 'The Wednesday market.';
+    const letter = await wordFixture(letterParagraph(first, '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>')
+        + letterParagraph(second));
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        const release = Promise.withResolvers<void>();
+        await page.route('**/first-review-face', async route => { await release.promise; await route.fulfill({ status: 204 }); });
+        await page.evaluate(() => {
+            const load = FontFace.prototype.load;
+            FontFace.prototype.load = async function () {
+                if (this.family.includes('Serif') && this.weight === '400') await fetch('/first-review-face');
+                return load.call(this);
+            };
+        });
+        try {
+            const asked = page.waitForRequest('**/first-review-face', { timeout: 14_000 });
+            await page.evaluate(review => window.openWordReview(review, 'opening'), waitingLetter([letterChange(0, first, 'The Monday market.')]));
+            await asked;
+            expect(await page.getByTestId('office-change-card').isVisible()).toBe(false);
+            await page.evaluate(review => window.receiveWordReview(review),
+                waitingLetter([letterChange(1, second, 'The Thursday market.')], 'c0d0e0f1-1234-1234-1234-123456789012'));
+            await assertLetterReview(page);
+            await page.locator('.office-docx-mark[data-paragraph="1"][data-current="true"]').waitFor({ timeout: 5_000 });
+        } finally {
+            release.resolve();
+        }
+        expect(await page.locator('.office-docx-before[data-current="true"]').innerText()).toContain('The Thursday market.');
+    }, true);
+}, 60_000);
+
+test('a later bold typeface leaves the earlier words and their room in place', async () => {
+    const run = (text: string, bold = false) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const earlier = 'We have to tell you: To. Vera and AVA Tyler, Yes. Very Warm. We Take Your order.';
+    const current = 'Orders close on Monday.';
+    const bold = 'We hope to see you there.';
+    const letter = await wordFixture(run(current) + run(bold, true) + run('There will be signs at the west entrance.'));
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        const face = '**/register-field-font';
+        const release = Promise.withResolvers<void>();
+        await page.route(face, async route => { await release.promise; await route.fulfill({ status: 204 }); });
+        await page.evaluate(({ current, earlier, bold }) => {
+            const load = FontFace.prototype.load;
+            FontFace.prototype.load = async function () {
+                if (this.family.includes('Serif') && this.weight === '700') await fetch('/register-field-font');
+                return load.call(this);
+            };
+            return fetch('/letter.docx').then(async response => {
+                await window.word.adapter.open(new Uint8Array(await response.arrayBuffer()));
+                await window.word.adapter.mark([
+                    { place: { format: 'docx', paragraph: 0, text: current }, kind: 'change', before: earlier },
+                    { place: { format: 'docx', paragraph: 1, text: bold }, kind: 'consequence' },
+                ]);
+            });
+        }, { current, earlier, bold });
+        const before = page.getByTestId('office-paragraph-before');
+        await before.waitFor();
+        const target = page.locator('.office-docx-mark[data-paragraph="1"]').first();
+        await expect.poll(() => target.boundingBox()).not.toBeNull();
+        await expect.poll(() => page.evaluate(() => [...document.fonts].some(font => font.family.includes('Serif') && font.weight === '400'))).toBe(true);
+        const next = await target.boundingBox();
+        const old = await before.boundingBox();
+        const asked = page.waitForRequest(face, { timeout: 12_000 }).catch(() => undefined);
+        await page.mouse.click(next!.x + 5, next!.y + 5);
+        expect(await asked).toBeDefined();
+        const fieldOpened = await page.evaluate(async () => {
+            for (let frame = 0; frame < 20; frame++) {
+                await new Promise(requestAnimationFrame);
+                if (window.word.selection) {
+                    window.word.typeOver('We have something more to tell you: Vera and AVA Tyler. '.repeat(5));
+                    return true;
+                }
+            }
+            return false;
+        });
+        expect(await before.boundingBox()).toEqual(old);
+        expect(await target.boundingBox()).toEqual(next);
+        release.resolve();
+        expect(fieldOpened).toBe(false);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toMatchObject({ paragraph: 1 });
+        await page.evaluate(() => window.word.typeOver('We have something more to tell you: Vera and AVA Tyler. '.repeat(5)));
+        await page.locator('#typing textarea').waitFor();
+        expect(await before.boundingBox()).toEqual(old);
     });
 }, 60_000);
 

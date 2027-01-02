@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { computeSha256HexDigest, decodeBase64, encodeBase64, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, readArtifactOpenableContentBodyVersion } from '@happier-dev/plugin-sdk/protocol';
@@ -14,7 +15,7 @@ import { createOfficeTyping } from '../typing/createOfficeTyping.js';
 import { typedWordsOnDevice } from '../typing/typedWords.js';
 import type { OfficeTyping } from '../typing/typing.js';
 import type { TrackedCopy, TrackedCopyFailure } from '../trackedCopy.js';
-import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeRemarks, OfficeSelection } from '../viewer/adapter.js';
+import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeMark, OfficeParagraphName, OfficeParts, OfficeRemarks, OfficeSelection } from '../viewer/adapter.js';
 
 export type OfficeDocumentOptions = {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
@@ -138,6 +139,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let kept: KeptWordReview = {};
         let previousPictureMayRemain: true | undefined;
         let pendingDeckInspection: Promise<void> | undefined;
+        let openingWord: { inspection: Promise<void>; draw?: () => void } | undefined;
         let opening: Promise<void> | undefined;
         let dirty = false;
         let computerAway = false;
@@ -204,24 +206,37 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             return file.source?.kind === 'artifact' ? options.current.reviewPaused : lostComputerConnection(code);
         }
 
-        function showReview(next: Review | null) {
+        function marksFor(next: Review | null): readonly OfficeMark[] {
+            const change = next?.state === 'prepared' ? next.change : undefined;
+            if (!change) return [];
+            const gone = file.format === 'docx' && change.notices.includes('earlier_version_gone');
+            return [
+                ...change.changes.map((delta, index) => ({ ...delta, ...(gone && { before: null, beforeText: undefined }), kind: 'change' as const, current: index === next?.index })),
+                ...change.consequences.map(delta => ({ ...delta, kind: 'consequence' as const })),
+            ];
+        }
+
+        function showReview(next: Review | null, drawn?: { review: Review | null }) {
             review = next?.state === 'could_not_check' && file.source?.kind !== 'artifact' && !changeId && !next.refusal
                 ? null : next;
             // "The paragraph is new" waits until the new one is drawn, also when the page has just opened; a card that stands already stays.
             const drawing = view.viewer.status === 'ready' ? view.viewer.opening : view.viewer.status === 'loading' && view.content.status === 'ready';
-            if (drawing && !view.review && next?.state === 'prepared' && !next.busy) return;
-            publish({ review: review?.state === 'could_not_check' && changeId && !review.change
-                ? { ...review, checkingChangeId: changeId } : review ?? undoing, ...undoing ? {} : { previousPictureMayRemain } });
-            const change = next?.state === 'prepared' ? next.change : undefined;
-            const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
-            const place = next && change?.changes[next.index]?.place;
-            if (place?.format === 'docx') void adapter?.nameParagraph?.(place).then(name => {
-                if (review === next) publish({ changedParagraph: name ? { paragraph: place.paragraph, name } : null });
-            }).catch(() => undefined);
-            adapter?.mark(change ? [
-                ...change.changes.map((delta, index) => ({ ...delta, ...(gone && { before: null, beforeText: undefined }), kind: 'change' as const, current: index === next?.index })),
-                ...change.consequences.map(delta => ({ ...delta, kind: 'consequence' as const })),
-            ] : []);
+            if (drawing && (!view.review || openingWord) && next?.state === 'prepared' && !next.busy && !drawn) return;
+            const shown = review;
+            const publishReview = () => {
+                if (review !== shown || signal.aborted) return;
+                publish({ review: shown?.state === 'could_not_check' && changeId && !shown.change
+                    ? { ...shown, checkingChangeId: changeId } : shown ?? undoing, ...undoing ? {} : { previousPictureMayRemain } });
+                const place = shown?.state === 'prepared' ? shown.change?.changes[shown.index]?.place : undefined;
+                if (place?.format === 'docx') void adapter?.nameParagraph?.(place).then(name => {
+                    if (review === shown) publish({ changedParagraph: name ? { paragraph: place.paragraph, name } : null });
+                }).catch(() => undefined);
+            };
+            const placed = drawn?.review === shown && drawn ? undefined : adapter?.mark(marksFor(shown));
+            if (placed && shown?.state === 'prepared') {
+                // The Word overlay commits its reservations in another React root.
+                void placed.then(() => flushSync(publishReview));
+            } else publishReview();
         }
 
         function inspectReview(requested: string | undefined) {
@@ -349,7 +364,12 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 // The words that were typed already met the restored version, and it was opened for them.
                 if (awaitsRestored !== null && revision !== awaitsRestored) endOperation();
                 if (artifact && !request && inspectedConnection === options.current.reviewConnection) return;
-                return inspectReview(requested ?? (artifact ? undefined : changeId));
+                const inspection = inspectReview(requested ?? (artifact ? undefined : changeId));
+                if (openingWord) {
+                    openingWord.inspection = inspection;
+                    openingWord.draw?.();
+                }
+                return inspection;
             }
             if (result.status !== 'ready') {
                 if (keepsShown('code' in result && result.code ? result.code : result.status, result.status === 'tooLarge' ? result.sizeBytes : undefined)) return;
@@ -389,6 +409,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             const shown = shownSource();
             previousPictureMayRemain = shown?.kind !== 'artifact' || file.source?.kind === 'artifact' && shown.revision === file.source.revision
                 ? file.previousPictureMayRemain : undefined;
+            const knownWordChange = file.format === 'docx' && !!(requested ?? changeId);
             publish({
                 unshown: null,
                 content: { status: 'ready', revision: result.revision, sha256, preview },
@@ -396,7 +417,11 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 selection: null, remarks: null, remarksPlaceless: false, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
                 ...undoing ? {} : { previousPictureMayRemain },
             });
-            await Promise.all([startViewer(result), inspectReview(requested)]);
+            const inspection = inspectReview(requested);
+            const drawing = startViewer(result, knownWordChange ? inspection : undefined);
+            // The first Word drawing can wait for a face while the next file notice is inspected.
+            if (knownWordChange && view.viewer.status === 'loading' && !actionPending) return inspection;
+            await Promise.all([drawing, inspection]);
             if (awaitsRestored !== null) endOperation();
         }
 
@@ -410,12 +435,17 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
 
         /** The edition the viewer didn't open, kept for "Try again". */
         let unopened: { bytes: Uint8Array; revision: string } | undefined;
-        async function startViewer(edition: { bytes: Uint8Array; revision: string }) {
+        async function startViewer(edition: { bytes: Uint8Array; revision: string }, inspection?: Promise<void>) {
             unopened = undefined;
+            const word: typeof openingWord = file.format === 'docx' ? { inspection: inspection ?? Promise.resolve() } : undefined;
+            openingWord = word;
+            function superseded() {
+                return signal.aborted || revision !== edition.revision || !!word && openingWord !== word;
+            }
             try {
                 if (!adapter) {
                     const create = await loadAdapter();
-                    if (signal.aborted) return;
+                    if (superseded()) return;
                     adapter = create(container!, { signal, beforeLabel: options.current.beforeLabel, remarksLabel: options.current.remarksLabel, onMissingFonts: fonts => publish({
                         missingFonts: fonts.map(font => typeof font === 'string' ? font : font.wanted),
                         fontSubstitutions: fonts.filter((font): font is OfficeFontSubstitution => typeof font !== 'string'),
@@ -424,8 +454,29 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         adapter.onParts(parts => publish({ parts })),
                         ...adapter.onRemarks ? [adapter.onRemarks((remarks, remarksPlaceless) => publish({ remarks, remarksPlaceless }))] : []);
                 }
-                await adapter.open(edition.bytes);
-                if (signal.aborted || revision !== edition.revision) return;
+                let drawn: { review: Review | null } | undefined;
+                if (word) {
+                    await adapter.open(edition.bytes, replace => {
+                        word.draw = () => {
+                            const requested = word.inspection;
+                            replace(requested.then(() => {
+                                if (word.inspection !== requested) return [];
+                                drawn = { review };
+                                return marksFor(review);
+                            }));
+                        };
+                        word.draw();
+                    });
+                } else await adapter.open(edition.bytes);
+                if (superseded()) return;
+                openingWord = undefined;
+                const reviewWasDrawn = drawn && drawn.review === review && review?.state === 'prepared';
+                if (reviewWasDrawn) {
+                    flushSync(() => {
+                        publish({ viewer: { status: 'ready' }, find: adapter?.find ?? null });
+                        showReview(review, drawn);
+                    });
+                }
                 if (onDevice && !file.readOnlySnapshot && adapter.read && adapter.following) {
                     const typedWords = host.saveOpenableContent ? await onDevice.read() : null;
                     if (signal.aborted || revision !== edition.revision) return;
@@ -455,9 +506,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
                 }
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
-                showReview(review);
+                if (!reviewWasDrawn || drawn?.review !== review) showReview(review, drawn);
             } catch (error) {
-                if (revision !== edition.revision) return;
+                if (signal.aborted || revision !== edition.revision || word && openingWord && openingWord !== word) return;
+                openingWord = undefined;
                 unopened = edition;
                 publish({ viewer: { status: 'failed', code: documentFailureCode(error, 'office_viewer_unavailable') } });
                 showReview(review);

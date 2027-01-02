@@ -16,25 +16,26 @@ function compatibleFace(fonts: Fonts, wanted: string, bold: boolean, italic: boo
 
 /**
  * The viewer paints with its own copies of the typefaces, which the page's own words don't know. This names the stand-in
- * behind the wanted typeface and brings it to the page; `loaded` is called once it is there.
+ * behind the wanted typeface and brings it to the page; `loaded` is called when the request settles.
  */
 export function wordStandIns(fonts: Fonts, canRenderFont: (family: string) => boolean, loaded: () => void, office: 'word' | 'powerpoint' = 'word') {
-    const asked = new Set<string>();
+    const asked = new Map<string, Promise<void> | null>();
     const here = new Map<string, boolean>();
-    return (families: string, bold: boolean, italic: boolean): string => {
+    function resolve(families: string, bold: boolean, italic: boolean): { family: string; pending?: Promise<void> } {
         const [first = '', ...rest] = families.split(',');
         const wanted = first.trim().replace(/^["']|["']$/gu, '');
         if (wanted && !here.has(wanted)) here.set(wanted, canRenderFont(wanted));
-        if (here.get(wanted) !== false) return families;
+        if (here.get(wanted) !== false) return { family: families };
         const face = compatibleFace(fonts, wanted, bold, italic) ?? fonts.resolveLastResortFace(wanted, bold, italic, office);
         const key = `${face.family}|${face.weight}|${face.style}`;
         if (!asked.has(key)) {
-            asked.add(key);
-            // Without it the words stand in the browser's own typeface, as they are.
-            void fonts.registerBundledFontFace(face).then(loaded, () => undefined);
+            const settled = () => { asked.set(key, null); loaded(); };
+            // A failed face still leaves the browser's next typeface in the list.
+            asked.set(key, fonts.registerBundledFontFace(face).then(settled, settled));
         }
-        return [first, `"${face.family}"`, ...rest].join(', ');
-    };
+        return { family: [first, `"${face.family}"`, ...rest].join(', '), pending: asked.get(key) ?? undefined };
+    }
+    return Object.assign((families: string, bold: boolean, italic: boolean) => resolve(families, bold, italic).family, { resolve });
 }
 
 export function wordBodyFonts(document: Document): ReadonlySet<string> {

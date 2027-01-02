@@ -96,10 +96,13 @@ export type OfficeWorkbookFind = Readonly<{
 
 export type OfficeFind = OfficeWorkbookFind | Readonly<{ kind: 'document'; open(): Promise<void> }>;
 
+/** Supplies the opening review and replaces it if another one is inspected while the document is drawing. */
+type OpeningMarks = (replace: (marks: Promise<readonly OfficeMark[]>) => void) => void;
+
 /** One per format. The page owns everything around the document and never reads the viewer library itself. */
 export type OfficeAdapter = Readonly<{
     /** Called again with newer bytes: the document stays at the same place on the screen. */
-    open(bytes: Uint8Array): Promise<void>;
+    open(bytes: Uint8Array, openingMarks?: OpeningMarks): Promise<void>;
     onSelect(listener: (selection: OfficeSelection | null) => void): () => void;
     /** Takes the viewer's own frame around the selection away, until somebody points again. */
     clearSelection?(): void;
@@ -113,7 +116,7 @@ export type OfficeAdapter = Readonly<{
     onParts(listener: (parts: OfficeParts) => void): () => void;
     showPart(index: number): Promise<void>;
     goTo(place: OfficePlace): Promise<void>;
-    mark(marks: readonly OfficeMark[]): void;
+    mark(marks: readonly OfficeMark[]): void | Promise<void>;
     find?: OfficeFind;
     nameParagraph?(place: OfficePlace): Promise<OfficeParagraphName | undefined>;
     edit(edit: OfficeTypedEdit): Promise<void>;

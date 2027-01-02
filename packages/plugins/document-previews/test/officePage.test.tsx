@@ -2202,6 +2202,29 @@ it.each(['drawn', 'not drawn'] as const)('says what is new only once the changed
     expect(page.view().viewer.status).toBe(outcome === 'drawn' ? 'ready' : 'failed');
 });
 
+it('waits to announce a new Word change until the letter can show the earlier words', async () => {
+    const page = await setup();
+    const source = { ...file.source, path: 'letter.docx' };
+    const place = { format: 'docx', paragraph: 0, text: 'New words' } as const;
+    page.options.file = { ...file, source, format: 'docx' };
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    const earlierWordsDrawn = Promise.withResolvers<void>();
+    page.mark.mockImplementation(marks => {
+        if (marks.some(mark => mark.kind === 'change')) return earlierWordsDrawn.promise;
+    });
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: {
+        ...change, source, changes: [{ place, label: 'Paragraph 1', before: 'Old words', after: place.text }],
+    } });
+    await page.notifyFile();
+    await settle(() => expect(page.mark.mock.lastCall?.[0]).toContainEqual(expect.objectContaining({ place, before: 'Old words' })));
+    expect(page.view().viewer.status).toBe('ready');
+    expect(page.view().review).toBeNull();
+
+    await act(async () => earlierWordsDrawn.resolve());
+    expect(page.view().review?.state).toBe('prepared');
+});
+
 it.each(['drawn', 'not drawn'] as const)('says what is new in a letter just opened only once it is %s', async outcome => {
     const page = await setup('text');
     page.options.file = { ...file, format: 'docx' };
