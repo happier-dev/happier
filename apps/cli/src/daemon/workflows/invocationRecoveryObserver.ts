@@ -789,7 +789,13 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     frozenActionContract?: WorkflowMaterializedLeafV1['actionContract'];
     signal?: AbortSignal;
   }>): Promise<WorkflowInvocationRecoveryObservation> {
-    const execution = input.progress.execution;
+    const { execution, poolCapacityWait, workspace } = input.progress;
+    // The Home can index a Stop without opening the step's progress. A retained
+    // Pool wait alone proves there was no startup to observe or cancel.
+    if (!input.observationOnly && input.cancellationRequested && input.progress.blockKind === 'step'
+      && poolCapacityWait && !execution && workspace?.sessionCreationKey === undefined) {
+      return { kind: 'cancelled', code: 'cancelled' };
+    }
     const startupIdentity = input.run && input.index ? readWorkflowStartupIdentity({
       progress: input.progress, machineId: params.machineId, runId: input.run.id,
       invocationRecordId: input.index.id, serverIdentityId: params.serverIdentityId, signal: input.signal,

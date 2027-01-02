@@ -988,6 +988,7 @@ it.each([
   { count: 20, mode: 'e2ee', restart: true, stop: false },
   { count: 1, mode: 'plain', restart: true, stop: false, selectLeadAfterWait: true },
   { count: 1, mode: 'plain', restart: true, stop: false, starter: 'schedule' },
+  { count: 1, mode: 'plain', restart: false, stop: true, starter: 'schedule' },
   { count: 1, mode: 'plain', restart: true, stop: false, starter: 'token' },
   { count: 2, mode: 'plain', restart: false, stop: true },
   { count: 2, mode: 'plain', restart: true, stop: false, receiverRefuses: true },
@@ -1019,6 +1020,7 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
+  { count: 1, mode: 'plain', restart: false, stop: true, startupFault: 'reply lost before discovery' },
 ] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, copy=$copyProjectFiles, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven)', async ({ count, mode, restart, stop, ...scenario }) => {
   await installPoolPublisherFixture();
   const directory = await projectDirectory();
@@ -1091,10 +1093,14 @@ it.each([
   const workers = createStartingMachinePoolWorkers({ machineId: () => receiver, readPressure: () => workerFull ? 'full' : 'room' });
   const roomAvailable = Promise.withResolvers<void>();
   const receiverRecovered = Promise.withResolvers<void>();
+  const releaseLostStartupReply = Promise.withResolvers<void>();
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
     if (String(url).endsWith(`/${SESSION_SPAWN_NEW_ACTION_ID_V1}`)) {
       deliveryAttempts++;
-      if (startupFault === 'reply lost before discovery') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      if (startupFault === 'reply lost before discovery') {
+        if (stop) await releaseLostStartupReply.promise;
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      }
       return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable',
         diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
     }
@@ -1310,13 +1316,30 @@ it.each([
   const leaves = () => kit.rows().map(({ index }) => ({ index, progress: openRowProgress(kit, index, runCrypto) }))
     .filter(({ progress }) => progress.invocationPath.blockId === 'launch');
   let active = start();
+  const recover = async () => {
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials, machineId,
+      actionExecutor: { execute: async () => { throw new Error('unexpected_native_action'); } },
+      nativeActionOperations: {
+        findStartup: async () => ({ kind: 'absent' }),
+        findSession: async () => null,
+        get: async () => { throw new Error('unexpected_native_operation'); },
+        wait: async () => { throw new Error('unexpected_native_wait'); },
+        cancel: async () => { throw new Error('unexpected_native_cancel'); },
+      } });
+    await createWorkflowRunRecoveryReader({ accountId: requester, machineId,
+      storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: kit.run(), parentAttempt: 0 }] } : kit.execute(operation, options) },
+      resolveAccountEncryption: async () => encryption,
+      reconcileInvocation: observe })('reconnect');
+  };
   const cancel = async () => {
     await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
       .resolves.toMatchObject({ intent: 'cancel_requested' });
     active.controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    releaseLostStartupReply.resolve();
     await expect(active.settled).resolves.toMatchObject({ value: { state: 'cancelled' } });
     expect(kit.run()).toMatchObject({ state: 'cancelled' });
-    expect(observers.at(-1)?.aborted).toBe(true);
+    if (startupFault !== 'reply lost before discovery') expect(observers.at(-1)?.aborted).toBe(true);
     expect(dispatches.size).toBe(0);
   };
   try {
@@ -1367,6 +1390,11 @@ it.each([
     expect(dispatches.size).toBe(0);
     if (stop && !startupFault) {
       await cancel();
+      if (!receiverRefuses) {
+        expect(startKeys).toEqual([]);
+        await recover();
+        expect(leaves().map(({ index }) => index.lifecycle)).toEqual(Array(count).fill('cancelled'));
+      }
       roomAvailable.resolve();
       expect(batches).toHaveLength(1);
       return;
@@ -1410,7 +1438,14 @@ it.each([
     workerFull = false;
     roomAvailable.resolve();
     if (startupFault === 'reply lost before discovery') {
-      await expect(active.settled).resolves.toMatchObject({ value: { state: 'outcome_uncertain' } });
+      if (stop) {
+        await vi.waitFor(() => expect(deliveryAttempts).toBe(1));
+        expect(leaves()[0]?.progress.workspace?.sessionCreationKey).toBe(startKeys[0]);
+        await cancel();
+        await recover();
+      } else {
+        await expect(active.settled).resolves.toMatchObject({ value: { state: 'outcome_uncertain' } });
+      }
       expect(leaves()[0]?.index.lifecycle).toBe('outcome_uncertain');
       expect(observers).toHaveLength(1);
       expect(startKeys).toHaveLength(1);
@@ -1495,6 +1530,7 @@ it.each([
     }
   } finally {
     active.controller.abort(new WorkflowRuntimeInterruption());
+    releaseLostStartupReply.resolve();
     await active.settled;
   }
 });
