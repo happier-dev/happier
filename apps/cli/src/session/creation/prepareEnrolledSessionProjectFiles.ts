@@ -161,6 +161,7 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
   placement?: SessionPlacementSelectionV1;
   projectFiles?: SessionProjectFilesV1;
   executionTarget: SessionExecutionTargetV1;
+  directory?: SessionDirectoryIntentV1;
   sessionCopy?: { scope: SessionStartCopySourceV1; open(request: OpenProjectInputV1): Promise<OpenProjectResultV1> };
   /** Allocated by the destination daemon's existing managed-directory preparation. */
   targetDirectory: string;

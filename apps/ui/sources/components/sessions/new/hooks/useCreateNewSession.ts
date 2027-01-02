@@ -20,6 +20,7 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { inspectWorkSuggestionForStart, openLinkedWorkSuggestion, settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
+import { readSessionStartCopyPlacementAttachmentV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -4296,8 +4297,11 @@ export function useCreateNewSession(params: Readonly<{
                         }
                         const machine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
                             ? current.selectedMachine : undefined;
-                        const failure = { ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
-                            accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine),
+                        const files = readSessionStartCopyPlacementAttachmentV1(spawnInput.sessionPlacement);
+                        const failure = { ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', {
+                            ...(machine ? { accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine) } : {}),
+                            ...(files ? { filesMachine: { machineId: files.machineId, displayName: readDisplayedMachineName(
+                                resolveServerScopedMachine(storage.getState(), files.serverId, files.machineId)) } } : {}),
                         }),
                             code: actionResult.errorCode, requestId: actionResult.requestId, startsSession: true as const,
                             failureCause: actionResult.failureCause, context: spawnFailureContext,

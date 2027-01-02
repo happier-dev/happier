@@ -148,7 +148,8 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         ? { scopeInput: readRecord(projectNativeJsonValueForTransport(knownSpawnInput)) as Record<string, JsonValue> }
         : { input: projectNativeJsonValueForTransport(spawnInput) }) },
       ...(spawnInput.executionTarget
-        && needsEnrolledSessionProjectFilesOpenV1({ placement: spawnInput.sessionPlacement, executionTarget: spawnInput.executionTarget })
+        && needsEnrolledSessionProjectFilesOpenV1({ placement: spawnInput.sessionPlacement, executionTarget: spawnInput.executionTarget,
+          directory: spawnInput.directory })
         ? sessionProjectFilesOpenChildrenV1(spawnInput) : []),
       ...(selectedPet ? [{ action: PET_IMPORT_ACTION_ID_V1, role: 'template_pet', input: projectNativeJsonValueForTransport({ source: selectedPet.source }) }] : []),
       { action: 'roles.create', role: 'template_role', input: projectNativeJsonValueForTransport(roleInput) },

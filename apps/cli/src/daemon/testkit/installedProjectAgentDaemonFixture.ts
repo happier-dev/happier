@@ -61,7 +61,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'isWaitingForAccountKey' | 'isAccountKeyReceived' | 'onMachineAccessLossReceiverReady'>>
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'requesterSessionCustodyServerId' | 'activatePurposeBindings' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
-    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'additionalAccountCredentials' | 'beforeEnvironmentProduction'>
+    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'accountActionEncryptionMode' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'additionalAccountCredentials' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
       unassociatedDirectoryName?: string;
@@ -91,6 +91,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     (...args) => daemon.withSessionAccountContext(...args);
   const fixture = await createInstalledProjectAgentLaunchFixture(unassociated
     ? { prepareProject: false, serverId, serverUrl, ...birth, requesterCredentials: requesterOptions?.requesterCredentials, machineAccess: requesterOptions?.machineAccess,
+      accountActionEncryptionMode: requesterOptions?.accountActionEncryptionMode,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
@@ -102,6 +103,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
       ...(requesterOptions?.ordinaryAccountSession ? { accountActionCredentials, ownAccountMachine: true } : {}) }
     : { serverId, serverUrl, ...birth, accountActionCredentials, ownAccountMachine: requesterOptions?.ordinaryAccountSession, machineAccess: requesterOptions?.machineAccess,
+      accountActionEncryptionMode: requesterOptions?.accountActionEncryptionMode,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,

@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '../../machines/managed/agentStartV1.js';
 import { describe, expect, it } from 'vitest';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '../../actions/actionSpecs.js';
@@ -134,6 +135,15 @@ describe('Session Project files source admission', () => {
     expect(needsEnrolledSessionProjectFilesOpenV1({ executionTarget: input.executionTarget, projectFiles })).toBe(true);
     expect(needsEnrolledSessionProjectFilesOpenV1({ executionTarget: input.executionTarget, projectFiles,
       placement: { kind: 'machine', target: input.executionTarget, projectFiles: { kind: 'copy_once' } } })).toBe(false);
+  });
+  it('copies a folder on the same computer only into a new folder, and only where a copy was chosen', () => {
+    const target = input.executionTarget;
+    const start = (projectFiles: SessionProjectFilesV1 | undefined, directory: SessionDirectoryIntentV1) => needsEnrolledSessionProjectFilesOpenV1({
+      executionTarget: target, directory, placement: { kind: 'machine', target, ...(projectFiles ? { projectFiles } : {}),
+        projectFilesSource: { target, directory: '/repo' } } });
+    expect(start({ kind: 'copy_once' }, { kind: 'managed' })).toBe(true);
+    expect(start({ kind: 'copy_once' }, { kind: 'path', path: '/repo' })).toBe(false);
+    expect(start(undefined, { kind: 'managed' })).toBe(false);
   });
   it('retains requester Account content custody for the nested Project checkout owners', () => {
     expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId: 'session.spawn_new', input })).toBe(true);

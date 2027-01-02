@@ -29,6 +29,7 @@ import { readBotSettingActionTargetV1 } from '@happier-dev/protocol/actions/sett
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readSessionStartCopyPlacementAttachmentV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { WorkflowRunSourceV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -251,13 +252,18 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       : addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
-    if (operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && encryption.mode === 'e2ee'
+    // Only the person themselves may have their own folder copied to somebody else's computer, so their App asks and starts it.
+    const copiesOwnFolder = operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && readSessionStartCopyPlacementAttachmentV1(
+      SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input).data?.sessionPlacement) !== null;
+    if (operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (encryption.mode === 'e2ee' || copiesOwnFolder)
       && target.kind === 'machine' && target.machineId !== params.machineId
       && (presetCustodianId === undefined || presetCustodianId === profile.id)
       && await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => isAnotherPersonsMachine({
         credentials, machineId: target.machineId, signal: authority.signal,
       }))) {
-      return { scopedRequesterStart: target, sourceMachineId: params.machineId, requiresRequesterDevice: !encryption.material };
+      return encryption.mode === 'e2ee'
+        ? { scopedRequesterStart: target, sourceMachineId: params.machineId, requiresRequesterDevice: !encryption.material || copiesOwnFolder }
+        : { requesterAppStart: target };
     }
     const ownGuestRequester = ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId;
     if (operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId

@@ -30,9 +30,10 @@ import { describeSharedModelRefusal } from '@/providers/connection/sharedModelRe
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
-import { resolveExternalActionEnvelopeRefusalCopy, resolveHomeMintUpgradeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveExternalActionEnvelopeRefusalCopy, resolveHomeMintUpgradeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineAvailabilityReasonCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectRefusalV1';
 import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
@@ -200,11 +201,20 @@ function presentUnnamedStartFailure(errorCode: string, cause: ActionFailureCause
         ? t('session.startFailure.sessionCreated') : t('newSession.failedToStart');
 }
 
+/** The computer the files come from can be off while the chosen one answers, so it is named itself. */
+function presentFilesMachineUnavailable(details: unknown, filesMachine: StartFilesMachine | undefined): string | null {
+    const unavailable = OpenProjectRefusalV1Schema.safeParse(details).data?.unavailableMachine;
+    return unavailable ? resolveMachineAvailabilityReasonCopy(unavailable.diagnostic.reason,
+        filesMachine?.machineId === unavailable.machineId ? filesMachine.displayName : null) : null;
+}
+
+type StartFilesMachine = Readonly<{ machineId: string; displayName: string | null }>;
+
 /** Keep localized recovery guidance while exposing the typed cause of otherwise generic failures. */
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
     codePlacement: SessionSpawnFailureCodePlacement = 'inline',
-    context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true }>,
+    context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true; filesMachine?: StartFilesMachine }>,
 ): string {
     const homeUpgradeCopy = resolveHomeMintUpgradeRefusalCopy(result.errorCode, result.failureCause);
     if (homeUpgradeCopy) return homeUpgradeCopy;
@@ -243,6 +253,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
     }
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
+    const filesUnavailable = presentFilesMachineUnavailable(result.details, context?.filesMachine);
+    if (filesUnavailable) return filesUnavailable;
     if (result.errorCode === 'target_unavailable') {
         const details = isRecord(result.details) ? result.details : undefined;
         const machineDisplayName = typeof details?.machineDisplayName === 'string' ? details.machineDisplayName : context?.displayName;

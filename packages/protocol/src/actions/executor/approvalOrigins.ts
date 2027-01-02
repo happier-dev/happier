@@ -463,6 +463,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       ? ''
     : normalizeId(grantCallerMaterialization?.machineId)
     || normalizeId(publicationMachineId)
+    // The computer an unsigned request goes to comes before the asking one, which `requesterSessionMachineId` records.
+    || (!externalAuthorization && externalTarget?.kind === 'machine' ? normalizeId(externalTarget.machineId) : '')
     || normalizeId(params.context.executionRunTargetMachineId)
     || externalAuthorization?.binding.machineId
     // Placement parses the admitted payload; durable approval input may omit live-only values.

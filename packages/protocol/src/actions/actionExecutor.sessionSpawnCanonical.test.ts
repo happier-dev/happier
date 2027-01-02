@@ -213,6 +213,52 @@ describe('session.spawn_new canonical execution', () => {
     },
   );
 
+  it.each([true, false])("asks the person for an Agent's start on another person's computer only when it copies a folder there (copy=%s)", async copy => {
+    const created: ApprovalRequestV2[] = [];
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({
+      sessionSpawnNew,
+      prepareSessionSpawnProjectFilesReview: async input => ({ children: sessionProjectFilesOpenChildrenV1(input) }),
+      buildApprovalPreview: ({ defaultPreview }) => ({ ...defaultPreview,
+        requesterCredentialDisclosure: projectRequesterSessionCredentialDisclosure({
+          disposition: 'ordinary_requester', accountId: 'requester', machineId: canonicalInput.executionTarget.machineId,
+          custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        }),
+      }),
+      approvalsCreate: async ({ request }) => {
+        created.push(ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))));
+        return { artifactId: 'copy-question' };
+      },
+    });
+    const result = await executor.execute('session.spawn_new', { ...canonicalInput, ...(copy ? { sessionPlacement: {
+      kind: 'machine', target: canonicalInput.executionTarget, projectFiles: { kind: 'copy_once' },
+      projectFilesSource: { target: { serverId: 'server-1', machineId: 'parent-machine' }, directory: '/workspace/source' },
+    } } : {}) }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', serverIdentityId: 'stable-home',
+      runtimeAccountId: 'requester', actionRequestId: 'copy-start',
+      // The daemon names its own computer in both; the start goes to another one.
+      defaultSessionId: 'parent-session', defaultSessionMachineId: 'parent-machine', executionRunTargetMachineId: 'parent-machine',
+      actionCaller: agentStartContext.caller, agentStartContext, callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: canonicalInput.executionTarget.machineId },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+    });
+    if (!copy) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+      expect(created).toEqual([]);
+      return;
+    }
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(sessionSpawnNew).not.toHaveBeenCalled();
+    expect(created).toEqual([expect.objectContaining({ executionOriginV1: expect.objectContaining({
+      machineId: 'machine-1', requesterSessionMachineId: 'parent-machine', target: { kind: 'machine', machineId: 'machine-1' },
+    }) })]);
+    expect(resolveApprovalExecutor(created[0]!)).toMatchObject({ kind: 'app' });
+  });
+
   it('carries the place admitted by the lead to Session birth', async () => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
       type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',

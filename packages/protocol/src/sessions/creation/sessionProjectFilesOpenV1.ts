@@ -1,6 +1,7 @@
 import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from './sessionPlacementSelectionV1.js';
 import { SessionExecutionTargetV1Schema, type SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { SessionCreationKeyV1Schema, resolveSessionSpawnCreationKeyV1 } from './sessionCreationIdentityV1.js';
 import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
@@ -80,12 +81,15 @@ export function needsEnrolledSessionProjectFilesOpenV1(input: Readonly<{
   /** Trusted birth default; an authored placement remains authoritative. */
   projectFiles?: SessionProjectFilesV1;
   executionTarget: SessionExecutionTargetV1;
+  /** Where the start works. Only a new managed folder needs the files of a folder on the same computer. */
+  directory?: SessionDirectoryIntentV1;
 }>): boolean {
   const { projectFiles, projectFilesSource: source } = readSessionPlacementProjectFilesV1(input.placement, input.projectFiles);
   // A clone that names no repository takes the folder's own, so it needs a folder as well.
   if (projectFiles?.kind === 'git_clone') return source !== undefined || isResolvedSessionProjectFilesV1(projectFiles);
   return source !== undefined && ('workspace' in source || source.target.machineId !== input.executionTarget.machineId
-    || source.target.serverId !== input.executionTarget.serverId);
+    || source.target.serverId !== input.executionTarget.serverId
+    || input.placement?.kind === 'machine' && input.placement.projectFiles?.kind === 'copy_once' && input.directory?.kind === 'managed');
 }
 
 export function buildSessionProjectFilesSourceOpenInputV1(placement: SessionPlacementSelectionV1,

@@ -1,5 +1,4 @@
 import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionCreationHomeRefusalError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { presetNamesAgentProgram, readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
@@ -249,7 +248,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const openChildren = () => ({ children: sessionProjectFilesOpenChildrenV1(files) });
       const { projectFilesSource } = readSessionPlacementProjectFilesV1(sessionPlacement, projectFiles);
       const transport = params.sessionSpawnDirectTargetTransport;
-      if (!projectFilesSource || needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement, projectFiles, executionTarget })
+      if (!projectFilesSource || needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement, projectFiles, executionTarget, directory: input.directory })
         || context.sessionCreationDefaults?.managedPresetAcquisition || input.isolationOverride
         || transport?.machineId !== executionTarget.machineId) return openChildren();
       const { leavesMachineIsolationPolicy, resolveSessionSpawnIsolation } = await import('./resolveSessionSpawnManagedDefaults');
@@ -340,6 +339,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         || placement?.kind === 'in_place' || (!admittedWorkflowCopy && needsEnrolledSessionProjectFilesOpenV1({
           placement,
           projectFiles: params.sessionSpawnBirthContext?.projectFiles, executionTarget: input.executionTarget,
+          directory: input.directory,
         }));
       if (usesOtherPlacementOwner) {
         return expectedWorkflowDirectory === undefined ? { type: 'not_required' as const, presetPlacement } : cannotOpenRecordedTarget;
@@ -1324,7 +1324,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // refusal, so the fresh-only callback consumes the captured outcome.
       const isolationDecision = reviewedIsolation?.decision ?? captureSpawnIsolation(defaults.resolveIsolation);
       const prepareProjectFiles = needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement,
-        projectFiles: effectiveProjectFiles, executionTarget });
+        projectFiles: effectiveProjectFiles, executionTarget, directory });
       // The captured source path belongs to its Machine. Only the target owner
       // selects the new execution root, including a policy-selected sandbox.
       const targetDirectoryIntent = inPlaceWorkspace || prepareProjectFiles ? { kind: 'managed' as const } : directory;
@@ -1514,15 +1514,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const sandboxChoice = isolation?.choice.kind === 'sandbox' ? isolation.choice : undefined;
         const presetAcquisition = context?.sessionCreationDefaults?.managedPresetAcquisition;
         const sealedCopy = readSessionCopyAdmissionV1(startAuthorization?.binding);
-        const copyScope = sealedCopy && startAuthorization
-          ? readSessionStartCopySourceV1(input.admittedInput, startAuthorization.binding.requestId) : null;
+        const copyScope = sealedCopy ? context?.sessionCopyScope : undefined;
         const openSessionCopy = params.machineActionDirectTargetTransport?.openSessionCopy;
         if (sealedCopy && (!copyScope || !openSessionCopy || !context || !prepareProjectFiles || sandboxChoice || presetAcquisition)) {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
         }
         const projectFiles = !sandboxChoice && !presetAcquisition && prepareProjectFiles
           ? await prepareEnrolledSessionProjectFiles({ placement: sessionPlacement,
-            projectFiles: effectiveProjectFiles, executionTarget,
+            projectFiles: effectiveProjectFiles, executionTarget, directory,
             ...(copyScope && openSessionCopy && context ? { sessionCopy: { scope: copyScope, open: request => openSessionCopy(request, context, copyScope) } } : {}),
             targetDirectory: normalizedDirectory, invokeReviewedChild: context?.hostReviewedChild?.invoke, signal }) : undefined;
         if (projectFiles && !projectFiles.ok) throw projectFiles;

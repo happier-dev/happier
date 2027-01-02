@@ -435,9 +435,9 @@ describe('openProject with a subfolder the repository lacks', () => {
     expect((await copy.preflight(chosen)).targetWorkspace).toEqual(chosen);
   });
 
-  it.each(['Full', 'Full with one shared Agent user', 'Restricted'] as const)('puts a guest Session\'s copied folder where that Session runs (%s)', async shared => {
+  it.each(['Full', 'Full with one shared Agent user', 'Restricted without a ready user'] as const)('puts a guest Session\'s copied folder where that Session runs (%s)', async shared => {
     const { targetRoot, serverId, requestId, scope, request, context, target, rootOwnershipManager, routing, admission, called,
-      preflight } = await sessionCopyFixture(shared === 'Restricted');
+      preflight } = await sessionCopyFixture(shared === 'Restricted without a ready user');
     const sync = new WorkspaceSyncController({ localServerId: serverId, localMachineId: 'target', rootOwnershipManager,
       resolveWorkspaceRef: async () => null, adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef: async () => null,
         send: async () => { throw new Error('A remote finite Copy must not start local Mutagen'); } }),
@@ -446,7 +446,7 @@ describe('openProject with a subfolder the repository lacks', () => {
     const asked: string[] = [];
     const opened = await openProject(request, { serverId, machineId: 'target', serverHttpBaseUrl: 'https://home.example', accountId: 'owner',
       registry: createScmBackendRegistry([]), readCredentials: async () => null,
-      readAgentIsolation: () => ({ enabled: shared === 'Full with one shared Agent user' }),
+      readAgentIsolation: () => ({ enabled: shared !== 'Full' }),
       workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => { throw new Error('The guest\'s computer prepares this copy'); } }),
       callWorkspaceSource: async ({ operationId, copyTarget }) => {
         asked.push(operationId);

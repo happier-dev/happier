@@ -1,3 +1,5 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LocalServiceDatabaseFindingReplaceInputV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { getDaemonServiceDatabaseFindingReplacement } from '@/daemon/machineAdmissionTransport';
@@ -1019,6 +1021,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (restrictedCopy && executionAuthorization?.success && !isWorkspaceSyncPreparationRoot(executionAuthorization.data, decodedInput)) {
     return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
   }
+
+  // The executor renames fields of the input it admits; what the person signed is read here, before that.
+  const sessionCopyScope = executionAuthorization?.success && readSessionCopyAdmissionV1(executionAuthorization.data.binding)
+    ? readSessionStartCopySourceV1(decodedInput, executionAuthorization.data.binding.requestId) : null;
 
   const ownAccountAdmission = await admitOwnAccountAction({
     binding: executionAuthorization?.success ? executionAuthorization.data.binding : undefined,
@@ -2068,6 +2074,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...(executionAuthorization?.success
       ? {
           externalActionExecutionAuthorization: admittedAuthorization!,
+          ...(sessionCopyScope ? { sessionCopyScope } : {}),
           ...(actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && decodedWorkflowPreparation
             ? { workflowPreparation: decodedWorkflowPreparation } : {}),
           ...(executionAuthorization.data.invocationTransportKey || hasProtectedTokenContentAccess || limitedToken || hasProtectedLogsOperands || isSessionAgentReadinessRootActionIdV1(actionId.data) || actionId.data === 'projects.open'

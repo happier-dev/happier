@@ -1230,6 +1230,8 @@ export type ActionExecutorContext = Readonly<{
   externalActionContinuation?: true;
   /** Exact admitted public envelope retained locally for closed Project SOURCE routing. */
   originalActionEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelope;
+  /** The files an admitted start may copy, read from its signed input by the receiving daemon. Never Action input. */
+  sessionCopyScope?: import('../../sessions/creation/sessionProjectFilesOpenV1.js').SessionStartCopySourceV1;
   /** Host-private proof of the opened Account root, retained only when a child asks. */
   prepareNestedApprovalKeyEvidence?: (authorization: ExternalActionExecutionAuthorizationV1) =>
     import('../externalActionApi.js').ExternalActionRequestEnvelopeV2 | undefined;

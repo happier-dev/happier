@@ -3,6 +3,8 @@ import { installationRecipientAnswerFixture } from '../../../../../packages/prot
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -67,6 +69,10 @@ import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bund
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { executeExternalAction } from './executeExternalAction';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -241,6 +247,8 @@ type AcquireCase = Readonly<{
   computerJoins?: true;
   /** The member's Ask for new computers stands in the calling Session's approval profile, not in their settings. */
   asksInProfile?: true;
+  /** Start under the same dispatcher in a new folder of the owner's computer or the member's own, with or without a copy of a folder on the member's computer. */
+  newFolderStart?: { on: 'owner machine' | 'member machine'; copy: boolean };
   /** The Preset isn't delegated: the member starts it by their own access to its computer. */
   byOwnAccess?: true;
   /** Home finds the controller's computer without a connection when it relays. */
@@ -272,7 +280,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     credentialProvenance: 'stored_session' as const,
   };
   const ownerCredentials = { token: accountToken('owner'), encryption: null };
-  const actionId = acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
+  const actionId = acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart || acquire.newFolderStart ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
   if (acquire.guestEnrollment) {
     const payload = await createCliPayloadFixture();
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload.payloadRoot);
@@ -357,7 +365,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       }),
       accountActionCredentials: credentials,
       requesterCredentials: credentials,
-      ...(acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
+      ...(acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart || acquire.newFolderStart ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
       ...(acquire.homeMadePreset || acquire.homeMadeComputer ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}),
       // The calling Session's own Agent is installed on the new computer too.
       ...(acquire.computerJoins ? { additionalPluginIds: ['happier.agent.codex'] } : {}),
@@ -576,11 +584,17 @@ async function runMemberAcquire(acquire: AcquireCase) {
       && !(acquire.teamPresetStart && readRequestAccount(args[1]) === 'owner'))
       throw Object.assign(new axios.AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST'),
         { response: { status: 404, data: { error: 'Machine not found' } } });
+    if (acquire.newFolderStart && path === `/v1/machines/${OWNER_MACHINE_ID}/access`) {
+      const custodian = { accountId: 'owner', displayName: 'Owner' };
+      return { status: 200, data: { machineId: OWNER_MACHINE_ID, custodian, canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full' } } };
+    }
     // The owner's controller Machine, which the member reaches through its Team grant.
     if (path === `/v1/machines/${OWNER_MACHINE_ID}`) {
       const read = await homeRead(String(args[0]).replace(path, '/v1/machines/machine'), ...args.slice(1));
       // Home publishes the controller Installation's key; the source seals the requester's context to it.
       return { ...read, data: { machine: { ...read.data.machine, id: OWNER_MACHINE_ID,
+        ...(acquire.newFolderStart ? { active: true, revokedAt: null, replacedByMachineId: null, access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full' } } : {}),
         ...installationRecipientAnswerFixture(h.f.installation, controller.installationId),
         installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64') } } };
     }
@@ -672,7 +686,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       if (path === '/v1/actions/session.spawn_new') return await startOnNewComputer(args[1]);
     }
     // The Team preset names its controller Machine.
-    if (acquire.computerJoins && path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+    if ((acquire.computerJoins || acquire.newFolderStart) && path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
     if (acquire.computerJoins && path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: ManagedGetOutputV1Schema.parse({
       machine: managed, presetContent: projectManagedMachinePresetForRecipientV1({ ...joinedContent, recipientAccountId: 'requester' }) }) };
     if (path === '/v1/machines/presets/get')
@@ -885,7 +899,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       resolveServerFeaturesSnapshot: () => ({ status: 'ready',
         features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
       // The owner's installed daemon holds its provider authority, as daemon startup supplies it.
-      ...(acquire.teamPresetStart ? { resolveSessionSpawnDirectTargetTransport: () => ({ ...spawnTransport, machineId: OWNER_MACHINE_ID }) } : {}),
+      ...(acquire.teamPresetStart || acquire.newFolderStart ? { resolveSessionSpawnDirectTargetTransport: () => ({ ...spawnTransport, machineId: OWNER_MACHINE_ID }) } : {}),
       ...(acquire.delegated ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}) });
     receiverManager = receiver.manager;
     controllerMachine = receiver.machine;
@@ -931,6 +945,26 @@ async function runMemberAcquire(acquire: AcquireCase) {
     expect(await h.machine.resolveAuthenticatedAccountId(h.signal)).toBe('custodian');
   }
   const homeRequestsBeforeDispatch = homeRequests.length;
+  const ownFolder = join(h.f.directory, 'own-notes');
+  if (acquire.newFolderStart) {
+    await mkdir(ownFolder);
+    await writeFile(join(ownFolder, 'notes.md'), 'first version');
+    // The computer is online. The checkout owner has its own tests; here it opens the folder and copies it.
+    Reflect.set(h.machine, 'socket', createApiSessionSocketStub({ connected: true }));
+    const manager: unknown = Reflect.get(h.machine, 'rpcHandlerManager');
+    if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing installed Machine RPC receiver');
+    manager.registerHandler(RPC_METHODS.PROJECTS_OPEN, async raw => {
+      const request = OpenProjectInputV1Schema.parse(raw);
+      const opened = (workspaceId: string, directory: string) => ({ kind: 'opened', directory, setup: 'notRequired',
+        workspace: { serverId: request.serverId, workspaceId, machineId: request.machineId, rootPath: directory } });
+      if (request.source.kind === 'folder') return { ...opened('own-notes', request.source.path), noRepository: true };
+      if (request.source.kind !== 'workspace' || !request.source.checkout || request.materialization.kind !== 'sync') throw new Error('Expected a copy');
+      await cp(request.source.checkout.rootPath, request.materialization.targetPath, { recursive: true });
+      return opened('copied-notes', request.materialization.targetPath);
+    });
+  }
+  const newFolderTarget = acquire.newFolderStart && { serverId: h.requester.bootstrap.attribution.serverId,
+    machineId: acquire.newFolderStart.on === 'owner machine' ? OWNER_MACHINE_ID : 'machine' };
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
@@ -938,7 +972,12 @@ async function runMemberAcquire(acquire: AcquireCase) {
     // One approval counts once in this process, and its id comes from the request.
     requestId: acquire.computerJoins ? 'request-team-preset' : h.operationBase().requestId,
     toolCallId: 'tool-acquire',
-    input: acquire.homeMadePreset || acquire.teamPresetStart ? {
+    input: newFolderTarget ? {
+      creationKey: 'agent-new-folder-start', executionTarget: newFolderTarget, directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+      ...(acquire.newFolderStart?.copy ? { sessionPlacement: { kind: 'machine', target: newFolderTarget, projectFiles: { kind: 'copy_once' },
+        projectFilesSource: { target: { ...newFolderTarget, machineId: 'machine' }, directory: ownFolder } } } : {}),
+    } : acquire.homeMadePreset || acquire.teamPresetStart ? {
       creationKey: acquire.teamPresetStart ? 'agent-team-preset-start' : 'agent-home-made-start', directory: { kind: 'managed' },
       sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset', projectFiles: { kind: 'none' } },
       ...(acquire.computerJoins ? { connectedServicesAuthIntent: { kind: 'native' } } : {}),
@@ -1079,7 +1118,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
   };
   return { h, managedId, credentials, controller, outcome, paths, homeRequests, homeRequestsBeforeDispatch, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
     approvals, readApproval, controllerRequests, requesterOccurrences, retry, installationAnswers, pairingApprovals, controllerReceived,
-    spawned, guestStarts, enrollmentReads, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
+    spawned, ownFolder, guestStarts, enrollmentReads, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
 }
 
 // Ruling O-MACH 2026-11-24 13:42Z (S-IDENTITY step 5a) moves the requester's
@@ -1876,4 +1915,34 @@ it.each(['omitted', 'cleared'] as const)("keeps the guest's reviewed Preset for 
   } });
   expect(await run.readApproval(id)).toEqual(pending);
   expect(run.spawned).toEqual([]);
+}, 180_000);
+
+// Only the person themselves may have their folder copied to somebody else's computer, so their Agent's start asks them, also under Allow.
+it("asks the person when their Agent starts with a copy of their folder on another person's computer", async () => {
+  const run = await runMemberAcquire({ controller: 'owner machine', namesController: false, memberPolicy: 'allow', newFolderStart: { on: 'owner machine', copy: true } });
+  expect(run.outcome, JSON.stringify([run.outcome, run.relayed.map(call => call.method), run.delivered])).toMatchObject({ ok: true, result: { outcome: { ok: true,
+    result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } } } });
+  const asks = await Promise.all(run.approvals('requester').map(ask => run.readApproval(ask.id)));
+  expect(asks, JSON.stringify(asks)).toEqual([expect.objectContaining({ status: 'open', actionId: 'session.spawn_new',
+    actionArgs: expect.objectContaining({ sessionPlacement: expect.objectContaining({ projectFiles: { kind: 'copy_once' } }) }),
+    // The card names the other person from this and says what they can read.
+    preview: expect.objectContaining({ requesterCredentialDisclosure: expect.objectContaining({ custodian: expect.objectContaining({ accountId: 'owner' }) }) }) })]);
+  // Nothing was signed for or sent to the other computer before the answer.
+  expect(run.mints.filter(mint => mint.machineId === OWNER_MACHINE_ID)).toEqual([]);
+}, 180_000);
+
+it("does not ask when their Agent starts in a new folder there without a copy and they chose Allow", async () => {
+  const run = await runMemberAcquire({ controller: 'owner machine', namesController: false, memberPolicy: 'allow', newFolderStart: { on: 'owner machine', copy: false } });
+  expect(run.approvals('requester'), JSON.stringify(run.outcome)).toEqual([]);
+  expect(run.mints.filter(mint => mint.machineId === OWNER_MACHINE_ID), JSON.stringify(run.outcome)).toHaveLength(1);
+}, 180_000);
+
+it("copies the chosen folder into the new one when an Agent starts on the same computer", async () => {
+  const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'allow', newFolderStart: { on: 'member machine', copy: true } });
+  const [ask] = run.approvals('requester');
+  const decided = ask ? await run.approve(ask.id) : undefined;
+  expect(run.spawned, JSON.stringify([run.outcome, decided])).toHaveLength(1);
+  const { directory } = run.spawned[0]!.request;
+  expect(directory).not.toBe(run.ownFolder);
+  expect(await readFile(join(directory, 'notes.md'), 'utf8')).toBe('first version');
 }, 180_000);

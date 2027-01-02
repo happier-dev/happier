@@ -36,6 +36,7 @@ import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bund
 /** Installed Project/Account/Trust and native IO composition for cold launch seam tests. */
 export async function createInstalledProjectAgentLaunchFixture(options: Readonly<{
   accountActionCredentials?: StoredCredentials;
+  accountActionEncryptionMode?: 'plain' | 'e2ee';
   installedCredentials?: StoredCredentials;
   /** The computer is signed in as `accountActionCredentials` (or `installedCredentials`) itself, not only acting for that Account. */
   ownAccountMachine?: boolean;
@@ -66,6 +67,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   const f = await createProjectSessionRuntimeFixture(options.accountActionCredentials
     ? { serverId, homeServerIdentityId, boundSessionId: options.boundSessionId,
       serverUrl, machineAccess: options.machineAccess,
+      ...(options.accountActionEncryptionMode === 'e2ee' ? { credentials: options.accountActionCredentials } : {}),
       agentIsolationEnabled: options.agentIsolationEnabled, mcpCatalog: options.mcpCatalog,
       homeFeatures: options.homeFeatures,
       readAdditionalHttpResponse: options.readAdditionalHttpResponse,
@@ -91,7 +93,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     // Account decisions have their own admitted policy lifetime; retiring a
     // Session requester must not withdraw this separately authenticated ingress.
     accountActionSettings = await bootstrapAccountSettingsContext({ credentials: accountActionCredentials,
-      mode: 'blocking', refresh: 'force', publication: 'invocation', expectedAccountEncryptionMode: 'plain' });
+      mode: 'blocking', refresh: 'force', publication: 'invocation', expectedAccountEncryptionMode: options.accountActionEncryptionMode ?? 'plain' });
   }
   const cwd = join(f.directory, 'accepted-project');
   await mkdir(join(cwd, '.happier'), { recursive: true });
