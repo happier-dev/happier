@@ -1,7 +1,11 @@
 import * as React from 'react';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { areSameAgentRoutingIdentityV1, buildQualifiedPluginContributionKey, normalizeBundledAgentRoutingIdV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { canKeepBackgroundRunFromWritingV1 } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -21,7 +25,7 @@ const COUNTS = ['1', '2', '3', '4'] as const;
 const COUNT_TABS = COUNTS.map((count) => ({ id: count, label: count }));
 
 /** The Agent the composer starts, as it reports it. */
-export type ComposerAgent = Readonly<{ agentId: string; label: string; machineId: string | null }>;
+export type ComposerAgent = Readonly<{ agentId: string; label: string; machineId: string | null; targetKey?: string | null }>;
 
 /** On the live page, built into the app, or as the Agent finds best for the page. */
 export type VersionsReach = 'agent' | 'page' | 'release';
@@ -42,19 +46,44 @@ type Choice = VersionsChoice & Readonly<{ serverId: string; agent: ComposerAgent
 export const VersionsChoiceContent = React.memo(function VersionsChoiceContent({ versions, onVersions, drawWith, onDrawWith, reach, onReach, serverId, agent }: Choice) {
     const { theme } = useUnistyles();
     const { agents } = useObservedMachineAgents({ serverId, machineId: agent?.machineId });
+    const projection = useDaemonMergedProjectionInputs({ serverId, machineId: agent?.machineId, sections: ['agentsById'] });
+    const projectedAgents = projection.phase === 'ready' ? projection.inputs?.pluginProjectionV2?.agentsById : undefined;
     const step = React.useMemo((): SelectionListStep | null => {
         if (!agent) return null;
+        const refusedAgents = new Set<string>();
+        for (const [routingId, entry] of Object.entries(projectedAgents ?? {})) {
+            if (entry.identity && !canKeepBackgroundRunFromWritingV1(entry.capabilities)) {
+                refusedAgents.add(normalizeBundledAgentRoutingIdV1(routingId));
+                refusedAgents.add(normalizeBundledAgentRoutingIdV1(buildQualifiedPluginContributionKey(entry.identity)));
+            }
+        }
+        const refusesDrawing = (agentId: string) => refusedAgents.has(normalizeBundledAgentRoutingIdV1(agentId));
+        const firstKey = readBackendTargetKeyV2(agent.targetKey);
+        const firstTarget = firstKey === null ? null : parseBackendTargetKeyV2(firstKey);
+        const soloDisabled = refusesDrawing(firstTarget?.kind === 'agent' ? buildQualifiedPluginContributionKey(firstTarget.identity) : agent.agentId);
+        const disabledReason = t('errors.rolePolicyUnenforceable');
         const mark = (id: string, size: number) => <MachineAgentMark agentId={id} machineId={agent.machineId} serverId={serverId} size={size} />;
-        const others = agents.filter((candidate) => candidate.state === 'ready' && candidate.agentId !== agent.agentId);
+        const others = agents.filter((candidate) => candidate.state === 'ready' && !areSameAgentRoutingIdentityV1(candidate.agentId, agent.agentId))
+            .map((candidate) => ({ agentId: candidate.agentId, name: candidate.title }));
+        if (drawWith && !areSameAgentRoutingIdentityV1(drawWith.agentId, agent.agentId)
+            && (soloDisabled || refusesDrawing(drawWith.agentId))
+            && !others.some((other) => areSameAgentRoutingIdentityV1(other.agentId, drawWith.agentId))) {
+            others.push(drawWith);
+        }
         return { id: CHIP_KEY, sections: [{ kind: 'static', id: 'who', title: t('pageChanges.whoDraws'), options: [
-            { id: agent.agentId, label: agent.label, subtitle: t('pageChanges.drawsAll'), icon: () => normalizeNodeForView(mark(agent.agentId, 18)), onSelect: () => onDrawWith(null) },
-            ...others.map((other) => ({
-                id: other.agentId, label: t('pageChanges.twoAgents', { first: agent.label, second: other.title }), subtitle: t('pageChanges.eachDraws'),
-                icon: () => normalizeNodeForView(<View style={styles.pair}><View style={styles.pairFirst}>{mark(agent.agentId, 12)}</View><View style={styles.pairSecond}>{mark(other.agentId, 12)}</View></View>),
-                onSelect: () => onDrawWith({ agentId: other.agentId, name: other.title }),
-            })),
+            { id: agent.agentId, label: agent.label, subtitle: soloDisabled ? disabledReason : t('pageChanges.drawsAll'),
+                disabled: soloDisabled, icon: () => normalizeNodeForView(mark(agent.agentId, 18)), onSelect: () => onDrawWith(null) },
+            ...others.map((other) => {
+                const disabled = soloDisabled || refusesDrawing(other.agentId);
+                return {
+                    id: other.agentId, label: t('pageChanges.twoAgents', { first: agent.label, second: other.name }),
+                    subtitle: disabled ? disabledReason : t('pageChanges.eachDraws'), disabled,
+                    icon: () => normalizeNodeForView(<View style={styles.pair}><View style={styles.pairFirst}>{mark(agent.agentId, 12)}</View><View style={styles.pairSecond}>{mark(other.agentId, 12)}</View></View>),
+                    onSelect: () => onDrawWith(other),
+                };
+            }),
         ] }] };
-    }, [agent, agents, onDrawWith, serverId]);
+    }, [agent, agents, drawWith, onDrawWith, projectedAgents, serverId]);
     const agentName = agent?.label ?? null;
     const reachStep = React.useMemo((): SelectionListStep => {
         const icon = (name: 'sparkle' | 'lightning' | 'rocket') => function ReachIcon() { return <Icon name={name} size={18} color={theme.colors.text.secondary} />; };
@@ -86,7 +115,7 @@ export function createVersionsChip(choice: Choice): AgentInputExtraActionChip {
         controlId: 'organization',
         placement: { id: CHIP_KEY, title, icon: 'sparkle', defaultPlacement: 'pinned', hasContent: true },
         labelPolicy: 'always',
-        stabilityKey: `${choice.versions}:${choice.drawWith?.agentId ?? ''}:${choice.agent?.agentId ?? ''}:${choice.reach}`,
+        stabilityKey: `${choice.versions}:${choice.drawWith?.agentId ?? ''}:${choice.agent?.targetKey ?? choice.agent?.agentId ?? ''}:${choice.reach}`,
         collapsedContentPopover: {
             title: t('pageChanges.versionsMenu'), label, header: { title: t('pageChanges.versionsMenu'), placement: 'label' }, openOnHover: false,
             icon: (tint) => normalizeNodeForView(<Icon name="sparkle" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),

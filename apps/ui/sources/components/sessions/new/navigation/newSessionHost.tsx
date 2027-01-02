@@ -50,7 +50,7 @@ export type NewSessionEmbeddedHost = Readonly<{
     resolveRecordAssociationKey?: (scope: ServerAccountScope, signal: AbortSignal) => Promise<string>;
     sideChatUiRouteV1?: SideChatCurrentUiRouteV1;
     /** Reports the selection already shown by the composer when its host draws the Agent identity. */
-    onComposerAgentChange?: (agentId: string | null, label: string | null, machineId: string | null) => void;
+    onComposerAgentChange?: (agentId: string | null, label: string | null, machineId: string | null, targetKey?: string | null) => void;
     /** Merges into the host's params; `undefined` clears a key, as `router.setParams` does. */
     setParams: (patch: Readonly<Record<string, unknown>>) => void;
     /** Opens another draft in place of the current one (start another, delete). */

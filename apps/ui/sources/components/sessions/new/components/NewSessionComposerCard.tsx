@@ -162,10 +162,10 @@ export function NewSessionComposerCard(input: Readonly<{
     const composerEmpty = useComposerTextSelector(props.promptStore, isEmptyComposerText);
     // The host's line belongs to an empty composer: typing or the next send hands the row back.
     const reportComposerAgent = embeddedHost?.onComposerAgentChange;
-    const { agentType, agentLabel, selectedMachineId } = props;
+    const { agentType, agentLabel, selectedMachineId, agentPickerSelectedOptionId } = props;
     React.useLayoutEffect(() => {
-        reportComposerAgent?.(agentType ?? null, agentLabel ?? null, selectedMachineId ?? null);
-    }, [agentLabel, agentType, reportComposerAgent, selectedMachineId]);
+        reportComposerAgent?.(agentType ?? null, agentLabel ?? null, selectedMachineId ?? null, agentPickerSelectedOptionId ?? null);
+    }, [agentLabel, agentPickerSelectedOptionId, agentType, reportComposerAgent, selectedMachineId]);
     const surfaceGroup = embeddedHost?.kind === 'docked' ? 'floating' : input.surfaceGroup;
     const hostNavigation = useNewSessionHostNavigation();
     const openStartedSession = React.useMemo(() => embeddedHost?.onOpenStartedSession

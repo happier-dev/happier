@@ -44,8 +44,8 @@ function Composer({ lifetime, params, placeholder, versionsChoice, example, note
     const { serverId } = lifetime.scope;
     const phone = useDeviceType() === 'phone';
     const [agent, setAgent] = React.useState<ComposerAgent | null>(null);
-    const onComposerAgentChange = React.useCallback<NonNullable<NewSessionEmbeddedHost['onComposerAgentChange']>>((agentId, label, machineId) => {
-        setAgent(agentId && label ? { agentId, label, machineId } : null);
+    const onComposerAgentChange = React.useCallback<NonNullable<NewSessionEmbeddedHost['onComposerAgentChange']>>((agentId, label, machineId, targetKey) => {
+        setAgent(agentId && label ? { agentId, label, machineId, targetKey: targetKey ?? null } : null);
     }, []);
     const extraActionChips = React.useMemo(() => versionsChoice ? [createVersionsChip({ ...versionsChoice, serverId, agent })] : undefined, [agent, serverId, versionsChoice]);
     const own = React.useMemo(() => ({ ...host, onComposerAgentChange, extraActionChips, explainsDraft: true }), [extraActionChips, host, onComposerAgentChange]);
