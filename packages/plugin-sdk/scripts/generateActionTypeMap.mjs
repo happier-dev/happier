@@ -11,6 +11,7 @@ import { ACTION_DTO_BUILTINS, captureActionSchemaInputs, deriveActionDtoSchemas,
 import { shareActionDtoStructures } from './shareActionDtoStructures.mjs';
 
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
+import { writeFileIfChanged } from '../../protocol/scripts/writeFileIfChanged.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -363,7 +364,7 @@ function assertCommittedActionInputs(repoRoot, inputPaths) {
 }
 
 export async function runCachedActionTypeMap({ cachePath, outputPath, dtoDirectory, derive, publish = async ({ output }) => {
-  await writeFileIfChanged(outputPath, output);
+  writeFileIfChanged(outputPath, output);
 }, withDerivationLock = async (operation) => await operation(), mode = '--write' }) {
   if ((await inspectActionTypeMapCache({ cachePath, outputPath, dtoDirectory })).hit) return false;
   return await withDerivationLock(async (lockContext) => {
@@ -439,16 +440,6 @@ function requireArgument() {
 // `check:action-type-map`. Preparation and internal builds do not invoke this producer.
 export function resolveAutomaticActionTypeMapMode(env) {
   return String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1' ? '--check' : '--write';
-}
-
-export async function writeFileIfChanged(path, content) {
-  try {
-    if (await readFile(path, 'utf8') === content) return false;
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-  await writeFile(path, content, 'utf8');
-  return true;
 }
 
 function describeFirstDifference(current, expected) {
@@ -621,7 +612,7 @@ export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned
       await mkdir(dirname(path), { recursive: true });
       // The publication lease covers every module in the verified snapshot.
       assertOwned();
-      await writeFileIfChanged(path, text);
+      writeFileIfChanged(path, text);
     }
     for (const path of await obsoleteActionDtoOutputs(dtoDirectory, outputs)) {
       assertOwned();

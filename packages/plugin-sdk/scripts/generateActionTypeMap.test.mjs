@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,10 +16,10 @@ import {
   runCachedActionTypeMap,
   runActionTypeMapWithWorkspaceLock,
   validateGeneratedModuleSyntax,
-  writeFileIfChanged,
 } from './generateActionTypeMap.mjs';
 import * as actionTypeMapGenerator from './generateActionTypeMap.mjs';
 import { captureActionSchemaInputs, deriveActionDtoSchemas, readActionCatalog } from './deriveActionDtos.mjs';
+import { writeFileIfChanged } from '../../protocol/scripts/writeFileIfChanged.mjs';
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { withPatchedProcessEnv } from '../../../apps/stack/scripts/testkit/core/env_scope.mjs';
@@ -258,20 +258,25 @@ test('Action type map publication leaves identical output untouched and writes c
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const outputPath = resolve(directory, 'actionTypeMap.generated.ts');
 
-  await writeFileIfChanged(outputPath, 'first\n');
+  writeFileIfChanged(outputPath, 'first\n');
   const knownOldDate = new Date('2000-01-01T00:00:00.000Z');
   utimesSync(outputPath, knownOldDate, knownOldDate);
   const beforeIdenticalWrite = statSync(outputPath);
 
-  await writeFileIfChanged(outputPath, 'first\n');
+  writeFileIfChanged(outputPath, 'first\n');
   const afterIdenticalWrite = statSync(outputPath);
   assert.equal(afterIdenticalWrite.mtimeMs, beforeIdenticalWrite.mtimeMs);
   if (beforeIdenticalWrite.ino !== 0 && afterIdenticalWrite.ino !== 0) {
     assert.equal(afterIdenticalWrite.ino, beforeIdenticalWrite.ino);
   }
 
-  await writeFileIfChanged(outputPath, 'second\n');
+  // Other generators read this file while it is written. One that has opened it gets the whole old text.
+  const reader = openSync(outputPath, 'r');
+  t.after(() => closeSync(reader));
+  writeFileIfChanged(outputPath, 'second\n');
+  assert.equal(readFileSync(reader, 'utf8'), 'first\n');
   assert.equal(readFileSync(outputPath, 'utf8'), 'second\n');
+  assert.deepEqual(readdirSync(directory), ['actionTypeMap.generated.ts']);
   assert.notEqual(statSync(outputPath).mtimeMs, beforeIdenticalWrite.mtimeMs);
 });
 

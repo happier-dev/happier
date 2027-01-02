@@ -26,8 +26,9 @@ test('Action routing uses current catalog bindings without retaining tsx transfo
   for (const name of ['esbuild', 'tsx', 'typescript']) {
     symlinkSync(fileURLToPath(new URL('../../node_modules/' + name, import.meta.url)), join(root, 'node_modules', name));
   }
-  cpSync(new URL('../../packages/protocol/scripts/generateActionSpecFamilies.mjs', import.meta.url),
-    join(root, 'scripts/generateActionSpecFamilies.mjs'));
+  for (const name of ['generateActionSpecFamilies.mjs', 'writeFileIfChanged.mjs']) {
+    cpSync(new URL(`../../packages/protocol/scripts/${name}`, import.meta.url), join(root, 'scripts', name));
+  }
   const family = join(root, 'src/actions/family.ts');
   const writeBinding = name => writeFileSync(family, `
     import { rpcMethod } from 'fixture-routing-dependency';

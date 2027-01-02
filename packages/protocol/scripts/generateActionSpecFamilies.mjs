@@ -7,12 +7,13 @@
 // family declares. It is derived from the catalog and checked by actionSpecFamilies.test.ts.
 //
 // usage: node scripts/generateActionSpecFamilies.mjs [--check]
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { buildSync } from 'esbuild';
 import ts from 'typescript';
+import { writeFileIfChanged } from './writeFileIfChanged.mjs';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CATALOG_PATH = resolve(PACKAGE_ROOT, 'src/actions/actionSpecs.ts');
@@ -258,10 +259,10 @@ function readFamilyIds(families) {
   // (lookups then resolve through the whole catalog until the real file is written).
   const stub = renderModule({ readers: [], imports: new Map() }, []);
   const exported = (text) => [...text.matchAll(/^export const (\w+)/gmu)].map((match) => match[1]).join();
-  if (!existsSync(OUTPUT_PATH) || exported(readFileSync(OUTPUT_PATH, 'utf8')) !== exported(stub)) writeFileSync(OUTPUT_PATH, stub);
+  if (!existsSync(OUTPUT_PATH) || exported(readFileSync(OUTPUT_PATH, 'utf8')) !== exported(stub)) writeFileIfChanged(OUTPUT_PATH, stub);
   // The catalog re-exports the RPC projection, so bootstrap it before importing the catalog.
-  if (!existsSync(RPC_OUTPUT_PATH)) writeFileSync(RPC_OUTPUT_PATH, renderRpcRegistrations([]));
-  if (!existsSync(READ_ONLY_OUTPUT_PATH)) writeFileSync(READ_ONLY_OUTPUT_PATH, renderReadOnlyProfileIds([]));
+  if (!existsSync(RPC_OUTPUT_PATH)) writeFileIfChanged(RPC_OUTPUT_PATH, renderRpcRegistrations([]));
+  if (!existsSync(READ_ONLY_OUTPUT_PATH)) writeFileIfChanged(READ_ONLY_OUTPUT_PATH, renderReadOnlyProfileIds([]));
   const probe = `${renderModule(families, families.readers.map(() => []))}
     import { listActionSpecs, listActionSpecBindingDeclarations } from './actionSpecs.ts';
     import { getDefaultActionToolExposureMode } from './actionSurfaceAvailability.ts';
@@ -332,7 +333,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const check = process.argv.includes('--check');
   for (const [path, next] of renderCatalogOutputs()) {
     if (!check) {
-      writeFileSync(path, next);
+      writeFileIfChanged(path, next);
     } else if (!existsSync(path) || readFileSync(path, 'utf8') !== next) {
       console.error(`${path} is stale: run node packages/protocol/scripts/generateActionSpecFamilies.mjs`);
       process.exitCode = 1;

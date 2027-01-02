@@ -16,9 +16,9 @@ const website = 'apps/website/src/i18n/generated/';
 const slices = () => git('ls-files', website + 'slices').split('\n')
   .filter(path => path.endsWith('.json') && !path.endsWith('/_routes.json')).map(path => path.slice((website + 'slices/').length));
 
-const autoApproved = `import { writeFileSync } from 'node:fs';
+const autoApproved = `import { writeFileIfChanged } from './packages/protocol/scripts/writeFileIfChanged.mjs';
 import { projectCatalogMetadata } from './packages/plugin-sdk/scripts/projectCatalogMetadata.mjs';
-for (const [file, text] of (await projectCatalogMetadata({ repoRoot: process.cwd() })).outputs) writeFileSync(file, text);`;
+for (const [file, text] of (await projectCatalogMetadata({ repoRoot: process.cwd() })).outputs) writeFileIfChanged(file, text);`;
 
 export const generators = [
   [
