@@ -1,35 +1,19 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import {
+  AutomationDefinitionDetailAnswerSchema,
+  AutomationDefinitionListResponseSchema,
+  AutomationV3RunListResponseSchema,
+  AutomationV3RunMutationResponseSchema,
+  AutomationV3WorkerStartResponseSchema,
+} from '@happier-dev/protocol/automations/automationApiV3';
 
-import { createRunDirs } from '../../src/testkit/runDir';
+import { automationInterval, createScheduledAutomationV3, registerAutomationWorkerV3, requestAutomationV3 } from '../../src/testkit/automationV3';
 import { createTestAuth } from '../../src/testkit/auth';
+import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { buildAutomationTemplateEnvelope } from '../../src/testkit/automations';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-async function requestJson<T>(params: {
-  baseUrl: string;
-  token: string;
-  path: string;
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
-  body?: unknown;
-}): Promise<T> {
-  const hasBody = params.body !== undefined;
-  const response = await fetch(`${params.baseUrl}${params.path}`, {
-    method: params.method ?? 'GET',
-    headers: {
-      Authorization: `Bearer ${params.token}`,
-      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...(hasBody ? { body: JSON.stringify(params.body) } : {}),
-  });
-
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new Error(`Request failed (${response.status}) ${params.path}: ${JSON.stringify(payload)}`);
-  }
-  return payload as T;
-}
+const serverEnv = { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only' };
 
 describe('core e2e: automation CRUD + run history', () => {
   let server: StartedServer | null = null;
@@ -40,108 +24,62 @@ describe('core e2e: automation CRUD + run history', () => {
 
   it('supports create/edit/delete and reflects run state in automation history', async () => {
     const testDir = run.testDir('automations-crud');
-    server = await startServerLight({ testDir, dbProvider: 'sqlite' });
-    const auth = await createTestAuth(server.baseUrl);
-
+    server = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: serverEnv });
+    const { token } = await createTestAuth(server.baseUrl, { allowPlain: true });
+    const home = { baseUrl: server.baseUrl, token };
     const machineId = 'machine-crud-1';
-    await requestJson({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: '/v1/machines',
-      method: 'POST',
-      body: { id: machineId, metadata: 'meta' },
-    });
+    const worker = await registerAutomationWorkerV3(home, machineId);
 
-    const created = await requestJson<{ id: string; name: string; enabled: boolean }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: '/v2/automations',
-      method: 'POST',
-      body: {
-        name: 'CRUD automation',
-        enabled: true,
-        schedule: { kind: 'interval', everyMs: 60_000 },
-        targetType: 'new_session',
-        templateCiphertext: buildAutomationTemplateEnvelope(),
-        assignments: [{ machineId, enabled: true, priority: 1 }],
-      },
-    });
+    const created = await createScheduledAutomationV3(home, 'CRUD automation', [{ machineId, enabled: true, priority: 1 }]);
     expect(created.name).toBe('CRUD automation');
     expect(created.enabled).toBe(true);
+    const path = `/v3/automations/${encodeURIComponent(created.id)}`;
 
-    const patched = await requestJson<{ id: string; name: string; description: string | null }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: `/v2/automations/${encodeURIComponent(created.id)}`,
+    const patched = AutomationDefinitionDetailAnswerSchema.parse(await requestAutomationV3(home, path, {
       method: 'PATCH',
-      body: {
-        name: 'CRUD automation updated',
-        description: 'updated',
-        schedule: { kind: 'interval', everyMs: 120_000 },
-      },
-    });
+      body: { expectedTemplateVersion: created.templateVersion, name: 'CRUD automation updated', description: 'updated' },
+    }));
     expect(patched.id).toBe(created.id);
     expect(patched.name).toBe('CRUD automation updated');
     expect(patched.description).toBe('updated');
 
-    const runNow = await requestJson<{ run: { id: string; state: string } }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: `/v2/automations/${encodeURIComponent(created.id)}/run-now`,
-      method: 'POST',
-    });
+    const trigger = patched.triggers[0];
+    if (!trigger || trigger.kind !== 'schedule') throw new Error('Expected the interval trigger');
+    const interval = automationInterval(120_000);
+    const rescheduled = AutomationDefinitionDetailAnswerSchema.parse(await requestAutomationV3(home, `${path}/triggers`, {
+      method: 'PATCH',
+      body: { triggerId: trigger.id, expectedRevision: trigger.revision, trigger: { kind: 'schedule', schedule: interval } },
+    }));
+    expect(rescheduled.triggers).toEqual([expect.objectContaining({ id: trigger.id, schedule: interval })]);
+
+    const runNow = AutomationV3RunMutationResponseSchema.parse(await requestAutomationV3(home, `${path}/run-now`, { method: 'POST' }));
     expect(runNow.run.state).toBe('queued');
 
-    const claim = await requestJson<{ run: { id: string; state: string } | null }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: '/v2/automations/runs/claim',
-      method: 'POST',
-      body: { machineId, leaseDurationMs: 30_000 },
-    });
+    const claim = await worker.claim();
     expect(claim.run?.id).toBe(runNow.run.id);
+    if (!claim.run || !claim.accountCurrentness) throw new Error('Expected an admitted Automation run');
+    const workerRun = `/v3/automations/runs/${encodeURIComponent(claim.run.id)}`;
+    const attempt = { machineId, attempt: claim.run.attempt };
 
-    const started = await requestJson<{ run: { id: string; state: string } }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: `/v2/automations/runs/${encodeURIComponent(runNow.run.id)}/start`,
-      method: 'POST',
-      body: { machineId },
-    });
+    const started = AutomationV3WorkerStartResponseSchema.parse(await worker.post(`${workerRun}/start`, {
+      ...attempt, accountCurrentness: claim.accountCurrentness,
+    }));
     expect(started.run.state).toBe('running');
 
-    const succeeded = await requestJson<{ run: { id: string; state: string; producedSessionId: string | null } }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: `/v2/automations/runs/${encodeURIComponent(runNow.run.id)}/succeed`,
-      method: 'POST',
-      body: { machineId },
-    });
+    const succeeded = AutomationV3RunMutationResponseSchema.parse(await worker.post(`${workerRun}/succeed`, {
+      ...attempt, accountCurrentness: started.accountCurrentness,
+    }));
     expect(succeeded.run.state).toBe('succeeded');
     expect(succeeded.run.producedSessionId).toBeNull();
 
-    const history = await requestJson<{ runs: Array<{ id: string; state: string; producedSessionId: string | null }> }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: `/v2/automations/${encodeURIComponent(created.id)}/runs`,
-      method: 'GET',
-    });
+    const history = AutomationV3RunListResponseSchema.parse(await requestAutomationV3(home, `${path}/runs`));
     const finishedRun = history.runs.find((entry) => entry.id === runNow.run.id);
     expect(finishedRun?.state).toBe('succeeded');
     expect(finishedRun?.producedSessionId).toBeNull();
 
-    await requestJson<{ ok: boolean }>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: `/v2/automations/${encodeURIComponent(created.id)}`,
-      method: 'DELETE',
-    });
+    await requestAutomationV3(home, path, { method: 'DELETE' });
 
-    const listAfterDelete = await requestJson<Array<{ id: string }>>({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      path: '/v2/automations',
-    });
-    expect(listAfterDelete.some((entry) => entry.id === created.id)).toBe(false);
+    const listAfterDelete = AutomationDefinitionListResponseSchema.parse(await requestAutomationV3(home, '/v3/automations'));
+    expect(listAfterDelete.automations.some((entry) => entry.id === created.id)).toBe(false);
   });
 });
