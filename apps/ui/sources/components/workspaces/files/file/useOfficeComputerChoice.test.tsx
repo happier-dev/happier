@@ -81,3 +81,31 @@ it('leaves out a computer where Office files are switched off, and offers it onc
         expect(offered()).toEqual(['desktop', 'laptop']);
     } finally { await hook.unmount(); }
 });
+
+it.each([
+    { alternative: 'full', ownOnly: true, preferredMachineId: undefined, expected: ['b-alternative', 'a-restricted'] },
+    { alternative: 'unknown', ownOnly: true, preferredMachineId: undefined, expected: ['b-alternative', 'a-restricted'] },
+    { alternative: 'none', ownOnly: true, preferredMachineId: undefined, expected: ['a-restricted'] },
+    { alternative: 'full', ownOnly: false, preferredMachineId: undefined, expected: ['a-restricted', 'b-alternative'] },
+    { alternative: 'full', ownOnly: true, preferredMachineId: 'a-restricted', expected: ['b-alternative', 'a-restricted'] },
+] as const)('offers $expected with a $alternative alternative, ownOnly=$ownOnly, maker=$preferredMachineId', async ({
+    alternative, ownOnly, preferredMachineId, expected,
+}) => {
+    const network = await installSessionOpsNetworkBoundary();
+    onTestFinished(() => network.dispose());
+    const { id: serverId } = await network.addHome('https://office-choice-access.test', 'account-a');
+    const scope = { serverId, accountId: 'account-a' };
+    const activeAt = Date.now();
+    await publishMachineInventoryForTest(scope, [
+        createMachineFixture({ id: 'a-restricted', accessClass: 'restricted', activeAt }),
+        ...(alternative === 'none' ? [] : [createMachineFixture({
+            id: 'b-alternative', activeAt,
+            ...(alternative === 'full' ? { accessClass: 'full' } : {}),
+        })]),
+    ]);
+    const options = { scope, ownOnly, preferredMachineId };
+    const hook = await renderHook(() => useOfficeComputerChoice(options));
+    try {
+        expect(hook.getCurrent().map(computer => computer.machineId)).toEqual(expected);
+    } finally { await hook.unmount(); }
+});

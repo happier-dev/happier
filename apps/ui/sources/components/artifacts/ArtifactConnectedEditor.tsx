@@ -90,12 +90,12 @@ export function ArtifactConnectedEditor(props: Readonly<{
     const requester = props.canEdit && stoodOnNewest.current ? props.requester : null;
     const scope = requester?.scope ?? null;
 
-    const own = useOfficeComputerChoice({ scope, ownOnly: true, pluginId: OFFICE_EDITOR_WORKSPACE_SERVICE.pluginId });
     const maker = readArtifactProvenance(artifact)?.machineId;
+    const own = useOfficeComputerChoice({ scope, ownOnly: true, preferredMachineId: maker, pluginId: OFFICE_EDITOR_WORKSPACE_SERVICE.pluginId });
     const used = React.useRef<Readonly<{ machineId: string; underWay: boolean }> | null>(null);
     // An edit, and a draft it left behind, stays with the computer it started on.
     const kept = used.current && (used.current.underWay || own.some(computer => computer.machineId === used.current?.machineId)) ? used.current.machineId : null;
-    const machineId = kept ?? (own.find(computer => computer.machineId === maker) ?? own[0])?.machineId ?? null;
+    const machineId = kept ?? own[0]?.machineId ?? null;
 
     const name = artifact.title || t('artifacts.untitled');
     const readBytes = useArtifactBytesReader(props.lifetime);

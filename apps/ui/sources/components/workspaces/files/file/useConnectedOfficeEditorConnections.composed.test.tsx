@@ -19,6 +19,7 @@ import type { WorkspaceFileOpenableContentViewerHost } from '@/components/worksp
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -485,8 +486,9 @@ it('mounts the retained draft through the viewer host with a readable, watchable
 const keptId = 'kept-prices';
 
 /** A kept file, a workbook unless the test names another, on its own page, with two versions; the test says who reads it, which version, and which computers are on. */
-async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = 'owner', bodyVersion, own = true, shared = false, draft = false, open }: Readonly<{
+async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = 'owner', bodyVersion, own = true, shared = false, draft = false, open, computerAccessClass }: Readonly<{
     file?: Readonly<{ title: string; mime: string }>; viewer?: boolean;
+    computerAccessClass?: Machine['accessClass'];
     access?: 'owner' | 'edit' | 'view'; bodyVersion?: number; own?: boolean; shared?: boolean; draft?: boolean; open?: (input: unknown) => unknown;
 }> = {}) {
     const { scope } = await restoreHome(true);
@@ -521,8 +523,9 @@ async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = '
     artifacts.replaceStoredRow(current.row);
     if (access !== 'owner') artifacts.seedAccountGrant(keptId, scope.accountId, access);
     const colleague = { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
-    const publishComputers = (on: boolean) => publishMachineInventoryForTest(scope, [
-        createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: { active: on, activeAt: on ? Date.now() : 1 } }),
+    const publishComputers = (on: boolean, otherOwn: readonly Machine[] = []) => publishMachineInventoryForTest(scope, [
+        createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: { active: on, activeAt: on ? Date.now() : 1, accessClass: computerAccessClass } }),
+        ...otherOwn,
         ...(shared ? [{ ...createHydratedPlainMachineFixture({ id: 'colleague-machine', accountId: 'colleague', machine: { active: true, activeAt: Date.now() } }),
             isShared: true, access: colleague }] : []),
     ]);
@@ -648,6 +651,24 @@ it("says in words that the editor couldn't open a kept file its computer refuses
     await kept.screen.pressByTestIdAsync('connected-editor-open');
     await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-cannotLoad'), kept.screen.getTextContent()).not.toBeNull());
     expect(kept.screen.getTextContent()).not.toContain('office_editor_artifact_source_unavailable');
+});
+
+it('retries Open on the computer the person already opened on when a Full computer comes online', async () => {
+    const open = vi.fn(() => ({ kind: 'refused', code: 'office_editor_artifact_source_unavailable',
+        edition: { revision: '3', sha256: 'c'.repeat(64) }, review: { title: label, destination } }));
+    const kept = await openKeptFile({ computerAccessClass: 'restricted', open });
+    await kept.pressOpen();
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-cannotLoad')).not.toBeNull());
+
+    await act(async () => { await kept.publishComputers(true, [
+        createHydratedPlainMachineFixture({ id: 'full-office-machine', accountId: ownerId,
+            machine: { active: true, activeAt: Date.now(), accessClass: 'full' } }),
+    ]); });
+    await kept.screen.pressByTestIdAsync('connected-editor-try-again');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-open')).not.toBeNull());
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(open).toHaveBeenCalledTimes(2));
 });
 
 it('shows a refused save of a kept workbook beside its newest version and lets the person take the newest', async () => {
