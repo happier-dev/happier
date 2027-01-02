@@ -144,11 +144,12 @@ async function removePersonFromTaskPieces(
     requireCurrent();
     return null;
   });
-  if (!inventory) return { pieceRemoval: { remaining: 0, unchecked: 0, inventoryUnavailable: true as const } };
+  if (!inventory) return { changed: false, pieceRemoval: { remaining: 0, unchecked: 0, inventoryUnavailable: true as const } };
   const root = inventory.tasks.find(({ todo }) => todo.id === address.taskId);
-  if (root && !root.todo.group) return {};
+  if (root && !root.todo.group) return { changed: false };
   const pieceIds = readTodoDescendantIdsV1(address.taskId, indexTodoChildrenV1(inventory.tasks));
   const keptPieceIds: string[] = [];
+  let changed = false;
   let remaining = 0;
   // A Task whose content cannot be opened could be a piece or an intermediate group.
   let unchecked = inventory.unavailableTasks.filter(task => task.taskId !== address.taskId).length;
@@ -160,7 +161,8 @@ async function removePersonFromTaskPieces(
     }
     const piece = { ownerAccountId: address.ownerAccountId, taskId: todo.id };
     try {
-      await resources.unshare(piece, principal);
+      const removed = await resources.unshare(piece, principal);
+      changed ||= removed.changed;
     } catch (error) {
       requireCurrent();
       if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_not_found') {
@@ -177,6 +179,7 @@ async function removePersonFromTaskPieces(
     }
   }
   return {
+    changed,
     ...(remaining || unchecked ? { pieceRemoval: { remaining, unchecked } } : {}),
     ...(keptPieceIds.length > 0 ? { keptPieceIds } : {}),
   };
@@ -1261,19 +1264,24 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (grants) return { status: 'access', ...await resources.grants(address) };
         if (unshare) {
           writing = true;
-          await resources.unshare(address, unshare.principal);
+          const removed = await resources.unshare(address, unshare.principal);
           const pieces = unshare.principal.kind === 'account'
             ? await removePersonFromTaskPieces(resources, address, unshare.principal,
-              unshare.preserveResponsibleOrAskedPieces === true, args.requireCurrent) : {};
+              unshare.preserveResponsibleOrAskedPieces === true, args.requireCurrent) : { changed: false };
           const roster = await resources.grants(address).catch(error => {
             if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_not_found') return { ...address, access: null, grants: [] };
             throw new TaskResourceClientErrorV1(failureReason(error), 'uncertain');
           });
           writing = false;
-          return { status: 'access', ...roster, ...pieces };
+          return { status: 'access', ...roster, ...pieces, changed: removed.changed || pieces.changed };
         }
         if (prepare) { writing = true; const result = await resources.prepare(address, admissions); writing = false; return { status: 'prepared', ...result }; }
-        if (share) { writing = true; const result = await resources.share(address, share.principal, share.accessLevel, admissions); writing = false; return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(result) }; }
+        if (share) {
+          writing = true;
+          const result = await resources.share(address, share.principal, share.accessLevel, admissions);
+          writing = false;
+          return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(result), changed: result.changed };
+        }
         if (read) {
           const result = await resources.readExact(address);
           if (result.kind === 'present_content_withheld') return { status: result.kind, address: result.address, reason: result.reason };
@@ -1506,6 +1514,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return committed ?? { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
+      ...(created ? { createdByRequest: true as const } : {}),
       ...reuseOutcome(), ...claimOwnership(todo),
       ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
       ...('taskStartBase' in next && next.taskStartBase ? { taskStartBase: next.taskStartBase } : {}),

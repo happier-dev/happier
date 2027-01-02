@@ -3,7 +3,7 @@ import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actions/actionIdsReviewHumanV1.js';
 import { ReviewReviewersSetInputV1Schema } from '../reviews/reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewArtifactV1.js';
-import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { InternalTaskListOutputSchema, InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { InternalTaskStartAdmissionV1Schema } from './todoStartV1.js';
 import { ReviewCommentListActionRequestV1Schema } from '../reviews/comments/actions.js';
 import { deriveSessionRecordAssociationKeyV1 } from '../sessions/listing/recordHistory.js';
@@ -15,6 +15,8 @@ import { createActionExecutor, type ActionExecutorDeps } from '../actions/action
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionId } from '../actions/actionIds.js';
 import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
+import { getActionSpec } from '../actions/actionSpecs.js';
+import { projectSessionAllowedOutcome } from '../actions/executor/sessionAllowedOutcome.js';
 import { createTodoLinkedEvidenceReaderV1 } from '../actions/executor/taskLinkedEvidence.js';
 import { createActionExecutorWithEmptyAutomationPort } from '../actions/executor/actionAutomationAdmission.testkit.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
@@ -1707,6 +1709,26 @@ describe('Internal Task Action revisions', () => {
     expect(await take()).toMatchObject({ status: 'applied', todo: { id: 'waiting', state: 'started' } });
   });
 
+  it('records a created Session step Task once, even when the same step is submitted again', async () => {
+    const { port } = planGraphFixture();
+    const actionId = 'tasks.internal.create';
+    const input = {
+      fields: { title: 'Verify the change' },
+      sessionStep: { sessionId: '5b6d59df-fdee-4f3d-af17-0b45cb70a94b', stepId: 'verify' },
+    };
+    const execute = () => executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId: 'account' },
+      port, requireCurrent() {}, createId: () => 'unused' });
+    const first = await execute();
+    const replay = await execute();
+    expect(first).toMatchObject({ status: 'applied', todo: { title: input.fields.title, version: 0 } });
+    expect(replay).toMatchObject({ status: 'applied', todo: { title: input.fields.title, version: 0 } });
+    const outcome = (result: typeof first) =>
+      projectSessionAllowedOutcome(getActionSpec(actionId), {
+        ok: true, allowedInSession: true, result: InternalTaskMutationOutputSchema.parse(result),
+      }, input);
+    expect([outcome(first), outcome(replay)]).toEqual(['done', undefined]);
+  });
+
   it('inherits waits from each readable ancestor and leaves ordinary parents takeable', async () => {
     const f = planGraphFixture();
     const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.transition', input: unknown, id = 'unused') =>
@@ -1816,11 +1838,17 @@ describe('Internal Task Action revisions', () => {
   it('leaves create uncertain after a lost reply when its fresh row is absent', async () => {
     const read = vi.fn<AccountJsonKvCollectionPort['read']>(async () => ({ value: null, version: -1 }));
     const mutate = vi.fn<AccountJsonKvCollectionPort['mutate']>(async () => { throw new Error('Connection lost'); });
-    await expect(executeInternalTaskAction({
-      actionId: 'tasks.internal.create', input: { fields: { title: 'Unconfirmed' } },
+    const actionId = 'tasks.internal.create';
+    const input = { fields: { title: 'Unconfirmed' } };
+    const result = await executeInternalTaskAction({
+      actionId, input,
       scope: { serverId: 'home', accountId: 'account' }, requireCurrent() {}, createId: () => 'fresh',
       port: { read, list: async () => [], mutate },
-    })).resolves.toEqual({ status: 'uncertain', reason: 'task_storage_unavailable' });
+    });
+    expect(result).toEqual({ status: 'uncertain', reason: 'task_storage_unavailable' });
+    expect(projectSessionAllowedOutcome(getActionSpec(actionId), {
+      ok: true, allowedInSession: true, result: InternalTaskMutationOutputSchema.parse(result),
+    }, input)).toBe('unknown');
     expect(read.mock.calls).toEqual([['todo.index'], ['todo.fresh']]);
     expect(mutate).toHaveBeenCalledTimes(1);
   });

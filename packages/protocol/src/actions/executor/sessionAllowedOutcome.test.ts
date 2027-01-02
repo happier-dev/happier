@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { z } from '../../zodRuntimePolicy.js';
+import { createTodoItemV1 } from '../../todos/todoSessionLinkV1.js';
 import { WorkflowRunSummaryV1Schema } from '../../workflows/workflowProgressV1.js';
 import type { ActionId } from '../actionIds.js';
 import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '../actionIds.js';
@@ -52,6 +53,10 @@ describe('the Session Allow outcome vocabulary', () => {
     'session.pending.dismiss',
     'session.pending.markHandled',
     'machines.terminal.write',
+    'session.mode.set',
+    'teams.create',
+    'teams.groups.create',
+    'teams.members.add',
   ] as const)('leaves out %s when its receipt cannot establish a lasting effect', actionId => {
     expect(getActionSpec(actionId).sessionAllowedOutcome).toBe(false);
   });
@@ -371,6 +376,12 @@ describe('history from settled Action receipts', () => {
   const invitation = { id: 'invitation', teamId: 'team', state: 'accepted', role: 'member', historyAccess: 'all_existing',
     recipientEmailMask: null, expiresAt: 20, createdAt: 10, createdByAccountId: 'owner', acceptedByAccountId: 'member', lastEmailDelivery: null };
   const set = { automationId: 'automation', revision: 2, enabled: true, health: 'available', triggers: [] };
+  const task = { status: 'applied', scope: { serverId: 'home', accountId: 'owner' },
+    todo: createTodoItemV1({ id: 'task', title: 'Verify the change' }, 1) };
+  const taskAccess = { status: 'access', ownerAccountId: 'owner', taskId: 'task', access: null, grants: [] };
+  const groupMember = { accountId: 'person', membershipId: 'membership',
+    account: { firstName: 'Alex', lastName: null, username: null, avatarUrl: null },
+    historyAccess: 'all_existing', contributions: { native: false, external: [] } };
   const cases: ReadonlyArray<{
     action: ActionId;
     result: unknown;
@@ -398,6 +409,15 @@ describe('history from settled Action receipts', () => {
     { action: 'workflow.trigger.remove', result: { set }, input: { expectedRevision: 1 }, outcome: 'done' },
     { action: 'tasks.internal.edit', result: { status: 'uncertain', reason: 'reply_lost' }, outcome: 'unknown' },
     { action: 'tasks.internal.transition', result: { status: 'uncertain', reason: 'reply_lost' }, outcome: 'unknown' },
+    { action: 'tasks.internal.transition', result: task, input: { claim: { kind: 'result' } } },
+    { action: 'tasks.internal.transition', result: task, input: { state: 'completed' }, outcome: 'done' },
+    { action: 'tasks.internal.share', result: { ...task, changed: false } },
+    { action: 'tasks.internal.share', result: { ...task, changed: true }, outcome: 'done' },
+    { action: 'tasks.internal.share', result: { status: 'uncertain', reason: 'reply_lost' }, outcome: 'unknown' },
+    { action: 'tasks.internal.unshare', result: { ...taskAccess, changed: false } },
+    { action: 'tasks.internal.unshare', result: { ...taskAccess, changed: true }, outcome: 'done' },
+    { action: 'tasks.internal.unshare', result: { ...taskAccess, changed: true, pieceRemoval: { remaining: 1, unchecked: 0 } }, outcome: 'partly' },
+    { action: 'tasks.internal.unshare', result: { status: 'uncertain', reason: 'reply_lost' }, outcome: 'unknown' },
     { action: 'review.start', result: { run, admission: 'created' }, outcome: 'done' },
     { action: 'review.start', result: { run, admission: 'existing' } },
     { action: 'review.new_round', result: { run, admission: 'created' }, outcome: 'done' },
@@ -408,6 +428,7 @@ describe('history from settled Action receipts', () => {
     { action: 'teams.members.leave', result: { status: 'removed', membershipId: 'membership' }, outcome: 'done' },
     { action: 'teams.groups.members.add', result: { status: 'unchanged' } },
     { action: 'teams.groups.members.remove', result: { status: 'removed' }, outcome: 'done' },
+    { action: 'teams.groups.members.remove', result: { status: 'contribution_removed', member: groupMember }, outcome: 'partly' },
     { action: 'teams.invitations.create', result: { invitation, joinUrl: null } },
     { action: 'teams.invitations.reissue', result: { previous: invitation, replacement: invitation, joinUrl: null } },
     { action: 'teams.invitations.revoke', result: invitation },

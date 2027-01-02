@@ -6671,6 +6671,12 @@ App or computer can reject the result of a successful deployment with
 `invalid_action_output` when its strict reader sees the new receipt field.
 Stored deployment receipts keep their existing shape.
 
+## Task mutation receipts and Session history (unreleased 0.3)
+
+Upgrade Home, the App and computers together because older strict Task readers
+can reject successful create, share and unshare receipts that carry
+`createdByRequest` or `changed`.
+
 ## Deployment child HTTP authorization carrier (unreleased 0.3)
 
 The execution binding optionally seals `deploymentChildRoot: true` at mint.

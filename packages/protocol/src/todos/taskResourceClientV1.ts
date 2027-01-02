@@ -286,18 +286,20 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       prepared.dataKey.fill(0);
       body.promotion = prepared.promotion;
     }
-    answerReader(TaskAccessGrantMutationResponseV1Schema).parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
+    const { changed } = answerReader(TaskAccessGrantMutationResponseV1Schema)
+      .parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
     try {
       // Open the Task after the grant write so delivery uses the owner copy stored at that point.
       const shared = await read(address);
       if (current.dataKey) await prepareOpened(shared, admits);
-      return shared;
+      return { ...shared, changed };
     } catch (error) {
       throw new TaskResourceClientErrorV1(error instanceof TaskResourceClientErrorV1 ? error.code : 'task_storage_unavailable', 'uncertain');
     }
   };
   const unshare = async (address: TaskResourceAddressV1, principal: PrincipalRefV1) => {
-    answerReader(TaskAccessGrantMutationResponseV1Schema).parse(await request('DELETE', `${bindTaskResourcePathV1(address)}/grants`, { principal }));
+    return answerReader(TaskAccessGrantMutationResponseV1Schema)
+      .parse(await request('DELETE', `${bindTaskResourcePathV1(address)}/grants`, { principal }));
   };
   /**
    * The owner's later-member repair, run on the membership-change wake: the server's owed census pages only

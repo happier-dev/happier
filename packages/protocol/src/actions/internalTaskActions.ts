@@ -12,7 +12,7 @@ import { InternalTaskGraphPreviewV1ProtocolSchema, TodoAskChangeV1Schema, TodoBe
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
-import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantMutationResponseV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
 import { isInternalTaskReferenceV1, TaskLifecycleFactsV1Schema, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
@@ -222,6 +222,8 @@ export const InternalTaskListOutputAnswerSchema: typeof InternalTaskListOutputSc
   createAnswerReadSchema(InternalTaskListOutputSchema);
 const taskMutationApplied = lazyZodSchema(() => z.strictObject({
   status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
+  createdByRequest: z.optional(z.literal(true)),
+  changed: z.optional(TaskAccessGrantMutationResponseV1Schema.shape.changed),
 }));
 const taskMutationFailures = [unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() })] as const;
 export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -315,6 +317,7 @@ export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discr
 export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('access'), ownerAccountId: z.string(), taskId: z.string(), access: z.nullable(ResourceCallerAccessV1Schema),
     grants: z.array(TaskAccessGrantRowV1Schema), ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName,
+    changed: z.optional(TaskAccessGrantMutationResponseV1Schema.shape.changed),
     pieceRemoval: z.optional(z.strictObject({
       remaining: z.int().check(z.nonnegative()), unchecked: z.int().check(z.nonnegative()),
       inventoryUnavailable: z.optional(z.literal(true)),
@@ -345,9 +348,11 @@ export type InternalTaskActionOutput = z.infer<typeof internalTaskEditOutputSche
 const shared = { safety: 'safe', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
   originalExecution: { accountRoot: 'allowed' },
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false } } as const;
-function projectInternalTaskMutation(receipt: Readonly<{ status: string }>): 'done' | 'unknown' | undefined {
-  if (receipt.status === 'applied') return 'done';
-  if (receipt.status === 'uncertain') return 'unknown';
+function projectInternalTaskMutation(
+  receipt: Readonly<{ status: string }>,
+  confirmedOutcome: 'done' | 'partly' | undefined,
+): 'done' | 'partly' | 'unknown' | undefined {
+  return receipt.status === 'uncertain' ? 'unknown' : confirmedOutcome;
 }
 
 function createInternalTaskActionSpecs() {
@@ -369,11 +374,19 @@ function createInternalTaskActionSpecs() {
     approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' },
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, approvalPresentation: { technicalInputPaths: ['scope'] },
     inputSchema: InternalTaskShareInputSchema, outputSchema: InternalTaskMutationOutputSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(InternalTaskMutationOutputSchema, receipt =>
+      projectInternalTaskMutation(receipt, receipt.status === 'applied' && receipt.changed ? 'done' : undefined)),
     bindings: { mcpToolName: 'tasks_internal_share' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'share'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.unshare', title: 'Revoke Happier task access', description: 'Remove an explicit task grant; withdrawal takes effect at the next request.',
     inputHints: { description: 'Remove a person’s direct access to the task from their next request.', fields: [], },
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, approvalPresentation: { technicalInputPaths: ['scope'] },
     inputSchema: InternalTaskUnshareInputSchema, outputSchema: InternalTaskAccessOutputSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(InternalTaskAccessOutputSchema, receipt => {
+      const confirmedOutcome = receipt.status === 'access' && receipt.changed
+        ? (receipt.pieceRemoval ? 'partly' : 'done')
+        : undefined;
+      return projectInternalTaskMutation(receipt, confirmedOutcome);
+    }),
     bindings: { mcpToolName: 'tasks_internal_unshare' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'unshare'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.grants', title: 'Read Happier task access', description: 'Read the admitted task grant roster.',
     inputHints: { description: 'See who the selected task is shared with and what access they have.', fields: [], },
@@ -398,8 +411,8 @@ function createInternalTaskActionSpecs() {
     ' For each key, first declare its name in their private Project setup (projects.setup.set with intent.kind set to addVariableNames) so the key reaches the work, including new checkouts, without a commit.' +
     ' Ask with session_needs_you_raise from a Session in the Project where the work will run. Name the Task or phase in task and the key in projectSecret. Never ask for a key’s value in chat.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskCreateInputSchema, outputSchema: InternalTaskCreateOutputSchema,
-    // An applied result may be a reused task without any new write.
-    sessionAllowedOutcome: false,
+    sessionAllowedOutcome: sessionAllowedReceipt(InternalTaskCreateOutputSchema, receipt =>
+      projectInternalTaskMutation(receipt, receipt.status === 'applied' && receipt.createdByRequest ? 'done' : undefined)),
     inputHints: { description: 'Create a personal task or add tasks from a structured plan. Each Task may include one concrete way to see that it works in howTested.', fields: [
       { path: 'fields', title: 'Task fields', widget: 'json' },
       { path: 'plan', title: 'Plan', widget: 'json' },
@@ -407,7 +420,8 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: internalTaskEditOutputSchema,
-    sessionAllowedOutcome: sessionAllowedReceipt(internalTaskEditOutputSchema, projectInternalTaskMutation),
+    sessionAllowedOutcome: sessionAllowedReceipt(internalTaskEditOutputSchema, receipt =>
+      projectInternalTaskMutation(receipt, receipt.status === 'applied' ? 'done' : undefined)),
     approvalPolicy: { agentDefaultForInput: input => {
       const fields = readRecord(readRecord(input).fields);
       return fields.hold === null || fields.workSpendingLimit !== undefined;
@@ -423,7 +437,8 @@ function createInternalTaskActionSpecs() {
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskTransitionOutputSchema,
     sessionAllowedOutcome: sessionAllowedReceipt(InternalTaskTransitionOutputSchema, (receipt, input) =>
-      readRecord(readRecord(input).claim).kind === 'result' ? undefined : projectInternalTaskMutation(receipt)),
+      readRecord(readRecord(input).claim).kind === 'result' ? undefined
+        : projectInternalTaskMutation(receipt, receipt.status === 'applied' ? 'done' : undefined)),
     approvalPolicy: { agentDefaultForInput: input => readRecord(readRecord(input).claim).kind === 'accept' },
     approvalPresentation: { technicalInputPaths: ['scope', 'expectedVersion'] },
     inputHints: { description: 'Change the task’s completion state and update its place in your personal task order.', fields: [

@@ -191,8 +191,11 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             if (!todo) throw new Error(JSON.stringify({ made, kvRequests }));
             const taskShare = { scope, taskId: todo.id, accessLevel: "view" };
             const recordWrites = () => db.userKVStore.findFirst({ where: { accountId: ownerId, key: buildItemSharesKvKeyV1("task") }, select: { version: true } });
-            const toChosen = await task("tasks.internal.share", { ...taskShare, principal: { kind: "account", accountId: chosen.accountId } });
-            expect(toChosen, JSON.stringify({ toChosen, kvRequests })).toMatchObject({ ok: true, result: { status: "applied" } });
+            const chosenPrincipal = { kind: "account", accountId: chosen.accountId };
+            const toChosen = await task("tasks.internal.share", { ...taskShare, principal: chosenPrincipal });
+            const shareAgain = await task("tasks.internal.share", { ...taskShare, principal: chosenPrincipal });
+            expect(toChosen, JSON.stringify({ toChosen, kvRequests })).toMatchObject({ ok: true, result: { status: "applied", changed: true } });
+            expect(shareAgain).toMatchObject({ ok: true, result: { status: "applied", changed: false } });
             const taskRow = await db.userKVStore.findFirstOrThrow({ where: { accountId: ownerId, key: `todo.${todo.id}` } });
             await db.taskGrant.create({ data: { taskId: taskRow.id, principalKind: "account", accountId: unchosen.accountId, accessLevel: "view", createdByAccountId: ownerId } });
             const taskReaders = async () => (await db.taskKeyEnvelope.findMany({ where: { taskId: taskRow.id } })).map(key => key.recipientAccountId).sort();
@@ -201,7 +204,11 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             expect(await task("tasks.internal.prepare", { scope, taskId: todo.id })).toMatchObject({ ok: true, result: { status: "prepared", appliedRecipientAccountIds: [] } });
             expect(await taskReaders()).toEqual([ownerId, chosen.accountId].sort());
             expect(await recordWrites()).toEqual(written);
-            expect(await task("tasks.internal.unshare", { scope, taskId: todo.id, principal: { kind: "account", accountId: chosen.accountId } })).toMatchObject({ ok: true, result: { status: "access" } });
+            const unshare = { scope, taskId: todo.id, principal: chosenPrincipal };
+            const revoked = await task("tasks.internal.unshare", unshare);
+            const revokeAgain = await task("tasks.internal.unshare", unshare);
+            expect(revoked).toMatchObject({ ok: true, result: { status: "access", changed: true } });
+            expect(revokeAgain).toMatchObject({ ok: true, result: { status: "access", changed: false } });
             expect(await task("tasks.internal.share", { ...taskShare, principal: { kind: "account", accountId: unchosen.accountId } })).toMatchObject({ ok: true, result: { status: "applied" } });
             expect(await taskReaders()).toEqual([ownerId, chosen.accountId, unchosen.accountId].sort());
 
