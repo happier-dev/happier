@@ -153,4 +153,4 @@ it('downloads two displayed wide pages as one table through the report route', a
     } finally {
         await app.close();
     }
-});
+}, 60_000); // Lays out and reads back a very wide PDF: about 15 s on a busy computer.
