@@ -1,4 +1,5 @@
 import { ACCOUNT_SETTING_DEFINITIONS, MACHINE_TERMINAL_HOSTS, KeyboardShortcutRuleSchema, KeyboardShortcutRulesSchema, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
+import { resolveAutomaticUsageLimitWait } from '../../teams/managedDefaults.js';
 import { GlassTintIntensitySchema } from '../../account/settings/glassTint.js';
 import type { SettingDomainValueV1 } from './settingsOwnerActions.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionSurfaceKey } from '../actionSettings.js';
@@ -564,7 +565,7 @@ export const responseOptionsStorage: PortableAccountSettingBindingV1 = { ...owne
     mutate: (settings, value) => typeof value === 'boolean' ? { codingPromptBehaviorV1: { ...settings.codingPromptBehaviorV1, responseOptions: value ? 'agent' : 'disabled' } } : null,
 };
 export const autoWaitStorage: PortableAccountSettingBindingV1 = { ...owner,
-    read: settings => settings.usageLimitRecoverySettingsV1.mode === 'auto_wait', parse: boolean,
+    read: settings => resolveAutomaticUsageLimitWait(settings.usageLimitRecoverySettingsV1.mode), parse: boolean,
     mutate: (settings, value) => typeof value === 'boolean' ? { usageLimitRecoverySettingsV1: { ...settings.usageLimitRecoverySettingsV1, mode: value ? 'auto_wait' : 'ask' } } : null,
 };
 export const personalPaceTargetStorage: PortableAccountSettingBindingV1 = { ...owner,

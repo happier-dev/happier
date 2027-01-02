@@ -1,3 +1,7 @@
+import { readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { decideConnectedServiceRecovery } from '../../../../../cli/src/daemon/connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
+import { projectStoredAccountUsageLimitRecoveryPreferenceV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { projectStoredAccountAutomaticUsageLimitWaitV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -1899,6 +1903,7 @@ describe('SessionView (direct sessions)', () => {
     });
   }
 
+  let readDirectSessionHomeSettings: () => Readonly<Record<string, unknown>>;
   function applyDirectSessionFixtures(pendingRowsBySessionId: Readonly<Record<string, readonly unknown[]>> = {}) {
     const state = storage.getState();
     const fixtureProfile = AccountProfileSchema.parse({ ...state.profile, ...storageState.profile });
@@ -1914,9 +1919,17 @@ describe('SessionView (direct sessions)', () => {
       ...settingsState.current,
       ...settingByKeyState.current,
     };
+    if (Object.hasOwn(settingByKeyState.current, 'usageLimitRecoveryPreference')
+      && settingByKeyState.current.usageLimitRecoveryPreference === undefined) {
+      Reflect.deleteProperty(fixtureSettings, 'usageLimitRecoveryPreference');
+    }
     let settingsSnapshot = AccountSettingsV2GetResponseSchema.parse({
       content: { t: 'plain', v: fixtureSettings }, version: (state.settingsVersion ?? 0) + 1,
     });
+    readDirectSessionHomeSettings = () => {
+      if (settingsSnapshot.content?.t !== 'plain') throw new Error('Expected the Home’s plain settings');
+      return settingsSnapshot.content.v;
+    };
     homes.answer(canonicalDraftScope.serverId, '/v2/account/settings', { select: () => ({ body: settingsSnapshot }) });
     homes.answer(canonicalDraftScope.serverId, 'POST /v2/account/settings', { select: (input) => {
       const request = AccountSettingsV2UpdateRequestSchema.parse(input);
@@ -1927,6 +1940,12 @@ describe('SessionView (direct sessions)', () => {
       settingsSnapshot = { content: request.content, version: settingsSnapshot.version + 1 };
       return { body: { success: true, version: settingsSnapshot.version } };
     } });
+    if (Object.hasOwn(settingByKeyState.current, 'usageLimitRecoverySettingsV1')) {
+      // The Home bootstrap exposes both the parsed settings and the raw document.
+      const retainedVersion = readRetainedAccountSettingsRawSnapshot(canonicalDraftScope)?.version ?? 0;
+      settingsSnapshot = { ...settingsSnapshot, version: Math.max(settingsSnapshot.version, retainedVersion + 1) };
+      retainAccountSettingsRawSnapshot(canonicalDraftScope, settingsSnapshot.version, fixtureSettings);
+    }
     state.applySettings(fixtureSettings, settingsSnapshot.version);
     state.applyLocalSettings({
       ...localSettingsDefaults,
@@ -3064,11 +3083,10 @@ describe('SessionView (direct sessions)', () => {
     );
     expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
     expect(modalAlertSpy.mock.calls).toEqual([]);
-    await waitForHomeGovernance(() => expect(storage.getState().settings.usageLimitRecoverySettingsV1).toEqual(expect.objectContaining({
-      v: 1,
-      mode: 'auto_wait',
-      resumePromptMode: 'off',
-    })));
+    await waitForHomeGovernance(() => expect(storage.getState().settings).toMatchObject({
+      usageLimitRecoveryPreference: 'switch_then_wait',
+      usageLimitRecoverySettingsV1: { v: 1, mode: 'ask', resumePromptMode: 'off' },
+    }));
   });
 
   it('renders the stale-runner composer notice, or its badge once hidden, from canonical daemon status', async () => {
@@ -3675,6 +3693,73 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
   });
 
+  it.each([
+    ['no choice', 'inherit', 'ask', true, false],
+    ['inherit', 'inherit', 'ask', true, false],
+    ['legacy ask', 'inherit', 'ask', true, false],
+    ['legacy wait', 'inherit', 'auto_wait', true, true],
+    ['switch then wait', 'switch_then_wait', 'auto_wait', true, true],
+    ['explicit ask', 'ask', 'auto_wait', false, false],
+    ['explicit wait', 'wait', 'auto_wait', false, true],
+  ] as const)('preserves pool switching when remembering and forgetting from %s in an owned plain Session',
+    async (startingChoice, preference, mode, canSwitch, startsWaiting) => {
+      await enableUsageLimitRecoveryHome();
+      settingByKeyState.current.usageLimitRecoverySettingsV1 = startingChoice === 'legacy ask' ? { mode } : {
+        v: 1, mode, promptMode: 'standard', resumePromptMode: 'custom', customResumePrompt: 'Continue the checklist.',
+      };
+      settingByKeyState.current.usageLimitRecoveryPreference = startingChoice === 'no choice' ? undefined : preference;
+      storageState.sessions.s1 = {
+        ...storageState.sessions.s1,
+        encryptionMode: 'plain',
+        lastRuntimeIssue: {
+          v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+          occurredAt: 1, agentId: 'codex',
+          usageLimit: {
+            v: 1, resetAtMs: Date.UTC(2026, 4, 17, 17, 30, 0), retryAfterMs: null,
+            quotaScope: 'account', recoverability: 'wait',
+          },
+        },
+      };
+      const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+
+      function expectLimit(raw: Readonly<Record<string, unknown>>, waits: boolean) {
+        const saved = projectStoredAccountUsageLimitRecoveryPreferenceV1(raw);
+        if (saved === null) throw new Error('Expected a readable quota recovery choice');
+        const decision = decideConnectedServiceRecovery({
+          actor: 'automatic',
+          selection: { kind: 'group', serviceId: 'openai-codex', groupId: 'main', activeProfileId: 'primary' },
+          issue: {
+            kind: 'usage_limit', quotaScope: 'account', serviceId: 'openai-codex', profileId: 'primary',
+            groupId: 'main', resetsAtMs: 120_000, usageLimitRecoveryPreference: saved,
+            limitCategory: 'usage_limit', retryAfterMs: null, planType: null, rateLimits: null,
+            source: 'structured_provider_error',
+          },
+          groupCandidate: { status: 'selected', profileId: 'backup', applyMode: 'restart_rematerialize' },
+        });
+        expect(decision).toMatchObject(canSwitch
+          ? { action: 'switch_account', toProfileId: 'backup' }
+          : { action: 'hold_pool_account', mode: waits ? 'wait' : 'ask' });
+        // When the pool has no account to switch to, this is the daemon’s automatic continuation decision.
+        expect(projectStoredAccountAutomaticUsageLimitWaitV1(raw)).toBe(waits);
+      }
+      expectLimit(readDirectSessionHomeSettings(), startsWaiting);
+      for (const kind of startsWaiting ? ['forget', 'remember', 'forget'] : ['remember', 'forget']) {
+        const button = await waitForHomeGovernance(() => {
+          const action = screen.findByTestId(`session-usageLimit-recovery-${kind}`);
+          expect(action).toBeTruthy();
+          return action;
+        });
+        const previous = projectStoredAccountUsageLimitRecoveryPreferenceV1(readDirectSessionHomeSettings());
+        await pressTestInstanceAsync(button);
+        await waitForHomeGovernance(() => {
+          expect(modalAlertSpy.mock.calls).toEqual([]);
+          expect(projectStoredAccountUsageLimitRecoveryPreferenceV1(readDirectSessionHomeSettings())).not.toBe(previous);
+        });
+        expectLimit(readDirectSessionHomeSettings(), kind === 'remember');
+      }
+    },
+  );
+
   it('preserves the stored custom resume prompt when remembering usage-limit recovery', async () => {
     await enableUsageLimitRecoveryHome();
     settingByKeyState.current.usageLimitRecoverySettingsV1 = {
@@ -3708,12 +3793,12 @@ describe('SessionView (direct sessions)', () => {
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-remember'));
     expect(modalAlertSpy.mock.calls).toEqual([]);
 
-    await waitForHomeGovernance(() => expect(storage.getState().settings.usageLimitRecoverySettingsV1).toEqual({
-      v: 1,
-      mode: 'auto_wait',
-      promptMode: 'standard',
-      resumePromptMode: 'custom',
-      customResumePrompt: 'Resume from the last checklist item.',
+    await waitForHomeGovernance(() => expect(storage.getState().settings).toMatchObject({
+      usageLimitRecoveryPreference: 'switch_then_wait',
+      usageLimitRecoverySettingsV1: {
+        v: 1, mode: 'ask', promptMode: 'standard', resumePromptMode: 'custom',
+        customResumePrompt: 'Resume from the last checklist item.',
+      },
     }));
   });
 

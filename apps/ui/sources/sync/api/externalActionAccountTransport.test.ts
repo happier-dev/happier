@@ -2728,7 +2728,13 @@ describe('captured Account Action response decoding', () => {
                 receivedHelperDefaults = opened.startValues?.defaultsByAgentTargetKey;
             }
             if (project) expect(opened.startValues?.project).toBe(true);
-            expect(opened.startValues?.automaticUsageLimitWait).toBe(automaticUsageLimitWait ? true : undefined);
+            if (caller === 'composer' || caller === 'composer, Full access') {
+                expect(opened.startValues?.automaticUsageLimitWait).toBe(true);
+            } else if (caller === 'approval, Full access') {
+                expect(opened.startValues?.automaticUsageLimitWait).toBe(false);
+            } else {
+                expect(opened.startValues?.automaticUsageLimitWait ?? false).toBe(false);
+            }
             expect(JSON.stringify(opened)).not.toContain('Private quota resume instruction');
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
             if (moves) {
@@ -3041,8 +3047,10 @@ describe('captured Account Action response decoding', () => {
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
                     payload: { memoryUseInNewBots: false, ...(ownAccount ? { scmGitIdentity: ownGitName } : {}),
                         ...(helperForbidden ? { sessionAgentSpawnPolicyV1: { allowBackendTargetOverride: false } } : {}),
-                        ...(automaticUsageLimitWait ? { usageLimitRecoverySettingsV1: { mode: 'auto_wait',
-                            resumePromptMode: 'custom', customResumePrompt: 'Private quota resume instruction' } } : {}), actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+                        ...(automaticUsageLimitWait ? { usageLimitRecoveryPreference: 'switch_then_wait', usageLimitRecoverySettingsV1: { mode: 'ask',
+                            resumePromptMode: 'custom', customResumePrompt: 'Private quota resume instruction' } }
+                            : caller === 'approval, Full access' ? { usageLimitRecoveryPreference: 'ask', usageLimitRecoverySettingsV1: { mode: 'auto_wait' } }
+                            : {}), actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
                         'session.message.send': { approvalRequiredSurfaces: ['agent'] },
                         ...(helperAskFirst ? { [EXECUTION_RUN_START_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } : {}),
                     } } } }) } } });

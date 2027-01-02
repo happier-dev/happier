@@ -193,6 +193,7 @@ import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, type P
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { projectStoredAccountLeveledSettingsV1, type SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { projectStoredAccountAutomaticUsageLimitWaitV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { ManagedMachinePrivateCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -2765,12 +2766,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
     if (foreignSessionSpawn && foreignGuest && restrictedStartValues) {
-        requesterSettings ??= requesterRawSettings ? settingsParse(requesterRawSettings)
-            : await (helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal))
-                .then(({ raw }) => settingsParse(raw)).catch(() => undefined);
-        if (requesterSettings?.usageLimitRecoverySettingsV1.mode === 'auto_wait') {
-            restrictedStartValues = { ...restrictedStartValues, automaticUsageLimitWait: true };
-        }
+        requesterRawSettings ??= await (helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal))
+            .then(({ raw }) => raw).catch(() => undefined);
+        restrictedStartValues = { ...restrictedStartValues,
+            automaticUsageLimitWait: projectStoredAccountAutomaticUsageLimitWaitV1(requesterRawSettings),
+        };
     }
     // A plain start carries the helper answer in its request, so it is settled before that request is signed.
     if (foreignSessionSpawn && !encryptedRestrictedSpawn && binding.target.kind === 'machine') {

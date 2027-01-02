@@ -12,6 +12,21 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionPersonChoicesV1Schema, type SessionPersonChoicesV1 } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connectedServiceSchemas';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/spawnSession';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createRuntimeAuthRecoverySchedulerForDaemon } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
+import { authorizeConnectedServiceRuntimeAuthFailureSource } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
+import { keepScopedSessionAutomaticUsageLimitWait, readScopedSessionAutomaticUsageLimitWait } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -20,10 +35,10 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tellActionChoicesElsewhere, tellSessionElsewhere } from '@/session/services/tellSessionsElsewhere';
-import { resetAccountSettingsV2EtagCacheForTests, updateAccountSettingsV2OnceAgainstLatest } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { prepareAccountSettingsV2Content, resetAccountSettingsV2EtagCacheForTests, updateAccountSettingsV2OnceAgainstLatest } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture,
-  createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+  createMockSession, createPlainSessionFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const network = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: network.io }));
@@ -31,10 +46,10 @@ vi.mock('socket.io-client', () => ({ io: network.io }));
 afterEach(() => { resetAccountSettingsV2EtagCacheForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); network.io.mockReset(); });
 
 /** A person's terminal, their running Session and the computer it runs on. */
-async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; computerOf: 'guest' | 'friend'; plain?: true }>,
+async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; computerOf: 'guest' | 'friend'; plain?: true; quota?: true }>,
   run: (guest: Readonly<{ executor: ReturnType<typeof createCliActionExecutorFromCredentials>; sessionId: string; told: SessionPersonChoicesV1[];
-    credentials: StoredCredentials; serverApiUrl: string; computer: { reachable: boolean; asked: number; held?: Promise<void> } }>) => Promise<void>): Promise<void> {
-  await withConfiguredDaemonTestHome({ prefix: 'happier-cli-tell-' }, async () => {
+    credentials: StoredCredentials; serverApiUrl: string; seedLegacyWait: (enabled: boolean, preference?: 'wait') => void; readSavedWait: () => boolean | undefined; reachUsageLimit: (at: number, groupId?: string) => Promise<unknown>; computer: { reachable: boolean; asked: number; held?: Promise<void> } }>) => Promise<void>): Promise<void> {
+  await withConfiguredDaemonTestHome({ prefix: 'happier-cli-tell-' }, async ({ homeDir }) => {
     const serverApiUrl = 'https://tell.test', sessionId = 'c123456789012345678901236', machineId = 'owner-machine';
     const secret = new Uint8Array(32).fill(1);
     const material = { type: 'legacy' as const, secret };
@@ -55,6 +70,15 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
     let settings: { content: AccountSettingsStoredContentEnvelope | null; version: number } = { content: null, version: 4 };
+    const seedLegacyWait = (enabled: boolean, preference?: 'wait') => {
+      settings = { version: settings.version + 1, content: prepareAccountSettingsV2Content({
+        credentials, raw: { ...preference && { usageLimitRecoveryPreference: preference },
+          usageLimitRecoverySettingsV1: { v: 1, mode: enabled ? 'auto_wait' : 'ask' } },
+        envelopeKind: input.plain ? 'plain' : 'encrypted',
+        writePolicy: input.plain ? admitAccountWritePolicy({ mode: 'plain' })
+          : admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      }) };
+    };
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const { pathname } = new URL(url);
       if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
@@ -91,8 +115,80 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_tell' } } }));
     const told: SessionPersonChoicesV1[] = [];
     const computer: { reachable: boolean; asked: number; held?: Promise<void> } = { reachable: true, asked: 0 };
-    const runner = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: mode, encryptionKey: secret, encryptionVariant: 'legacy', logger: () => {} });
-    runner.registerHandler(SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1, async request => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const credentialRevision = ConnectedServiceCredentialRevisionV1Schema.parse('csr_abcdefghijklmnopqrstuv');
+    const tracked: TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(112), pid: 112, startedBy: 'daemon', happySessionId: sessionId,
+      scopedSessionRequester: {
+        attribution: { accountId: 'guest', serverId: 'srv_tell', machineId, installationId: 'installation' },
+        homeServerIdentityId: 'srv_tell',
+        start: { v: 1, token: 'signed-launch', binding: ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+          serverIdentityId: 'srv_tell', accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: mode, machineId, installationId: 'installation', custodianAccountId: 'friend',
+          actionId: 'session.spawn_new', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
+          target: { kind: 'machine', machineId }, restrictedTarget: true,
+          ...(input.plain ? {} : { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] }),
+        }) },
+      },
+      sessionGrantConnectedAccountAccess: new Map([[serviceId, { profileId: 'lent', credentialRevision, expiresAtMs: 120_000 }]]),
+    };
+    let guestClient: ApiSessionClient | undefined;
+    let nowMs = 1_000;
+    const scheduler = input.quota ? createRuntimeAuthRecoverySchedulerForDaemon({
+      activeServerDir: homeDir, nowMs: () => nowMs, jitterMs: () => 0,
+      recover: async () => { throw new Error('The saved quota wait should hold until the provider reset'); },
+      continueAfterUsageLimitReset: async () => ({ status: 'not_ready' }),
+    }) : undefined;
+    const daemon = scheduler ? createDaemonControlApp({
+      getChildren: () => [tracked], machineId, controlToken: 'daemon-token',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      handleConnectedServiceRuntimeAuthFailure: async () => { throw new Error('The installed Account was selected'); },
+      authorizeConnectedServiceRuntimeAuthFailure: report => authorizeConnectedServiceRuntimeAuthFailureSource({
+        ...report, getChildren: () => [tracked], nowMs: () => nowMs,
+        withOrdinarySourceResolvers: async () => { throw new Error('The installed Account was selected'); },
+      }),
+      runtimeAuthRecoveryScheduler: scheduler,
+    }) : undefined;
+    if (input.quota) {
+      await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+        scopedSessionRequester: tracked.scopedSessionRequester, respawn: { version: 1, directory: homeDir } });
+      network.io.mockImplementation(() => createApiSessionSocketStub());
+      guestClient = createTestApiSessionClient(ApiSessionClient, 'machine-bearer', input.plain
+        ? createPlainSessionFixture({ id: sessionId })
+        : createMockSession({ id: sessionId, encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }), {
+        transport: { ...createAccountSessionClientTransport('machine-bearer'),
+          sessionDetailProof: { 'x-happier-session-detail-proof': 'signed-for-guest-session' } },
+        metadataAuthority: { kind: 'shared_editor' },
+      });
+      guestClient.bindOwnerRuntimeFactsPublisher(async facts => {
+        if (facts.automaticUsageLimitWait !== undefined
+          && !await keepScopedSessionAutomaticUsageLimitWait(tracked, facts.automaticUsageLimitWait)) throw new Error('Guest choice was not kept');
+      });
+    }
+    const reachUsageLimit = async (at: number, groupId: string | null = null) => {
+      if (!daemon || !scheduler) throw new Error('The guest Session has no quota scheduler');
+      nowMs = at;
+      const classification: ConnectedServiceRuntimeFailureClassification = {
+        kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', serviceId, profileId: 'lent',
+        groupId, resetsAtMs: at + 60_000, expectedCredentialRevision: credentialRevision,
+        planType: null, rateLimits: null, source: 'structured_provider_error',
+        runtimeIssueFingerprint: buildUsageLimitIssueFingerprint({
+          v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', agentId: 'codex', occurredAt: at, source: 'usage_limit',
+        }),
+      };
+      const response = await daemon.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+        headers: { 'x-happier-daemon-token': 'daemon-token' },
+        payload: { sessionId, classification, inputLocalId: `input-${at}`, reportId: `report-${at}` },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      const scheduled = scheduler.readForSession(sessionId).find(intent => intent.status === 'waiting');
+      if (scheduled) await scheduler.cancel({ sessionId, usageLimitOnly: true });
+      return { result: response.json().result, nextRetryAtMs: scheduled?.nextRetryAtMs };
+    };
+    const runner = guestClient?.rpcHandlerManager ?? new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: mode, encryptionKey: secret, encryptionVariant: 'legacy', logger: () => {} });
+    if (!guestClient) runner.registerHandler(SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1, async request => {
       told.push(SessionPersonChoicesV1Schema.parse(request));
       return { ok: true };
     });
@@ -109,7 +205,14 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
       serverId: configuration.activeServerId, serverIdentityId: 'srv_tell',
       actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { 'session.permission_mode.set': ['cli'], 'actions.policy.set': ['cli'], 'settings.set': ['cli'] } }) } });
-    await run({ executor, sessionId, told, credentials, serverApiUrl, computer });
+    try {
+      await run({ executor, sessionId, told, credentials, serverApiUrl, computer, seedLegacyWait, reachUsageLimit,
+        readSavedWait: () => readScopedSessionAutomaticUsageLimitWait(tracked) });
+    } finally {
+      scheduler?.dispose();
+      await daemon?.close();
+      await guestClient?.close();
+    }
   });
 }
 
@@ -130,22 +233,48 @@ it('tells an encrypted person\'s running Session on somebody else\'s computer th
   });
 });
 
-it.each([{}, { plain: true }] as const)('follows saved quota wait changes from the guest terminal (%j)', async mode => {
-  await withGuest({ signIn: 'account', computerOf: 'friend', ...mode }, async ({ executor, sessionId, told }) => {
-    if (!('plain' in mode)) {
-      const lowered = await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'read-only' }, person);
-      expect(lowered, JSON.stringify(lowered)).toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(told).toHaveLength(1));
-      told.length = 0;
-    }
-    const anchor = 'session.providerLimits.autoWait';
-    for (const [index, enabled] of [true, false].entries()) {
-      const updated = await executor.execute('settings.set', { anchor, value: enabled }, {
+it.each([{}, { plain: true }] as const)('uses the guest’s saved choice at consecutive usage limits on another Account’s computer (%j)', async mode => {
+  await withGuest({ signIn: 'account', computerOf: 'friend', quota: true, ...mode }, async ({ executor, seedLegacyWait, reachUsageLimit, readSavedWait, computer }) => {
+    const anchor = 'session.providerLimits.usageLimitRecoveryPreference';
+    const choose = async (value: 'wait' | 'ask') => {
+      const updated = await executor.execute('settings.set', { anchor, value }, {
         ...person, presentUserConfirmation: { actionId: 'settings.set' },
       });
       expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(told[index]).toEqual({ v: 1, sessionId, automaticUsageLimitWait: enabled }));
-    }
+    };
+    seedLegacyWait(false);
+    await choose('wait');
+    await vi.waitFor(() => expect(readSavedWait()).toBe(true));
+    const first = await reachUsageLimit(1_000);
+    expect(first, JSON.stringify(first)).toMatchObject({ nextRetryAtMs: 61_000 });
+    const second = await reachUsageLimit(2_000);
+    expect(second, JSON.stringify(second)).toMatchObject({ nextRetryAtMs: 62_000 });
+
+    seedLegacyWait(true, 'wait');
+    await choose('ask');
+    await vi.waitFor(() => expect(readSavedWait()).toBe(false));
+    expect(computer.asked).toBe(2);
+    expect(await reachUsageLimit(3_000)).toEqual({ result: { status: 'not_classified' }, nextRetryAtMs: undefined });
+
+    // Scoped runtime recovery can wait on the guest’s lent account. Pool reports
+    // are refused before the installed Account's recovery can be reached.
+    seedLegacyWait(true);
+    const remembered = await executor.execute('settings.set', { anchor, value: 'switch_then_wait' }, {
+      ...person, presentUserConfirmation: { actionId: 'settings.set' },
+    });
+    expect(remembered, JSON.stringify(remembered)).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(readSavedWait()).toBe(true));
+    const notClassified = { result: { status: 'not_classified' }, nextRetryAtMs: undefined };
+    expect(await reachUsageLimit(4_000, 'guest-pool')).toEqual(notClassified);
+    expect(await reachUsageLimit(5_000)).toMatchObject({ nextRetryAtMs: 65_000 });
+
+    const forgotten = await executor.execute('settings.reset', { anchor }, {
+      ...person, presentUserConfirmation: { actionId: 'settings.reset' },
+    });
+    expect(forgotten, JSON.stringify(forgotten)).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(readSavedWait()).toBe(false));
+    expect(await reachUsageLimit(6_000, 'guest-pool')).toEqual(notClassified);
+    expect(await reachUsageLimit(7_000)).toEqual(notClassified);
   });
 });
 

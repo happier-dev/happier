@@ -19,6 +19,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { getStorage } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readRetainedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -221,7 +222,8 @@ export function tellSessionElsewhere(lifetime: ServerAccountScopeLifetime, sessi
 export function observeActionChoicesElsewhere(lifetime: ServerAccountScopeLifetime): () => void {
     const { scope } = lifetime;
     const accepted = loadAccountSettings(scope, { accepted: true });
-    let lastSaved = projectSavedChoices(accepted.settings, accepted.version);
+    const raw = readRetainedAccountSettingsRawSnapshot(scope);
+    let lastSaved = projectSavedChoices(raw && raw.version === accepted.version ? raw.raw : accepted.settings, accepted.version);
     const stopSettings = getStorage().subscribe(() => {
         const runningSessions = Object.keys(getStorage().getState().sessions).flatMap(sessionId => {
             const running = readRunningChoiceTarget(scope, sessionId);

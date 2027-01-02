@@ -286,6 +286,9 @@ import { getErrorMessage } from "@/utils/errors/getErrorMessage";
 import { readGoalOperationResult } from "@/sync/ops/sessionGoalOperationResult";
 import { resolveNonSteerableSendPlan, resolveNonSteerableSendPlanSync, type NonSteerableSendPlan } from "@/components/sessions/agentInput/nonSteerableSendPreflight";
 import { createSyncBackedSubmitPort } from "@/sync/domains/session/input/syncBackedSubmitPort";
+import { projectStoredAccountUsageLimitRecoveryPreferenceV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { chooseUsageLimitRecoveryWaitPreference } from '@happier-dev/protocol/teams/managedDefaults';
+import { readRetainedAccountSettingsRaw, subscribeRawAccountSettingsKeys, subscribeRawAccountSettingsReadiness } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeUsageLimitRecoverySettings } from "@/sync/domains/settings/usageLimitRecoverySettings";
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from "@/components/settings/session/sessionProviderLimitsSettings";
 import { useMountedActionExecution } from "@/components/approvals/useMountedActionExecution";
@@ -1423,6 +1426,7 @@ export function useSessionComposerController({
         'backendEnabledByTargetKey',
         'favoriteBackendTargetKeysV1',
         'usageLimitRecoverySettingsV1',
+        USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
         'sessionPermissionModeApplyTiming',
         'connectedServicesDefaultProfileByServiceId',
         'connectedServicesProviderStateSharingSettingsV1',
@@ -2328,9 +2332,22 @@ export function useSessionComposerController({
             ) }),
         }];
     }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionGoalContinuation, sessionId, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionRouteServerId, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workAgentsLine, workOverview, workSummary]);
-    const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
-        return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
-    }, [settings.usageLimitRecoverySettingsV1]);
+    const subscribeUsageLimitPreference = React.useCallback((listener: () => void) => {
+        if (!sessionAccountScope) return () => {};
+        const stopKeys = subscribeRawAccountSettingsKeys(sessionAccountScope,
+            [USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, 'usageLimitRecoverySettingsV1'], listener);
+        const stopReady = subscribeRawAccountSettingsReadiness(sessionAccountScope, listener);
+        return () => { stopKeys(); stopReady(); };
+    }, [sessionAccountScope]);
+    const readUsageLimitPreference = React.useCallback(() => {
+        const raw = sessionAccountScope ? readRetainedAccountSettingsRaw(sessionAccountScope) : undefined;
+        return raw ? projectStoredAccountUsageLimitRecoveryPreferenceV1(raw) : settings.usageLimitRecoveryPreference;
+    }, [sessionAccountScope, settings.usageLimitRecoveryPreference]);
+    const usageLimitPreference = React.useSyncExternalStore(subscribeUsageLimitPreference, readUsageLimitPreference, readUsageLimitPreference);
+    const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => ({
+        ...normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1),
+        preference: usageLimitPreference,
+    }), [settings.usageLimitRecoverySettingsV1, usageLimitPreference]);
     const ownsSession = isSessionAccessOwner(session.access, session.accessLevel);
     // The owner's metadata stays with the owner; a guest reads the wait the Session shares with them.
     const guestWithoutOwnerMetadata = !ownsSession && ownerMetadata == null;
@@ -2998,6 +3015,14 @@ export function useSessionComposerController({
         // How the Session resumes is its owner's choice: a guest's check leaves the wait's own.
         const ownResumePromptMode = usageLimitRecoveryGuest ? {}
             : { resumePromptMode: usageLimitRecoverySettings.resumePromptMode ?? 'standard' };
+        const saveAutomaticWait = (wait: boolean) => {
+            const anchor = SESSION_PROVIDER_LIMITS_SETTINGS.settings.usageLimitRecoveryPreference.anchor;
+            const value = chooseUsageLimitRecoveryWaitPreference(usageLimitRecoverySettings.preference, wait);
+            const operation = { defaultSessionId: sessionId, signal: callerSignal };
+            return value === undefined
+                ? executeRecoveryAction('settings.reset', { anchor }, operation)
+                : executeRecoveryAction('settings.set', { anchor, value }, operation);
+        };
         usageLimitRecoveryPendingActionRef.current = true;
         setUsageLimitRecoveryPendingAction(kind);
         try {
@@ -3048,9 +3073,7 @@ export function useSessionComposerController({
                     setUsageLimitRecoveryOperationStatus(null);
                     if (!applyUsageLimitRecoveryOperationStatus(result)) await showUsageLimitRecoveryOperationFailure(result);
                 } else {
-                    const saved = await executeRecoveryAction('settings.set', {
-                        anchor: SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait.anchor, value: true,
-                    }, { defaultSessionId: sessionId, signal: callerSignal });
+                    const saved = await saveAutomaticWait(true);
                     if (!saved.ok) await showUsageLimitRecoveryOperationFailure(saved);
                     if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
                 }
@@ -3070,9 +3093,7 @@ export function useSessionComposerController({
                     if (!applyUsageLimitRecoveryOperationStatus(result)) await showUsageLimitRecoveryOperationFailure(result);
                     return;
                 }
-                const saved = await executeRecoveryAction('settings.set', {
-                    anchor: SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait.anchor, value: false,
-                }, { defaultSessionId: sessionId, signal: callerSignal });
+                const saved = await saveAutomaticWait(false);
                 if (!saved.ok) {
                     setUsageLimitRecoveryOperationStatus(null);
                     await showUsageLimitRecoveryOperationFailure(saved);
@@ -3167,6 +3188,7 @@ export function useSessionComposerController({
         canCheckUsageLimitNow,
         usageLimitRecoveryGuest,
         usageLimitRecoveryPresentation,
+        usageLimitRecoverySettings.preference,
         usageLimitRecoverySettings.resumePromptMode,
         usageLimitRecoverySettings.customResumePrompt,
     ]);

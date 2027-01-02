@@ -2,7 +2,7 @@ import {
   changeLeveledSettingChoice, describeLeveledSettingChoice, describeLeveledAccountSettingChoice, executeBotSettingDeclaration, executeLeveledSettingAtTarget, prepareLeveledSettingIntent,
   type ReadBotSettingsMetadata, readLeveledAccountSettingChoices, readLeveledSettingDeclarationV1, readLeveledSettingHomeContext,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
-import { LEVELED_SETTING_TARGETS_V1, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { LEVELED_SETTING_TARGETS_V1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { parsePluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
@@ -441,6 +441,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         if (written.status === 'conflict') return { ...refuse('account_settings_mutation_conflict'), details: written };
         if (written.status !== 'applied' && written.status !== 'unchanged' && written.status !== 'satisfied') {
           return { ...refuse(written.status === 'unavailable' && written.reason || `account_settings_${written.status}`), details: written };
+        }
+        if (setting.id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID && context.authority === 'present_user') {
+          void params.tellActionChoicesElsewhere?.('quotaWait');
         }
         return describe(value === undefined ? undefined : { [setting.id]: value }, written.version, home);
       } catch (error) {

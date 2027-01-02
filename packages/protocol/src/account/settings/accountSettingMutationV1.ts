@@ -3,6 +3,7 @@ import { migrateAccountSettingsFeaturePreferences } from './featurePreferenceMig
 import { z } from '../../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { resetStoredAccountLeveledSettingV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '../../teams/leveledSettingsV1.js';
 import {
   ACCOUNT_SETTING_DEFINITIONS,
   clearRetainedMachineTerminalHostAliases,
@@ -198,7 +199,7 @@ export function applyAccountSettingMutationV1(
   }
 
   const seen = new Set<string>();
-  const next = migrateAccountSettingsFeaturePreferences(raw);
+  let next = migrateAccountSettingsFeaturePreferences(raw);
   migrateLegacyScmCommitMessageRunner(next);
   // These creation defaults have an explicit tolerant stored-read contract.
   // Repair only retained malformed values; incoming writes below remain strict.
@@ -214,8 +215,12 @@ export function applyAccountSettingMutationV1(
     seen.add(operation.key);
 
     if (operation.op === 'reset') {
-      delete next[operation.key];
-      if (operation.key === 'sessionTerminalHostByMachineId') clearRetainedMachineTerminalHostAliases(next);
+      if (operation.key === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID) {
+        next = resetStoredAccountLeveledSettingV1(next, operation.key);
+      } else {
+        delete next[operation.key];
+        if (operation.key === 'sessionTerminalHostByMachineId') clearRetainedMachineTerminalHostAliases(next);
+      }
       continue;
     }
 

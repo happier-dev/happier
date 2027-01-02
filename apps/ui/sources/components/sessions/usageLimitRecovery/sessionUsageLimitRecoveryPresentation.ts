@@ -1,4 +1,6 @@
 import { useContext } from 'react';
+import type { AdmittedUsageLimitRecoveryPreferenceV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { resolveAutomaticUsageLimitWait } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import type {
     ConnectedServiceQuotaRecoveryCreditsV1} from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -43,6 +45,7 @@ export type UsageLimitRecoveryGuest = Readonly<{ maySteer: boolean; mayUseComput
 export type UsageLimitRecoverySettings = Readonly<{
     v: 1;
     mode: 'ask' | 'auto_wait';
+    preference?: AdmittedUsageLimitRecoveryPreferenceV1 | null;
     promptMode?: 'standard';
     resumePromptMode?: 'standard' | 'off' | 'custom';
     customResumePrompt?: string;
@@ -554,7 +557,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const cancelLabel = params.translate(actionLabelKeyForMode('cancel'));
     const waitLabel = params.translate(asksAtOnce
         ? 'session.usageLimitRecovery.actions.resumeNow' : 'session.usageLimitRecovery.actions.enable');
-    const rememberActionKind = params.settings.mode === 'auto_wait' ? 'forget' : 'remember';
+    const rememberActionKind = resolveAutomaticUsageLimitWait(params.settings.mode, params.settings.preference) ? 'forget' : 'remember';
     const rememberLabel = params.translate(
         rememberActionKind === 'forget'
             ? 'session.usageLimitRecovery.actions.forget'

@@ -202,7 +202,7 @@ import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/ac
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { projectSessionMessageCollectBirthV1, resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectSessionMessageCollectBirthV1, projectStoredAccountAutomaticUsageLimitWaitV1, resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { type SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { formatOfflineActionMachineMessage } from '@/api/machine/formatOfflineActionMachineMessage';
@@ -2637,8 +2637,10 @@ async function prepareOriginalAccountAction(
           const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
           requesterMemoryDefault = settings?.[memorySetting];
         }
-        if (foreign && settings?.usageLimitRecoverySettingsV1.mode === 'auto_wait') {
-          restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, automaticUsageLimitWait: true } };
+        if (foreign) {
+          restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues,
+            automaticUsageLimitWait: projectStoredAccountAutomaticUsageLimitWaitV1(snapshot?.rawSettings),
+          } };
         }
       }
       // That Machine can't open this Account. An encrypted start seals its Roles further below.

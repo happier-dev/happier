@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildUsageLimitIssueFingerprint, ConnectedServiceCredentialRevisionV1Schema, ExternalActionExecutionAuthorizationBindingV1Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { createDaemonControlApp } from './controlServer';
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { handleConnectedServiceRuntimeAuthFailure } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
@@ -36,7 +37,7 @@ describe('registered runtime-auth failure recovery', () => {
     ['full', 'provider_access_withdrawn', 'e2ee'], ['full', 'ask', 'e2ee'], ['full', 'pool', 'e2ee'],
     ['full', 'wrong_account', 'e2ee'], ['full', 'restart', 'e2ee'], ['restricted', 'continue', 'plain'],
     ['full', 'check_and_resume', 'e2ee'], ['restricted', 'cancel_wait', 'e2ee'],
-    ['full', 'admitted_ask', 'e2ee'], ['full', 'admitted_wait', 'e2ee'], ['full', 'admitted_inherit', 'e2ee'],
+    ['full', 'admitted_ask', 'e2ee'], ['full', 'admitted_wait', 'e2ee'], ['full', 'admitted_inherit', 'e2ee'], ['full', 'start_request_wait', 'e2ee'],
   ] as const)('holds a %s guest’s own lent account input through failure intake (%s, %s guest on another Account’s computer)', async (access, outcome, accountMode) => {
     const failureOccurredAt = 10_000;
     let nowMs = failureOccurredAt;
@@ -59,6 +60,9 @@ describe('registered runtime-auth failure recovery', () => {
           ...(accountMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
         }) },
         startValues: accountMode === 'plain' || outcome === 'ask' ? {}
+          : outcome === 'start_request_wait' ? { sessionStartSettings: { startSettingsApplied: resolveSessionBirthSettingsV1({
+            nearer: [{ source: 'request', settings: { usageLimitRecoveryPreference: 'wait' } }],
+          }, {}, { record: {} }).startSettingsApplied ?? {} } }
           : { automaticUsageLimitWait: outcome !== 'admitted_wait' },
       },
       sessionGrantConnectedAccountAccess: new Map([[serviceId, {
@@ -71,6 +75,14 @@ describe('registered runtime-auth failure recovery', () => {
         await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
           scopedSessionRequester: tracked.scopedSessionRequester, respawn: { version: 1, directory: homeDir } });
         expect(await keepScopedSessionAutomaticUsageLimitWait(tracked, true)).toBe(true);
+      });
+    }
+    if (outcome === 'start_request_wait') {
+      await withConfiguredDaemonTestHome({ prefix: 'happier-nearer-guest-quota-' }, async ({ homeDir }) => {
+        await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+          scopedSessionRequester: tracked.scopedSessionRequester, respawn: { version: 1, directory: homeDir } });
+        expect(await keepScopedSessionAutomaticUsageLimitWait(tracked, true)).toBe(true);
+        expect(await keepScopedSessionAutomaticUsageLimitWait(tracked, false)).toBe(true);
       });
     }
     const recover = (input: Readonly<{ sessionId: string; classification: ConnectedServiceRuntimeFailureClassification }>) =>
@@ -223,7 +235,7 @@ describe('registered runtime-auth failure recovery', () => {
         await scheduler.wake({ sessionId, reason: 'manual' });
         await expect(repeatedFailure).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });
         expect(completeModelSourceRuntimeAuthFailure).not.toHaveBeenCalled();
-      } else if (outcome === 'continue' || outcome === 'admitted_wait' || outcome === 'admitted_inherit') {
+      } else if (outcome === 'continue' || outcome === 'admitted_wait' || outcome === 'admitted_inherit' || outcome === 'start_request_wait') {
         nowMs = resetAtMs;
         await scheduler.wake({ sessionId, reason: 'manual' });
         await expect(report).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });

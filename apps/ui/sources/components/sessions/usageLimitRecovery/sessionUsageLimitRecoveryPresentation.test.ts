@@ -991,6 +991,26 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         });
     });
 
+    it.each([
+        { mode: 'ask', preference: 'wait', action: 'forget' },
+        { mode: 'auto_wait', preference: 'ask', action: 'remember' },
+        { mode: 'auto_wait', preference: null, action: 'remember' },
+    ] as const)('shows $action for the saved $preference choice over the legacy $mode mode', ({ mode, preference, action }) => {
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true,
+            lastRuntimeIssue: usageLimitIssue,
+            latestTurnStatus: 'failed',
+            recoveryState: null,
+            checkNowSupported: true,
+            hasInterruptedWorkToResume: true,
+            settings: { v: 1, mode, preference },
+            nowMs: 1_700_000_060_000,
+            translate: translateUsageLimitRecoveryKeyForTest,
+        });
+
+        expect(presentation?.banner.secondaryActions.map(control => control.kind)).toEqual([action]);
+    });
+
     it('switches to resume now when the provider reset time has already elapsed and interrupted work remains', () => {
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true,

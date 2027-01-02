@@ -1,3 +1,4 @@
+import { resolveAutomaticUsageLimitWait } from '@happier-dev/protocol/teams/managedDefaults';
 import { ProviderUsageGaugeSettingsGroup } from '@/components/settings/connectedServices/ProviderUsageGaugeSettingsGroup';
 import { UsageCapacityAlertsSettingsGroup } from './UsageCapacityAlertsSettingsGroup';
 import * as React from 'react';
@@ -27,8 +28,7 @@ export const SessionProviderLimitsSettingsView = React.memo(function SessionProv
     // Once you chose for an account's limit, the older switch decides nothing.
     const choseForLimit = useSetting('usageLimitRecoveryPreference') !== 'inherit';
     const { setSetting } = useSettingActionFeedback();
-    const usageLimitRecoveryMode = usageLimitRecoverySettings?.mode === 'auto_wait' ? 'auto_wait' : 'ask';
-    const usageLimitRecoveryAutoWait = usageLimitRecoveryMode === 'auto_wait';
+    const usageLimitRecoveryAutoWait = resolveAutomaticUsageLimitWait(usageLimitRecoverySettings?.mode);
     const usageLimitRecoveryResumePromptMode =
         usageLimitRecoverySettings?.resumePromptMode === 'off' || usageLimitRecoverySettings?.resumePromptMode === 'custom'
             ? usageLimitRecoverySettings.resumePromptMode

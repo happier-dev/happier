@@ -3,7 +3,7 @@ import {
   type ReadBotSettingsMetadata, readLeveledAccountSettingChoices, readLeveledSettingDeclarationV1, readLeveledSettingHomeContext,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { parsePluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
-import { LEVELED_SETTING_TARGETS_V1, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { LEVELED_SETTING_TARGETS_V1, resetStoredAccountLeveledSettingV1, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { createUiPluginSettingsAdministrationAction } from './pluginSettingsAdministrationAction';
 import { z } from 'zod/mini';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, readActionAudiencePolicy,
@@ -478,10 +478,8 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                     if (!currentOwner()) throw new RejectedSettingMutation();
                     const current = readLeveledAccountSettingChoices(raw);
                     if (changeLeveledSettingChoice(setting, current, value) === current) return { ...raw };
-                    const next = { ...raw };
-                    if (value === undefined) delete next[setting.id];
-                    else next[setting.id] = value;
-                    return next;
+                    if (value === undefined) return resetStoredAccountLeveledSettingV1(raw, setting.id);
+                    return { ...raw, [setting.id]: value };
                 }, { observeOutcome: true, signal: context?.signal,
                     ...(expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion, rebaseOnConflict: false }) });
                 if (!written) return refuse('setting_conditional_mutation_unsupported');

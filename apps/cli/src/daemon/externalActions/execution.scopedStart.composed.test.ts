@@ -296,7 +296,7 @@ it.each([
           ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', settingsVersion: 0,
             contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint }), accountScopedWriteV2At: 1 } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { version: 0,
-          content: plainAccount ? { t: 'plain', v: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } } } : null } };
+          content: plainAccount ? { t: 'plain', v: { usageLimitRecoveryPreference: 'ask', usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } } } : null } };
         if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/machines') return { status: 200, data: [machineRow] };
         if (pathname === '/v1/machines/machine') return { status: 200, data: { machine: { ...machineRow, storageMode: 'plain',
@@ -382,7 +382,7 @@ it.each([
     })).toEqual([expect.objectContaining({ startsWithoutSignIn: true, ...(!plainAccount ? { sessionActionOrigin: origin } : {}) })]);
     expect(launches, JSON.stringify(outcome)).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
     if (plainAccount) {
-      expect(broughtValues).toEqual([expect.objectContaining({ automaticUsageLimitWait: true })]);
+      expect(broughtValues).toEqual([expect.objectContaining({ automaticUsageLimitWait: false })]);
       return;
     }
     expect(received).toEqual([expect.objectContaining({ invocation: expect.objectContaining({

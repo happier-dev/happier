@@ -236,15 +236,34 @@ export function projectUsageLimitRecoveryAdmissionV1(decision: UsageLimitRecover
 
 export function resolveAutomaticUsageLimitWait(
   legacyMode: UsageLimitRecoverySettingsV1['mode'] | undefined,
-  preference?: UsageLimitRecoveryAdmissionV1,
+  preference?: UsageLimitRecoveryAdmissionV1 | null,
 ): boolean {
   if (preference === undefined || preference === 'inherit') return legacyMode === 'auto_wait';
   return preference === 'wait' || preference === 'switch_then_wait' || preference === 'legacy_auto_wait';
 }
 
+/** Change automatic waiting while preserving the member's choice about pool switching. */
+export function chooseUsageLimitRecoveryWaitPreference(
+  preference: AdmittedUsageLimitRecoveryPreferenceV1 | null | undefined,
+  wait: boolean,
+): 'ask' | 'wait' | 'switch_then_wait' | undefined {
+  // An unreadable member choice also holds the pool account.
+  if (preference === 'ask' || preference === 'wait' || preference === null) return wait ? 'wait' : 'ask';
+  return wait ? 'switch_then_wait' : undefined;
+}
+
 /** The Account's own choice for its Sessions on computers that cannot read its Settings. */
 export function projectStoredAccountAutomaticUsageLimitWaitV1(raw: unknown): boolean {
   return resolveAutomaticUsageLimitWait(undefined, projectStoredAccountUsageLimitRecoveryPreferenceV1(readRecord(raw)) ?? undefined);
+}
+
+/** A guest's newer Account choice replaces the Account layer of its start, but leaves its other admitted layers in effect. */
+export function projectScopedUsageLimitRecoveryAdmissionV1(startSettings: SessionStartSettingsV1 | undefined):
+  UsageLimitRecoveryAdmissionV1 | undefined {
+  const started = startSettings?.[USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID];
+  const decision = started?.usageLimitRecoveryDecision;
+  return decision && decision.source !== 'default' && decision.source !== 'member'
+    ? projectUsageLimitRecoveryAdmissionV1(decision) : undefined;
 }
 
 export type SessionMessageCollectDecisionV1 = LeveledSettingDecisionV1<SessionMessageCollectV1>;

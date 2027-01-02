@@ -16,7 +16,7 @@ import {
 } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { handleConnectedServiceRuntimeAuthFailure, applyConnectedServiceRuntimeAuthFailureSourceBinding, prepareConnectedServiceRuntimeCredentialRecovery } from './handleConnectedServiceRuntimeAuthFailure';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
-import { resolveAutomaticUsageLimitWait } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
+import { resolveAutomaticUsageLimitWait } from '@happier-dev/protocol/teams/managedDefaults';
 import { readScopedSessionAutomaticUsageLimitWait } from '../../sessionEncryption/requesterSessionAccountContextCustody';
 import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal, readUsageLimitPoolHold, resolveUsageLimitPoolHoldObservation, readUsageLimitAskHoldGeneration } from './ConnectedServiceRecoveryPolicy';
 import type {
@@ -283,10 +283,8 @@ function settleScopedRuntimeAuthFailure(
   if (classification.kind === 'usage_limit' && classification.quotaScope === 'account' && !requestedSwitch
     && !classification.rejectedInput && !classification.providerAccessWithdrawn && expectedCredentialRevision != null
     && (matchesLent || matchesAccess) && (!matchesAccess || access.expiresAtMs > nowMs())
-    && resolveAutomaticUsageLimitWait(
-      readScopedSessionAutomaticUsageLimitWait(tracked) === true ? 'auto_wait' : 'ask',
-      classification.usageLimitRecoveryPreference,
-    )) {
+    && (readScopedSessionAutomaticUsageLimitWait(tracked, classification.usageLimitRecoveryPreference)
+      ?? resolveAutomaticUsageLimitWait(undefined, classification.usageLimitRecoveryPreference))) {
     return { status: 'authorized', tracked, inactive: null, scopedQuotaWait: true };
   }
   if (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed') return { status: 'not_classified' };

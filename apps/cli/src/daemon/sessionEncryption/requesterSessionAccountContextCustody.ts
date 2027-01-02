@@ -1,5 +1,5 @@
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
-import { DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectScopedUsageLimitRecoveryAdmissionV1, resolveAutomaticUsageLimitWait, type UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -133,22 +133,29 @@ export function keepsAccountContentClosed(tracked: TrackedSession | null | undef
     || scoped?.start !== undefined && startsWithoutRequesterAccountKeyV1(scoped.start.binding));
 }
 
-export function readScopedSessionAutomaticUsageLimitWait(
-  tracked: Pick<TrackedSession, 'scopedSessionRequester'>,
-): boolean | undefined {
+function readForeignScopedSessionRequester(tracked: Pick<TrackedSession, 'scopedSessionRequester'>) {
   const requester = tracked.scopedSessionRequester;
   const binding = requester?.start?.binding;
-  if (!binding || binding.accountId === binding.custodianAccountId) return undefined;
-  return requester?.startValues?.automaticUsageLimitWait ?? (DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1.mode === 'auto_wait');
+  return binding && binding.accountId !== binding.custodianAccountId ? requester : undefined;
+}
+
+export function readScopedSessionAutomaticUsageLimitWait(
+  tracked: Pick<TrackedSession, 'scopedSessionRequester'>,
+  admittedPreference?: UsageLimitRecoveryAdmissionV1,
+): boolean | undefined {
+  const requester = readForeignScopedSessionRequester(tracked);
+  if (!requester) return undefined;
+  const preference = admittedPreference === undefined || admittedPreference === 'inherit'
+    ? projectScopedUsageLimitRecoveryAdmissionV1(requester.startValues?.sessionStartSettings?.startSettingsApplied)
+    : admittedPreference;
+  return resolveAutomaticUsageLimitWait(requester.startValues?.automaticUsageLimitWait ? 'auto_wait' : 'ask', preference);
 }
 
 export async function keepScopedSessionAutomaticUsageLimitWait(tracked: TrackedSession, enabled: boolean): Promise<boolean> {
-  const before = readScopedSessionAutomaticUsageLimitWait(tracked);
-  if (before === undefined || before === enabled) return true;
+  const requester = readForeignScopedSessionRequester(tracked);
+  if (!requester || (requester.startValues?.automaticUsageLimitWait ?? false) === enabled) return true;
   const { happySessionId } = tracked;
   if (!happySessionId || !await keepScopedSessionRespawnChoices(tracked.trackingKey, happySessionId, { automaticUsageLimitWait: enabled })) return false;
-  const requester = tracked.scopedSessionRequester;
-  if (!requester) return false;
   tracked.scopedSessionRequester = { ...requester, startValues: { ...requester.startValues, automaticUsageLimitWait: enabled } };
   return true;
 }
