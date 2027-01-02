@@ -78,6 +78,18 @@ describe('curated Projects list (owner 11-08)', () => {
     expect(all.projectGroups).toHaveLength(2);
   });
 
+  it("lists a Project's own folder on each computer before the working copies made from it", () => {
+    const member = (id: string, machineId: string, createdAtMs: number) =>
+      ref(id, { projectKey: 'own', machineId, createdAtMs, lastOpenedAtMs: 50 });
+    const refs = [member('workflow-try-2', 'a', 9), member('own', 'a', 1), member('workflow-try-1', 'a', 8),
+      member('there-try', 'b', 7), member('there', 'b', 3)];
+    const ids = (workspaceRefs: typeof refs) => projectProjectListV1({ serverId: 'home', workspaceRefs }).items.map(item => item.ref.id);
+    expect(ids(refs)).toEqual(['own', 'workflow-try-2', 'workflow-try-1', 'there', 'there-try']);
+    expect(ids([...refs].reverse())).toEqual(ids(refs));
+    // Should one folder ever carry its own opening, that stays the person's choice.
+    expect(ids(refs.map(item => item.id === 'workflow-try-1' ? { ...item, lastOpenedAtMs: 60 } : item))[0]).toBe('workflow-try-1');
+  });
+
   it("gives one Project's scope as its anchor plus every member's own id, once each", () => {
     const projection = projectProjectListV1({ serverId: 'home', workspaceRefs: [
       ref('anchor', { projectKey: 'anchor' }), ref('joined', { projectKey: 'anchor' }), ref('worktree', { projectKey: 'anchor' }),

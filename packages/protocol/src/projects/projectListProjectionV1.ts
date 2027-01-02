@@ -1,6 +1,6 @@
 import { ProjectKeywordListIdsV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountKeywordListsV1, type ProjectAccountRowPayloadV1 } from './projectAccountRowsV1.js';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
-import { projectWorkspaceRefV1, workspaceAddressFromRefV2, type SessionProjectKeyResolutionV1 } from '../workspaces/workspaceRefResolutionV1.js';
+import { isEarlierProjectBaselineRefV1, projectWorkspaceRefV1, workspaceAddressFromRefV2, type SessionProjectKeyResolutionV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
 import { isManagedWorkspaceRefV2, QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema, WorkspaceRefV2MachineWriteSchema } from '../workspaces/workspaceRefV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
@@ -137,12 +137,22 @@ export function projectProjectListV1(input: Readonly<{
   }
   const groups: ProjectListGroupV1[] = [...refsByProject].map(([anchor, refs]) => {
     const organization = organizations.get(anchor);
+    // A Project is remembered as opened as a whole, so its folders tie there. On each computer the folder it began
+    // with leads them; a working copy made later, by a person, a Session or a Workflow's step, never does by itself.
+    const ownFolders = new Map<string, WorkspaceRefV1>();
+    for (const ref of refs) {
+      const machineId = resolveWorkspaceSyncExecutionMachineIdV1(ref);
+      const own = ownFolders.get(machineId);
+      if (!own || isEarlierProjectBaselineRefV1(ref, own)) ownFolders.set(machineId, ref);
+    }
+    const isOwnFolder = (ref: WorkspaceRefV1) => ownFolders.get(resolveWorkspaceSyncExecutionMachineIdV1(ref)) === ref;
     return {
       projectKey: { serverId: input.serverId, projectKey: anchor },
       hidden: organization?.hidden === true, pinned: organization?.pinned === true,
       listed: organization ? organization.hidden !== true : refs.some(ref => ref.lastOpenedAtMs != null || ref.source !== undefined),
       items: refs.sort((a, b) => resolveWorkspaceSyncExecutionMachineIdV1(a).localeCompare(resolveWorkspaceSyncExecutionMachineIdV1(b))
-        || compareProjectWorkspaceRefsV1(a, b)),
+        || (b.lastOpenedAtMs ?? -1) - (a.lastOpenedAtMs ?? -1)
+        || Number(isOwnFolder(b)) - Number(isOwnFolder(a)) || compareProjectWorkspaceRefsV1(a, b)),
     };
   }).sort((a, b) => Number(b.pinned) - Number(a.pinned)
     || (lastOpenedByProject.get(b.projectKey.projectKey) ?? -1) - (lastOpenedByProject.get(a.projectKey.projectKey) ?? -1)

@@ -790,7 +790,10 @@ describe('a check of a number that a project script reports', () => {
       const lifetime = useActiveServerAccountScopeLifetime();
       return lifetime && <CheckNumberPickSheet lifetime={lifetime} onClose={() => {}} onPick={() => {}} onPickScript={picked} onPickDiscussion={() => {}} onPickEvent={() => {}} />;
     }
-    const screen = await render('page', 'check-number.script.kiln', { surface: <Picker /> });
+    // An experiment made a working copy of the Project later; the check still reads in the Project's own folder.
+    const own = { id: 'w1', serverId: workspace.serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1, projectKey: 'w1', lastOpenedAtMs: 9 };
+    const screen = await render('page', 'check-number.script.kiln', { surface: <Picker />,
+      workspaceRefs: [own, { ...own, id: 'workflow-try-1', rootPath: '/repo-try-1', createdAtMs: 9 }] });
     expect(screen.findByTestId('check-number.script.test')).toBeNull();
     const runs = () => shared.calls.filter(call => call.actionId === 'projects.script.run').map(call => call.input.selection);
     expect(runs()).toEqual([]);
