@@ -32,6 +32,7 @@ export function selectUsageModelPriceCatalog(catalog: UsageModelPriceCatalog, mo
 
 export function projectUsageModelPriceDelivery(catalog: UsageModelPriceCatalog, input: UsageModelPriceReadInput): UsageModelPriceReadResult {
   if (input.modelIds !== undefined) return selectUsageModelPriceCatalog(catalog, input.modelIds);
-  if (input.includeCatalog) return catalog;
+  // The bundled catalog lazily decodes models. Action delivery needs an ordinary JSON data property.
+  if (input.includeCatalog) return { v: catalog.v, models: catalog.models, provenance: catalog.provenance };
   return { v: 1, modelCount: Object.keys(catalog.models).length, provenance: catalog.provenance };
 }
