@@ -245,6 +245,7 @@ packageExtensionsChecksum: sha256-/mxFTGBVsiQS92ewHMjI0A4W4GYiqbu7MFEzK/+gF90=
 
 patchedDependencies:
   '@anthropic-ai/claude-agent-sdk@0.3.337': cc64d19d19fb30616775cc46019ef4628c8c504980c4cb19850d2531f98fdf49
+  '@betteroffice/xlsx@0.8.0': bed6ff03dc0616b81f205ef84f0359b003c534b617a92eccae8e389601e3adcb
   '@elevenlabs/client@1.18.0': 5be51d7d24380180cbd1717d8a1edf9ca671646bdbcec45b0141bb8428e9bfd6
   '@expo/cli@58.1.24': 810877aec35ad0de2bead601cac289983f73681496fb506aae98e7ddcc87ca50
   '@expo/metro-config@58.0.26': 1630a934eba6cdb5abc845cf67039b23d2557d262e1d29446daa661f61e40365
@@ -3815,7 +3816,7 @@ importers:
         version: 0.8.0(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react@19.3.0)
       '@betteroffice/xlsx':
         specifier: 0.8.0
-        version: 0.8.0
+        version: 0.8.0(patch_hash=bed6ff03dc0616b81f205ef84f0359b003c534b617a92eccae8e389601e3adcb)
       '@betteroffice/xlsx-react':
         specifier: 0.8.0
         version: 0.8.0(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react@19.3.0)
@@ -20534,7 +20535,7 @@ snapshots:
   '@betteroffice/xlsx-react@0.8.0(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react@19.3.0)':
     dependencies:
       '@betteroffice/fonts': 0.6.1
-      '@betteroffice/xlsx': 0.8.0
+      '@betteroffice/xlsx': 0.8.0(patch_hash=bed6ff03dc0616b81f205ef84f0359b003c534b617a92eccae8e389601e3adcb)
       '@betteroffice/xlsx-i18n': 0.8.0
       react: 19.3.0
       react-dom: 19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0)
@@ -20542,7 +20543,7 @@ snapshots:
       - '@betteroffice/fonts-cjk'
       - '@betteroffice/fonts-intl'
 
-  '@betteroffice/xlsx@0.8.0':
+  '@betteroffice/xlsx@0.8.0(patch_hash=bed6ff03dc0616b81f205ef84f0359b003c534b617a92eccae8e389601e3adcb)':
     dependencies:
       '@betteroffice/fonts': 0.6.1
     transitivePeerDependencies:
