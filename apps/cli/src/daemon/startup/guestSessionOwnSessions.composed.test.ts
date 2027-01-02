@@ -121,6 +121,7 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { makeShareEligibleForTest } from '../../../../server/sources/testkit/shareEligibility.testkit';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
@@ -391,7 +392,8 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
 type Home = Awaited<ReturnType<typeof openHome>>;
 
 /** A person with "Can use" on the owner's computer, or Full access, and a computer of their own. */
-async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level: 'view' | 'admin' = 'view', accessClass?: 'full' | 'restricted') {
+async function addGuest({ home, serverId }: Home, encryptionMode: 'plain' | 'e2ee', level: 'view' | 'admin' = 'view',
+  accessClass?: 'full' | 'restricted', grantOnOwnerDevice = false) {
   const full = accessClass === 'full';
   const secret = encryptionMode === 'e2ee' ? nacl.randomBytes(32) : null;
   const keys = secret ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)) : null;
@@ -412,19 +414,32 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level:
       'Content-Type': 'application/json', ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
     expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
   }
-  expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: home.machineId,
-    principal: { kind: 'account', accountId }, level, ...(accessClass ? { accessClass: full ? 'full' : 'restricted' } : {}) }))).toMatchObject({ kind: 'saved' });
-  if (full && home.machineEncryptionKey) {
-    const target = { actorAccountId: home.accountId, machineId: home.machineId };
-    const census = await inTx(tx => readMachineRecipientCensusInTx(tx, target));
-    if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) throw new Error('Missing Machine census');
-    const envelope = await sealMachineRecipientEnvelopeFixture(accountId, home.machineEncryptionKey);
-    expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { ...target,
-      expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
-      expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
-      expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-      recipientKeyEnvelopes: [envelope],
-    }))).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+  if (grantOnOwnerDevice) {
+    await inTx(tx => makeShareEligibleForTest(home.accountId, accountId, tx));
+    const credentials = readS0ControllerCredentials(home);
+    const ownerDevice = createAccountServerActionDeps({ token: credentials.token, credentials,
+      serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl });
+    const shared = await ownerDevice.machineAccessAction!({
+      actionId: 'machines.access.grant.set',
+      input: { serverId, machineId: home.machineId, principal: { kind: 'account', accountId }, level, accessClass },
+      context: { surface: 'cli', authority: 'present_user', serverId, runtimeAccountId: home.accountId },
+    });
+    expect(shared).toMatchObject({ kind: 'saved', readiness: 'ready' });
+  } else {
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: home.machineId,
+      principal: { kind: 'account', accountId }, level, ...(accessClass ? { accessClass: full ? 'full' : 'restricted' } : {}) }))).toMatchObject({ kind: 'saved' });
+    if (full && home.machineEncryptionKey) {
+      const target = { actorAccountId: home.accountId, machineId: home.machineId };
+      const census = await inTx(tx => readMachineRecipientCensusInTx(tx, target));
+      if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) throw new Error('Missing Machine census');
+      const envelope = await sealMachineRecipientEnvelopeFixture(accountId, home.machineEncryptionKey);
+      expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { ...target,
+        expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+        expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+        expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+        recipientKeyEnvelopes: [envelope],
+      }))).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+    }
   }
   const terminal = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
   const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
@@ -3682,10 +3697,10 @@ it('keeps a refused signature refused, and keeps asking for one in the owner\'s 
   expect(fixture.signatures).toHaveLength(2);
 }, 180_000);
 
-it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypted guest’s Agent on a %s computer', async accessClass => {
-  const fixture = await openHome(undefined, false, accessClass === 'full');
+it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypted guest’s Agent with %s access to an encrypted owner’s computer', async accessClass => {
+  const fixture = await openHome(undefined, false, true);
   const { home, serverId, ownerCredentials } = fixture;
-  const guest = await addGuest(fixture, 'e2ee', 'admin', accessClass);
+  const guest = await addGuest(fixture, 'e2ee', 'admin', accessClass, true);
   const key = randomBytes(32);
   const workspace = { id: 'guest-checkout', serverId: home.serverId, machineId: home.machineId, rootPath: join(home.baseDir, 'repo'),
     projectKey: 'guest-project', createdAtMs: 1 };
@@ -3705,7 +3720,7 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   });
   expect(await inTx(tx => listMachineAccessGrantsInTx(tx, {
     actorAccountId: guest.accountId, machineId: home.machineId, includeAccessClass: true,
-  }))).toMatchObject({ access: { effectiveAccessClass: accessClass, sessionStart: 'scoped' } });
+  }))).toMatchObject({ access: { resourceMode: 'e2ee', accessState: 'ready', effectiveAccessClass: accessClass, sessionStart: 'scoped' } });
   const kept = await readKeptScopedSession(actions.sessionId);
   expect(kept?.scopedSessionRequester.start?.binding).toMatchObject({
     accountId: guest.accountId, machineId: home.machineId, restrictedTarget: true,
@@ -3897,7 +3912,7 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   expect.soft(await inspect({}, (id, input) => actions.run(id, input, undefined, other.sessionId))).toMatchObject({ ok: false });
   expect.soft(openFilesystem).not.toHaveBeenCalled();
 
-  const secondGuest = await addGuest(fixture, 'e2ee', 'admin', accessClass);
+  const secondGuest = await addGuest(fixture, 'e2ee', 'admin', accessClass, true);
   const secondKey = randomBytes(32);
   const second = await openSessionActions(fixture, secondGuest, {
     key: secondKey,
