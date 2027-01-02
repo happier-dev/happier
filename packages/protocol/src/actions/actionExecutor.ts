@@ -1007,6 +1007,23 @@ function matchesReservedCrewChoices(
   return (prepared && display.modelId === undefined) || model === undefined || (model || undefined) === display.modelId;
 }
 
+const requesterAppSessionStartInvalidParameters = {
+  ok: false,
+  errorCode: 'invalid_parameters',
+  error: 'Use an exact computer, folder and Agent, with references for credentials.',
+  effectAttempted: false,
+} as const satisfies ActionExecuteFailure;
+
+export function readRequesterAppSessionStartDraftRefusal(
+  input: z.output<typeof SessionSpawnNewMachineActionInputV2Schema>,
+): ActionExecuteFailure | null {
+  if (!input.agentTarget || !input.directory || input.environmentVariables !== undefined
+    || input.agentArgs !== undefined || requiresLiveApprovalInput(getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1), input)) {
+    return requesterAppSessionStartInvalidParameters;
+  }
+  return null;
+}
+
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
   /** The ordinary Artifact viewer uses the addressed audience without the Inbox's private notice admission. */
   artifactGetAudience?: 'addressed';
@@ -12733,12 +12750,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(rawInput);
       const target = parsed.data?.executionTarget;
-      if (!parsed.success || !target || target.serverId !== serverIdentityId || !parsed.data.agentTarget || !parsed.data.directory
-        || parsed.data.sessionPlacement?.kind !== 'machine' || parsed.data.environmentVariables !== undefined
-        || parsed.data.agentArgs !== undefined || requiresLiveApprovalInput(getActionSpec(actionId), parsed.data)) {
-        return { ok: false, errorCode: 'invalid_parameters', error: 'Use an exact computer, folder and Agent, with references for credentials.', effectAttempted: false };
+      if (!parsed.success || !target || target.serverId !== serverIdentityId || parsed.data.sessionPlacement?.kind !== 'machine') {
+        return requesterAppSessionStartInvalidParameters;
       }
       const input = parsed.data;
+      const draftRefusal = readRequesterAppSessionStartDraftRefusal(input);
+      if (draftRefusal) return draftRefusal;
       if (!context.actionRequestId || !deps.machineAccessAction) {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
       }

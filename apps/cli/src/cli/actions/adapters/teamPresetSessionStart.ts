@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { formatShellArgv } from '@happier-dev/protocol/activity/shellCommand';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, readRequesterAppSessionStartDraftRefusal } from '@happier-dev/protocol/actions/actionExecutor';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { OWN_MACHINE_ACCOUNT_KEYS_MESSAGE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -14,6 +13,7 @@ import { ManagedAcceptedV1Schema, type ManagedAcquireInputV1 } from '@happier-de
 import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -135,6 +135,9 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
   });
   if (preset?.owner?.kind !== 'team' || preset.teamAcquireDelegated !== true) return false;
 
+  const draftRefusal = readRequesterAppSessionStartDraftRefusal(start);
+  if (draftRefusal) throwCliActionFailure(draftRefusal);
+
   // Acquire only the computer. The Session draft stays local in the printed command.
   const acquired = await params.executeAcquire(MANAGED_ACQUIRE_ACTION_ID_V1, {
     selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision,
@@ -145,7 +148,12 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
   const accepted = approval ? null : ManagedAcceptedV1Schema.parse(acquired.result);
   const selector = accepted ? [ACTION_CLI_MANAGED_ID_FLAG, accepted.managedId]
     : [ACTION_CLI_MANAGED_CREATION_REQUEST_ID_FLAG, params.requestId];
-  const startRequestId = randomUUID();
+  const startRequestId = deriveActionChildRequestIdV1({
+    parentRequestId: params.requestId,
+    parentActionId: MANAGED_ACQUIRE_ACTION_ID_V1,
+    childActionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+    position: 0,
+  });
   const argv = [readCliToolName(), 'actions', 'invoke', SESSION_SPAWN_NEW_ACTION_ID_V1,
     ...selector, '--request-id', startRequestId,
     ...(params.explicitHome ? ['--server-id', home.serverId] : []),
