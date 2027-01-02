@@ -80,7 +80,7 @@ function readOwnTexts(name: string, { side, limit, title, message }: ViewCheckVa
  * an approval, what is refused and what is written is the same wherever it is changed.
  */
 export function useCheckEdit(props: Readonly<{
-    artifactId: string;
+    artifactId?: string;
     name: string;
     /** Null for a check that isn't saved yet. */
     record: WindowCheckRecord | null;
@@ -90,12 +90,14 @@ export function useCheckEdit(props: Readonly<{
     read: Pick<CheckPreviewRead, 'source' | 'machineId' | 'homeCanLook'>;
     /** The numbers a new check's limit is suggested from. */
     periods: readonly CheckPeriod[] | null;
+    /** The side of a new check whose numbers only begin with it, so none can suggest one. */
+    startSide?: CheckSide;
     /** What looks into a check of the Home, null for none; left out where that can't be shown, and then it stays as it is. */
     homeLook?: HomeCheckLook | null;
     /** What the Home does needs an approval that only the desktop and phone apps can give. */
     canApprove: boolean;
 }>) {
-    const { artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove } = props;
+    const { artifactId, name, record, lifetime, accountLifetime, read, periods, startSide, homeLook, canApprove } = props;
     const stored = record?.value ?? null;
     const [notifyOnMissingUpdates, setNotifyOnMissingUpdates] = React.useState(stored?.notifyOnMissingUpdates === true);
     const storedLook: ViewCheckInvestigation | undefined = record?.looker === 'computer' ? record.value.investigation
@@ -118,7 +120,7 @@ export function useCheckEdit(props: Readonly<{
     }, []);
     // Who looks decides what the words can hold, so what was written for one isn't used for the other.
     const [written, setWritten] = React.useState<Readonly<{ home: boolean; step: CheckLookStep }> | null>(null);
-    const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side);
+    const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side ?? startSide);
     const side = React.useMemo(() => chosenSide ?? suggestCheckSide(periods ?? []), [chosenSide, periods]);
     // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
     const [chosenLimit, setLimit] = React.useState<number | null | undefined>(stored?.limit);

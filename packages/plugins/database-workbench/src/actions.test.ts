@@ -44,7 +44,7 @@ import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/
 import { DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
 import { plugin as workbenchPlugin } from './manifest.js';
 import { createDatabaseActions, type DatabaseActionProducers } from './actions.js';
-import { savedQueryInputTypes, savedQueryOptionResources } from './savedCatalogue.js';
+import { databaseInputTypes, databaseOptionResources } from './savedCatalogue.js';
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import { executePostgresqlOperation, type PostgresqlQuery } from '@happier-dev/databases/postgresql';
 import { buildDatabaseFindingBriefV1 } from './insights/brief.js';
@@ -58,7 +58,7 @@ const target = {
 
 function declarations() {
     const actions = definePlugin({
-        id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, displayName: 'Database',
+        id: 'happier.database', version: '0.0.0', inputTypes: databaseInputTypes, resources: databaseOptionResources, displayName: 'Database',
         actions: createDatabaseActions({
             executeOperation: () => ({ ok: false, status: 'unavailable', code: 'database_unavailable', reason: 'No connection in a declaration test' }),
         }),
@@ -94,8 +94,8 @@ describe('producer-backed database Action declarations', () => {
                 } } };
             },
         });
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes,
-            resources: savedQueryOptionResources, actions: createDatabaseActions(runtime) });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: databaseInputTypes,
+            resources: databaseOptionResources, actions: createDatabaseActions(runtime) });
         const unusedEvent = (): never => { throw new Error('No Event is adopted in the database fixture'); };
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
             events: {
@@ -284,7 +284,7 @@ describe('producer-backed database Action declarations', () => {
             buildInsightBrief: (input: DatabaseInsightBriefBuildInputV1): DatabaseFindingBriefBuildResultV1 => 'task' in input
                 ? { ok: true, brief: buildDatabaseFindingBriefV1(input.task) } : unavailable,
         };
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions(producers) });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: databaseInputTypes, resources: databaseOptionResources, actions: createDatabaseActions(producers) });
         const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         try {
             const listInput = { target, request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 5 }, order: 'calls' } } };
@@ -334,7 +334,7 @@ describe('producer-backed database Action declarations', () => {
             origin: { label: 'Service', environment: undefined }, capabilities: [], access: undefined,
             placement: { serverId: 'home', accountId: 'account', machineId: 'machine', installationId: 'installation' },
         } satisfies DatabaseDescriptorV1;
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, displayName: 'Database',
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: databaseInputTypes, resources: databaseOptionResources, displayName: 'Database',
             actions: createDatabaseActions({
                 listTargets: async () => ({ targets: [descriptor], completeness: { complete: true } }),
                 connectTarget: () => descriptor,
@@ -372,7 +372,7 @@ describe('producer-backed database Action declarations', () => {
             connectTarget: async () => { throw new Error('Declaration test does not acquire a connection'); },
             forgetTarget: async () => ({ ok: true as const }),
         };
-        const actions = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, displayName: 'Database',
+        const actions = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: databaseInputTypes, resources: databaseOptionResources, displayName: 'Database',
             actions: createDatabaseActions(producers),
         }).manifest.contributes.actions?.map(action => PluginActionContributionV2Schema.parse(action)) ?? [];
         const connect = actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1));
@@ -415,7 +415,7 @@ describe('producer-backed database Action declarations', () => {
     it('sends one authored SQL statement to the engine contract and shows its SQL for write approval', async () => {
         const unavailable = { ok: false, status: 'unavailable', code: 'database_unavailable', reason: 'Engine boundary' } as const;
         const received: Parameters<NonNullable<DatabaseActionProducers['executeOperation']>>[0][] = [];
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions({
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: databaseInputTypes, resources: databaseOptionResources, actions: createDatabaseActions({
             executeOperation(input) {
                 received.push(input);
                 return unavailable;

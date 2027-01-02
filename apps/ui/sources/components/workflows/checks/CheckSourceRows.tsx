@@ -18,17 +18,19 @@ export function CheckSourceGroup({ title, testID, children }: Readonly<{ title?:
 }
 
 /** One thing to look at: what it is, where it comes from and what it says now. `below` tells how reading it goes. */
-export function CheckSourceRow({ testID, icon, title, subtitle, value, below, onPress }: Readonly<{
+export function CheckSourceRow({ testID, icon, title, titleLines, subtitle, value, below, onPress }: Readonly<{
     testID: string;
     icon: React.ComponentProps<typeof Icon>['name'];
     title: string;
+    /** `1` for what can be very long, a statement: it ends in an ellipsis. */
+    titleLines?: 1;
     subtitle?: string;
     value?: string;
     below?: React.ReactNode;
     onPress: () => void;
 }>) {
     const { theme } = useUnistyles();
-    return <Item testID={testID} title={title} titleStyle={styles.title} subtitle={subtitle} subtitleLines={0} showChevron={false} showDivider={false}
+    return <Item testID={testID} title={title} titleStyle={styles.title} titleLines={titleLines} subtitle={subtitle} subtitleLines={0} showChevron={false} showDivider={false}
         iconBoxSize={TILE_PX} icon={<View style={styles.tile}><Icon name={icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>}
         detail={value} detailStyle={styles.value}
         bottomElement={below} bottomElementInset="text" bottomElementOutsidePressable onPress={onPress} />;

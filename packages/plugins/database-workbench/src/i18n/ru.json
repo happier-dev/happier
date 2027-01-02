@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "Источники анализа",
   "plugins.database.insights.stale": "База данных не отвечает. Показаны последние данные, полученные Happier",
   "plugins.database.insights.statement": "Инструкция",
+  "plugins.database.insights.statementTime": "Сколько выполняется инструкция",
+  "plugins.database.insights.tellWhenSlow": "Сообщить, когда снова станет медленной",
   "plugins.database.insights.statementGone": "Этой инструкции больше нет в статистике",
   "plugins.database.insights.statementGoneLine": "При перезапуске postgres сбор статистики начинается заново. Из статистики также удаляются редко используемые инструкции. Эта инструкция появится снова, когда её выполнит одно из ваших приложений.",
   "plugins.database.insights.table": "Таблица",

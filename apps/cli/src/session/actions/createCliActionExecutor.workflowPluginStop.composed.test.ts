@@ -29,7 +29,7 @@ import { plugin as analyticsViewsPlugin } from '../../../../../packages/plugins/
 import { bigQueryEngine } from '../../../../../packages/plugins/database-bigquery/src/connection';
 import { createDatabaseActions } from '../../../../../packages/plugins/database-workbench/src/actions';
 import { createDatabaseRuntime } from '../../../../../packages/plugins/database-workbench/src/runtime';
-import { savedQueryInputTypes, savedQueryOptionResources } from '../../../../../packages/plugins/database-workbench/src/savedCatalogue';
+import { databaseInputTypes, databaseOptionResources } from '../../../../../packages/plugins/database-workbench/src/savedCatalogue';
 import * as persistence from '@/persistence';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
@@ -61,7 +61,7 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
     hostAccess: databaseAccountStorageAccess,
     accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries },
     actions: { [localId]: action, [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction },
-    inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources });
+    inputTypes: databaseInputTypes, resources: databaseOptionResources });
   const settings = normalizeActionsSettingsV1(undefined);
   const savedQuery = { ownerAccountId, rowId: 'approved-query', revision: 1 };
   const contribution = plugin.manifest.contributes.accountCollections?.find(value => value.id === savedDatabaseQueries.id);

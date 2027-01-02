@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "Fonts de les troballes",
   "plugins.database.insights.stale": "La base de dades no respon. Aquestes són les últimes dades que ha vist Happier",
   "plugins.database.insights.statement": "Sentència",
+  "plugins.database.insights.statementTime": "Quant triga una sentència",
+  "plugins.database.insights.tellWhenSlow": "Avisa’m quan torni a anar lenta",
   "plugins.database.insights.statementGone": "Aquesta sentència ja no apareix a les estadístiques",
   "plugins.database.insights.statementGoneLine": "Les estadístiques es reinicien amb postgres i descarten les sentències que s’executen poc. Aquesta tornarà a aparèixer quan les teves aplicacions la tornin a executar.",
   "plugins.database.insights.table": "Taula",

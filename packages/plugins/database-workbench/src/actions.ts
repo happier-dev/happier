@@ -10,6 +10,8 @@ import { defineProtocolUnion, FileDownloadResultV1ProtocolSchema, projectNativeJ
 import { projectDatabaseDescriptor, projectDatabaseTargetsList } from './descriptor.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { readDatabaseStatementMeanTime, StatementMeanTimeInput } from './insights/statementCheck.js';
+import { DATABASE_STATEMENT_READING } from './insights/statementCheckSource.js';
+import { statementCheckInputFields } from './insights/statementCheckOptions.js';
 
 export type DatabaseActionProducers = Readonly<{
     useAccountStorage?: true;
@@ -116,7 +118,8 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             resultSchema: actionId === database.DATABASE_STATS_READ_ACTION_ID_V1
                 ? defineProtocolUnion([databaseAbi.DatabaseOperationResultV1Schema, WorkflowReadingV1ProtocolSchema])
                 : databaseAbi.DatabaseOperationResultV1Schema,
-            ...(actionId === database.DATABASE_STATS_READ_ACTION_ID_V1 ? { widgetMetric: {
+            ...(actionId === database.DATABASE_STATS_READ_ACTION_ID_V1 ? { workflowReading: DATABASE_STATEMENT_READING,
+                inputHints: { fields: [...statementCheckInputFields] }, widgetMetric: {
                 template: 'figure' as const, title: { key: 'plugins.databaseWorkbench.text.databaseSize', fallback: 'Database size' }, unit: { kind: 'bytes' as const },
                 dataPath: 'observation.data.bytes', asOfPath: 'observation.observedAtMs',
             } } : {}),

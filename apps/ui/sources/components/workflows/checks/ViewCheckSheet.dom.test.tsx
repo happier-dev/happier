@@ -18,6 +18,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -31,7 +32,7 @@ import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/acti
 import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createDatabaseStatementCheckSource } from '@happier-dev/plugins-database-workbench/statement-check';
+import { createDatabaseStatementCheckSource, openDatabaseStatementCheck } from '@happier-dev/plugins-database-workbench/statement-check';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -62,7 +63,7 @@ const automations = createWorkflowAutomationHttpBoundary();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal/ModalProvider');
-const { CheckForm, showExistingViewCheckSheet, showViewCheckSheet, VIEW_CHECK_SHEET } = await import('./ViewCheckSheet');
+const { CheckForm, showExistingViewCheckSheet, showQualifiedCheckSheet, showViewCheckSheet, VIEW_CHECK_SHEET } = await import('./ViewCheckSheet');
 const { HOME_CHANNEL } = await import('./useCheckEdit');
 const { useCheckRunOwn } = await import('./CheckRunOwn');
 const { AT_ONCE, defaultCheckSchedule } = await import('./viewCheck');
@@ -1753,6 +1754,220 @@ it('carries the statement preview reason from the Workflow Action to the caller'
         });
     } finally {
         await hook.unmount();
+    }
+});
+
+it('saves the chosen statement from the number editor without a chart or installed reading', async () => {
+    await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the reader Account to be current');
+    const source = createDatabaseStatementCheckSource({
+        target: { kind: 'connection', ownerAccountId: 'statement-owner', connectionId: 'orders' },
+        placement: { ...lifetime.scope, machineId: MACHINE, installationId: 'statement-installation' },
+    }, 'selected-statement');
+    if (!source) throw new Error('Expected the saved connection to offer a statement check');
+    const app = await openApp();
+    await act(async () => showQualifiedCheckSheet({ source, name: 'Statement duration', lifetime }));
+    await app.until(() => app.find('view-check.limit-field'));
+    await app.type('view-check.limit-field', '50');
+    await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    const [saved] = automations.creates;
+    expect(saved).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
+    expect(JSON.stringify(saved)).toContain('"statementKey":{"kind":"literal","value":"selected-statement"}');
+});
+
+it('saves the same statement binding from its plugin page and Monitoring, with typed refusals before save', async () => {
+    await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the reader Account to be current');
+    const { manifest: installedManifest, plugin } = await import('@happier-dev/plugins-database-workbench/manifest');
+    const manifest = PluginManifestV2Schema.parse(installedManifest);
+    const { createPluginTestkit, createTestResourceInvocationContext } = await import('@happier-dev/plugin-sdk/testing');
+    const { isPluginError } = await import('@happier-dev/plugin-sdk');
+    const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol/v1');
+    const { createActionExecutor, formatQualifiedPluginActionId } = await import('@happier-dev/protocol');
+    const { normalizePluginActionInputHintsV2 } = await import('@happier-dev/protocol/plugins/actions/v2');
+    const { createUnavailableActionTransportDeps } = await import('../../../../../cli/src/testkit/actionTransportDeps');
+    const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+    const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
+    const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+    const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+    const { scope } = lifetime;
+    const target = { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'orders' };
+    const placement = { ...scope, machineId: MACHINE, installationId: 'statement-installation' };
+    const source = createDatabaseStatementCheckSource({ target, placement }, 'selected-statement');
+    if (!source) throw new Error('Expected the saved connection to offer a statement check');
+    const action = manifest.contributes.actions?.find(row => row.workflowReading);
+    if (!action) throw new Error('Expected the reading declared by Workbench');
+    if (action.dangerLevel !== 'safe') throw new Error('Expected the reading Action to be safe');
+    const { inputTypes } = manifest.contributes;
+    if (!inputTypes) throw new Error('Expected the statement options input types');
+
+    const surface = { pluginId: manifest.id, contributionId: 'database-workbench', surfaceId: 'database-statements',
+        placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+    let mountedMachine: string | undefined;
+    const host = createPluginSurfaceHostApi({ surfaceContext: surface,
+        handlers: createPluginSurfaceLocalHostHandlers({ accountLifetime: lifetime, deviceScope: scope,
+            surfaceContext: surface, readMachineId: () => mountedMachine }) });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+        surface: createPluginSurfaceContextFixture({
+            mount: { kind: 'destination', destination: { pluginId: manifest.id, localId: surface.contributionId }, container: 'appPage' },
+            target: { kind: 'app' },
+        }),
+        requestSurface: surface, installedMethods: host.installedMethods, handleRequest: host.handleRequest,
+    });
+    const kit = await createPluginTestkit({ manifest: installedManifest, module: plugin });
+    try {
+        const actionRef = { pluginId: manifest.id, localId: action.id };
+        const baseDefinition = { kindVersion: 1, id: formatQualifiedPluginActionId(actionRef),
+            title: action.id, description: null, safety: action.dangerLevel, placements: [], slash: null, bindings: null, examples: null,
+            surfaces: { ui: true, voice: false, agent: true, mcp: false, cli: false, rpc: false, api: true, plugin: true },
+            inputHints: normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema) ?? null,
+            inputSchema: action.inputSchema ?? {},
+        } satisfies import('@happier-dev/protocol').ActionDefinitionV1;
+        const reads: string[] = [];
+        let removed = true;
+        const daemon = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            listContributedActionDefinitions: () => [baseDefinition],
+            resolveInputType: async identity => {
+                const definition = inputTypes.find(type => type.id === identity.localId);
+                return identity.pluginId === manifest.id && definition ? { identity, occurrenceId: 'statement-occurrence', definition } : null;
+            },
+            readInputTypeResource: async ({ resource, query }) => {
+                const runtime = kit.registration('resources', resource.localId);
+                if (!runtime) throw new Error('Expected Workbench to activate its manifest options Resource');
+                try {
+                    const content = await runtime.read(createTestResourceInvocationContext({ query,
+                        readAction: async (ref, input) => {
+                            reads.push(ref.localId);
+                            if (ref.localId === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return { ok: true, result: {
+                                targets: [{ target, placement, engine: 'postgresql', label: 'Orders', origin: { label: 'Orders' }, capabilities: [] }],
+                                completeness: { complete: true },
+                            } };
+                            expect(ref).toEqual({ pluginId: manifest.id, localId: action.id });
+                            expect(input).toMatchObject({ target, operation: 'stats.read' });
+                            if (removed) return { ok: false, errorCode: 'database_target_unavailable', error: 'Connection removed' };
+                            return { ok: true, result: { ok: true, operation: 'stats.read', observation: {
+                                v: 1, status: 'available', group: 'statements', engineId: 'postgresql', observedAtMs: 1000,
+                                scope: { database: 'orders' }, coverage: { status: 'complete' }, completeness: { complete: true },
+                                intervalBasis: { bindingKey: 'orders', databaseIdentity: 'orders', selectionKey: 'statements' },
+                                data: [{ key: 'selected-statement', database: 'orders', shape: 'select id from orders',
+                                    calls: '10', rows: '10', totalTimeMs: 500, nativeTimeUnit: 'milliseconds' }],
+                            } } };
+                        },
+                    }));
+                    return JSON.parse(typeof content === 'string' ? content : new TextDecoder().decode(content));
+                } catch (error) {
+                    if (!isPluginError(error)) throw error;
+                    return { ok: false, errorCode: error.code, error: error.message };
+                }
+            },
+        });
+        const { PUBLIC_ACTION_INPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
+        await answerExternalActionAccountForHome(account.home, scope.serverId, {
+            actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
+            execute: async input => {
+                if (PUBLIC_ACTION_INPUT_SCHEMAS['action.options.resolve'].parse(input).optionsSourceId === 'notifications.channels.available') {
+                    return { actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available',
+                        options: [{ value: 'builtin:expo_push', label: 'Push notifications' }] };
+                }
+                const resolved = await daemon.execute('action.options.resolve', input, { surface: 'ui', authority: 'present_user' });
+                return resolved.ok ? resolved.result : resolved;
+            },
+            failure: result => result && typeof result === 'object' && 'ok' in result && result.ok === false
+                && 'errorCode' in result && typeof result.errorCode === 'string' ? { errorCode: result.errorCode, error: result.errorCode } : null,
+        });
+        const occurrenceId = 'statement-occurrence';
+        const sourceCustody = { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'statement-build' } };
+        const executionOrigin = { serverIdentityId: 'srv_orders', sourceRef: { machineId: MACHINE, pluginId: manifest.id, sourceCustody } };
+        const projectedAction = PluginProjectedActionV2Schema.parse({
+            ...Object.fromEntries(Object.entries(action).filter(([key]) => Object.hasOwn(PluginProjectedActionV2Schema.shape, key))),
+            id: action.id, pluginId: manifest.id, occurrenceId, executionOrigin, available: true,
+            authorization: { generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
+                resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] },
+        });
+        rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({
+            protocolVersion: 1, projection: { v: 2, generation: 1,
+                installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Database', version: '1.0.0', enabled: true,
+                    source: { kind: 'bundled', locator: manifest.id }, occurrenceId, executionOrigin, sourceCustody, declaresContributionPoints: false } },
+                actionsById: { [buildQualifiedPluginContributionKey(actionRef)]: projectedAction },
+                familiesById: { inputTypes: { family: 'inputTypes',
+                    entriesById: Object.fromEntries(inputTypes.map(definition => {
+                        const id = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id });
+                        return [id, { id, pluginId: manifest.id, pluginVersion: manifest.version, occurrenceId, executionOrigin, definition }];
+                    })),
+                } },
+            },
+        }));
+
+        let openResult: Promise<void> | undefined;
+        const app = await openApp(<>
+            <button data-testid="statement.check" onClick={() => {
+                openResult = openDatabaseStatementCheck(adapter.api, source, 'Statement duration');
+                void openResult.catch(() => {});
+            }} />
+            <button data-testid="monitoring.add" onClick={() => showCheckNumberPickSheet({ lifetime,
+                onPick: () => {}, onPickScript: () => {}, onPickDiscussion: () => {}, onPickEvent: () => {},
+                onPickPluginReading: picked => showQualifiedCheckSheet({ ...picked, lifetime }),
+            })} />
+        </>);
+        const save = async (count: number) => {
+            await app.until(() => app.find('view-check.limit-field') && app.find('view-check.starts-now'));
+            expect(app.text()).not.toContain('Retry');
+            expect(automations.creates).toHaveLength(count - 1);
+            await app.type('view-check.limit-field', '50');
+            await app.press('view-check.submit');
+            await app.until(() => automations.creates.length === count && !app.find('view-check.submit'));
+        };
+        await app.press('statement.check');
+        await expect(openResult).rejects.toMatchObject({ code: 'unavailable' });
+        expect(app.find('view-check.limit-field')).toBeNull();
+        mountedMachine = MACHINE;
+        await app.press('statement.check');
+        await openResult;
+        await save(1);
+
+        const READING = `check-number.reading.${manifest.id}/${action.id}.${MACHINE}`;
+        const openChoice = async () => {
+            await app.press('monitoring.add');
+            await app.until(() => app.find(READING));
+            expect(app.text()).toContain('Database');
+            expect(app.find(READING)?.textContent).toContain('How long a statement takes');
+            expect(reads).toEqual([]);
+            await app.press(READING);
+            await app.press('check-number.option.Orders');
+        };
+        const retry = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(button => button.textContent === 'Retry');
+        await openChoice();
+        await app.until(() => retry());
+        expect(automations.creates).toHaveLength(1);
+        removed = false;
+        await act(async () => retry()!.click());
+        await app.press('check-number.option.select id from orders');
+        await save(2);
+        const { AutomationStoredWorkflowDefinitionV2Schema } = await import('@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2');
+        const readings = automations.creates.map(saved => {
+            expect(saved).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
+            const recipe = saved.executionRecipe;
+            if (!recipe || !('workflow' in recipe) || recipe.workflow.t !== 'plain') throw new Error('Expected the saved Workflow draft');
+            const workflow = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
+            const reading = workflow.inlineDefinition?.blocks.find(block => block.id === 'numbers');
+            expect(reading).toMatchObject({ kind: 'action', input: {
+                action: { kind: 'literal', value: actionRef }, input: { kind: 'object', fields: {
+                    target: { kind: 'literal', value: target }, statementKey: { kind: 'literal', value: 'selected-statement' },
+                } },
+            } });
+            return reading;
+        });
+        expect(readings[1]).toEqual(readings[0]);
+        // Both tell when it gets slower, without the person turning the sentence round.
+        for (const saved of automations.creates) expect(JSON.stringify(saved)).toContain('"direction":"above"');
+    } finally {
+        adapter.dispose();
+        host.dispose?.();
+        await kit.dispose();
     }
 });
 

@@ -53,20 +53,20 @@ export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enable
  * again each go through the review its schedules already have. False when the person says no to it. The Workflow that looks
  * into what it told is saved while the check is on: the Home takes no other.
  */
-export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScopeLifetime | null) {
+export function useHomeCheckSave(artifactId: string | undefined, lifetime: ServerAccountScopeLifetime | null) {
     // One approval belongs to one save: trying the same one again continues it and can't make a second check.
     const attempt = React.useRef<Readonly<{ write: HomeWrite; draft: ReturnType<typeof newHostedDataViewAutomationDraft> }> | null>(null);
     return React.useMemo(() => {
-        const draftFor = (write: HomeWrite) => {
+        const draftFor = (viewId: string, write: HomeWrite) => {
             const same = attempt.current && sameStrictJsonValue(attempt.current.write, write, { omitUndefinedObjectMembers: true });
-            if (!same) attempt.current = { write, draft: newHostedDataViewAutomationDraft(artifactId, write.delivery) };
+            if (!same) attempt.current = { write, draft: newHostedDataViewAutomationDraft(viewId, write.delivery) };
             return attempt.current!.draft;
         };
         const pause = (automationId: string, triggerId: HomeRecord['triggerId']) => updateWorkflowTrigger({ automationId, triggerId, patch: { enabled: false } }, { accountLifetime: lifetime });
         return {
             async add(write: HomeWrite, name: string, enabled = true, look?: HomeCheckLookEdit): Promise<boolean> {
-                if (!lifetime) return false;
-                const draft = draftFor(write);
+                if (!lifetime || artifactId === undefined) return false;
+                const draft = draftFor(artifactId, write);
                 if (!await saveHostedDataViewAutomation(draft, write.trigger, lifetime, name)) return false;
                 const made = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
                 if (look) await saveHomeCheckLook(made, look, lifetime);
@@ -74,14 +74,14 @@ export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScop
                 return true;
             },
             async change(record: HomeRecord, write: HomeWrite, enabled: boolean, look?: HomeCheckLookEdit): Promise<boolean> {
-                if (!lifetime) return false;
+                if (!lifetime || artifactId === undefined) return false;
                 const { automationId, revision } = record.set;
                 const { rule, on, needsApproval } = readHomeCheckChange(record, write, enabled, look, write.trigger.chartRef);
                 if (needsApproval) {
                     const controller = new AbortController();
                     const retirement = lifetime.onRetire(() => controller.abort());
                     try {
-                        const done = await renewHostedDataViewAutomation({ automationId, triggerId: record.triggerId, artifactId }, draftFor(write),
+                        const done = await renewHostedDataViewAutomation({ automationId, triggerId: record.triggerId, artifactId }, draftFor(artifactId, write),
                             { accountLifetime: lifetime, signal: controller.signal }, !on,
                             rule || record.rearm
                                 ? { expectedRevision: revision, schedule: write.trigger.schedule, overlapPolicy: write.trigger.overlapPolicy,

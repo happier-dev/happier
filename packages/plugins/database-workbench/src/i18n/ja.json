@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "インサイトの情報源",
   "plugins.database.insights.stale": "データベースが応答しないため、Happier が最後に取得した数値を表示しています",
   "plugins.database.insights.statement": "ステートメント",
+  "plugins.database.insights.statementTime": "ステートメントにかかる時間",
+  "plugins.database.insights.tellWhenSlow": "また遅くなったら知らせる",
   "plugins.database.insights.statementGone": "このステートメントは統計に表示されなくなりました",
   "plugins.database.insights.statementGoneLine": "postgres の再起動時に統計はリセットされます。また、使用頻度の低いステートメントは統計から除外されます。アプリが再度実行すると、統計に表示されます。",
   "plugins.database.insights.table": "テーブル",

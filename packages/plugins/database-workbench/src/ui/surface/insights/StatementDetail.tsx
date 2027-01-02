@@ -1,10 +1,13 @@
 import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
+import { projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import * as React from 'react';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import {
+  Action,
   Button,
   CodeBlock,
   ContentInset,
+  Icon,
   Metric,
   Row,
   Stack,
@@ -18,6 +21,7 @@ import {
 } from './format.js';
 import { statementExplainHint, type StatementView } from './statements.js';
 import { projectDatabaseStatementMetrics } from '../../../insights/presentation.js';
+import { createDatabaseStatementCheckSource, openDatabaseStatementCheck } from '../../../insights/statementCheckSource.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { databaseStatementBaseline } from '../../../insights/brief.js';
 import { useCopyText } from './CopyText.js';
@@ -40,9 +44,36 @@ type StatementDetailProps = Readonly<{
     onOpenConsole?: (sql: string) => void;
   }>;
 
+/** The statement's bell: it opens a check of this statement's mean time, and says why where it can't. */
+function StatementCheckEntry({ source }: Readonly<{ source: NonNullable<ReturnType<typeof createDatabaseStatementCheckSource>> }>) {
+  const host = usePluginHostApi();
+  const translate = usePluginTranslation();
+  const [failure, setFailure] = React.useState<PluginActionExecution>({ status: 'idle' });
+  const open = async () => {
+    setFailure({ status: 'idle' });
+    try {
+      await openDatabaseStatementCheck(host, source, translate('plugins.database.insights.meanTime', 'Mean time'));
+    } catch (error) {
+      setFailure(projectPluginActionRejectionV1(error, translate));
+    }
+  };
+  return (
+    <Stack gap="small">
+      <Button
+        variant="secondary"
+        icon={<Icon name="bell" size="small" />}
+        title={translate('plugins.database.insights.tellWhenSlow', 'Tell me when this gets slow again')}
+        onPress={open}
+      />
+      <Action.Failure execution={failure} />
+    </Stack>
+  );
+}
+
 function StatementDetailBody(props: StatementDetailProps) {
   const translate = usePluginTranslation();
   const { row, change } = props.view;
+  const checkSource = createDatabaseStatementCheckSource(props.descriptor, row.key);
   const { engine, target } = props.descriptor;
   const advice = useStatementIndexAdvice(target, row.key);
   const hit = projectDatabaseStatementMetrics(row).bufferHitRatio;
@@ -141,6 +172,7 @@ function StatementDetailBody(props: StatementDetailProps) {
               />
             ) : null}
           </Row>
+          {checkSource ? <StatementCheckEntry source={checkSource} /> : null}
           {/* Explain lives in the Console: the hint promises it only where the Console opens from here. */}
           {openConsole ? (
             <Text

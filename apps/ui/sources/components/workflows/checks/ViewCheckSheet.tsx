@@ -59,7 +59,7 @@ import { checkMessageWith, defaultCheckTexts, HOME_CHANNEL, useCheckEdit, withHo
 import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { CHECK_LOOK_STEP_ID, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
-    suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckRecord } from './viewCheck';
+    suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type QualifiedCheckSource, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
 export type ExistingViewCheckSheetEntry = Readonly<ViewCheckSelection & { artifactId: string; name?: string }>;
@@ -85,6 +85,27 @@ export const VIEW_CHECK_SHEET = {
 /** The bell of a saved Data View: a new check, or the ones it already has. */
 export function showViewCheckSheet(props: Pick<ViewCheckSheetProps, 'artifactId' | 'visitorSubject'> & Readonly<{ name: string }>): void {
     openViewCheckSheet(props);
+}
+
+/** A new check of an Action with operands already chosen. */
+export function showQualifiedCheckSheet(props: QualifiedCheckSheetProps): void {
+    if (!props.lifetime.isCurrent()) return;
+    Modal.show({ component: QualifiedCheckSheet, ...VIEW_CHECK_SHEET, props });
+}
+
+type QualifiedCheckSheetProps = Readonly<{
+    source: QualifiedCheckSource;
+    name: string;
+    lifetime: ServerAccountScopeLifetime;
+}>;
+
+function QualifiedCheckSheet(props: QualifiedCheckSheetProps & CustomModalInjectedProps) {
+    const { lifetime, onClose } = props;
+    React.useEffect(() => {
+        const retirement = lifetime.onRetire(onClose);
+        return () => retirement.dispose();
+    }, [lifetime, onClose]);
+    return <CheckWindow {...props} record={null} />;
 }
 
 /** An existing check from the Home where the person selected it. */
@@ -197,7 +218,13 @@ function CheckBellGlyph() {
     return <Icon name="bell" size={18} color={theme.colors.text.secondary} />;
 }
 
-type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing' | 'visitorSubject'> & CustomModalInjectedProps & Readonly<{
+type CheckWindowProps = Pick<ViewCheckSheetProps, 'existing' | 'visitorSubject'> & CustomModalInjectedProps & (Readonly<{
+    artifactId: string;
+    source?: undefined;
+}> | Readonly<{
+    artifactId?: undefined;
+    source: QualifiedCheckSource;
+}>) & Readonly<{
     name: string;
     record: WindowCheckRecord | null;
     lifetime: ServerAccountScopeLifetime | null;
@@ -207,13 +234,13 @@ type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing' | 'v
 
 function CheckWindow(props: CheckWindowProps) {
     const { lifetime } = props;
-    const { read, retry } = useCheckPreview(props.artifactId, lifetime);
+    const { read, retry } = useCheckPreview(props.source ?? props.artifactId, lifetime);
     const homeKeepsChecks = usePrivateBrokerAvailable(lifetime?.scope.serverId, lifetime !== null);
     const sealed = useAccountEncryptionMode({ binding: lifetime }) === 'e2ee';
     const offered = React.useMemo(() => homeKeepsChecks ? read : { ...read, homeCanLook: false }, [read, homeKeepsChecks]);
     const { record } = props;
     const look = useHomeCheckLook(record?.looker === 'home' ? { automationId: record.set.automationId, triggerId: record.triggerId } : null, lifetime);
-    if (look.kind === 'loading') return <CheckList artifactId={props.artifactId} name={props.name} setChrome={props.setChrome} onClose={props.onClose} status="loading" records={[]} onChoose={() => {}} />;
+    if (look.kind === 'loading' && props.artifactId !== undefined) return <CheckList artifactId={props.artifactId} name={props.name} setChrome={props.setChrome} onClose={props.onClose} status="loading" records={[]} onChoose={() => {}} />;
     return <CheckForm {...props} homeLook={look.kind === 'ready' ? look.look : undefined} read={offered} retry={retry} sealed={sealed} canApprove={readInstalledBrokerClient() !== null} />;
 }
 
@@ -237,9 +264,10 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const phone = useDeviceType() === 'phone';
     const { source } = read;
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
-    const accountLifetime = props.existing?.accountLifetime;
+    const accountLifetime = props.existing?.accountLifetime ?? (props.source ? lifetime ?? undefined : undefined);
     const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, workMachineId, enabled, setEnabled, value, byComputer, built,
-        asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove });
+        asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove,
+        startSide: props.source && 'kind' in props.source && 'previousSampleInput' in props.source.binding ? 'above' : undefined });
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
     const improveMachine = useServerScopedMachineLabel(lifetime?.scope.serverId, edit.selectedImprove?.project.machineId ?? workMachineId) ?? t('viewChecks.thisComputer');
     const workName = useServerScopedMachineLabel(lifetime?.scope.serverId, workMachineId) ?? t('viewChecks.thisComputer');
@@ -436,6 +464,8 @@ function CheckNumbers(props: Readonly<{
     const { told } = days;
     const room = { minHeight: (props.phone ? CHECK_PLOT_HEIGHT_PHONE_PX : CHECK_PLOT_HEIGHT_PX) + 28 };
     if (read.kind === 'no_numbers') return <SurfaceStateCard testID="view-check.no-numbers" kind="empty" size="line" title={t('viewChecks.noNumbers')} />;
+    // Two looks make its first number, so it isn't one that couldn't be read.
+    if (read.kind === 'failed' && read.reason === 'previous_sample_required') return <Text testID="view-check.starts-now" variant="reading">{t('viewChecks.startsNow')}</Text>;
     if (read.kind === 'failed') return <View style={[styles.state, room]}>
         <SurfaceStateCard testID="view-check.not-read" kind="error" size="line" title={t('viewChecks.notRead')} reason={read.message ?? undefined}
             action={{ testID: 'view-check.read-again', label: t('common.retry'), onPress: props.retry }} />

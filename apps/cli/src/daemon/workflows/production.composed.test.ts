@@ -2604,7 +2604,7 @@ it('continues a chosen counter reading only from the same trigger and operands',
   const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
   const { StatementMeanTimeInput } = await import('../../../../../packages/plugins/database-workbench/src/insights/statementCheck');
   const { createDatabaseActions } = await import('../../../../../packages/plugins/database-workbench/src/actions');
-  const { savedQueryInputTypes, savedQueryOptionResources } = await import('../../../../../packages/plugins/database-workbench/src/savedCatalogue');
+  const { databaseInputTypes, databaseOptionResources } = await import('../../../../../packages/plugins/database-workbench/src/savedCatalogue');
   const { definePlugin } = await import('@happier-dev/plugin-sdk');
   const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
   const { DATABASE_PLUGIN_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
@@ -2615,8 +2615,8 @@ it('continues a chosen counter reading only from the same trigger and operands',
   const intervalBasis = { bindingKey: 'warehouse', databaseIdentity: '16483', selectionKey: 'statements:chosen' } as const;
   type Prior = { observedAtMs: number; calls: number; totalTimeMs: number };
   let look: { at: number; calls: number; totalTime: number; statementKey: string; expectedPrior?: Prior } | undefined;
-  const plugin = definePlugin({ id: DATABASE_PLUGIN_ID_V1, version: '0.0.0', inputTypes: savedQueryInputTypes,
-    resources: savedQueryOptionResources, actions: createDatabaseActions({ async executeOperation(operation) {
+  const plugin = definePlugin({ id: DATABASE_PLUGIN_ID_V1, version: '0.0.0', inputTypes: databaseInputTypes,
+    resources: databaseOptionResources, actions: createDatabaseActions({ async executeOperation(operation) {
       if (!look) throw new Error('No current database look');
       const { at, calls, totalTime, statementKey } = look;
       expect(operation).toMatchObject({ operation: 'stats.read', target, request: { selection: { statementKey } } });

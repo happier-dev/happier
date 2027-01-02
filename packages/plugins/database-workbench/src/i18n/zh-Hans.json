@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "洞察数据来源",
   "plugins.database.insights.stale": "数据库没有响应，以下是 Happier 上次获取的数据",
   "plugins.database.insights.statement": "语句",
+  "plugins.database.insights.statementTime": "一条语句用时多久",
+  "plugins.database.insights.tellWhenSlow": "再次变慢时告诉我",
   "plugins.database.insights.statementGone": "统计信息中已没有此语句",
   "plugins.database.insights.statementGoneLine": "重启 postgres 会重置统计信息，较少使用的语句也会从统计中移除。应用再次运行此语句时，它会重新出现。",
   "plugins.database.insights.table": "表",

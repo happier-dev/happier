@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "Fuentes de Insights",
   "plugins.database.insights.stale": "La base de datos no responde. Estos son los últimos datos que vio Happier.",
   "plugins.database.insights.statement": "Sentencia",
+  "plugins.database.insights.statementTime": "Cuánto tarda una sentencia",
+  "plugins.database.insights.tellWhenSlow": "Avísame cuando vuelva a ir lenta",
   "plugins.database.insights.statementGone": "Esta sentencia ya no aparece en las estadísticas",
   "plugins.database.insights.statementGoneLine": "Las estadísticas se reinician con PostgreSQL y dejan de incluir las sentencias poco frecuentes. La sentencia volverá a aparecer cuando tus aplicaciones vuelvan a ejecutarla.",
   "plugins.database.insights.table": "Tabla",

@@ -27,7 +27,7 @@ import {
     resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction, unshareSavedDatabaseQueryAction,
 } from './savedQueries.js';
 import { readSavedDatabaseQueryAdmissionAction } from './savedQueryReadAdmission.js';
-import { listSavedCatalogue, savedQueryInputTypes, savedQueryOptionResources, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
+import { listSavedCatalogue, databaseInputTypes, databaseOptionResources, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import { createWorktreeDatabaseTargets, readSessionWorktreeScope } from './worktreeTargets.js';
 import { readSessionFileTarget } from './sessionFileTarget.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseWorktreeAccessChange } from './resources.js';
@@ -210,7 +210,7 @@ export const plugin = definePlugin({
             requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'setUnsavedChanges', 'deviceState', 'confirm'],
         }, {
             id: WORKBENCH_RAIL_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_RAIL_ARTIFACT_ID,
-            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'openSurface', 'actionControl', 'setUnsavedChanges', 'deviceState', 'notify', 'confirm'],
+            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'openSurface', 'openResource', 'actionControl', 'setUnsavedChanges', 'deviceState', 'notify', 'confirm'],
         }],
     },
     events: {
@@ -314,9 +314,9 @@ export const plugin = definePlugin({
         [SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1]: deleteSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: verifySavedDatabaseQueryAction,
     },
-    inputTypes: savedQueryInputTypes,
+    inputTypes: databaseInputTypes,
     resources: {
-        ...savedQueryOptionResources,
+        ...databaseOptionResources,
         ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
             kind: 'asset' as const,
             path: `src/i18n/${locale}.json`,

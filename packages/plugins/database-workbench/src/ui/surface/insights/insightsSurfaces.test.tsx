@@ -74,7 +74,7 @@ import { FindingBrief } from './FindingBrief.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { createDatabaseActions } from '../../../actions.js';
-import { savedQueryInputTypes, savedQueryOptionResources } from '../../../savedCatalogue.js';
+import { databaseInputTypes, databaseOptionResources } from '../../../savedCatalogue.js';
 import { createMemoryDaemonStorageFixture } from '../../../daemonStorage.testkit.js';
 import { createDatabaseRuntime } from '../../../runtime.js';
 import { createDatabaseInsightProducers } from '../../../insights/findings.js';
@@ -1281,7 +1281,7 @@ describe('Database Insights surfaces', () => {
     const admit = async () => ({ access: { canRead: true, canWrite: false } });
     const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
     const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
-      inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources,
+      inputTypes: databaseInputTypes, resources: databaseOptionResources,
       actions: { ...createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
         [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction },
     });
@@ -1398,7 +1398,7 @@ describe('Database Insights surfaces', () => {
     const admit = async () => ({ access: { canRead: true, canWrite: false } });
     const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
     const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
-      inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources,
+      inputTypes: databaseInputTypes, resources: databaseOptionResources,
       actions: createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
     });
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
@@ -2986,6 +2986,39 @@ describe('Database Insights surfaces', () => {
         expect(names).not.toContain('Open in Console');
         expect(names).toContain('Ask for investigation');
       }
+    } finally {
+      await details.dispose();
+    }
+  });
+
+  it('opens a check of the statement from its bell and says why when it cannot', async () => {
+    const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
+    openResource.mockRejectedValueOnce(new PluginError({ code: 'unavailable', message: 'The computer is off' }));
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: 'statement-bell', mountNonce: 'statement-bell' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
+          container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), openResource, executeAction: daemon(statements) },
+    });
+    try {
+      await settle();
+      const press = async () => act(async () => { await details.press(await details.getByRole('button', { name: 'Tell me when this gets slow again' })); });
+      await press();
+      await settle();
+      expect(await details.queryByText('The computer is off')).toBeTruthy();
+      await press();
+      await settle();
+      expect(await details.queryByText('The computer is off')).toBeUndefined();
+      expect(openResource).toHaveBeenCalledTimes(2);
+      expect(openResource.mock.calls[1]?.[0]).toMatchObject({ resource: { kind: 'workflow_reading', name: 'Mean time',
+        binding: { inputs: { target: descriptor.target, statementKey: 'q-slow' } } } });
     } finally {
       await details.dispose();
     }

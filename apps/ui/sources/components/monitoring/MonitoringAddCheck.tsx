@@ -19,11 +19,12 @@ export function showAddressCheckSheet(lifetime: ServerAccountScopeLifetime, init
 }
 
 async function addNumberCheck(lifetime: ServerAccountScopeLifetime): Promise<void> {
-  const [{ showCheckNumberPickSheet }, { showViewCheckSheet }] = await Promise.all([
+  const [{ showCheckNumberPickSheet }, { showQualifiedCheckSheet, showViewCheckSheet }] = await Promise.all([
     import('@/components/workflows/checks/CheckNumberPickSheet'),
     import('@/components/workflows/checks/ViewCheckSheet'),
   ]);
   showCheckNumberPickSheet({ lifetime, onPick: ({ artifactId, title }) => showViewCheckSheet({ artifactId, name: title }),
+    onPickPluginReading: choice => showQualifiedCheckSheet({ ...choice, lifetime }),
     onPickScript: (source, once) => fireAndForget(import('@/components/workflows/checks/ScriptCheckSheet')
       .then(({ showScriptCheckSheet }) => showScriptCheckSheet({ source, once, lifetime }))),
     onPickDiscussion: (discussion) => fireAndForget(import('@/components/workflows/checks/DiscussionCheckSheet')

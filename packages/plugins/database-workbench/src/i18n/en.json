@@ -598,6 +598,8 @@
   "plugins.database.insights.sources": "Insight sources",
   "plugins.database.insights.stale": "The database isn’t answering; these are the last numbers Happier saw",
   "plugins.database.insights.statement": "Statement",
+  "plugins.database.insights.statementTime": "How long a statement takes",
+  "plugins.database.insights.tellWhenSlow": "Tell me when this gets slow again",
   "plugins.database.insights.statementGone": "This statement is no longer in the statistics",
   "plugins.database.insights.statementGoneLine": "Statistics restart with postgres and drop rarely used statements. It returns when your apps run it again.",
   "plugins.database.insights.table": "Table",

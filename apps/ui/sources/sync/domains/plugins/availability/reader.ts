@@ -3084,6 +3084,7 @@ function deriveAccountUiProjection(input: Readonly<{
                 scopes: action.scopes, surfaces: action.surfaces, execution,
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
                 ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),
+                ...(action.workflowReading ? { workflowReading: action.workflowReading } : {}),
                 ...(action.slash ? { slash: action.slash } : {}),
                 placementBindings: action.placementBindings, dangerLevel: action.dangerLevel,
                 ...(action.personOnly ? { personOnly: action.personOnly } : {}),

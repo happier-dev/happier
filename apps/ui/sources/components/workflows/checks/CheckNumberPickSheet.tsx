@@ -16,6 +16,7 @@ import { t } from '@/text';
 
 import { CheckDiscussionRows } from './CheckDiscussionRows';
 import { CheckEventRows } from './CheckEventRows';
+import { CheckPluginReadingRows, CheckPluginReadingStep, type OpenedPluginReading, type PluginReadingSelection } from './CheckPluginReadingRows';
 import { CheckScriptRows } from './CheckScriptRows';
 import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 import { useSavedReadingPlaceName } from './useSavedReadingPlaceName';
@@ -27,6 +28,7 @@ type CheckNumberPickSheetProps = Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }> & (Readonly<{
     onPick: (view: HostedDataViewSelection) => void;
+    onPickPluginReading?: (choice: PluginReadingSelection) => void;
     onPickScript: React.ComponentProps<typeof CheckScriptRows>['onPick'];
     onPickDiscussion: React.ComponentProps<typeof CheckDiscussionRows>['onPick'];
     onPickEvent: React.ComponentProps<typeof CheckEventRows>['onPick'];
@@ -34,6 +36,7 @@ type CheckNumberPickSheetProps = Readonly<{
 }> | Readonly<{
     /** Only saved numbers that can be read for any period, with what reads them. */
     onPickReading: (reading: SavedReading) => void;
+    onPickPluginReading?: undefined;
     onPick?: undefined;
     onPickScript?: undefined;
     onPickDiscussion?: undefined;
@@ -55,7 +58,10 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
     const [scripts, setScripts] = React.useState(0);
     const [discussions, setDiscussions] = React.useState(0);
     const [events, setEvents] = React.useState(0);
-    const others = scripts + discussions + events;
+    const [pluginReadings, setPluginReadings] = React.useState(0);
+    const [opened, open] = React.useState<OpenedPluginReading | null>(null);
+    const closeReading = React.useCallback(() => open(null), []);
+    const others = scripts + discussions + events + pluginReadings;
     // Searching needs all of them, so the pages follow each other by themselves.
     React.useEffect(() => {
         if (!loading && !failed && (views === null || nextCursor)) loadPage(nextCursor);
@@ -65,11 +71,17 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
         return () => retirement.dispose();
     }, [lifetime, onClose]);
     React.useEffect(() => {
-        setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: t(`${n}.pickTitle`),
+        // A reading that was opened shows its own question until the person goes back.
+        if (opened) return;
+        setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: t(`${n}.pickTitle`), subtitle: null,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${TEST_ID}.back`, title: t('common.back') }} /> });
-    }, [onClose, setChrome]);
+    }, [onClose, opened, setChrome]);
     const wanted = query.trim().toLocaleLowerCase();
     const shown = (views ?? []).filter(({ title }) => title.toLocaleLowerCase().includes(wanted));
+    if (opened) return <View style={[styles.body, { paddingHorizontal: gutter }]}>
+        <CheckPluginReadingStep opened={opened} lifetime={lifetime} setChrome={setChrome} onBack={closeReading}
+            onPick={selection => { onClose(); props.onPickPluginReading?.(selection); }} />
+    </View>;
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             {views?.length === 0 && !nextCursor && !wanted && others === 0 ? (
@@ -96,6 +108,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                 onPick={event => { onClose(); onPickEvent(event); }} /> : null}
             {onPickScript ? <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
                 onPick={(source, once) => { onClose(); onPickScript(source, once); }} /> : null}
+            {props.onPickPluginReading ? <CheckPluginReadingRows lifetime={lifetime} wanted={wanted} onCount={setPluginReadings} onOpen={open} /> : null}
             {onPickDiscussion ? <CheckDiscussionRows lifetime={lifetime} wanted={wanted} onCount={setDiscussions}
                 onPick={discussion => { onClose(); onPickDiscussion(discussion); }} /> : null}
         </View>

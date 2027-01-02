@@ -5,6 +5,7 @@ import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from './actionIdsSavedQueries.js';
 import type { AccountDataContext } from './accountDataContext.js';
 import { admitConnection, connectionActionContext, listDatabaseConnectionDescriptors } from './connectionRecords.js';
+import { statementCheckInputTypes, statementCheckOptionResources } from './insights/statementCheckOptions.js';
 import { createVerifySavedDatabaseQueryAction, listSavedDatabaseQueriesAction, listSavedDatabaseQueryPage } from './savedQueries.js';
 
 const savedQueryInputType = { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'saved-query' } as const;
@@ -13,7 +14,8 @@ const optionsResourceId = 'saved-query-options';
 const failureDetails = defineProtocolJsonValue();
 
 export const savedQueryInputField = { path: 'savedQuery', title: savedQueryTitle, widget: 'select', inputType: savedQueryInputType } as const;
-export const savedQueryInputTypes = {
+export const databaseInputTypes = {
+    ...statementCheckInputTypes,
     [savedQueryInputType.localId]: {
         title: savedQueryTitle,
         semantic: 'savedDatabaseQuery',
@@ -22,7 +24,8 @@ export const savedQueryInputTypes = {
     },
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;
 
-export const savedQueryOptionResources = {
+export const databaseOptionResources = {
+    ...statementCheckOptionResources,
     [optionsResourceId]: {
         source: 'dynamic', kind: 'config', scope: 'global', execution: { target: 'daemon' }, contentType: 'application/json',
         runtime: {

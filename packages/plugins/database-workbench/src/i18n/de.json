@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "Datenquellen",
   "plugins.database.insights.stale": "Die Datenbank antwortet nicht. Das sind die letzten Werte, die Happier erfasst hat.",
   "plugins.database.insights.statement": "Anweisung",
+  "plugins.database.insights.statementTime": "Wie lange eine Anweisung dauert",
+  "plugins.database.insights.tellWhenSlow": "Sag mir, wenn sie wieder langsam wird",
   "plugins.database.insights.statementGone": "Diese Anweisung erscheint nicht mehr in der Datenbankstatistik.",
   "plugins.database.insights.statementGoneLine": "Beim Neustart von postgres wird die Statistik zurückgesetzt. Selten verwendete Anweisungen fallen auch im laufenden Betrieb aus der Statistik. Führt eine deiner Apps die Anweisung erneut aus, erscheint sie wieder.",
   "plugins.database.insights.table": "Tabelle",

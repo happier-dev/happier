@@ -139,7 +139,23 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
-            if (resource.kind === 'workflow_reading') return unavailable('plugin_surface_resource_open_unavailable');
+            if (resource.kind === 'workflow_reading') {
+                const { accountLifetime } = input;
+                const machineId = input.readMachineId?.();
+                if (!accountLifetime?.isCurrent() || !machineId
+                    || !areServerAccountScopesEqual(accountLifetime.scope, getActiveServerAccountScope())) {
+                    return unavailable('plugin_surface_resource_open_unavailable');
+                }
+                const { showQualifiedCheckSheet } = await import('@/components/workflows/checks/ViewCheckSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                showQualifiedCheckSheet({
+                    source: { kind: 'qualified', binding: resource.binding, machineId },
+                    name: resource.name,
+                    lifetime: accountLifetime,
+                });
+                return null;
+            }
             if (resource.kind === 'artifact' && 'task' in resource) {
                 const serverId = input.deviceScope?.serverId;
                 if (!serverId) return unavailable('plugin_surface_resource_open_unavailable');

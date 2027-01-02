@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "洞察來源",
   "plugins.database.insights.stale": "資料庫沒有回應，目前顯示 Happier 上次取得的數據",
   "plugins.database.insights.statement": "陳述式",
+  "plugins.database.insights.statementTime": "一條陳述式花費多久",
+  "plugins.database.insights.tellWhenSlow": "再次變慢時告訴我",
   "plugins.database.insights.statementGone": "統計資料中已無此陳述式",
   "plugins.database.insights.statementGoneLine": "postgres 重新啟動時會重新收集統計資料，較少使用的陳述式也可能被移除。應用程式再次執行時，該陳述式就會重新出現。",
   "plugins.database.insights.table": "資料表",

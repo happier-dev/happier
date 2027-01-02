@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "Źródła analiz",
   "plugins.database.insights.stale": "Baza danych nie odpowiada. Pokazujemy ostatnie dane odczytane przez Happier.",
   "plugins.database.insights.statement": "Instrukcja",
+  "plugins.database.insights.statementTime": "Ile trwa instrukcja",
+  "plugins.database.insights.tellWhenSlow": "Powiadom mnie, gdy znów zwolni",
   "plugins.database.insights.statementGone": "Tej instrukcji nie ma już w statystykach",
   "plugins.database.insights.statementGoneLine": "Statystyki są resetowane po ponownym uruchomieniu PostgreSQL, a rzadko używane instrukcje są z nich usuwane. Instrukcja pojawi się ponownie, gdy wykonają ją Twoje aplikacje.",
   "plugins.database.insights.table": "Tabela",

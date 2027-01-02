@@ -592,6 +592,8 @@
   "plugins.database.insights.sources": "Sources des constats",
   "plugins.database.insights.stale": "La base de données ne répond pas. Voici les dernières données obtenues par Happier.",
   "plugins.database.insights.statement": "Instruction",
+  "plugins.database.insights.statementTime": "Le temps que prend une instruction",
+  "plugins.database.insights.tellWhenSlow": "Me prévenir quand elle redevient lente",
   "plugins.database.insights.statementGone": "Cette instruction ne figure plus dans les statistiques",
   "plugins.database.insights.statementGoneLine": "Les statistiques sont réinitialisées au redémarrage de postgres et écartent les instructions peu utilisées. Cette instruction réapparaîtra quand vos applications l’exécuteront de nouveau.",
   "plugins.database.insights.table": "Table",
