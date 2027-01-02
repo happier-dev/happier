@@ -2272,6 +2272,59 @@ describe.each(["read first", "write first", "refresh during write", "no refresh"
   });
 });
 
+it.each(["no edit", "parked edit"] as const)(
+  "holds the active deletion across two owned rows and recovers a %s", async scenario => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const removal = createDeferred<Response>();
+    const first = plainComment("first", "First owned comment", 1);
+    const second = plainComment("second", "Second owned comment", 2);
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      if (init?.method === "DELETE") return removal.promise;
+      return Response.json({ ...openReview, nextBeforeSeq: null, comments: [second, first] });
+    });
+    const row = (id: string) => panel.querySelector<HTMLElement>(`[data-comment-thread="${id}"]`);
+    const confirmation = (id: string) => row(id)?.querySelector<HTMLButtonElement>("[data-danger]");
+    const edit = '[data-comment-draft="edit"]';
+    const withdrawn = () => panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-edit"]');
+    try {
+      mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+        encrypted: false, storage: null, signal: controller.signal });
+      await vi.waitFor(() => expect(row(first.id)).not.toBeNull());
+      if (scenario === "parked edit") {
+        clickButton(row(first.id)!, "Edit");
+        typeIn(row(first.id)!, edit, "Text from the first edit");
+        clickButton(row(second.id)!, "Edit");
+      }
+      clickButton(row(first.id)!, "Delete");
+      confirmation(first.id)!.click();
+      await vi.waitFor(() => expect(fetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1));
+
+      if (scenario === "no edit") {
+        clickButton(row(second.id)!, "Delete");
+        expect.soft(confirmation(first.id)).toBeDefined();
+        expect.soft(confirmation(second.id)).toBeNull();
+        expect.soft([...row(first.id)!.querySelectorAll("button")].some(button => button.textContent === "Edit")).toBe(false);
+      }
+      removal.resolve(Response.json({ success: true }));
+      await vi.waitFor(() => expect(row(first.id)).toBeNull());
+      if (scenario === "parked edit") {
+        expect(withdrawn()?.readOnly).toBe(true);
+        expect(withdrawn()?.value).toBe("Text from the first edit");
+        expect(withdrawn()?.parentElement?.textContent).toContain("Copy");
+        clickButton(row(second.id)!, "Cancel");
+      } else {
+        expect(withdrawn()).toBeNull();
+      }
+      clickButton(row(second.id)!, "Delete");
+      expect(confirmation(second.id)?.disabled).toBe(false);
+      expect(fetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+    } finally {
+      controller.abort();
+    }
+  },
+);
+
 it("does not restore a deleted comment from a duplicate earlier-page read", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();

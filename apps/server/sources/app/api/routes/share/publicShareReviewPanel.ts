@@ -581,7 +581,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     const result = await client.remove(comment.id);
                     if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
                     comments = comments.filter(entry => entry.id !== comment.id);
-                    discardEdit(comment.id);
+                    keepWithdrawnEdit(comment.id, comment.opened?.text);
                     keepWithdrawnReply(comment.id);
                     deleting = null;
                     return true;
@@ -611,7 +611,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     render();
                     focusDraft('edit');
                 }),
-                    listButton('Delete', () => { deleting = comment.id; render(); }));
+                    writeButton('Delete', () => { deleting = comment.id; render(); }));
             }
         }
         if (!root) renderReply(comment, node);
