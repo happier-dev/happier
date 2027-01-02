@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/plugin-ui';
 
 import type { AppFeature } from './appMap.js';
-import { capitalised, isRedTest, pictureWords, sayOf, testResultWords, worksWhenPieces, type AppMapClock } from './appMapWords.js';
+import { capitalised, isRedTest, pictureWords, testResultWords, worksWhenPieces, type AppMapClock } from './appMapWords.js';
 import { AppPicture, InkWash, type AppPictures } from './AppPicture.js';
 import { useRoom } from './AppMapView.js';
 import type { QaVerdictRun } from './overview.js';
@@ -98,7 +98,7 @@ function FeatureTests({ feature, clock, onOpenTest }: Readonly<{ feature: AppFea
                 {tests.map((entry, index) => {
                     const { test, path } = entry;
                     const failure = test ? failureWords(t, test) : null;
-                    const missing = test ? null : sayOf(feature) === 'unread' ? t('plugins.qa.map.test.unread', '{file} can’t be read in this project', { file: path })
+                    const missing = test ? null : entry.unavailable === 'unread' ? t('plugins.qa.map.test.unread', '{file} can’t be read in this project', { file: path })
                         : t('plugins.qa.map.test.moved', 'It was moved or renamed');
                     const result = testResultWords(t, entry, clock);
                     return <Fragment key={path}>
@@ -156,7 +156,7 @@ export function AppFeaturePage(props: AppFeaturePageProps): ReactElement {
             {under === null ? null : <View style={{ marginTop: 10 }}><HappierText variant="meta" tone="muted">{under}</HappierText></View>}
         </View>
     );
-    const moved = feature.tests.filter(({ test }) => test === undefined);
+    const moved = feature.tests.filter(entry => entry.unavailable === 'moved');
     const side = (
         <View style={{ gap: PAGE.sideGap }}>
             {page.notReached !== undefined ? <Note testID="qa.feature.notReached">

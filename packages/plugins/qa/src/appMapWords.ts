@@ -11,7 +11,6 @@ const SPOKEN: readonly AppFeatureSay[] = ['failed', 'no_test', 'moved', 'unread'
 const SLOT = '\u0001';
 
 export function sayOf({ state, tests }: AppFeature): AppFeatureSay | null {
-    if (state === 'not_reached') return tests.length === 0 ? 'no_test' : null;
     // A test can also be running or flaky; only one that never ran is said to have not run.
     if (state === 'not_run') return tests.some(({ test }) => test?.status === undefined || test.status === 'not_run') ? 'not_run' : null;
     return state === 'passed' ? null : state;

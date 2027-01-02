@@ -9,7 +9,7 @@ import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 
 import type { AppMapReadResult } from './appMapReadContract.js';
 import { renderSurface } from './QaPage.js';
-import { answerQaRead, fileRow, NOW, projectRow, type QaHostFixture } from './qaFixtures.testSupport.js';
+import { answerQaRead, fileRow, NOW, projectRow, run, type QaHostFixture } from './qaFixtures.testSupport.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,8 +46,8 @@ const LEDGER: QaHostFixture = {
 };
 
 /** The page as the App mounts it. Only the host answers for somebody else: Home, and the computer with the checkout. */
-async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult | Promise<AppMapReadResult>, subPath = '') {
-    const host = { fixture: LEDGER, answer, partialProjectList: false };
+async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult | Promise<AppMapReadResult>, subPath = '', qa: QaHostFixture = LEDGER) {
+    const host = { fixture: qa, answer, partialProjectList: false };
     const reads: { workspaceId: string; pictures?: string[] }[] = [];
     const openNewSession = vi.fn(() => ({ opened: true }));
     const executeAction = (async (action: unknown, input: never, options?: Parameters<UiHost['executeAction']>[2]) => {
@@ -137,6 +137,37 @@ it('shows a missing linked test as unreadable when the Project catalog is incomp
     host.partialProjectList = true;
     await again();
     await vi.waitFor(() => expect(label()).toContain('Its test can’t be read'));
+});
+
+it('keeps linked verdicts and missing-file status when the feature itself was not reached', async () => {
+    const red = fileRow('search', 'test');
+    const green = fileRow('filter', 'test');
+    const missing = fileRow('missing', 'test');
+    const linked = page('find', {
+        notReached: 'Owner required',
+        tests: [red, green, missing].map(({ path }) => ({ path, title: path })),
+    });
+    const { host, again } = await open(answerWith([linked]), '', {
+        ...LEDGER, files: { '/work/ledger': [red, green] },
+        branches: { '/work/ledger': 'main' },
+        fileRuns: { '/work/ledger': { [red.workflow]: run('red', 'failed', 60), [green.workflow]: run('green', 'succeeded', 120) } },
+        results: { red: { purpose: 'test', outcome: 'failed' }, green: { purpose: 'test', outcome: 'passed' } },
+    });
+    await openMap();
+    await vi.waitFor(() => expect(byId('qa.map.find')?.textContent).toContain('Owner required'));
+    expect(byId('qa.map.find')?.textContent).toContain('Test failed');
+    await press('qa.map.find');
+
+    const row = (path: string) => byId(`qa.feature.test.${path}`)?.textContent;
+    await vi.waitFor(() => expect(byId('qa.feature.notReached')?.textContent).toContain('Owner required'));
+    expect(row(red.path)).toContain('Failed today');
+    expect(row(green.path)).toContain('Passed today');
+    expect(row(missing.path)).toContain('It was moved or renamed');
+    host.partialProjectList = true;
+    await again();
+    await vi.waitFor(() => expect(row(missing.path)).toContain('can’t be read in this project'));
+    expect(row(red.path)).toContain('Failed today');
+    expect(row(green.path)).toContain('Passed today');
 });
 
 it('says that the files can’t be read, never that nobody has gone through the app, and reads again when asked', async () => {

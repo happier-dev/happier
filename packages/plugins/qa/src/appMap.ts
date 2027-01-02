@@ -3,8 +3,10 @@ import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 import { isRed, repositoryTestKey, type QaProject } from './overview.js';
 import type { QaTest } from './qaTests.js';
 
-export type AppFeatureState = 'passed' | 'failed' | 'not_run' | 'no_test' | 'unread' | 'moved' | 'not_reached';
-export type AppFeatureTest = Readonly<{ path: string; title: string; test?: QaTest }>;
+export type AppFeatureState = 'passed' | 'failed' | 'not_run' | 'no_test' | 'unread' | 'moved';
+export type AppFeatureTest = Readonly<{ path: string; title: string } & (
+    { test: QaTest; unavailable?: never } | { test?: never; unavailable: 'unread' | 'moved' }
+)>;
 export type AppFeature = Readonly<{ page: AppFeaturePageV1; project: QaProject; state: AppFeatureState; tests: readonly AppFeatureTest[] }>;
 export type AppMapGroup = Readonly<{ name?: string; features: readonly AppFeature[] }>;
 export type AppMap = Readonly<{
@@ -37,6 +39,7 @@ export function buildAppMap({ project, pages, tests, testsComplete, unreadable, 
     const groups = new Map<string | undefined, { order: number; features: AppFeature[] }>();
     const notReached: AppFeature[] = [];
     for (const page of pages) {
+        const unavailable = testsComplete ? 'moved' : 'unread';
         let missing = false;
         let failed = false;
         let allPassed = true;
@@ -44,21 +47,20 @@ export function buildAppMap({ project, pages, tests, testsComplete, unreadable, 
             const test = byPath.get(link.path);
             if (!test) {
                 missing = true;
-                return link;
+                return { ...link, unavailable };
             }
             failed ||= isRed(test.status);
             allPassed &&= test.status === 'passed';
             return { ...link, test };
         });
         let state: AppFeatureState;
-        if (page.notReached !== undefined) state = 'not_reached';
-        else if (!links.length) state = 'no_test';
+        if (!links.length) state = 'no_test';
         else if (failed) state = 'failed';
-        else if (missing) state = testsComplete ? 'moved' : 'unread';
+        else if (missing) state = unavailable;
         else state = allPassed ? 'passed' : 'not_run';
 
         const feature: AppFeature = { page, project, state, tests: links };
-        if (state === 'not_reached') {
+        if (page.notReached !== undefined) {
             notReached.push(feature);
             continue;
         }

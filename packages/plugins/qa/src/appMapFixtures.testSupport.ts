@@ -20,13 +20,14 @@ export function ledgerTest(name: string, title: string, status: QaTest['status']
 
 export function ledgerFeature(name: string, title: string, state: AppFeatureState, page: Partial<AppFeaturePageV1> = {}, tests?: readonly QaTest[]): AppFeature {
     const found = tests ?? (state === 'passed' || state === 'failed' || state === 'not_run' ? [ledgerTest(name, `${title} works`, state)] : []);
-    const named = state === 'moved' || state === 'unread' ? [{ path: `.happier/workflows/${name}.yaml`, title: `${title} works` }]
+    const named: AppFeature['tests'] = state === 'moved' || state === 'unread'
+        ? [{ path: `.happier/workflows/${name}.yaml`, title: `${title} works`, unavailable: state }]
         : found.map(test => ({ path: test.path!, title: test.title, test }));
     return { project: LEDGER, state, tests: named, page: { name, title, way: [], picture: { file: `${name}.png`, date: '2025-12-28' },
         ...page, tests: named.map(({ path, title }) => ({ path, title })) } };
 }
 
-export const NOT_REACHED = ledgerFeature('plan', 'Change your plan', 'not_reached', {
+export const NOT_REACHED = ledgerFeature('plan', 'Change your plan', 'no_test', {
     notReached: 'only the owner sees it, and the account signed in was ledger-dev.', way: ['Open Settings in the side column', 'Choose Plan'] });
 
 export const LEDGER_MAP: AppMap = {
