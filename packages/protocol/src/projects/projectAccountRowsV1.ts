@@ -239,7 +239,9 @@ export const ProjectAccountRowMutationResponseV1Schema = createAnswerReadSchema(
     z.strictObject({ status: z.literal('updated'), rows: z.array(ProjectAccountRowV1Schema), cursor: RevisionSchema }), ProjectAccountRowFailureV1Schema,
 ])));
 export type ProjectAccountRowMutationResponseV1 = z.infer<typeof ProjectAccountRowMutationResponseV1Schema>;
-export const ProjectAccountRowChangeHintV1Schema = lazyDefinition(() => z.strictObject({ projectAccountRow: z.literal(true), key: ProjectAccountRowKeyV1Schema, revision: RevisionSchema }));
+export const ProjectAccountRowChangeHintV1Schema = lazyDefinition(() => z.strictObject({
+    projectAccountRow: z.literal(true), key: exactAnswerPart(ProjectAccountRowKeyV1Schema), revision: RevisionSchema,
+}));
 
 const projectAccountRowChangeHintAnswer = answerReader(ProjectAccountRowChangeHintV1Schema);
 
