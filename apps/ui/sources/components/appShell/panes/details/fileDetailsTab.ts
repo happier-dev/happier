@@ -44,6 +44,11 @@ export function workspaceFileDetailsTabKey(path: string, rootPath?: string, scop
     return resolveFileDetailsAddress(path, rootPath, scopeId).key;
 }
 
+/** An external root keeps its own address when a Session opens an in-folder file. */
+export function isScopeRelativeFileDetailsTabKey(key: string): boolean {
+    return key.startsWith('file:');
+}
+
 function resolveFileDetailsAddress(path: string, rootPath?: string, scopeId?: string) {
     const root = normalizeWorkspaceRootPathV1(rootPath);
     if (!root) return { key: `file:${path}`, rootPath: undefined };

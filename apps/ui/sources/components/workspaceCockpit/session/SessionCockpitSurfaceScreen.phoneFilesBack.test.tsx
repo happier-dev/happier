@@ -87,6 +87,12 @@ vi.mock('@react-navigation/native', async importOriginal => {
 await prepareSessionFilesViewTestkit();
 await import('./SessionCockpitShell');
 
+function scmCaptureSourceKind(payload: unknown): unknown {
+    if (!payload || typeof payload !== 'object' || !('source' in payload)) return undefined;
+    const source = payload.source;
+    return source && typeof source === 'object' && 'kind' in source ? source.kind : undefined;
+}
+
 function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     return nodes.some(node => {
         for (let ancestor: ReactTestInstance | null = node; ancestor; ancestor = ancestor.parent) {
@@ -96,7 +102,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'address-file-draft', 'window-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'blame', 'blame-turn', 'blame-unavailable', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'address-file-draft', 'window-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files', 'resize-review-draft', 'review-root-draft', 'review-subfolder-draft', 'review-turn-draft', 'review-session-draft', 'chat-link-draft'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -109,12 +115,20 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
     onTestFinished(() => { setPreferredLanguageFromSettings(previousLanguage); });
 
     const rootPath = '/tmp/repo';
+    const fromResizedPane = entry === 'resize-review-draft';
+    const turnId = 'phone-review-turn';
+    const reviewComparison = entry === 'review-turn-draft' ? { kind: 'turnCheckpoint' as const, turnId }
+        : entry === 'review-session-draft' ? { kind: 'session' as const } : null;
+    const fromReview = fromResizedPane || entry === 'review-root-draft' || entry === 'review-subfolder-draft' || reviewComparison !== null;
+    const fromChatWithDraft = entry === 'chat-link-draft';
+    const phoneDraft = fromReview || fromChatWithDraft;
+    const sessionRootPath = entry === 'review-subfolder-draft' ? `${rootPath}/app` : rootPath;
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const resize = entry === 'split-files';
     const retainedFileDraft = entry === 'retained-file-draft';
     const windowFileDraft = entry === 'window-file-draft';
     const addressFileDraft = entry === 'address-file-draft' || windowFileDraft;
-    const resizeDraft = entry === 'resize-file-draft' || retainedFileDraft || addressFileDraft;
+    const resizeDraft = fromResizedPane || entry === 'resize-file-draft' || retainedFileDraft || addressFileDraft;
     const reloadFromWide = entry === 'wide-reload-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
@@ -124,12 +138,15 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         onTestFinished(installReactDomPortalBoundaryForTests().restore);
         setViewportWidth(1440);
     }
-    const fileName = addressFileDraft ? 'a.md' : entry === 'retained' ? 'untracked.txt' : fromChat || resizeDraft ? 'note-a.txt' : 'README.md';
-    const filePath = fromChat ? `notes/${fileName}` : fileName;
+    const fileName = phoneDraft ? 'a.txt' : addressFileDraft ? 'a.md' : entry === 'retained' ? 'untracked.txt' : fromChat || resizeDraft ? 'note-a.txt' : 'README.md';
+    const filePath = phoneDraft ? `shared/${fileName}` : fromChat ? `notes/${fileName}` : fileName;
+    const reviewPath = entry === 'review-subfolder-draft' ? `app/${filePath}` : filePath;
+    const directory = phoneDraft ? 'shared' : fromChat ? 'notes' : null;
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
     const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
-    const paths = resize ? ['note-a.txt', 'note-b.txt'] : entry === 'clean' || fromChat ? [] : [fileName];
-    const snapshot = fileViewSnapshot({ rootPath, isRepo: entry !== 'blame-unavailable', capabilities: { readStash: entry === 'stash', readDiffFile: resize, readBlame: entry === 'blame' }, entries: paths.map(path => ({
+    const paths = phoneDraft ? [reviewPath] : resize ? ['note-a.txt', 'note-b.txt'] : entry === 'clean' || fromChat ? [] : [fileName];
+    const { readScmSnapshotCounts } = await import('@/scm/refresh/scmEntriesDemand');
+    const snapshot = fileViewSnapshot({ rootPath, isRepo: entry !== 'blame-unavailable', capabilities: { readStash: entry === 'stash', readDiffFile: resize || fromReview, readBlame: entry === 'blame' || entry === 'blame-turn' }, entries: paths.map(path => ({
         path,
         ...(entry === 'retained'
             ? { kind: 'untracked', includeStatus: '?', pendingStatus: '?' }
@@ -137,22 +154,32 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
         stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: entry === 'retained' ? 0 : 1, isBinary: false },
     })) });
+    const { ScmComparisonSchema } = await import('@happier-dev/protocol/scm');
+    const capturedComparison = reviewComparison && ScmComparisonSchema.parse({
+        id: 'phone-review-evidence',
+        source: reviewComparison.kind === 'turnCheckpoint' ? { ...reviewComparison, sessionId: 's1', evidenceMode: 'reconciled' }
+            : { ...reviewComparison, sessionId: 's1' },
+        repository: { rootPath },
+        endpoints: {},
+        inventory: { state: 'complete', reasons: [], files: [{
+            path: reviewPath, changeKind: 'modified', binary: false, generated: false, lockfile: false, occurrences: [],
+            evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-old note\n+new note\n' },
+        }] },
+    });
     const fixture = await createSessionFilesViewFixture({
-        serverUrl: 'https://phone-intents.test',
-        serverIdentityId: 'srv_phone_intents',
-        rootPath,
-        settings: resizeDraft ? { featureToggles: { 'files.editor': true }, filesEditorWebMonacoEnabled: true, filesEditorAutoSave: false, ...(addressFileDraft ? { markdownDefaultEditMode: 'raw' } : {}) } : undefined,
+        serverUrl: phoneDraft ? `https://${entry}.test` : 'https://phone-intents.test',
+        serverIdentityId: phoneDraft ? `srv_${entry.replaceAll('-', '_')}` : 'srv_phone_intents',
+        rootPath: sessionRootPath,
+        settings: resizeDraft || phoneDraft ? { featureToggles: { 'files.editor': true }, filesEditorWebMonacoEnabled: true, filesEditorAutoSave: false, ...(addressFileDraft ? { markdownDefaultEditMode: 'raw' } : {}) } : undefined,
         rpc: request => {
             if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) {
-                return { success: true, content: Buffer.from('Session note contents').toString('base64') };
+                return { success: true, content: Buffer.from(phoneDraft ? 'Session note contents\nSecond disk line' : 'Session note contents').toString('base64') };
             }
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
-                const entries = fromChat
-                    ? typeof request.payload === 'object' && request.payload !== null
-                        && 'path' in request.payload && String(request.payload.path).endsWith('/notes')
-                        ? [{ name: fileName, type: 'file' }, { name: 'note-b.txt', type: 'file' }]
-                        : [{ name: 'notes', type: 'directory' }]
-                    : [{ name: fileName, type: 'file' }];
+                const entries = directory && typeof request.payload === 'object' && request.payload !== null
+                    && 'path' in request.payload && !String(request.payload.path).endsWith(`/${directory}`)
+                    ? [{ name: directory, type: 'directory' }]
+                    : [{ name: fileName, type: 'file' }, ...(fromChat ? [{ name: 'note-b.txt', type: 'file' }] : [])];
                 return { success: true, truncated: false, entries };
             }
             if (request.method === RPC_METHODS.SCM_STASH_LIST) return { success: true, stashes: [
@@ -162,8 +189,19 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
             if (request.method === RPC_METHODS.SCM_STASH_SHOW) return { success: true, diff: [
                 'diff --git a/old.md b/README.md', 'similarity index 100%', 'rename from old.md', 'rename to README.md', '',
             ].join('\n') };
-            if (request.method === 'scm.status.snapshot') return { success: true, snapshot };
-            if (resize && request.method === RPC_METHODS.SCM_DIFF_FILE) {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                if (!fromReview) return { success: true, snapshot };
+                const asked = request.payload as Readonly<{ detail?: string; entriesPage?: unknown }>;
+                return { success: true, snapshot: asked.detail === 'summary' ? readScmSnapshotCounts(snapshot)
+                    : asked.entriesPage ? { ...snapshot, entriesPage: { totalFiles: paths.length, nextCursor: null } } : snapshot };
+            }
+            if (capturedComparison && request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
+                && scmCaptureSourceKind(request.payload) === capturedComparison.source.kind) {
+                return { success: true, comparison: capturedComparison,
+                    metadata: { sourceKey: capturedComparison.id, source: capturedComparison.source },
+                    page: { totalFiles: 1, nextCursor: null } };
+            }
+            if ((resize || fromReview) && request.method === RPC_METHODS.SCM_DIFF_FILE) {
                 return { success: true, diff: '@@ -1 +1 @@\n-old note\n+new note\n' };
             }
             return { success: true, exists: true, kind: 'file', sizeBytes: 16 };
@@ -176,10 +214,16 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         if (resize || resizeDraft) setViewportWidth(390);
     });
     fixture.setSnapshot(snapshot);
-    if (fromChat) {
+    if (reviewComparison?.kind === 'turnCheckpoint' || entry === 'blame-turn') {
+        fixture.storage.setState(({ sessions }) => ({
+            sessions: { ...sessions, s1: { ...sessions.s1, latestTurnId: turnId, latestTurnStatus: 'completed' } },
+        }));
+    }
+    if (fromChat || fromChatWithDraft) {
         fixture.storage.getState().applyMessages('s1', [{
             id: 'notes-message', localId: null, createdAt: Date.now(), role: 'agent', isSidechain: false,
-            content: [{ type: 'text', text: '[Note A](./notes/note-a.txt) and [Note B](./notes/note-b.txt)',
+            content: [{ type: 'text', text: fromChatWithDraft
+                ? `[Draft file](./${filePath}:2)` : '[Note A](./notes/note-a.txt) and [Note B](./notes/note-b.txt)',
                 uuid: 'notes-reply', parentUUID: null }],
         }]);
     }
@@ -204,7 +248,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         vi.stubGlobal('removeEventListener', browser.window.removeEventListener.bind(browser.window));
         onTestFinished(() => { vi.unstubAllGlobals(); });
     }
-    if (resizeDraft) {
+    if (resizeDraft || phoneDraft) {
         // The test DOM cannot run the external AMD engine. Use the real fallback editor.
         window.require = Object.assign((_dependencies: unknown, _loaded: unknown, fail: (error: Error) => void) => {
             fail(new Error('Monaco assets are unavailable in the test DOM'));
@@ -216,6 +260,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
     registerWorkspaceRouteContext(key => {
         if (key === './(app)/index.tsx' || key === './(app)/sessions.tsx') return { WorkspaceRouteBody: () => null };
         if (key === './(app)/boards/[boardId].tsx') return import('@/app/(app)/boards/[boardId]');
+        if (key === './(app)/files/captured.tsx') return import('@/app/(app)/files/captured');
         if (key === './(app)/session/[id]/files.tsx') return import('@/app/(app)/session/[id]/files');
         throw new Error(`Unexpected workspace route: ${key}`);
     });
@@ -287,7 +332,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
                 // The header measures each of its pieces separately from its available width.
                 const inHeader = (node: typeof host | null): boolean => node !== null
                     && (node.props.testID === 'file-details-header.root' || inHeader(node.parent));
-                const width = resizeDraft && inHeader(host.parent) ? 100 : viewport.width;
+                const width = (resizeDraft || phoneDraft) && inHeader(host.parent) ? 100 : viewport.width;
                 invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width, height: viewport.height } } });
             }
         });
@@ -306,9 +351,10 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
             expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
             expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:browse'))).toBe(true);
         });
-        if (fromChat) {
-            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('repository-tree-row-notes'))).toBe(true));
-            await screen.pressByTestIdAsync('repository-tree-row-notes');
+        if (directory) {
+            const directoryRow = `repository-tree-row-${directory}`;
+            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(directoryRow))).toBe(true));
+            await screen.pressByTestIdAsync(directoryRow);
             await settle();
         }
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true));
@@ -371,6 +417,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
     if (resizeDraft) {
+        const paneTab = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
         const addresses = {
             file: (path: string) => `/session/s1?details=file&path=${path}&fileOpenAs=preview`,
             restore: (path: string) => `/session/s1?details=file&path=${path}&fileView=edit`,
@@ -526,6 +573,36 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         await act(async () => { setViewportWidth(390); });
         await settle();
         await expectDraft(wideDraft);
+        if (fromResizedPane) {
+            expect(workspace.state.tabs[paneTab]?.target).toMatchObject({ kind: 'session', params: { details: 'file', path: filePath } });
+            await screen.pressByTestIdAsync('session-cockpit-tab-git');
+            await settle();
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-rightpanel-git-open-review')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+            await settle();
+            await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('details')).toBe('scmReview'));
+            const reviewHref = window.location.href;
+            const row = `scm-change-row-${toTestIdSafeValue(reviewPath)}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+            const { DiffFileActionsMenu } = await import('@/components/ui/code/diff/DiffFileActionsMenu');
+            const menu = () => screen.findAllByType(DiffFileActionsMenu).find(node => node.props.filePath === reviewPath);
+            await vi.waitFor(() => expect(menu()?.props.onOpenFile).toBeTypeOf('function'));
+            await act(async () => { menu()!.props.onOpenFile(); });
+            await settle();
+            await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath));
+            expect(workspace.state.groups[workspace.state.focusedGroupId].activeTabId).toBe(paneTab);
+            const { readActiveFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+            await vi.waitFor(() => expect(readActiveFileViewActionOwner()).toMatchObject({ mode: 'changes', changesScope: { kind: 'workingTree' } }));
+            await screen.pressByTestIdAsync('session-header-back');
+            await settle();
+            expect(window.location.href).toBe(reviewHref);
+            expect(workspace.state.tabs[paneTab]?.target.kind).toBe('session');
+            await act(async () => { workspace.activateTab(workspace.state.focusedGroupId, paneTab); });
+            await settle();
+            if (!editor()) await act(async () => { const action = edit(); if (action?.kind === 'edit') action.onPress(); });
+            await expectDraft(wideDraft);
+            return;
+        }
         const phoneDraft = 'A second unsaved edit from the phone layout';
         await typeDraft('First narrow edit');
         await typeDraft(phoneDraft);
@@ -717,7 +794,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
 
     await openFiles();
 
-    if (entry === 'blame' || entry === 'blame-unavailable') {
+    if (entry === 'blame' || entry === 'blame-turn' || entry === 'blame-unavailable') {
         const openFileMenu = async () => {
             const row = screen.findAllHostsByTestId(fileRowTestId).find(host => typeof host.props.onLongPress === 'function');
             if (!row) throw new Error('Expected the Files row to handle a long press');
@@ -740,13 +817,32 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
             await vi.waitFor(() => expect(readActiveFileViewActionOwner(), visit).toMatchObject({ blame: true, blameAvailable: true }));
             expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath);
         };
-        await openWithBlame('first open');
+        if (entry === 'blame-turn') {
+            const { buildSessionDetailsHref } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+            await act(async () => { workspace.openHref(buildSessionDetailsHref({
+                sessionId: 's1', serverId: fixture.home.id,
+                details: { kind: 'file', path: filePath, openAs: 'preview', view: 'changes',
+                    changes: { kind: 'turnCheckpoint', turnId } },
+            }), { retainSourceTab: true }); });
+            expect(new URL(window.location.href).pathname).toBe('/session/s1/details');
+            await settle();
+            await vi.waitFor(() => expect(readActiveFileViewActionOwner()).toMatchObject({
+                mode: 'changes', changesScope: { kind: 'turn', turnId },
+            }));
+        } else {
+            await openWithBlame('first open');
+        }
         const fileTabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
         await act(async () => { await readActiveFileViewActionOwner()?.set({ blame: false }); });
         await vi.waitFor(() => expect(readActiveFileViewActionOwner()?.blame).toBe(false));
         await screen.pressByTestIdAsync('session-cockpit-tab-chat');
         await settle();
         await openFiles();
+        if (entry === 'blame-turn') {
+            expect(workspace.state.tabs[fileTabId]?.target).toMatchObject({
+                kind: 'sessionDetails', params: { details: 'file', comparison: 'turnCheckpoint', turnId },
+            });
+        }
         await openWithBlame('reopen in the retained tab');
         expect(workspace.state.groups[workspace.state.focusedGroupId].activeTabId).toBe(fileTabId);
         return;
@@ -759,6 +855,109 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         expect(fileUrl.pathname).toBe('/session/s1/details');
         expect(fileUrl.searchParams.get('path')).toBe(filePath);
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
+
+        if (phoneDraft) {
+            const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+            const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+            const { FileEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
+            const activeTab = () => workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId];
+            const originalFileTab = activeTab();
+            expect(originalFileTab.target.kind).toBe('sessionDetails');
+            const header = () => screen.findAllByType(FilePageHeader).find(node => isPresented([node]));
+            const field = () => screen.findAllByType(MonacoFallbackSurface).find(node => isPresented([node]));
+            const editor = () => screen.findAllByType(FileEditorPanel).find(node => isPresented([node]));
+            const edit = async () => {
+                await vi.waitFor(() => expect(header()?.props.edit?.kind).toBe('edit'));
+                await act(async () => { header()!.props.edit.onPress(); });
+                await settle();
+            };
+            await edit();
+            await vi.waitFor(() => expect(field()).toBeDefined());
+            const unsaved = 'Unsaved in the phone Files editor\nSecond line';
+            await act(async () => { field()!.props.onChangeText(unsaved); });
+            await vi.waitFor(() => expect(editor()?.props.editorRef.current?.getValue()).toBe(unsaved));
+
+            if (reviewComparison) {
+                await screen.pressByTestIdAsync('session-cockpit-tab-git');
+                await settle();
+                const { buildSessionDetailsHref } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+                await act(async () => { workspace.openHref(buildSessionDetailsHref({
+                    sessionId: 's1', serverId: fixture.home.id, details: { kind: 'scmReview', comparison: reviewComparison, view: 'files' },
+                })); });
+                await settle();
+                await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('comparison'), window.location.href).toBe(reviewComparison.kind));
+            } else if (fromReview) {
+                await screen.pressByTestIdAsync('session-cockpit-tab-git');
+                await settle();
+                await vi.waitFor(() => expect(screen.findHostByTestId('session-rightpanel-git-open-review')).not.toBeNull());
+                await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+                await settle();
+                await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('details')).toBe('scmReview'));
+            } else {
+                await screen.pressByTestIdAsync('session-cockpit-tab-chat');
+                await settle();
+                await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+            }
+            const origin = activeTab();
+            const originHref = window.location.href;
+
+            if (reviewComparison) {
+                const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+                const picker = () => screen.findAllByType(DropdownMenu)
+                    .find(node => node.props.testID === 'scm-comparison-file-picker' && isPresented([node]));
+                await vi.waitFor(async () => {
+                    await settle();
+                    expect(picker()?.props.itemSource?.indexById.has(reviewPath)).toBe(true);
+                });
+                await act(async () => { picker()!.props.onSelect(reviewPath); });
+            } else if (fromReview) {
+                const safePath = toTestIdSafeValue(reviewPath);
+                const row = `scm-change-row-${safePath}`;
+                await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+                if (entry === 'review-root-draft') {
+                    const { DiffFileActionsMenu } = await import('@/components/ui/code/diff/DiffFileActionsMenu');
+                    const menu = () => screen.findAllByType(DiffFileActionsMenu).find(node => node.props.filePath === reviewPath);
+                    await vi.waitFor(() => expect(menu()?.props.onOpenFile).toBeTypeOf('function'));
+                    await act(async () => { menu()!.props.onOpenFile(); });
+                } else {
+                    await screen.pressByTestIdAsync(row);
+                    const menu = `diff-file-menu:${reviewPath}`;
+                    await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(menu))).toBe(true));
+                    await screen.pressByTestIdAsync(menu);
+                    await settle();
+                    await screen.pressByTestIdAsync('diff-file-open');
+                }
+            } else {
+                const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+                const message = () => screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('[Draft file]'));
+                await vi.waitFor(() => expect(message()).toBeDefined());
+                await act(async () => { message()!.props.onLinkPress(`./${filePath}:2`); });
+            }
+            await settle();
+            const address = () => new URL(window.location.href).searchParams;
+            await vi.waitFor(() => expect(address().get('path')).toBe(fromReview ? reviewPath : filePath));
+            expect(activeTab().id).toBe(originalFileTab.id);
+            if (fromReview) {
+                expect(address().get('fileView')).toBe('changes');
+                expect(address().get('comparison')).toBe(reviewComparison?.kind ?? 'workingTree');
+            }
+            if (fromChatWithDraft) expect(address().get('startLine')).toBe('2');
+            const { readActiveFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+            await vi.waitFor(() => expect(readActiveFileViewActionOwner()?.mode).toBe(fromReview ? 'changes' : 'view'));
+            if (reviewComparison) {
+                const scope = reviewComparison.kind === 'turnCheckpoint' ? { kind: 'turn', turnId } : { kind: 'session' };
+                await vi.waitFor(() => expect(readActiveFileViewActionOwner()?.changesScope).toEqual(scope));
+            }
+            await screen.pressByTestIdAsync('session-header-back');
+            await settle();
+            expect(activeTab().id).toBe(origin.id);
+            expect(window.location.href).toBe(originHref);
+            await act(async () => { workspace.activateTab(workspace.state.focusedGroupId, originalFileTab.id); });
+            await settle();
+            if (!editor()) await edit();
+            await vi.waitFor(() => expect(editor()?.props.editorRef.current?.getValue()).toBe(unsaved));
+            return;
+        }
 
         if (entry === 'message-link') {
             // Files is the page this Session showed last; the link names a message, so the chat opens.

@@ -393,7 +393,9 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
 });
 
 const selectRetainedSessionDetailsBack = (instance: DestinationInstanceContextValue | null) =>
-    instance?.ref.kind === 'sessionDetails' ? instance.navigation?.returnToRetained : undefined;
+    instance?.ref.kind === 'sessionDetails' || (instance?.ref.kind === 'session' && instance.ref.params.details === 'file')
+        ? instance.navigation?.returnToRetained
+        : undefined;
 
 export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat', navigation, commitSurface, children }: React.PropsWithChildren<Readonly<{
     cockpit: boolean;

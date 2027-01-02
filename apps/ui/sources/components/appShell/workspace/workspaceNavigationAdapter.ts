@@ -11,7 +11,9 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
-import { workspaceFileDetailsTabKey } from '@/components/appShell/panes/details/fileDetailsTab';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { isScopeRelativeFileDetailsTabKey, workspaceFileDetailsTabKey } from '@/components/appShell/panes/details/fileDetailsTab';
+import { resolveFileChangesScope } from '@/components/workspaces/files/file/changes/fileChangesScope';
 import { readProjectFileRouteTarget, readProjectPaneRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { isSessionDetailsWorkspacePath, resolveSessionCockpitRouteFromPathname } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -92,6 +94,24 @@ function readSessionIdentity(ref: DestinationRef, scope?: ServerAccountScope | n
     // Missing qualifiers denote the current persisted workspace realm.
     return { id: ref.params.id, serverId, accountId: ref.params.accountId
         ?? (areServerProfileIdentifiersEquivalent(serverId, scope?.serverId) ? scope?.accountId : undefined) };
+}
+
+function sameSessionIdentity(a: DestinationRef, b: DestinationRef, scope?: ServerAccountScope | null): boolean {
+    const identity = readSessionIdentity(a, scope);
+    const candidate = readSessionIdentity(b, scope);
+    return identity !== null && candidate !== null && candidate.id === identity.id
+        && (candidate.serverId === identity.serverId || areServerProfileIdentifiersEquivalent(candidate.serverId, identity.serverId))
+        && candidate.accountId === identity.accountId;
+}
+
+function readLiveDetailsFileKey(ref: DestinationRef, scope?: ServerAccountScope | null): string | null {
+    if (ref.kind !== 'sessionDetails' && (ref.kind !== 'session' || ref.params.workspacePathname !== undefined)) return null;
+    const identity = readSessionIdentity(ref, scope);
+    const details = parseSessionPaneUrlState(ref.params)?.details;
+    if (!identity || details?.kind !== 'file') return null;
+    if (resolveFileChangesScope({ initialChanges: details.changes }).readOnly) return null;
+    const key = workspaceFileDetailsTabKey(details.path, details.rootPath, createSessionPaneScopeId(identity.id, identity.serverId));
+    return isScopeRelativeFileDetailsTabKey(key) ? key : null;
 }
 
 export function workspaceRestoredSessionKey(ref: DestinationRef, scope?: ServerAccountScope | null): string | null {
@@ -183,7 +203,11 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     const kept = state.tabs[tabId];
     if (!kept) return 'departed';
     const previous = before.tabs[tabId].target;
-    if (sameDestinationRef(kept.target, previous) || keepsDetailsStrip(previous, kept.target, input.getScope?.())) return 'kept';
+    const scope = input.getScope?.();
+    if (sameDestinationRef(kept.target, previous) || keepsDetailsStrip(previous, kept.target, scope)) return 'kept';
+    const fileKey = readLiveDetailsFileKey(previous, scope);
+    if (fileKey !== null && sameSessionIdentity(previous, kept.target, scope)
+        && readLiveDetailsFileKey(kept.target, scope) === fileKey) return 'kept';
     // The report keeps its composer in this tab when its diagnostic target changes.
     if (previous.kind === 'settings' && kept.target.kind === 'settings') {
         const catalog = input.getCatalog();
@@ -224,15 +248,9 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             || (!pane?.details && !pane?.rightTabId && pane?.bottomTabId === 'terminal');
     };
     const sessionIdentity = (ref: DestinationRef) => readSessionIdentity(ref, input.getScope?.());
-    const sameSessionIdentity = (a: DestinationRef, b: DestinationRef) => {
-        const identity = sessionIdentity(a);
-        const candidate = sessionIdentity(b);
-        return identity !== null && candidate !== null && candidate.id === identity.id
-            && (candidate.serverId === identity.serverId || areServerProfileIdentifiersEquivalent(candidate.serverId, identity.serverId))
-            && candidate.accountId === identity.accountId;
-    };
+    const sameSession = (a: DestinationRef, b: DestinationRef) => sameSessionIdentity(a, b, input.getScope?.());
     const isSessionPhoneSelection = (current: DestinationRef, target: DestinationRef) =>
-        sameSessionIdentity(current, target) && current.kind !== 'sessionDetails' && target.kind !== 'sessionDetails'
+        sameSession(current, target) && current.kind !== 'sessionDetails' && target.kind !== 'sessionDetails'
         && (current.params.workspacePathname !== undefined || target.params.workspacePathname !== undefined
             || current.params.mobileSurface !== undefined || target.params.mobileSurface !== undefined);
     // A Project is one resource per Home: opening it again goes to its tab, like a Session.
@@ -282,10 +300,7 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
         // A kept file placed in its own tab or split needs a tab at that exact address.
         const addressedSessionFile = details?.kind === 'file' && details.openAs === 'pinned';
         const identity = !addressedSessionFile && sessionIdentity(target);
-        const requestedFile = target.kind === 'sessionDetails' && mode === 'preview' && target.params.blameRequest
-            ? parseSessionPaneUrlState(target.params)?.details : undefined;
-        const requestedFileKey = requestedFile?.kind === 'file'
-            ? workspaceFileDetailsTabKey(requestedFile.path, requestedFile.rootPath) : null;
+        const requestedFileKey = mode === 'preview' && target.kind === 'sessionDetails' ? readLiveDetailsFileKey(target, scope) : null;
         const tab = Object.values(state.tabs).find(tab => {
             if (tabId && tab.id !== tabId) return false;
             if (groupId && !state.groups[groupId]?.tabIds.includes(tab.id)) return false;
@@ -297,15 +312,11 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             // its own destination: sharing the Session address cannot select Chat
             // or a different file when an Action asks to reuse an existing tab.
             if (identity && target.kind !== 'sessionDetails') {
-                return sameSessionIdentity(normalized, target);
+                return sameSession(normalized, target);
             }
             if (projectIdentity(target)) return sameProjectIdentity(normalized, target);
-            if (requestedFileKey !== null && normalized.kind === 'sessionDetails' && sameSessionIdentity(normalized, target)) {
-                const retainedFile = parseSessionPaneUrlState(normalized.params)?.details;
-                if (retainedFile?.kind === 'file') {
-                    return workspaceFileDetailsTabKey(retainedFile.path, retainedFile.rootPath) === requestedFileKey;
-                }
-            }
+            if (requestedFileKey !== null && sameSession(normalized, target)
+                && readLiveDetailsFileKey(normalized, scope) === requestedFileKey) return true;
             return sameDestinationRef(normalized, target);
         });
         const group = tab ? Object.values(state.groups).find(group => group.tabIds.includes(tab.id)) : null;
@@ -573,6 +584,10 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
                     && Object.keys(target.params).some(key => key !== 'id' && key !== 'serverId' && key !== 'accountId')) {
                     const adopted = adoptSessionTarget(retained, target);
                     if (!sameDestinationRef(retained, adopted)) input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target: adopted });
+                } else if (target.kind === 'sessionDetails' && retained.kind === 'session') {
+                    // A phone can show a File whose Details pane belongs to an existing Session tab.
+                    const adopted = adoptSessionTarget(retained, { ...target, kind: 'session' });
+                    if (!sameDestinationRef(retained, adopted)) input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target: adopted });
                 } else if ((addressedProject || target.kind === 'sessionDetails') && !sameDestinationRef(retained, target)) {
                     input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target });
                 } else if (target.kind === 'session') {
@@ -627,7 +642,7 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
                 });
             }
             const retainsSessionDetailsSource = options.retainSourceTab && !options.replace && target.kind === 'sessionDetails'
-                && sourceTab !== undefined && sameSessionIdentity(sourceTab.target, target);
+                && sourceTab !== undefined && sameSession(sourceTab.target, target);
             const retainedFromTabId = options.retainedFromTabId
                 ?? (options.retainOverlaySource || retainsSessionDetailsSource ? sourceTab?.id : undefined);
             visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
@@ -715,11 +730,11 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             const current = focusedEntry();
             // Phone chrome mirrors an already selected pane into its fullscreen route.
             // That handoff (and its return) keeps the destination, Account lifetime and retained
-            // source slot. An independently addressed Details resource still opens separately.
-            const sameSession = sameSessionIdentity(current.target, target);
+            // source slot. Other Details opens go through the destination matcher.
+            const withinSession = sameSession(current.target, target);
             const currentDetails = parseSessionPaneUrlState(current.target.params)?.details;
             const nextDetails = parseSessionPaneUrlState(target.params)?.details;
-            const detailsProjection = sameSession && (
+            const detailsProjection = withinSession && (
                 (current.target.kind === 'session' && target.kind === 'sessionDetails' && currentDetails !== undefined
                     && sameStrictJsonValue(currentDetails, nextDetails, { omitUndefinedObjectMembers: true }))
                 || (current.target.kind === 'sessionDetails' && target.kind === 'session'

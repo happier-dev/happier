@@ -35,7 +35,7 @@ import { t } from '@/text';
 import { activeReviewFileKeyForSession } from '@/components/workspaces/scm/review/activeReviewFile';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createSessionPaneDetailsTab } from '@/components/sessions/panes/url/sessionPaneUrlState';
-import { fileChangesScopeOfComparison } from '@/components/workspaces/files/file/changes/fileChangesScope';
+import { fileChangesScopeOfComparison, resolveFileChangesScope } from '@/components/workspaces/files/file/changes/fileChangesScope';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 
@@ -133,6 +133,8 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
         const { isPinned: _pinned, isPreview: _preview, ...tab } = constructed;
         deferOnWeb(() => openDetailsTab(tab));
     }, [captured.comparison, comparison, openDetailsTab]);
+    const opensEditableFile = !comparison.savedResult && fileChangesScopeOfComparison(comparison) !== null
+        && !resolveFileChangesScope({ initialChanges: comparison }).readOnly;
     const { openCaptured } = useWorkspaceFileOpener();
     const displayedComparison = view === 'walkthrough' ? walkthrough?.comparison : captured.comparison;
     const openCapturedFile = React.useCallback((path: string) => {
@@ -158,7 +160,7 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
             renderBar={renderBar} onShowFiles={onShowFiles} onOpenFile={layout === 'phone' ? openCapturedFile : openFile} onOpenComposer={goToComposer} />}
         renderFiles={(chrome) => <>
             {captured.comparison ? <CapturedComparisonFilesView activeReviewFile={activeReviewFile} comparison={captured.comparison} sessionId={props.sessionId}
-                onOpenFile={openCapturedFile}
+                onOpenFile={opensEditableFile ? openFile : openCapturedFile}
                 error={captured.error}
                 serverId={props.serverId} page={captured.page} onLoadMore={captured.loadMore} loadingMore={captured.loading}
                 active={props.active !== false && view === 'files'}
