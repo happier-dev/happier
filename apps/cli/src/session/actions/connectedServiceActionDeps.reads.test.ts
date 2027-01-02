@@ -1,3 +1,10 @@
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
+import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -92,6 +99,119 @@ it.each(['current', 'retired', 'old-server'] as const)('lists saved Account summ
   else if (lifetime === 'old-server') await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   else await expect(result).resolves.toMatchObject({ accounts: [{ account: { ref: { accountId: 'saved' } }, health: 'error' }], pools: [] });
   expect(requests).toEqual(['/v1/account/profile']);
+});
+
+it('keeps provider account addresses out of the Agent tool reply and preserves the person and plugin replies on later reads', async () => {
+  const account = {
+    ref: { service: input.group.service, accountId: 'private-work' },
+    status: 'connected', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+    revisionSemantics: 'legacy_unfenced', credentialRevision: null,
+    displayName: 'work@example.test',
+    providerIdentity: { email: 'work@example.test', accountId: 'provider-account', organizationId: 'provider-organization' },
+  };
+  const credentials = { token: 'fixture', encryption: null };
+  const serverHttpBaseUrl = 'https://summary.test';
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
+    isCurrent: async () => true, snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
+  });
+  const [named, first, second] = ['personal-account', 'shared-first', 'shared-second'].map(accountId => ({
+    ...account, ref: { ...account.ref, accountId },
+  }));
+  const accounts = [{ ...account, displayName: 'Vendor name' }, named, first, second];
+  const pool = {
+    v: 1, ref: input.group, displayName: 'pool@example.test', incarnation: 'work:1', generation: 1,
+    runtimeStateRevision: 1, policy: { autoSwitch: false }, activeConnectedAccountId: 'private-work',
+    state: {}, createdAt: 0, updatedAt: 0, members: [],
+  };
+  const namedPool = { ...pool, ref: { ...pool.ref, groupId: 'personal-pool' }, displayName: 'Vendor pool name' };
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    switch (new URL(String(url)).pathname) {
+      case '/v1/account/encryption/currentness':
+        return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      case '/v1/account/entity-rows/connected-metadata/presentation':
+        return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [
+          { v: 1, subject: { kind: 'account', account: account.ref }, label: 'owner-label@example.test' },
+          { v: 1, subject: { kind: 'account', account: named.ref }, label: 'My personal account' },
+          { v: 1, subject: { kind: 'group', ...namedPool.ref }, label: 'My personal pool' },
+          { v: 1, subject: { kind: 'account', account: first.ref }, label: 'Shared name' },
+          { v: 1, subject: { kind: 'account', account: second.ref }, label: 'Shared name' },
+        ] } } } };
+      case '/v1/account/entity-rows/connected-metadata/acknowledgements':
+        return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } } };
+      default:
+        throw new Error('Unexpected request in the account-list fixture');
+    }
+  });
+  vi.spyOn(axios, 'request').mockImplementation(async request => {
+    const path = new URL(String(request.url)).pathname;
+    if (path === '/v4/connect/qualified/group') return { status: 200, data: { group: pool } };
+    expect(path).toBe('/v1/account/profile');
+    return { status: 200, data: { id: 'tool-reader', connectedAccountsV4: accounts, connectedAccountGroupsV4: [pool, namedPool] } };
+  });
+  const action = createCliConnectedServiceAction({ serverId: 'home', credentials, operationContext,
+    serverHttpBaseUrl, isCredentialCurrent: async () => true, resolveHeaders: () => ({}),
+    async callMachineAction() { throw new Error('Saved summaries do not need a Machine'); },
+  });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action });
+  const writes = vi.spyOn(axios, 'post');
+  const agentAction = await action({ actionId: 'connectedServices.accounts.list', input: {}, context: {
+    surface: 'agent', actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+  } });
+  expect(agentAction).toMatchObject({ pools: [{ pool }, { pool: { ref: namedPool.ref, displayName: 'My personal pool' } }], accounts: [
+    { account: { ref: account.ref, displayName: 'owner-label@example.test' } },
+    { account: { ref: named.ref, displayName: 'My personal account' } },
+    { account: { ref: first.ref, displayName: 'Shared name' } },
+    { account: { ref: second.ref, displayName: 'Shared name' } },
+  ] });
+  expect(agentAction).not.toHaveProperty('connectedAccountAgentToolLabels');
+
+  const bridge = createActionToolExecutorBridge({ surface: 'agent', executor });
+  const inventory = createHappierToolInventory({ surface: 'agent' });
+  const server = new McpServer({ name: 'connected-account-reply', version: '1' });
+  registerHappierMcpBuiltInTools(server, { sessionId: 'session', surface: 'agent',
+    toolInventory: prepareHappierMcpToolInventory({ sessionId: 'session', inventory: {
+      ...inventory, tools: inventory.tools.filter(tool => tool.name === 'action_execute'),
+    } }), deps: { ...bridge, changeTitle: async () => ({ success: true }),
+      resolveActionOptions: args => bridge.resolveActionOptions(args, 'session') } });
+  const client = new Client({ name: 'account-tool-agent', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const answer = await client.callTool({ name: 'action_execute', arguments: {
+      actionId: 'connectedServices.accounts.list', input: {},
+    } });
+    expect(answer.isError, JSON.stringify(answer)).toBe(false);
+    expect(JSON.stringify(answer)).not.toMatch(/@|providerIdentity/);
+    expect(JSON.parse((answer.content as { text: string }[])[0].text)).toMatchObject({
+      accounts: [
+        { account: { ref: account.ref, status: 'connected', displayName: 'Openai Codex priva•••rk' } },
+        { account: { ref: named.ref, displayName: 'My personal account' } },
+        { account: { ref: first.ref, displayName: 'Shared name · share•••st' } },
+        { account: { ref: second.ref, displayName: 'Shared name · share•••nd' } },
+      ],
+      pools: [{ pool: { ref: pool.ref, displayName: 'work' } }, { pool: { ref: namedPool.ref, displayName: 'My personal pool' } }],
+    });
+    const poolAnswer = await client.callTool({ name: 'action_execute', arguments: {
+      actionId: 'connectedServices.pools.get', input: { group: pool.ref },
+    } });
+    expect(poolAnswer.isError, JSON.stringify(poolAnswer)).toBe(false);
+    expect(JSON.stringify(poolAnswer)).not.toContain('@');
+    expect(JSON.parse((poolAnswer.content as { text: string }[])[0].text)).toMatchObject({
+      group: { ref: pool.ref, displayName: 'work' },
+    });
+  } finally {
+    await client.close();
+    await server.close();
+  }
+  for (const caller of [context, { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'example.reader' } }] as const) {
+    const reply = await executor.execute('connectedServices.accounts.list', {}, caller);
+    expect(reply).toMatchObject({
+      ok: true, result: { accounts: accounts.map(account => ({ account })), pools: [{ pool }, { pool: namedPool }] },
+    });
+  }
+  expect(writes).not.toHaveBeenCalled();
 });
 
 it.each(['ready', 'partial'] as const)('reads a cold quota subscription with its exact-account %s catalog price without borrowing daemon settings', async catalogStatus => {

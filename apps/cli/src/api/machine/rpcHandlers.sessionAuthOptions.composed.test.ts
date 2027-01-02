@@ -84,6 +84,9 @@ it.each([
       connectedAccountsV4: [
         { ref: { service, accountId: 'subscription' }, status: 'connected', kind: 'oauth', displayName: 'Subscription', authenticationModeId: 'device',
           configurationReady: true, configurationRevision: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null },
+        ...(active ? [{ ref: { service, accountId: 'private-work' }, status: 'connected', kind: 'oauth',
+          displayName: 'switch@example.test', providerIdentity: { email: 'switch@example.test' }, authenticationModeId: 'device',
+          configurationReady: true, configurationRevision: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null }] : []),
         { ref: { service, accountId: 'invalid-key' }, status: 'needs_reauth', kind: 'token', displayName: 'Invalid key', authenticationModeId: 'api-key',
           configurationReady: true, configurationRevision: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null },
       ],
@@ -149,7 +152,8 @@ it.each([
     } as const;
     const result = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await handler(request, context));
     if (!result.ok) throw new Error(result.errorCode);
-    expect(result.options.map(option => option.label)).toEqual(teamScoped ? ['My subscription', 'Team credential'] : ['My subscription']);
+    expect(result.options.map(option => option.label)).toEqual(teamScoped ? ['My subscription', 'Team credential']
+      : active ? ['My subscription', expect.stringContaining('switch@example.test')] : ['My subscription']);
     expect(result.options[0]?.routing.bindings.bindingsByServiceId[serviceId])
       .toEqual({ source: 'connected', selection: 'profile', profileId: 'subscription' });
     if (teamScoped) expect(result.options[1]?.routing).toMatchObject({
@@ -157,6 +161,18 @@ it.each([
       teamCredentialBindings: [{ resourceId: teamSelection.resourceId, expectedResourceRevision: 7, deliveryMode: 'direct' }],
       teamVisibilityGrantConsent: { teamId: team.id },
     });
+    if (active) {
+      const conversation = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(
+        await handler({ ...request, conversationLabels: true }, context),
+      );
+      expect(conversation).toMatchObject({ ok: true, options: [{ label: 'My subscription' }, {
+        routing: { bindings: { bindingsByServiceId: { [serviceId]: {
+          source: 'connected', selection: 'profile', profileId: 'private-work',
+        } } } },
+      }] });
+      expect(JSON.stringify(conversation)).not.toContain('@');
+      expect(JSON.stringify(result)).toContain('switch@example.test');
+    }
     if (pinned) {
       expect(result).toHaveProperty('manualPinnedLegs', { label: pin.pool.label, agentId: 'muse', choices: [] });
       expect(await handler(request, { ...context, authorization: { kind: 'session.read', sessionId: 'another-session' } }))

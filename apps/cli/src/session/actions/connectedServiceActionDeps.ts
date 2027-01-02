@@ -1,7 +1,11 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
-import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
+import { loadConnectedAccountLabels, type ConnectedAccountLabels } from '@/settings/connected/connectedAccountNames';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -12,7 +16,7 @@ import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/
 import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema,
   type ConnectedServiceQuotaRecoveryCreditConsumeRequestV1,
   type ConnectedServiceQuotaRecoveryCreditConsumeResponseV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, connectedAccountDaemonControlAnswer, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountServiceDescriptionActionResponseSchema, connectedAccountDaemonControlAnswer, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -46,9 +50,13 @@ import {
   QualifiedConnectedAccountCredentialErrorV4Schema,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountGroupListResponseV4Schema,
+  QualifiedConnectedAccountGroupV4Schema,
+  QualifiedConnectedAccountPresentationMetadataV4Schema,
   QualifiedConnectedAccountRefSchema,
   QualifiedConnectedAccountServiceRefSchema,
   QualifiedProviderAccountUsageWriteSuccessV4Schema,
+  type QualifiedConnectedAccountGroupV4,
+  type QualifiedConnectedAccountProfileV4,
   QualifiedProviderAccountUsageWriteV4Schema,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '@happier-dev/protocol/connect/account-usage-primitives';
@@ -117,6 +125,40 @@ export type ConsumeConnectedServiceActionRecoveryCredit = (input: Readonly<{
   request: ConnectedServiceQuotaRecoveryCreditConsumeRequestV1;
   context: ActionExecutorContext;
 }>) => Promise<ConnectedServiceQuotaRecoveryCreditConsumeResponseV1>;
+
+function withAgentAccountDisplayNames(result: object, labels: ConnectedAccountLabels): unknown {
+  const nameAccount = (account: QualifiedConnectedAccountProfileV4) => {
+    const label = labels ? resolveQualifiedConnectedAccountLabel({
+      labelsByKey: labels, service: account.ref.service, accountId: account.ref.accountId,
+    }) ?? undefined : undefined;
+    const displayName = QualifiedConnectedAccountPresentationMetadataV4Schema.shape.displayName.safeParse(label);
+    // An absent display name lets the tool use the service and ID.
+    return { ...account, displayName: displayName.success ? displayName.data : undefined };
+  };
+  const nameGroup = (group: QualifiedConnectedAccountGroupV4) => {
+    const key = connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref });
+    const displayName = labels?.[key]?.trim();
+    return displayName ? { ...group, displayName } : group;
+  };
+
+  if ('pools' in result) {
+    const list = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1[CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1].safeParse(result);
+    if (list.success) return {
+      ...list.data,
+      accounts: list.data.accounts.map(row => ({ ...row, account: nameAccount(row.account) })),
+      pools: list.data.pools.map(row => ({ ...row, pool: nameGroup(row.pool) })),
+    };
+  } else if ('group' in result) {
+    const group = QualifiedConnectedAccountGroupV4Schema.safeParse(result.group);
+    if (group.success) return { ...result, group: nameGroup(group.data) };
+  } else {
+    const catalog = ConnectedAccountServiceDescriptionActionResponseSchema.safeParse(result);
+    if (catalog.success && catalog.data.status === 'described') {
+      return { ...catalog.data, accounts: catalog.data.accounts.map(nameAccount) };
+    }
+  }
+  return result;
+}
 
 export function createCliConnectedServiceAction(params: Readonly<{
   credentials: StoredCredentials;
@@ -632,11 +674,21 @@ export function createCliConnectedServiceAction(params: Readonly<{
       listPendingAuthenticationAttempts: async ({ machineId, service }) => host.controlCommand!(machineId,
         { operation: 'listPendingAttempts', service }),
       };
-      const readOnlyAction = getActionSpec(actionId).sideEffectClass === 'read';
+      const spec = getActionSpec(actionId);
+      const readOnlyAction = spec.sideEffectClass === 'read';
       if (readOnlyAction) await assertReadCurrent();
       try {
         const result = await (prepare ? prepareConnectedServiceRevokeInputV1(host, input) : executeConnectedServiceConfigurationActionV1(host, actionId, input));
         if (readOnlyAction) await assertReadCurrent();
+        if (!prepare && readOnlyAction && spec.projectAgentToolOutput
+          && (context.surface === 'agent' || context.surface === 'mcp') && context.actionCaller?.kind !== 'plugin'
+          && result && typeof result === 'object' && ('accounts' in result || 'group' in result)) {
+          const labels = params.operationContext
+            ? await loadConnectedAccountLabels({ ...catalogInput, serverHttpBaseUrl, readOnly: true })
+            : null;
+          await assertReadCurrent();
+          return withAgentAccountDisplayNames(result, labels);
+        }
         if (prepare || actionId !== 'connectedServices.pools.members.add' || !result
           || typeof result !== 'object' || !('group' in result)) return result;
 

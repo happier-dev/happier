@@ -2253,6 +2253,56 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
+    it("projects Machine account catalogs in the Home MCP tool reply and preserves a Machine refusal", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Catalog reader"), grant: API_TOKEN_FULL_GRANT_V1 });
+        const actionId = "connectedServices.catalog.list";
+        const service = { pluginId: "happier.agent.codex", localId: "openai-codex" };
+        const ref = { service, accountId: "work" };
+        const described = {
+            status: "described", service, occurrenceId: "fixture-generation", sourceCustody: { kind: "host" },
+            descriptor: { id: service.localId, title: "Codex", authentication: {
+                defaultModeId: "manual", modes: [{ id: "manual", kind: "manual", outcomeReconciliation: "none",
+                    fields: [{ id: "input", title: "Input", schema: { type: "string" }, secret: false }] }],
+            } },
+            accounts: [{ ref, status: "connected", authenticationModeId: "manual", configurationReady: true,
+                configurationRevision: null, revisionSemantics: "legacy_unfenced", credentialRevision: null,
+                displayName: "catalog@example.test", providerIdentity: { email: "catalog@example.test" } }],
+        };
+        const refused = { status: "unavailable", code: "fixture_service_unavailable" };
+        let machineResult: unknown = described;
+        const dispatch: ExternalActionDaemonDispatcher = async req => {
+            expect(req.envelope.target).toEqual({ kind: "machine", machineId: "catalog-machine" });
+            return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: req.actionId, requestId: req.envelope.requestId, execution: { ok: true, result: machineResult },
+            }) };
+        };
+        const app = createTestApp(dispatch);
+        await app.ready();
+        try {
+            const read = async () => {
+                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                    headers: { authorization: `Bearer ${pat.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+                        name: ACTION_EXECUTE_TOOL_NAME, arguments: { actionId, input: { service, machineId: "catalog-machine" } },
+                    } },
+                }));
+                expect(response.statusCode).toBe(200);
+                const result = response.json().result;
+                expect(result?.isError, result?.content?.[0]?.text).not.toBe(true);
+                return result.content[0].text as string;
+            };
+            const answer = await read();
+            expect(JSON.parse(answer)).toMatchObject({ status: "described", accounts: [{ ref, status: "connected" }] });
+            expect(answer).not.toContain("@");
+            machineResult = refused;
+            expect(JSON.parse(await read())).toEqual(refused);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("resolves nested Machine controller targets for O-MACH reads", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineScopedPat = await auth.createApiToken({

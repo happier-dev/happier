@@ -23,6 +23,7 @@ import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier
 import {
     evaluateApiTokenActionDiscoveryV1,
     findActionSpec,
+    projectActionAgentToolOutput,
     getActionSpec,
     listActionSpecMcpToolBindings,
     listDefaultDirectMcpToolActionIds,
@@ -432,6 +433,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
 }>): Promise<ReturnType<typeof formatMcpToolSuccess> | ReturnType<typeof formatMcpToolError>> {
     const { app, request, actionId, args, machineId: requestedMachineId, generic, dispatch, signal } = params;
 
+    const formatActionSuccess = (value: unknown) => formatMcpToolSuccess(projectActionAgentToolOutput(actionId, value));
     const principal = readExternalActionRequestPrincipal(request, actionId);
     if (principal === "present_user_required") {
         return formatMcpToolError("present_user_required",
@@ -626,7 +628,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             { encryptionMode: admission.encryptionMode, namedToken: admission.namedToken, signal },
         );
         if (result) {
-            if (result.ok) return formatMcpToolSuccess(result.result);
+            if (result.ok) return formatActionSuccess(result.result);
             return result.errorCode === "e2ee_machine_required"
                 ? await runOnOwnMachine(admission.accountState) ?? formatMcpToolError(result.errorCode, {
                     ...ownMachineRequired,
@@ -637,14 +639,14 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
     if (homeAccountRead) {
         const result = await executeHomeAccountRead(homeAccountRead, admittedInput, request, admission, signal, app);
-        if (result.ok) return formatMcpToolSuccess(result.result);
+        if (result.ok) return formatActionSuccess(result.result);
         // Keep the read owner's typed refusal and say how to run it on a Machine instead.
         return formatMcpActionFailure(result,
             result.errorCode === "e2ee_machine_required" && machineSelectable ? { retryWith: "machineId" } : undefined);
     }
     if (workflowRunCancel) {
         const result = await executeAdmittedWorkflowRunCancelAction(app, request, admittedInput);
-        return result.ok ? formatMcpToolSuccess(result.result) : formatMcpActionFailure(result);
+        return result.ok ? formatActionSuccess(result.result) : formatMcpActionFailure(result);
     }
     // OAuth/API tokens use the same Home-readable request transport as HTTP
     // Actions. Private Account origination still requires a sealed envelope.
@@ -736,13 +738,13 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 && 'code' in outcome && outcome.code === 'session_access_forbidden') {
                 return formatMcpToolError(outcome.code, { ...outcome, message: SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE });
             }
-            return formatMcpToolSuccess(outcome);
+            return formatActionSuccess(outcome);
         }
         return formatMcpActionFailure(execution,
             execution.errorCode === "e2ee_machine_required" ? ownMachineRequired : undefined);
     }
 
-    return formatMcpToolSuccess(parsed);
+    return formatActionSuccess(parsed);
 }
 
 /**

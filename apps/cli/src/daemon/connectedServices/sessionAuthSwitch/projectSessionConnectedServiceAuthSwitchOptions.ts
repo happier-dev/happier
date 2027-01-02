@@ -1,5 +1,6 @@
 import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents/connectedServices/sessionOptions';
 import type { AccountProfileResponse, ConnectedServiceBindingsV2, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import { presentConversationConnectedAccountPoolName } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { SessionConnectedServiceAuthSwitchOption } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
@@ -25,6 +26,7 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
   teamResources: readonly TeamCredentialResourceCatalogEntryV1[];
   /** The own names of the Account in `profile`. */
   labelsByKey: ConnectedAccountLabels;
+  audience?: 'conversation';
 }>): SessionConnectedServiceAuthSwitchOption[] {
   const registry = readCurrentContributionRegistry();
   const agent = registry.agentDefinitionsById.get(input.agentId);
@@ -70,7 +72,7 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
     }
     const accounts = input.profile.connectedAccountsV4
       .filter(profile => buildQualifiedPluginContributionKey(profile.ref.service) === serviceId);
-    const names = nameConnectedAccounts({ accounts, labelsByKey: input.labelsByKey, resolveServiceTitle: () => {
+    const names = nameConnectedAccounts({ accounts, labelsByKey: input.labelsByKey, audience: input.audience, resolveServiceTitle: () => {
       const title = registry.connectedAccountDescriptorsById?.get(serviceId)?.definition.title;
       return typeof title === 'string' ? title : title?.fallback;
     } });
@@ -94,9 +96,12 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
       const active = group.activeConnectedAccountId;
       if (buildQualifiedPluginContributionKey(group.ref.service) !== serviceId || !active
         || !eligibleProfileIds.has(active) || !groupHasEnabledMember({ group, profileId: active })) continue;
+      const userLabel = input.labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })];
+      const label = input.audience === 'conversation'
+        ? presentConversationConnectedAccountPoolName({ userLabel, displayName: group.displayName, groupId: group.ref.groupId }) ?? 'Connected account pool'
+        : userLabel ?? group.displayName ?? group.ref.groupId;
       add({ source: 'connected', selection: 'group', groupId: group.ref.groupId },
-        input.labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]
-          ?? group.displayName ?? group.ref.groupId, { expectedGroupGenerationByServiceId: { [serviceId]: group.generation } });
+        label, { expectedGroupGenerationByServiceId: { [serviceId]: group.generation } });
     }
     if (servicePurposes.length === 0) continue;
     for (const resource of input.teamResources) {

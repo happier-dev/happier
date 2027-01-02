@@ -456,6 +456,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * that hold no secret; live-only custody still wins. */
     retainInputOnSettlement: z.optional(z.literal(true)),
   })),
+  /** Successful result projection for Agent tool replies. Intentional human and plugin results stay raw. */
+  projectAgentToolOutput: z.optional(z.custom<(value: unknown) => unknown>(
+    (value) => typeof value === 'function',
+  )),
   /** Host-private output projection for observers; never changes the intentional caller result. */
   projectObservationOutput: z.optional(z.custom<(value: unknown) => unknown>(
     (value) => typeof value === 'function',
@@ -818,6 +822,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   secretInputPaths?: ParsedActionSpec['secretInputPaths'];
   projectObservationInput?: ParsedActionSpec['projectObservationInput'];
   approvalPresentation?: ParsedActionSpec['approvalPresentation'];
+  projectAgentToolOutput?: ParsedActionSpec['projectAgentToolOutput'];
   projectObservationOutput?: ParsedActionSpec['projectObservationOutput'];
   approvalResultCustody?: ParsedActionSpec['approvalResultCustody'];
   accountAuthorityRetirementStatuses?: ParsedActionSpec['accountAuthorityRetirementStatuses'];

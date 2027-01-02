@@ -2293,6 +2293,11 @@ export function readWorkflowRunEditableLiteralInputNamesV1(
     .filter(field => Object.hasOwn(block.input, field) && block.input[field]?.kind === 'literal');
 }
 
+export function projectActionAgentToolOutput(actionId: string, value: unknown): unknown {
+  const project = findActionSpec(actionId)?.projectAgentToolOutput;
+  return project ? project(value) : value;
+}
+
 /** One Action by id, normalized on first read; undefined for an unknown id. */
 export function findActionSpec(id: string): ActionSpec | undefined {
   return readActionSpec(id as ActionId);

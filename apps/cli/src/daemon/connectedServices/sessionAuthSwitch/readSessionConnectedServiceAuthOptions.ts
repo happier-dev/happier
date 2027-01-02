@@ -24,7 +24,7 @@ import { readManualPinnedLegOptions } from './readManualPinnedLegOptions';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../spawnBindingAccountApi';
 
 export type ReadSessionConnectedServiceAuthOptions = (
-  sessionId: string, context?: RpcHandlerContext, includeManualPinnedLegs?: true,
+  sessionId: string, context?: RpcHandlerContext, includeManualPinnedLegs?: true, conversationLabels?: true,
 ) => Promise<SessionConnectedServiceAuthSwitchOptionsResult>;
 
 export function createSessionConnectedServiceAuthOptionsReader(params: Readonly<{
@@ -39,7 +39,7 @@ export function createSessionConnectedServiceAuthOptionsReader(params: Readonly<
   readInstalledAccountUsageStore?: () => RequesterSessionRuntimeContext['providerAccountUsageStore'];
   readInstalledQualifiedConnectedAccountApi?: () => ConnectedServiceQualifiedAuthGroupApi;
 }>): ReadSessionConnectedServiceAuthOptions {
-  return async (sessionId, context, includeManualPinnedLegs) => {
+  return async (sessionId, context, includeManualPinnedLegs, conversationLabels) => {
     const signal = context?.signal;
     signal?.throwIfAborted();
     if (params.isRetired()) return { ok: false, errorCode: 'unavailable' };
@@ -91,7 +91,7 @@ export function createSessionConnectedServiceAuthOptionsReader(params: Readonly<
             installedQualifiedConnectedAccountApi: requester ? undefined : params.readInstalledQualifiedConnectedAccountApi?.(),
           }) : undefined,
         ]);
-        return { ok: true, options: projectSessionConnectedServiceAuthSwitchOptions({ agentId, bindings, profile, teamResources, labelsByKey }),
+        return { ok: true, options: projectSessionConnectedServiceAuthSwitchOptions({ agentId, bindings, profile, teamResources, labelsByKey, ...(conversationLabels ? { audience: 'conversation' } : {}) }),
           ...(manualPinnedLegs ? { manualPinnedLegs } : {}) };
       });
     };

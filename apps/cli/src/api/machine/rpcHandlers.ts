@@ -1019,8 +1019,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     return scoped ?? await requestDaemonSessionConnectedServiceAuthSwitch(parsed, { signal: context?.signal });
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS, async (raw: unknown, context) => {
-    const { sessionId, includeManualPinnedLegs } = SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema.parse(raw);
-    return await params.deps?.readSessionConnectedServiceAuthOptions?.(sessionId, context, includeManualPinnedLegs)
+    const { sessionId, includeManualPinnedLegs, conversationLabels } = SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema.parse(raw);
+    return await params.deps?.readSessionConnectedServiceAuthOptions?.(sessionId, context, includeManualPinnedLegs, conversationLabels)
       ?? { ok: false, errorCode: 'unavailable' };
   });
   if (params.deps?.withSessionConfigOptionEnvironment) registerMachineSessionConfigOptionRpcHandlers({

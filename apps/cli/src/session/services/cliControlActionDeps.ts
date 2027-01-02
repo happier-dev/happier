@@ -68,7 +68,9 @@ export function createCliControlActionDeps(
     sessionConnectedServicesAuthOptions: async ({ machineId, serverId, sessionId }, context) => callMachineAction({
       machineId, ...(serverId ? { serverId } : {}),
       method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
-      request: { sessionId }, context, authority: context.authority, effectActionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, exactMachine: true,
+      request: { sessionId, ...((context.surface === 'agent' || context.surface === 'mcp')
+        && context.actionCaller?.kind !== 'plugin' ? { conversationLabels: true } : {}) },
+      context, authority: context.authority, effectActionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, exactMachine: true,
       ...(context.signal ? { signal: context.signal } : {}),
       authorization: { kind: 'session.read', sessionId },
     }),

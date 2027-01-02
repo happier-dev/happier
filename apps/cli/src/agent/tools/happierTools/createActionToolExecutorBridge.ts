@@ -15,6 +15,7 @@ import {
   resolveDiscoveredPluginActionAvailability,
 } from './actionToolCatalog';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { projectActionAgentToolOutput } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -119,6 +120,7 @@ function normalizeActionToolResult(
   actionId: string,
   result: ActionExecutorResult,
   input: unknown,
+  agentReply: boolean,
 ): ActionToolBridgeResult {
   if (!result.ok) return normalizeActionExecutorFailure(result);
   if (isInputRecord(result.result) && result.result.kind === 'approval_request_created') {
@@ -129,7 +131,8 @@ function normalizeActionToolResult(
     if (refusal) return { ...refusal, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) };
   }
   if (!actionId.startsWith('execution.run.')) {
-    return normalizeActionExecutorSuccess(result, result.result);
+    const output = agentReply ? projectActionAgentToolOutput(actionId, result.result) : result.result;
+    return normalizeActionExecutorSuccess(result, output);
   }
 
   const normalized = normalizeExecutionRunToolResult(
@@ -432,6 +435,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
 }> {
   const isActionEnabled = params.isActionEnabled ?? (() => true);
   const surface = params.surface ?? 'agent';
+  const finishAction = (actionId: string, result: ActionExecutorResult, input: unknown) =>
+    normalizeActionToolResult(actionId, result, input, surface === 'agent' || surface === 'mcp');
   const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;
   const readDefaultSessionWorkspace = () => params.getDefaultSessionWorkspace
     ? params.getDefaultSessionWorkspace()
@@ -515,7 +520,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
             }) };
           };
           if (params.prepareContributedToolInputAtExecution) {
-            return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, authoredInput, {
+            return finishAction(actionId, await params.executor.execute(actionId as ActionId, authoredInput, {
               ...executorContext, prepareContributedToolInput,
             }), authoredInput);
           }
@@ -525,7 +530,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           if (!parsed.success) return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
           const prepared = prepareContributedToolInput(parsed.data);
           if (!prepared.ok) return prepared;
-          return normalizeActionToolResult(actionId, await params.executor.execute(
+          return finishAction(actionId, await params.executor.execute(
             actionId as ActionId, prepared.input, executorContext, parsed.data,
           ), prepared.input);
         }
@@ -543,7 +548,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
         });
         const contextualFailure = validateContextualActionInput(actionId, actionInput);
         if (contextualFailure) return contextualFailure;
-        return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, actionInput, executorContext), actionInput);
+        return finishAction(actionId, await params.executor.execute(actionId as ActionId, actionInput, executorContext), actionInput);
       }
 
       const providedToolNameToId = params.getActionToolNameToId?.() ?? params.actionToolNameToId;
@@ -583,7 +588,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
       });
       const contextualFailure = validateContextualActionInput(actionId, actionInput);
       if (contextualFailure) return contextualFailure;
-      return normalizeActionToolResult(actionId, await params.executor.execute(
+      return finishAction(actionId, await params.executor.execute(
         actionId as ActionId,
         actionInput,
         await buildActionExecutorContext({

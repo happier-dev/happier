@@ -60,6 +60,7 @@ export const SessionConnectedServiceAuthSwitchRoutingSchema = lazyZodSchema(() =
 export const SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema = lazyZodSchema(() =>
   z.extend(z.pick(SessionConnectedServiceAuthSwitchRpcParamsSchema, { sessionId: true }), {
     includeManualPinnedLegs: z.optional(z.literal(true)),
+    conversationLabels: z.optional(z.literal(true)),
   }),
 );
 
