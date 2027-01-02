@@ -5669,7 +5669,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fromDevice": "Da questo dispositivo",
   "plugins.documentPreviews.officePage.fromDeviceWindow": "Si apre una finestra apposita per le immagini",
   "plugins.documentPreviews.officePage.fromFiles": "Da File",
-  "plugins.documentPreviews.officePage.isChanged": "Nel frattempo qualcuno ha modificato questo file. Da qui la modifica non si può annullare.",
+  "plugins.documentPreviews.officePage.isChanged": "Nel frattempo qualcuno ha modificato questo file. Controlla se la modifica c’è.",
   "plugins.documentPreviews.officePage.isOriginal": "Il file è com’era. La modifica non c’è.",
   "plugins.documentPreviews.officePage.isPrepared": "La modifica è nel file.",
   "plugins.documentPreviews.officePage.keep": "Mantieni",

@@ -5669,7 +5669,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fromDevice": "从此设备",
   "plugins.documentPreviews.officePage.fromDeviceWindow": "将打开单独的图片窗口",
   "plugins.documentPreviews.officePage.fromFiles": "从“文件”",
-  "plugins.documentPreviews.officePage.isChanged": "此后有人更改了这个文件，无法从这里撤销这项更改。",
+  "plugins.documentPreviews.officePage.isChanged": "此后有人更改了这个文件。请检查其中是否有这项更改。",
   "plugins.documentPreviews.officePage.isOriginal": "文件保持原样，其中没有这项更改。",
   "plugins.documentPreviews.officePage.isPrepared": "更改已在文件中。",
   "plugins.documentPreviews.officePage.keep": "保留",

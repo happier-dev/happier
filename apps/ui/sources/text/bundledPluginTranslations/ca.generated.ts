@@ -5669,7 +5669,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fromDevice": "Des d’aquest dispositiu",
   "plugins.documentPreviews.officePage.fromDeviceWindow": "S’obre una finestra pròpia per a imatges",
   "plugins.documentPreviews.officePage.fromFiles": "Des de Fitxers",
-  "plugins.documentPreviews.officePage.isChanged": "Algú ha canviat aquest fitxer des d’aleshores. El canvi no es pot desfer des d’aquí.",
+  "plugins.documentPreviews.officePage.isChanged": "Algú ha canviat aquest fitxer des d’aleshores. Comprova si el canvi hi és.",
   "plugins.documentPreviews.officePage.isOriginal": "El fitxer és com abans. El canvi no hi és.",
   "plugins.documentPreviews.officePage.isPrepared": "El canvi és al fitxer.",
   "plugins.documentPreviews.officePage.keep": "Conserva",
