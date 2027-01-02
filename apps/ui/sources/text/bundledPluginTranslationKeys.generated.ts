@@ -648,6 +648,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.analyticsViews.page.checkFailed'
     | 'plugins.analyticsViews.page.choose'
     | 'plugins.analyticsViews.page.collectorElsewhere'
+    | 'plugins.analyticsViews.page.cut'
+    | 'plugins.analyticsViews.page.cutNarrowQuery'
     | 'plugins.analyticsViews.page.databaseQuery'
     | 'plugins.analyticsViews.page.deprecatedQuery'
     | 'plugins.analyticsViews.page.draftQuery'
@@ -2983,6 +2985,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.rows.referencedByLead'
     | 'plugins.database.savedQuery.audience'
     | 'plugins.database.savedQuery.createView'
+    | 'plugins.database.savedQuery.cut'
+    | 'plugins.database.savedQuery.cutNarrowQuery'
     | 'plugins.database.savedQuery.day'
     | 'plugins.database.savedQuery.defaultsLead'
     | 'plugins.database.savedQuery.delete'
@@ -11470,6 +11474,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.pluginUnavailable'
     | 'plugins.triage.surface.actions.profileReadFailed'
     | 'plugins.triage.surface.actions.promptReadFailed'
+    | 'plugins.triage.surface.actions.readFailed'
     | 'plugins.triage.surface.actions.reapply'
     | 'plugins.triage.surface.actions.refresh'
     | 'plugins.triage.surface.actions.rejected.appliesTo'
@@ -13654,6 +13659,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analyticsViews.page.checkFailed",
   "plugins.analyticsViews.page.choose",
   "plugins.analyticsViews.page.collectorElsewhere",
+  "plugins.analyticsViews.page.cut",
+  "plugins.analyticsViews.page.cutNarrowQuery",
   "plugins.analyticsViews.page.databaseQuery",
   "plugins.analyticsViews.page.deprecatedQuery",
   "plugins.analyticsViews.page.draftQuery",
@@ -15989,6 +15996,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.rows.referencedByLead",
   "plugins.database.savedQuery.audience",
   "plugins.database.savedQuery.createView",
+  "plugins.database.savedQuery.cut",
+  "plugins.database.savedQuery.cutNarrowQuery",
   "plugins.database.savedQuery.day",
   "plugins.database.savedQuery.defaultsLead",
   "plugins.database.savedQuery.delete",
@@ -24476,6 +24485,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.pluginUnavailable",
   "plugins.triage.surface.actions.profileReadFailed",
   "plugins.triage.surface.actions.promptReadFailed",
+  "plugins.triage.surface.actions.readFailed",
   "plugins.triage.surface.actions.reapply",
   "plugins.triage.surface.actions.refresh",
   "plugins.triage.surface.actions.rejected.appliesTo",
