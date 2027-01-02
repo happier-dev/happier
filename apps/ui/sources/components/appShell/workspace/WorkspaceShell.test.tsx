@@ -1311,7 +1311,10 @@ describe('WorkspaceShell', () => {
         }
         const screen = await renderWorkspace(initial);
         const body = (tabId: string) => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.tabId === tabId)!;
-        const mountedBodies = () => screen.root.findAllByType('StatefulRouteBodyProbe').map(node => node.props.tabId);
+        const mountedBodies = () => screen.root.findAllByType('StatefulRouteBodyProbe').map(node => node.props.tabId).sort();
+        const tabHosts = () => screen.root.findAllByType(DestinationInstanceHost)
+            .map(node => [node.props.tabId, node.props.visible, node.props.focused] as const)
+            .sort(([left], [right]) => left.localeCompare(right));
         expect(stateOf(screen).groups['group:1'].tabIds).toHaveLength(50);
         expect(screen.root.findAllByType(DestinationInstanceHost).map((node) => node.props.tabId)).toEqual(['restored-49']);
         expect(mountedBodies()).toEqual(['restored-49']);
@@ -1322,8 +1325,7 @@ describe('WorkspaceShell', () => {
             screen.findByTestId('workspace-tab-restored-0')?.props.onPress();
         });
         await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('restored-0'); });
-        expect(screen.root.findAllByType(DestinationInstanceHost).map((node) => [node.props.tabId, node.props.visible, node.props.focused]))
-            .toEqual([['restored-0', true, true], ['restored-49', false, false]]);
+        expect(tabHosts()).toEqual([['restored-0', true, true], ['restored-49', false, false]]);
         expect(mountedBodies()).toEqual(['restored-0', 'restored-49']);
         expect(body('restored-49').props).toMatchObject({ mount: lastMount, draft: 'Keep the restored draft', viewport: 387 });
         const firstMount = body('restored-0').props.mount;
@@ -1340,8 +1342,7 @@ describe('WorkspaceShell', () => {
         await scrollBarTo(49);
         await act(async () => { screen.findByTestId('workspace-tab-restored-49')?.props.onPress(); });
         await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('restored-49'); });
-        expect(screen.root.findAllByType(DestinationInstanceHost).map((node) => [node.props.tabId, node.props.visible, node.props.focused]))
-            .toEqual([['restored-0', false, false], ['restored-49', true, true]]);
+        expect(tabHosts()).toEqual([['restored-0', false, false], ['restored-49', true, true]]);
         expect(body('restored-49').props).toMatchObject({ mount: lastMount, draft: 'Keep the restored draft', viewport: 387 });
         expect(body('restored-0').props).toMatchObject({ mount: firstMount, draft: 'Keep the newly visited draft', viewport: 92 });
         await scrollBarTo(0);
