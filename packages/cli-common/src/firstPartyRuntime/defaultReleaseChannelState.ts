@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
 
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { joinPathForPathShape } from '../path/pathShape.js';
 import type { FirstPartyComponentId } from './componentCatalog.js';
 import { resolveFirstPartyInstallHomeDir, resolveFirstPartyInstallLayout } from './installLayout.js';
+import { publishRuntimeFile } from './publishRuntimeFile.js';
 import { readInstalledVersionMarkersSync } from './versionMarkers.js';
 import { DEFAULT_MANAGED_RELEASE_CHANNEL_FILE, serializeDefaultManagedReleaseChannel, shouldPersistDefaultManagedReleaseChannel } from './installLayoutContract.js';
 
@@ -55,8 +55,7 @@ export async function writeDefaultManagedReleaseChannel(params: Readonly<{
     const releaseChannel = normalizePublicReleaseRingId(params.releaseChannel) || DEFAULT_MANAGED_RELEASE_CHANNEL;
     if (releaseChannel === 'alpha') throw new Error('Alpha uses the independent halpha launcher.');
     const statePath = resolveDefaultManagedReleaseChannelStatePath(params);
-    await mkdir(dirname(statePath), { recursive: true });
-    await writeFile(statePath, serializeDefaultManagedReleaseChannel(releaseChannel), 'utf8');
+    await publishRuntimeFile(statePath, path => writeFile(path, serializeDefaultManagedReleaseChannel(releaseChannel), 'utf8'));
     return { releaseChannel, statePath };
 }
 

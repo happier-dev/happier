@@ -4,21 +4,21 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** Real file system; one chosen `rename` of a launcher into the set-aside dir fails (EPERM). */
-const failure = vi.hoisted(() => ({ failSetAsideRenameNumber: 0, setAsideRenames: 0 }));
+/** Real file system; one chosen `symlink` of a launcher into the set-aside dir fails (EPERM). */
+const failure = vi.hoisted(() => ({ failSetAsideSymlinkNumber: 0, setAsideSymlinks: 0 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
+    symlink: vi.fn(async (...args: Parameters<typeof actual.symlink>) => {
       if (String(args[1]).includes('.update-rollback')) {
-        failure.setAsideRenames += 1;
-        if (failure.setAsideRenames === failure.failSetAsideRenameNumber) {
-          throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+        failure.setAsideSymlinks += 1;
+        if (failure.setAsideSymlinks === failure.failSetAsideSymlinkNumber) {
+          throw Object.assign(new Error('EPERM: operation not permitted, symlink'), { code: 'EPERM' });
         }
       }
-      return await actual.rename(...args);
+      return await actual.symlink(...args);
     }),
   };
 });
@@ -32,14 +32,14 @@ describe('captureActivationStateForUpdate', () => {
   let homeDir = '';
   beforeEach(async () => {
     homeDir = await mkdtemp(join(tmpdir(), 'happier-capture-'));
-    failure.setAsideRenames = 0;
-    failure.failSetAsideRenameNumber = 0;
+    failure.setAsideSymlinks = 0;
+    failure.failSetAsideSymlinkNumber = 0;
   });
   afterEach(async () => {
     await rm(homeDir, { recursive: true, force: true });
   });
 
-  it('puts every launcher it already moved back when a later one cannot be moved', async () => {
+  it('leaves every live launcher in place when a snapshot link cannot be made', async () => {
     const env = { HAPPIER_HOME_DIR: homeDir };
     // Preview is the default channel: its update rewrites two launchers (`happier` and `hprev`).
     await writeDefaultManagedReleaseChannel({ processEnv: env, releaseChannel: 'preview' });
@@ -55,7 +55,7 @@ describe('captureActivationStateForUpdate', () => {
     const launchers = (await readdir(layout.shimDir)).filter((name) => !name.startsWith('.')).sort();
     expect(launchers).toEqual(['happier', 'hprev']);
 
-    failure.failSetAsideRenameNumber = 2;
+    failure.failSetAsideSymlinkNumber = 2;
     await expect(captureActivationStateForUpdate({ componentId: 'happier-cli', channel: 'preview', processEnv: env }))
       .rejects.toThrow('EPERM');
 

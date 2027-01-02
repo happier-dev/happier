@@ -22,6 +22,11 @@ import {
   discardActivationStateSnapshot,
   restoreActivationStateAfterUpdate,
 } from './restoreInstalledPayloadState.js';
+import {
+  discardInstalledPayloadPointerDirectory,
+  readInstalledPayloadPointerVersionId,
+  recoverInterruptedPayloadPointerDirectory,
+} from './syncInstalledPayloadPointer.js';
 import { readInstalledVersionMarkers } from './versionMarkers.js';
 import {
   isFirstPartyLockHeldError,
@@ -260,6 +265,8 @@ async function acquireActivateAndProve(params: ManagedCliUpdateParams, layout: F
   let prepared: Pick<PreparedFirstPartyComponentPayload, 'versionId' | 'payloadRoot' | 'cleanup'> | null = null;
   try {
     params.signal?.throwIfAborted();
+    await recoverInterruptedPayloadPointerDirectory(layout.currentPath);
+    await recoverInterruptedPayloadPointerDirectory(layout.previousPath);
     const installed = resolveInstalledFirstPartyComponentPaths({
       componentId: COMPONENT_ID, channel: params.channel, processEnv: params.processEnv,
     });
@@ -297,7 +304,7 @@ async function acquireActivateAndProve(params: ManagedCliUpdateParams, layout: F
   try {
     return await activateAndProve({ params, layout, prepared, targetVersion: prepared.versionId, record });
   } catch (error) {
-    // Only a capture failure reaches here, and a failed capture puts every launcher back.
+    // A failed capture leaves the live launchers in place.
     await recordFailureBeforeActivation(error, prepared.versionId);
     throw error;
   } finally {
@@ -315,6 +322,13 @@ async function activateAndProve(input: Readonly<{
   const { params, layout, record } = input;
   let { targetVersion } = input;
   const restart = params.restartServiceDaemon;
+  const discardLegacyPointerDirectories = async () => {
+    for (const pointerPath of [layout.currentPath, layout.previousPath]) {
+      await discardInstalledPayloadPointerDirectory(pointerPath).catch((error: unknown) => {
+        (params.onWarning ?? reportWarning)(`Happier CLI ${targetVersion} is installed; an old payload directory could not be removed: ${describeError(error)}`);
+      });
+    }
+  };
   const { currentVersionId } = await readInstalledVersionMarkers(layout);
 
   let installedVersion = doesVersionMatchReleaseRing(currentVersionId, params.channel) ? currentVersionId : null;
@@ -341,7 +355,8 @@ async function activateAndProve(input: Readonly<{
     if (downgrade.keepInstalled && installedVersion) targetVersion = installedVersion;
   }
 
-  if (currentVersionId === targetVersion || downgrade?.keepInstalled) {
+  if (downgrade?.keepInstalled || (currentVersionId === targetVersion
+    && (process.platform === 'win32' || await readInstalledPayloadPointerVersionId(layout, layout.currentPath) === targetVersion))) {
     // Nothing to activate. A service daemon still on an older build is moved onto it.
     if (restart) {
       try {
@@ -352,6 +367,7 @@ async function activateAndProve(input: Readonly<{
         return { outcome: 'failed', previousVersion: currentVersionId, targetVersion, message };
       }
     }
+    await discardLegacyPointerDirectories();
     await record({ targetVersion, outcome: 'succeeded', message: null });
     return { outcome: 'succeeded', previousVersion: currentVersionId, targetVersion, restarted: restart !== null, changed: false, hadLegacyCurrentInstallWithoutVersionMarkers: false };
   }
@@ -361,7 +377,7 @@ async function activateAndProve(input: Readonly<{
     channel: params.channel,
     processEnv: params.processEnv,
   });
-  const previousVersion = snapshot.payload.currentVersionId;
+  const previousVersion = snapshot.payload.currentVersionId ?? (snapshot.payload.currentPointerWasDirectory ? installedVersion : null);
 
   /**
    * Recovery first, report second: restore every captured piece, restart the previous binary and
@@ -404,6 +420,7 @@ async function activateAndProve(input: Readonly<{
       versionId: targetVersion,
       payloadRoot: input.prepared.payloadRoot,
       payloadRootAlreadyFiltered: true,
+      retainReplacedPointerDirectories: true,
       channel: params.channel,
       processEnv: params.processEnv,
       onProgress: params.onProgress,
@@ -422,13 +439,14 @@ async function activateAndProve(input: Readonly<{
   }
 
   await discardActivationStateSnapshot(snapshot);
+  await discardLegacyPointerDirectories();
   // Committed and proven: pruning old versions is best-effort and never turns this into a failure.
   await pruneInstalledVersions({
     componentId: COMPONENT_ID,
     channel: params.channel,
     processEnv: params.processEnv,
     currentVersionId: targetVersion,
-    previousVersionId: previousVersion,
+    previousVersionId: snapshot.payload.currentVersionId,
     onWarning: params.onWarning,
   }).catch((error: unknown) => {
     (params.onWarning ?? reportWarning)(`Happier CLI ${targetVersion} is installed; an older version could not be removed: ${describeError(error)}`);

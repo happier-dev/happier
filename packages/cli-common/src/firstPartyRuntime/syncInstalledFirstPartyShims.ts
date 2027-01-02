@@ -1,8 +1,8 @@
 import { copyFileSync, linkSync, mkdirSync, rmSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { symlink, writeFile } from 'node:fs/promises';
 import { dirname, relative } from 'node:path';
 
+import { publishRuntimeFile } from './publishRuntimeFile.js';
 import { resolveDesiredShimTargets } from './resolveDesiredShimTargets.js';
 
 export interface SyncInstalledFirstPartyShimsResult {
@@ -23,15 +23,8 @@ export async function syncInstalledFirstPartyShims(
       const script = process.platform === 'win32'
         ? `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${invocation} %*\r\nexit /b %errorlevel%\r\n`
         : `#!/bin/sh\nexec ${invocation} "$@"\n`;
-      await mkdir(dirname(shimPath), { recursive: true });
       // A Session can invoke the stable command while its daemon reloads.
-      const temporaryPath = `${shimPath}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temporaryPath, script, { mode: 0o755, flag: 'wx' });
-        await rename(temporaryPath, shimPath);
-      } finally {
-        await rm(temporaryPath, { force: true });
-      }
+      await publishRuntimeFile(shimPath, path => writeFile(path, script, { mode: 0o755, flag: 'wx' }));
     }
     return { shimPaths: targets.map(target => target.shimPath) };
   }
@@ -52,9 +45,7 @@ export async function syncInstalledFirstPartyShims(
   }
 
   for (const { shimPath, binaryPath } of targets) {
-    await mkdir(dirname(shimPath), { recursive: true });
-    await rm(shimPath, { force: true, recursive: true });
-    await symlink(relative(dirname(shimPath), binaryPath), shimPath);
+    await publishRuntimeFile(shimPath, path => symlink(relative(dirname(shimPath), binaryPath), path));
   }
 
   return {

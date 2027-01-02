@@ -9,6 +9,7 @@ import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-de
 import { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
 import { promoteVersionedPayloadWithoutLock, type FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
 import { MutagenEngineArtifactError } from './mutagenEngineArtifact.js';
+import { readInstalledPayloadPointerVersionId } from './syncInstalledPayloadPointer.js';
 import { pruneRetainedVersions } from './pruneRetainedVersions.js';
 import { warnFirstPartyRetentionAfterInstallFailed } from './retentionWarning.js';
 import { readInstalledVersionMarkers } from './versionMarkers.js';
@@ -341,7 +342,7 @@ async function installVersionedPayloadOnce(
  * rollback version only after the new version proves itself (plan R13 f).
  */
 export async function activateVersionedPayload(
-  params: VersionedPayloadActivationParams,
+  params: VersionedPayloadActivationParams & Readonly<{ retainReplacedPointerDirectories?: boolean }>,
   replaceIncompleteVersion = false,
 ): Promise<FirstPartyPayloadPromotionResult> {
   const layout = resolveFirstPartyInstallLayout(params);
@@ -360,6 +361,7 @@ export async function activateVersionedPayload(
     stagedPayloadPath: params.payloadRoot,
     stagedPayloadAlreadyFiltered: params.payloadRootAlreadyFiltered === true,
     replaceIncompleteVersion,
+    retainReplacedPointerDirectories: params.retainReplacedPointerDirectories,
     channel: params.channel,
     releaseRing: params.releaseRing,
     processEnv: params.processEnv,
@@ -455,6 +457,12 @@ export async function pruneInstalledVersions(params: Readonly<{
   pendingVersionId?: string;
   onWarning?: (message: string) => void;
 }>): Promise<void> {
+  const layout = resolveFirstPartyInstallLayout(params);
+  const protectedVersionIds = await Promise.all([
+    readInstalledPayloadPointerVersionId(layout, layout.currentPath),
+    readInstalledPayloadPointerVersionId(layout, layout.previousPath),
+  ]);
+  if (params.pendingVersionId) protectedVersionIds.push(params.pendingVersionId);
   const orderedVersionIdsNewestFirst = await listInstalledVersionIdsNewestFirst({
     componentId: params.componentId,
     channel: params.channel,
@@ -467,7 +475,7 @@ export async function pruneInstalledVersions(params: Readonly<{
     processEnv: params.processEnv,
     channel: params.channel,
     releaseRing: params.releaseRing,
-    orderedVersionIdsNewestFirst: orderedVersionIdsNewestFirst.filter(id => id !== params.pendingVersionId),
+    orderedVersionIdsNewestFirst: orderedVersionIdsNewestFirst.filter(id => !protectedVersionIds.includes(id)),
     currentVersionId: params.currentVersionId,
     previousVersionId: params.previousVersionId,
     onWarning: params.onWarning,

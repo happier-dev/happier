@@ -248,7 +248,6 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
         outcome: 'failed', previousVersion: null, targetVersion,
         message: expect.stringContaining('Cannot write the dev shim'),
       });
-      expect(vi.mocked(symlink)).toHaveBeenLastCalledWith(expect.any(String), devShim);
       expect(existsSync(devShim)).toBe(false);
       const afterFailure = await readInstalledVersionMarkers(layout);
       vi.mocked(symlink).mockReset();

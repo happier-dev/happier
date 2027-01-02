@@ -61,7 +61,7 @@ async function ownerAlive(record: LockRecord): Promise<boolean | null> {
   return liveness === 'alive' ? true : liveness === 'absent' ? false : null;
 }
 
-async function publishExclusiveLockRecord(path: string, record: LockRecord): Promise<void> {
+async function writePrivateLockRecord(path: string, record: LockRecord): Promise<void> {
   const handle = await open(path, 'wx', 0o600);
   try {
     await handle.writeFile(`${JSON.stringify(record)}\n`);
@@ -78,15 +78,18 @@ async function publishExclusiveLockRecord(path: string, record: LockRecord): Pro
   await handle.close();
 }
 
-async function writeExclusiveTakeoverClaim(path: string, record: LockRecord): Promise<boolean> {
+const hardLinkUnavailable = new Set(['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK']);
+
+async function publishExclusiveLockRecord(path: string, record: LockRecord, allowInitialWriteFallback = false): Promise<void> {
   const temporaryPath = `${path}.${record.token}.tmp`;
-  await publishExclusiveLockRecord(temporaryPath, record);
+  await writePrivateLockRecord(temporaryPath, record);
   try {
-    await link(temporaryPath, path);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw error;
+    // Publish a complete record where the filesystem permits it. The original exclusive
+    // create still admits only one initial owner on filesystems that refuse hard links.
+    await link(temporaryPath, path).catch(async (error: NodeJS.ErrnoException) => {
+      if (!allowInitialWriteFallback || !error.code || !hardLinkUnavailable.has(error.code)) throw error;
+      await writePrivateLockRecord(path, record);
+    });
   } finally {
     await unlink(temporaryPath).catch(() => undefined);
   }
@@ -172,7 +175,7 @@ async function acquirePersonalHomeOperationLease(
       continue;
     }
     try {
-      await publishExclusiveLockRecord(path, record);
+      await publishExclusiveLockRecord(path, record, true);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -191,7 +194,12 @@ async function acquirePersonalHomeOperationLease(
         );
       }
 
-      if (!(await writeExclusiveTakeoverClaim(takeoverPath, record))) continue;
+      try {
+        await publishExclusiveLockRecord(takeoverPath, record);
+      } catch (claimError) {
+        if ((claimError as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw claimError;
+      }
       try {
         try {
           // The claimant record identifies the takeover process so an interrupted takeover is

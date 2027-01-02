@@ -8,10 +8,35 @@ import { acquirePersonalHomeOperationLock, isPersonalHomeOperationLockHeld, Pers
 // Only the filesystem boundary is replaced; exclusive creation and all lock logic stay real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, open: vi.fn(fs.open) };
+  return { ...fs, link: vi.fn(fs.link), open: vi.fn(fs.open) };
 });
 
 describe('Personal Home operation lock', () => {
+  it.each(['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'])(
+    'keeps first acquisition exclusive when hard links fail with %s', async (code) => {
+      const root = await mkdtemp(join(tmpdir(), 'happier-home-lock-no-links-'));
+      const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      vi.mocked(link).mockRejectedValue(Object.assign(new Error('Hard links unavailable'), { code }));
+      try {
+        const attempts = await Promise.allSettled([
+          acquirePersonalHomeOperationLock(root, 'backup'),
+          acquirePersonalHomeOperationLock(root, 'restore'),
+        ]);
+        const admitted = attempts.filter(result => result.status === 'fulfilled');
+        expect(admitted).toHaveLength(1);
+        const record = JSON.parse(await readFile(join(root, '.operations', 'lock'), 'utf8'));
+        expect(['backup', 'restore']).toContain(record.operation);
+        await expect(acquirePersonalHomeOperationLock(root, 'erase')).rejects.toMatchObject({ code: 'operation_in_progress' });
+        for (const result of admitted) await result.value();
+        const release = await acquirePersonalHomeOperationLock(root, 'restore');
+        await release();
+      } finally {
+        vi.mocked(link).mockImplementation(fs.link);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['initial', 'takeover claim', 'stale replacement'] as const)('recovers after failed %s publication', async (phase) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-home-lock-write-failure-'));
     const directory = join(root, '.operations');
@@ -22,10 +47,16 @@ describe('Personal Home operation lock', () => {
     const stale = JSON.stringify({ token: 'stale-token', pid: 2_147_483_647, host: hostname(), startedAt: new Date(0).toISOString(), operation: 'backup' });
     if (phase !== 'initial') await writeFile(path, stale);
     let injected = false;
+    let primaryWrites = 0;
     vi.mocked(open).mockImplementation(async (...args) => {
       const handle = await fs.open(...args);
       const target = String(args[0]);
-      if (!injected && (phase === 'takeover claim' ? target.endsWith('.tmp') : target === path)) {
+      const isPrimaryWrite = target.startsWith(`${path}.`) && !target.startsWith(`${path}.takeover.`);
+      if (isPrimaryWrite) primaryWrites++;
+      const atRequestedPhase = phase === 'takeover claim'
+        ? target.startsWith(`${path}.takeover.`)
+        : isPrimaryWrite && primaryWrites === (phase === 'initial' ? 1 : 2);
+      if (!injected && atRequestedPhase) {
         injected = true;
         vi.spyOn(handle, 'writeFile').mockRejectedValueOnce(failure);
       }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
@@ -8,14 +8,21 @@ import type { FirstPartyComponentId } from './componentCatalog.js';
 import { resolveDefaultManagedReleaseChannelStatePath, resolveDefaultReleaseChannelAfterInstall } from './defaultReleaseChannelState.js';
 import { resolveFirstPartyInstallLayout, type FirstPartyInstallLayout } from './installLayout.js';
 import { joinPathForPathShape } from '../path/pathShape.js';
+import { publishRuntimeFile } from './publishRuntimeFile.js';
 import { resolveDesiredShimTargets } from './resolveDesiredShimTargets.js';
-import { syncInstalledPayloadPointer } from './syncInstalledPayloadPointer.js';
+import {
+  isInstalledPayloadPointerDirectory,
+  restoreInstalledPayloadPointerDirectory,
+  syncInstalledPayloadPointer,
+} from './syncInstalledPayloadPointer.js';
 import { readInstalledVersionMarkers, writeInstalledVersionMarker } from './versionMarkers.js';
 
 export type InstalledPayloadStateSnapshot = Readonly<{
   currentVersionId: string | null;
   previousVersionId: string | null;
   currentPathWasPresent?: boolean;
+  currentPointerWasDirectory?: boolean;
+  previousPointerWasDirectory?: boolean;
   unversionedCurrentBackupPath?: string | null;
   unversionedCurrentWasMoved?: boolean;
 }>;
@@ -81,6 +88,8 @@ export async function restoreInstalledPayloadState(params: Readonly<{
       await rm(params.layout.currentPath, { recursive: true, force: true });
       await rename(backupPath, params.layout.currentPath);
     });
+  } else if (params.snapshot.currentPointerWasDirectory) {
+    await attempt(async () => await restoreInstalledPayloadPointerDirectory(params.layout.currentPath));
   } else if (params.snapshot.currentVersionId) {
     await attempt(async () => await restoreVersionPointer({
       layout: params.layout,
@@ -94,11 +103,15 @@ export async function restoreInstalledPayloadState(params: Readonly<{
     }));
   }
 
-  await attempt(async () => await restoreVersionPointer({
-    layout: params.layout,
-    pointerPath: params.layout.previousPath,
-    versionId: params.snapshot.previousVersionId,
-  }));
+  if (params.snapshot.previousPointerWasDirectory) {
+    await attempt(async () => await restoreInstalledPayloadPointerDirectory(params.layout.previousPath));
+  } else {
+    await attempt(async () => await restoreVersionPointer({
+      layout: params.layout,
+      pointerPath: params.layout.previousPath,
+      versionId: params.snapshot.previousVersionId,
+    }));
+  }
   await attempt(async () => await writeInstalledVersionMarker({
     layout: params.layout,
     marker: 'current',
@@ -146,12 +159,9 @@ export async function restoreInstalledPayloadStateAfterFailure(params: Readonly<
  * `restoreInstalledPayloadState` above), the command shims the activation will rewrite, and the
  * default-channel record.
  *
- * The shims are moved aside rather than copied. Moving is what a Windows shim needs — the service
- * runs that `.exe` (a hard link or a copy of the payload binary), which cannot be deleted while it
- * runs but can be renamed — and on POSIX a moved symlink restores exactly as it was. The set-aside
- * directory belongs to this one transaction (`<home>/bin/.update-rollback/<uuid>`): nothing else
- * writes or removes it, so another channel's update — or a later one after a crash — can never
- * touch this transaction's recovery launchers.
+ * On POSIX, snapshot the shim without taking its live name away. Preserve relative link text
+ * so restoring the snapshot by rename preserves its target. On Windows, the running launcher
+ * may still occupy the destination, so move it into the transaction directory before activation.
  */
 type ShimActivationStateSnapshot = Readonly<{
   setAsideDir: string;
@@ -176,6 +186,8 @@ export async function captureActivationStateForUpdate(params: Readonly<{
 }>): Promise<ActivationStateSnapshot> {
   const layout = resolveFirstPartyInstallLayout({ componentId: params.componentId, releaseRing: params.channel, processEnv: params.processEnv });
   const { currentVersionId, previousVersionId } = await readInstalledVersionMarkers(layout);
+  const currentPointerWasDirectory = await isInstalledPayloadPointerDirectory(layout.currentPath);
+  const previousPointerWasDirectory = await isInstalledPayloadPointerDirectory(layout.previousPath);
   const shims = await captureShimActivationState({
     layout,
     processEnv: params.processEnv,
@@ -189,13 +201,16 @@ export async function captureActivationStateForUpdate(params: Readonly<{
   return {
     ...shims,
     layout,
-    payload: { currentVersionId, previousVersionId, currentPathWasPresent: currentVersionId !== null },
+    payload: {
+      currentVersionId, previousVersionId, currentPointerWasDirectory, previousPointerWasDirectory,
+      currentPathWasPresent: currentVersionId !== null || currentPointerWasDirectory,
+    },
   };
 }
 
 /**
  * Capture before activating, under the install root and home-wide activation locks.
- * If moving any shim aside fails, put back the shims already moved before returning the error.
+ * Put back any Windows shims already moved if a later capture fails.
  */
 export async function captureShimActivationState(params: Readonly<{
   layout: FirstPartyInstallLayout;
@@ -218,29 +233,43 @@ export async function captureShimActivationState(params: Readonly<{
   const shims: Array<Readonly<{ shimPath: string; setAsidePath: string | null }>> = [];
   try {
     for (const { shimPath } of targets) {
-      if (!(await pathExists(shimPath))) {
+      const entry = await lstat(shimPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!entry) {
         shims.push({ shimPath, setAsidePath: null });
         continue;
       }
       await mkdir(setAsideDir, { recursive: true });
       const setAsidePath = joinPathForPathShape(setAsideDir, basename(shimPath));
-      await rename(shimPath, setAsidePath);
+      if (process.platform === 'win32') {
+        await rename(shimPath, setAsidePath);
+      } else if (entry.isSymbolicLink()) {
+        await symlink(await readlink(shimPath), setAsidePath, 'file');
+      } else {
+        await link(shimPath, setAsidePath).catch(() => copyFile(shimPath, setAsidePath));
+      }
       shims.push({ shimPath, setAsidePath });
     }
   } catch (error) {
-    const putBackFailures: unknown[] = [];
-    for (const { shimPath, setAsidePath } of shims) {
-      if (!setAsidePath) continue;
-      await rename(setAsidePath, shimPath).catch((putBackError: unknown) => { putBackFailures.push(putBackError); });
+    if (process.platform === 'win32') {
+      const putBackFailures: unknown[] = [];
+      for (const { shimPath, setAsidePath } of shims) {
+        if (!setAsidePath) continue;
+        await rename(setAsidePath, shimPath).catch((putBackError: unknown) => { putBackFailures.push(putBackError); });
+      }
+      if (putBackFailures.length === 0) {
+        await rm(setAsideDir, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+      throw new AggregateError(
+        [error, ...putBackFailures],
+        `Could not set the Happier commands aside, nor put them all back; the rest are in ${setAsideDir}.`,
+      );
     }
-    if (putBackFailures.length === 0) {
-      await rm(setAsideDir, { recursive: true, force: true }).catch(() => undefined);
-      throw error;
-    }
-    throw new AggregateError(
-      [error, ...putBackFailures],
-      `Could not set the Happier commands aside, nor put them all back; the rest are in ${setAsideDir}.`,
-    );
+    await rm(setAsideDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
 
   return {
@@ -281,14 +310,20 @@ export async function restoreShimActivationState(
 
   for (const { shimPath, setAsidePath } of snapshot.shims) {
     await attempt(async () => {
-      if (await pathExists(shimPath)) {
-        // The activated shim may be running (the new daemon); move it aside too instead of deleting.
-        await mkdir(snapshot.setAsideDir, { recursive: true });
-        await rename(shimPath, joinPathForPathShape(snapshot.setAsideDir, `${basename(shimPath)}.activated-${randomUUID()}`));
-      }
-      if (setAsidePath) {
-        await mkdir(dirname(shimPath), { recursive: true });
+      if (process.platform === 'win32') {
+        if (await pathExists(shimPath)) {
+          // The activated launcher may be running too.
+          await mkdir(snapshot.setAsideDir, { recursive: true });
+          await rename(shimPath, joinPathForPathShape(snapshot.setAsideDir, `${basename(shimPath)}.activated-${randomUUID()}`));
+        }
+        if (setAsidePath) {
+          await mkdir(dirname(shimPath), { recursive: true });
+          await rename(setAsidePath, shimPath);
+        }
+      } else if (setAsidePath) {
         await rename(setAsidePath, shimPath);
+      } else {
+        await rm(shimPath, { force: true });
       }
     });
   }
@@ -298,7 +333,8 @@ export async function restoreShimActivationState(
       await rm(snapshot.defaultReleaseChannelStatePath, { force: true });
       return;
     }
-    await writeFile(snapshot.defaultReleaseChannelStatePath, snapshot.defaultReleaseChannelState, 'utf8');
+    const state = snapshot.defaultReleaseChannelState;
+    await publishRuntimeFile(snapshot.defaultReleaseChannelStatePath, path => writeFile(path, state, 'utf8'));
   });
 
   if (failures.length > 0) {

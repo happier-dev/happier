@@ -21,6 +21,7 @@ import {
 } from '../service/index.js';
 
 import { checkRelayRuntimeHealth, resolveLocalRelayRuntimeDefaults, resolveRelayRuntimeDefaults } from './relayRuntime.js';
+import { publishRuntimeFile } from './publishRuntimeFile.js';
 import { removeRuntimePayloadPath } from './copyRuntimePayloadTree.js';
 import { toRuntimeFsPath } from './runtimeFsPath.js';
 import { reportTempDirCleanupFailure } from '../tempDirs/createHappierTempDir.js';
@@ -90,6 +91,7 @@ const RELAY_RUNTIME_MANAGED_ROOT_ENTRIES = Object.freeze([
     'bin',
     'ui-web',
 ] as const);
+const RELAY_RUNTIME_INSTALL_STAGING_PREFIX = '.relay-runtime-payload-';
 const DEFAULT_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS = 120_000;
 const MAX_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS = 600_000;
 const RELAY_RUNTIME_STARTUP_RECEIPT_WAIT_MS = 10_000;
@@ -366,7 +368,34 @@ function rebaseMovedRelayStoragePath(path: string, from: string, to: string, pla
     return paths.join(to, relative);
 }
 
-async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
+function rebaseRelaySqliteDatabaseUrl(databaseUrl: string | undefined, platform: NodeJS.Platform,
+    rebase: (path: string) => string): string | undefined {
+    if (!databaseUrl?.startsWith('file:')) return undefined;
+    const sqlitePath = resolveSqliteDatabaseFilePath(databaseUrl, platform);
+    const rebasedPath = rebase(sqlitePath);
+    return rebasedPath === sqlitePath ? undefined : `file:${rebasedPath}${databaseUrl.match(/\?.*$/u)?.[0] ?? ''}`;
+}
+
+function resolveInterruptedRelayStorageSourceRoot(params: Readonly<{
+    platform: NodeJS.Platform;
+    mode: 'user' | 'system';
+    channel: PublicReleaseRingId;
+    homeDir: string;
+    installRoot: string;
+    state: Record<string, unknown> | null;
+    savedDataDir: string;
+}>): string | undefined {
+    if (params.mode !== 'user' || (params.channel !== 'preview' && params.channel !== 'publicdev')) return undefined;
+    const sourceRoot = resolveRelayRuntimeDefaults({ ...params, channel: 'stable' }).installRoot;
+    const movedDataDir = rebaseMovedRelayStoragePath(params.savedDataDir, sourceRoot, params.installRoot, params.platform);
+    // The released state can move with the directory before its configured paths are rewritten.
+    // Confirm lane ownership and the moved data before taking a lease or rebasing settings.
+    if (params.state && relayRuntimeStateMatchesRequestedLane({ state: params.state, channel: params.channel, mode: params.mode })
+        && movedDataDir !== params.savedDataDir && existsSync(movedDataDir)) return sourceRoot;
+    return undefined;
+}
+
+export async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
     channel: PublicReleaseRingId;
@@ -377,8 +406,32 @@ async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
     const configDir = params.mode === 'user' ? join(params.installRoot, 'config') : defaults.configDir;
     const logsDir = params.mode === 'user' ? join(params.installRoot, 'logs') : defaults.logDir;
     const envPath = join(configDir, 'server.env');
-    const envText = existsSync(envPath) ? await readFile(envPath, 'utf8').catch(() => '') : '';
-    const persistedEnv = parseEnvText(envText);
+    const readOptional = async (path: string) => await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+    });
+    const persistedEnv = parseEnvText(await readOptional(envPath));
+    const savedDataDir = resolveManagedServerLightPathEnvValue(
+        persistedEnv, 'HAPPIER_SERVER_LIGHT_DATA_DIR', 'HAPPY_SERVER_LIGHT_DATA_DIR',
+    ).trim();
+    if (params.platform !== 'win32' && params.mode === 'user' && savedDataDir
+        && (params.channel === 'preview' || params.channel === 'publicdev')) {
+        const sourceRoot = resolveInterruptedRelayStorageSourceRoot({
+            ...params,
+            savedDataDir,
+            state: tryParseJsonObject(await readOptional(join(params.installRoot, 'self-host-state.json'))),
+        });
+        if (sourceRoot) {
+            const rebase = (path: string) => rebaseMovedRelayStoragePath(path, sourceRoot, params.installRoot, params.platform);
+            persistedEnv.HAPPIER_SERVER_LIGHT_DATA_DIR = rebase(savedDataDir);
+            const filesDir = resolveManagedServerLightPathEnvValue(
+                persistedEnv, 'HAPPIER_SERVER_LIGHT_FILES_DIR', 'HAPPY_SERVER_LIGHT_FILES_DIR',
+            ).trim();
+            if (filesDir) persistedEnv.HAPPIER_SERVER_LIGHT_FILES_DIR = rebase(filesDir);
+            const databaseUrl = rebaseRelaySqliteDatabaseUrl(persistedEnv.DATABASE_URL, params.platform, rebase);
+            if (databaseUrl) persistedEnv.DATABASE_URL = databaseUrl;
+        }
+    }
     return resolvePersonalHomeRuntimeLayout({
         env: {
             ...persistedEnv,
@@ -749,16 +802,16 @@ async function installBinaryShim(params: Readonly<{
     sourcePath: string;
     destPath: string;
 }>): Promise<void> {
-    await mkdir(dirname(params.destPath), { recursive: true });
-    await rm(params.destPath, { force: true });
-    if (params.platform !== 'win32') {
-        await symlink(params.sourcePath, params.destPath).catch(async () => {
-            await copyFile(params.sourcePath, params.destPath);
-            await chmod(params.destPath, 0o755).catch(() => undefined);
-        });
-        return;
-    }
-    await copyFile(params.sourcePath, params.destPath);
+    await publishRuntimeFile(params.destPath, async (path) => {
+        if (params.platform === 'win32') {
+            await copyFile(params.sourcePath, path);
+        } else {
+            await symlink(params.sourcePath, path).catch(async () => {
+                await copyFile(params.sourcePath, path);
+                await chmod(path, 0o755).catch(() => undefined);
+            });
+        }
+    });
 }
 
 async function listRelayRuntimeManagedRootEntries(rootDir: string): Promise<string[]> {
@@ -883,6 +936,22 @@ export async function uninstallRelayRuntimePayloadLocal(params: Readonly<{
   await rm(params.logDir, { recursive: true, force: true });
 }
 
+/** The install-root mutation lock excludes any other publisher of these private directories. */
+async function reclaimRelayRuntimeInstallStaging(installRoot: string): Promise<void> {
+    const entries = await readdir(toRuntimeFsPath(installRoot), { withFileTypes: true })
+        .catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return [];
+            throw error;
+        });
+    for (const entry of entries) {
+        if (entry.isDirectory()
+            && entry.name.startsWith(RELAY_RUNTIME_INSTALL_STAGING_PREFIX)
+            && /^[a-zA-Z0-9]{6}$/u.test(entry.name.slice(RELAY_RUNTIME_INSTALL_STAGING_PREFIX.length))) {
+            await removeRuntimePayloadPath(join(installRoot, entry.name)).catch(reportTempDirCleanupFailure);
+        }
+    }
+}
+
 async function installPersistentPayload(params: Readonly<{
     sourceDir: string;
     destDir: string;
@@ -892,7 +961,7 @@ async function installPersistentPayload(params: Readonly<{
 }>): Promise<void> {
     await mkdir(params.destDir, { recursive: true });
     if (params.consumeSource) {
-        const stagingRoot = await mkdtemp(toRuntimeFsPath(join(params.destDir, '.relay-runtime-payload-')));
+        const stagingRoot = await mkdtemp(toRuntimeFsPath(join(params.destDir, RELAY_RUNTIME_INSTALL_STAGING_PREFIX)));
         try {
             const stagedPayload = join(stagingRoot, 'payload');
             try {
@@ -1923,6 +1992,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         throw new Error('[relay-runtime] server binary not found');
     }
 
+    await reclaimRelayRuntimeInstallStaging(defaults.installRoot);
     const preparedPayload = await prepareRelayRuntimePayloadForInstall({
         serverBinaryPath: params.serverBinaryPath,
         serverBinaryName,
@@ -2110,24 +2180,16 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             defaultPort: defaults.serverPort,
             configuredPort,
             explicitConfiguredPort: Boolean(overridePortRaw),
-            installRoot: defaults.installRoot,
+            // The verified legacy source already owns this port during root relocation.
+            installRoot: platform === 'win32' ? defaults.installRoot : incumbentInstallRoot,
         });
         const savedDataDir = resolveManagedServerLightPathEnvValue(
             existingEnv, 'HAPPIER_SERVER_LIGHT_DATA_DIR', 'HAPPY_SERVER_LIGHT_DATA_DIR',
         ).trim();
-        let storageSourceRoot = rootMigrationSource?.sourceInstallRoot;
-        if (!storageSourceRoot && mode === 'user' && (defaults.channel === 'preview' || defaults.channel === 'publicdev')) {
-            // An interruption after the rename can leave the released state and old paths
-            // inside the new root. Confirm the moved data exists before rebasing them; a stable
-            // Home installed since then may own the older root.
-            const state = tryParseJsonObject(previousInstallState.previousStateText ?? '');
-            const olderRoot = resolveRelayRuntimeDefaults({ platform, mode, channel: 'stable', homeDir }).installRoot;
-            const movedDataDir = rebaseMovedRelayStoragePath(savedDataDir, olderRoot, defaults.installRoot, platform);
-            if (state && relayRuntimeStateMatchesRequestedLane({ state, channel: defaults.channel, mode })
-                && movedDataDir !== savedDataDir && existsSync(movedDataDir)) {
-                storageSourceRoot = olderRoot;
-            }
-        }
+        const storageSourceRoot = rootMigrationSource?.sourceInstallRoot ?? resolveInterruptedRelayStorageSourceRoot({
+            platform, mode, channel: defaults.channel, homeDir, installRoot: defaults.installRoot, savedDataDir,
+            state: tryParseJsonObject(previousInstallState.previousStateText ?? ''),
+        });
         const rebaseStoragePath = (path: string): string => storageSourceRoot
             ? rebaseMovedRelayStoragePath(path, storageSourceRoot, defaults.installRoot, platform)
             : path;
@@ -2138,13 +2200,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         const renderedDbDir = rebaseStoragePath(resolveManagedServerLightPathEnvValue(
             existingEnv, 'HAPPIER_SERVER_LIGHT_DB_DIR', 'HAPPY_SERVER_LIGHT_DB_DIR',
         ).trim()) || join(renderedDataDir, 'pglite');
-        const databaseUrl = existingEnv.DATABASE_URL;
-        const sqlitePath = storageSourceRoot && databaseUrl?.startsWith('file:')
-            ? resolveSqliteDatabaseFilePath(databaseUrl, platform)
-            : '';
-        const rebasedSqlitePath = rebaseStoragePath(sqlitePath);
-        const relocatedDatabaseUrl = databaseUrl && rebasedSqlitePath !== sqlitePath
-            ? `file:${rebasedSqlitePath}${databaseUrl.match(/\?.*$/u)?.[0] ?? ''}`
+        const relocatedDatabaseUrl = storageSourceRoot
+            ? rebaseRelaySqliteDatabaseUrl(existingEnv.DATABASE_URL, platform, rebaseStoragePath)
             : undefined;
         startupReceiptPath = join(renderedDataDir, 'startup-receipt.json');
         const baseEnvText = renderSelfHostServerEnvText({

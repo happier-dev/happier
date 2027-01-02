@@ -51,6 +51,7 @@ let resolveLocalRelayRuntimeDefaults!: typeof import('../firstPartyRuntime/relay
 let resolveRelayRuntimeDefaults!: typeof import('../firstPartyRuntime/relayRuntime.js').resolveRelayRuntimeDefaults;
 let installOrUpdateRelayRuntimeLocal!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').installOrUpdateRelayRuntimeLocal;
 let resolveRelayRuntimeInstallRootMigrationSource!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').resolveRelayRuntimeInstallRootMigrationSource;
+let resolvePersonalHomeRuntimeLayoutForInstallRoot!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').resolvePersonalHomeRuntimeLayoutForInstallRoot;
 let resolveRelayRuntimeIncumbentPaths!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').resolveRelayRuntimeIncumbentPaths;
 let uninstallRelayRuntimePayloadLocal!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').uninstallRelayRuntimePayloadLocal;
 let waitForRelayRuntimeStartupReceipt!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').waitForRelayRuntimeStartupReceipt;
@@ -134,7 +135,7 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
     ({ checkRelayRuntimeHealth, resolveLocalRelayRuntimeDefaults, resolveRelayRuntimeDefaults } = relayRuntimeMod);
     ({
       installOrUpdateRelayRuntimeLocal, resolveRelayRuntimeInstallRootMigrationSource, resolveRelayRuntimeIncumbentPaths,
-      uninstallRelayRuntimePayloadLocal, waitForRelayRuntimeStartupReceipt,
+      resolvePersonalHomeRuntimeLayoutForInstallRoot, uninstallRelayRuntimePayloadLocal, waitForRelayRuntimeStartupReceipt,
     } = relayInstallMod);
     ({ isLocalRelayPortBindable, resolveNonCollidingRelayPort } = portMod);
     ({
@@ -257,6 +258,16 @@ async function resolvePersistedLocalPersonalHomeLayout(params: Readonly<{
   homeDir: string;
   platform: NodeJS.Platform;
 }>): Promise<PersonalHomeRuntimeLayout> {
+  if (params.platform !== 'win32' && params.defaults.mode === 'user'
+    && (params.defaults.channel === 'preview' || params.defaults.channel === 'publicdev')) {
+    return await resolvePersonalHomeRuntimeLayoutForInstallRoot({
+      platform: params.platform,
+      homeDir: params.homeDir,
+      mode: params.defaults.mode,
+      channel: params.defaults.channel,
+      installRoot: params.defaults.installRoot,
+    });
+  }
   const envPath = join(params.defaults.configDir, 'server.env');
   const envText = await readOptionalMutationAuthorityText(envPath);
   return resolvePersonalHomeRuntimeLayout({

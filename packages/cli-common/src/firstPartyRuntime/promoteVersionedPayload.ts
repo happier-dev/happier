@@ -9,7 +9,13 @@ import { writeEmbeddedPublicReleaseRingMarker } from './embeddedPublicReleaseRin
 import { resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath } from './installLayout.js';
 import { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } from './installLayoutContract.js';
 import { restoreInstalledPayloadStateAfterFailure } from './restoreInstalledPayloadState.js';
-import { syncInstalledPayloadPointer } from './syncInstalledPayloadPointer.js';
+import {
+  discardInstalledPayloadPointerDirectory,
+  isInstalledPayloadPointerDirectory,
+  recoverInterruptedPayloadPointerDirectory,
+  setAsideInstalledPayloadPointerDirectory,
+  syncInstalledPayloadPointer,
+} from './syncInstalledPayloadPointer.js';
 import { readInstalledVersionMarkers, writeInstalledVersionMarker } from './versionMarkers.js';
 import { withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
 import { joinPathForPathShape } from '../path/pathShape.js';
@@ -49,6 +55,7 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
   stagedPayloadPath: string;
   stagedPayloadAlreadyFiltered?: boolean;
   replaceIncompleteVersion?: boolean;
+  retainReplacedPointerDirectories?: boolean;
   channel?: PublicReleaseRingId;
   releaseRing?: PublicReleaseRingId;
   processEnv?: NodeJS.ProcessEnv;
@@ -66,12 +73,16 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
     releaseRing: params.releaseRing,
     processEnv: params.processEnv,
   });
+  await recoverInterruptedPayloadPointerDirectory(layout.currentPath);
+  await recoverInterruptedPayloadPointerDirectory(layout.previousPath);
+  const currentPointerWasDirectory = await isInstalledPayloadPointerDirectory(layout.currentPath);
+  const previousPointerWasDirectory = await isInstalledPayloadPointerDirectory(layout.previousPath);
   const { currentVersionId, previousVersionId } = await readInstalledVersionMarkers(layout);
   const currentPayloadExists = await stat(layout.currentPath)
     .then((entry) => entry.isDirectory())
     .catch(() => false);
   const hadLegacyCurrentInstallWithoutVersionMarkers = !currentVersionId && currentPayloadExists;
-  const legacyCurrentBackupPath = hadLegacyCurrentInstallWithoutVersionMarkers
+  const legacyCurrentBackupPath = process.platform === 'win32' && hadLegacyCurrentInstallWithoutVersionMarkers
     ? joinPathForPathShape(
       layout.installRoot,
       `.current.rollback-${process.pid}-${randomUUID()}`,
@@ -121,6 +132,7 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
         layout,
         pointerPath: layout.previousPath,
         versionPath: currentVersionPath,
+        retainReplacedDirectory: true,
       });
       await writeInstalledVersionMarker({
         layout,
@@ -129,7 +141,11 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
       });
       nextPreviousVersionId = currentVersionId;
     } else if (!currentVersionId) {
-      await rm(layout.previousPath, { recursive: true, force: true });
+      if (previousPointerWasDirectory) {
+        await setAsideInstalledPayloadPointerDirectory(layout.previousPath);
+      } else {
+        await rm(layout.previousPath, { recursive: true, force: true });
+      }
       await writeInstalledVersionMarker({ layout, marker: 'previous', versionId: null });
       nextPreviousVersionId = null;
     }
@@ -144,6 +160,7 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
       layout,
       pointerPath: layout.currentPath,
       versionPath,
+      retainReplacedDirectory: true,
     });
     await writeInstalledVersionMarker({
       layout,
@@ -158,6 +175,8 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
         currentVersionId,
         currentPathWasPresent: currentPayloadExists,
         previousVersionId,
+        currentPointerWasDirectory,
+        previousPointerWasDirectory,
         unversionedCurrentBackupPath: legacyCurrentBackupPath,
         unversionedCurrentWasMoved: legacyCurrentWasMoved,
       },
@@ -166,6 +185,11 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
 
   if (legacyCurrentBackupPath) {
     await rm(legacyCurrentBackupPath, { recursive: true, force: true });
+  }
+
+  if (!params.retainReplacedPointerDirectories) {
+    await discardInstalledPayloadPointerDirectory(layout.currentPath);
+    await discardInstalledPayloadPointerDirectory(layout.previousPath);
   }
 
   return {
