@@ -29,6 +29,8 @@ const inFlightHttpRoutes = new Map<ServerResponse, { route: string; startedAtMs:
 const inFlightSocketEvents = new Set<{ event: string; startedAtMs: number }>();
 let lastSampleAt = 0;
 let lastSampleCpu: NodeJS.CpuUsage | undefined;
+let lastLongBlock: Readonly<{ startedAt: number; endedAt: number }> | undefined;
+let allocatorReleaseStartedAt: number | undefined;
 let longBlockTimer: NodeJS.Timeout | undefined;
 
 function startLongBlockSampling(): void {
@@ -66,6 +68,7 @@ function reportLongBlock(now: number): void {
     // Close to the length: this process was working. Far below it: it waited for
     // the computer or the disk. Counts every thread, so it can exceed the length.
     const cpu = process.cpuUsage(lastSampleCpu);
+    lastLongBlock = { startedAt: lastSampleAt, endedAt: now };
     lastSampleAt = now;
     lastSampleCpu = process.cpuUsage();
     log({
@@ -73,6 +76,7 @@ function reportLongBlock(now: number): void {
         level: "warn",
         durationMs,
         cpuMs: Math.round((cpu.user + cpu.system) / 1000),
+        allocatorReleaseMs: allocatorReleaseStartedAt === undefined ? undefined : Math.round(now - allocatorReleaseStartedAt),
         httpRoutes: Array.from(inFlightHttpRoutes.values()),
         socketEvents: Array.from(inFlightSocketEvents),
     }, "Long event-loop block");
@@ -289,7 +293,6 @@ initializeRuntimeGcMetrics();
 
 // Metric-module re-evaluation reuses the same registry and its existing observer.
 if ((runtimeMetricsEnabled || process.platform === "linux") && !runtimeGcMetricsAlreadyRegistered) {
-    let allocatorReleasePending = false;
     const kinds = new Map<number, RuntimeGcKind>([
         [constants.NODE_PERFORMANCE_GC_MAJOR, "major"],
         [constants.NODE_PERFORMANCE_GC_MINOR, "minor"],
@@ -297,22 +300,39 @@ if ((runtimeMetricsEnabled || process.platform === "linux") && !runtimeGcMetrics
         [constants.NODE_PERFORMANCE_GC_WEAKCB, "weakcb"],
     ]);
     const observer = new PerformanceObserver((list) => {
+        let blockGcMs = 0;
+        let blockMajorGcMs = 0;
         for (const entry of list.getEntries()) {
             const detail: unknown = "detail" in entry ? entry.detail : undefined;
             if (typeof detail !== "object" || detail === null || !("kind" in detail) || typeof detail.kind !== "number") continue;
             const kind = kinds.get(detail.kind);
             if (kind && runtimeMetricsEnabled) recordRuntimeGcEvent({ kind, durationMs: entry.duration });
+            if (lastLongBlock && entry.startTime < lastLongBlock.endedAt
+                && entry.startTime + entry.duration > lastLongBlock.startedAt) {
+                blockGcMs += entry.duration;
+                if (kind === "major") blockMajorGcMs += entry.duration;
+            }
             // glibc can keep freed native pages resident after allocation churn.
             // Reuse collection delivery rather than adding a maintenance timer.
             // The native owner runs malloc_trim on Node's existing worker pool.
-            if (kind === "major" && process.platform === "linux" && !allocatorReleasePending) {
-                allocatorReleasePending = true;
+            if (kind === "major" && process.platform === "linux" && allocatorReleaseStartedAt === undefined) {
+                allocatorReleaseStartedAt = performance.now();
                 void trimProcessAllocator().catch(() => {
                     log({ module: "runtime-metrics", level: "warn" }, "Native allocator release unavailable");
                 }).finally(() => {
-                    allocatorReleasePending = false;
+                    allocatorReleaseStartedAt = undefined;
                 });
             }
+        }
+        // Node hands collections over after the standstill they fell into was written.
+        if (lastLongBlock && blockGcMs > 0) {
+            log({
+                module: "runtime-metrics",
+                level: "warn",
+                blockMs: Math.round(lastLongBlock.endedAt - lastLongBlock.startedAt),
+                gcMs: Math.round(blockGcMs),
+                majorGcMs: Math.round(blockMajorGcMs),
+            }, "Collections during a long event-loop block");
         }
     });
     observer.observe({ entryTypes: ["gc"] });

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
 import { constants, type PerformanceEntry, type PerformanceObserverCallback } from "node:perf_hooks";
 
 const boundary = vi.hoisted(() => ({
@@ -26,9 +28,9 @@ vi.mock("@happier-dev/iroh-native/node", () => ({ trimProcessAllocator: boundary
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
-function collect(kind: number): void {
+function collect(kind: number, startTime = 0, duration = 1): void {
     const entry: PerformanceEntry & { detail: { kind: number } } = {
-        name: "gc", entryType: "gc", startTime: 0, duration: 1,
+        name: "gc", entryType: "gc", startTime, duration,
         detail: { kind }, toJSON: () => ({}),
     };
     for (const observer of boundary.observers) {
@@ -102,6 +104,36 @@ describe("server allocator maintenance", () => {
         collect(constants.NODE_PERFORMANCE_GC_MAJOR);
         await settle();
         expect(boundary.trim).toHaveBeenCalledTimes(1);
+    });
+
+    it("names the collection and the native release that fell into a long standstill", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        let now = 1_000;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        vi.doMock("@/utils/logging/log", () => ({ log: vi.fn() }));
+        boundary.trim.mockReturnValue(new Promise<boolean>(() => undefined));
+        try {
+            const { log } = await import("@/utils/logging/log");
+            const metrics = await import("./runtimeMetrics");
+            const response = new EventEmitter() as unknown as ServerResponse;
+            collect(constants.NODE_PERFORMANCE_GC_MAJOR, 900, 10);
+            metrics.trackRuntimeHttpRequest(response, "/work", 1);
+            now = 1_600;
+            metrics.finishRuntimeHttpRequest(response);
+            // Node hands the collection's times over after the standstill.
+            collect(constants.NODE_PERFORMANCE_GC_MAJOR, 1_100, 450);
+            collect(constants.NODE_PERFORMANCE_GC_MINOR, 1_700, 5);
+
+            const entries = vi.mocked(log).mock.calls.filter(([, message]) => String(message).includes("event-loop block"));
+            expect(entries).toEqual([
+                [expect.objectContaining({ durationMs: 600, allocatorReleaseMs: 600 }), "Long event-loop block"],
+                [expect.objectContaining({ blockMs: 600, gcMs: 450, majorGcMs: 450 }), "Collections during a long event-loop block"],
+            ]);
+        } finally {
+            clock.mockRestore();
+            vi.doUnmock("@/utils/logging/log");
+            vi.useRealTimers();
+        }
     });
 
     it.each(["darwin", "win32"])("does not load native maintenance on %s", async (value) => {
