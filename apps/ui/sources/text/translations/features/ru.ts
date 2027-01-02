@@ -7865,6 +7865,7 @@ const filesPaneTranslations = { ru: {
             connectedEditorChanged: "Файл изменился, пока вы его редактировали.",
             connectedEditorRefused: "Не удалось сохранить здесь вашу версию.",
             connectedEditorCopyFailed: "Не удалось сохранить копию. Ваша версия по-прежнему здесь.",
+            connectedEditorCopySaved: ({ name }) => "Сохранено как " + name,
             connectedEditorChoiceFailed: "Не удалось завершить. Попробуйте ещё раз.",
             connectedEditorNotSaved: "Ничего не потеряно: вот обе версии.",
             connectedEditorYours: "Ваша версия",

@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -16,15 +17,19 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { registerMountedWorkspaceAction } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -45,22 +50,28 @@ await loadSyncSingletonForTests();
 const serverIdentityId = 'srv_office_draft';
 const accountId = 'draft-requester';
 const machineId = 'office-machine';
-const source = { kind: 'workspaceFile', workspaceId: 'workspace', machineId, path: 'Board notes.docx' } as const;
+const projectSource = { kind: 'workspaceFile', workspaceId: 'workspace', machineId, path: 'minutes/Board notes.docx' } as const;
+const keptSource = { kind: 'artifact', artifactId: 'board-notes', revision: '3' } as const;
 const draft = { id: '60c79b91-3fce-4be4-8aff-5d119a5b111a', opened: {
     revision: `workspace-file:3:${'a'.repeat(64)}`, sha256: 'a'.repeat(64),
 }, bytesBase64: 'AQID' };
 const observedSha256 = 'b'.repeat(64);
-const observedRevision = `workspace-file:3:${observedSha256}`;
-const latest = { status: 'ready', sizeBytes: 3, revision: observedRevision, extension: 'docx',
+const latest = { status: 'ready', sizeBytes: 3, revision: `workspace-file:3:${observedSha256}`, extension: 'docx',
     contentClass: 'binary', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' } as const;
 
 afterEach(async () => {
     standardCleanup();
+    retirePresentationNotice();
+    storage.getState().clearProjectAccountRowsScope();
     daemonRpc.mockReset();
     await homes.reset();
 });
 
-async function arrange() {
+async function arrange(source: typeof projectSource | typeof keptSource = projectSource) {
+    const kept = source.kind === 'artifact';
+    // What the page calls this edition, and what its computer calls it.
+    const pageRevision = kept ? `artifact:3:${observedSha256}` : latest.revision;
+    const observedRevision = kept ? '3' : latest.revision;
     const serverId = resolveServerProfileScopeIdForIdentifier(await homes.addHome({
         name: 'Draft Home', serverUrl: 'https://office-draft.test', serverIdentityId, accountId,
         currentAccount: true, accountEncryptionMode: 'plain',
@@ -131,17 +142,17 @@ async function arrange() {
     const onRefresh = vi.fn(async () => { events.push('refresh viewer'); });
     const copy = vi.fn<NonNullable<PluginSurfaceOpenableContentBinding['save']>>(async (payload) => {
         const parsed = OpenableContentSaveRequestV1Schema.parse(payload);
-        expect(parsed).toMatchObject({ as: 'copy', expectedRevision: observedRevision, base64: draft.bytesBase64 });
+        expect(parsed).toMatchObject({ as: 'copy', expectedRevision: pageRevision, base64: draft.bytesBase64 });
         events.push('save copy');
         return { status: 'saved', revision: 'new-copy' };
     });
     const read = vi.fn<PluginSurfaceOpenableContentBinding['read']>(async ({ expectedRevision }) => {
-        expect(expectedRevision).toBe(observedRevision);
-        return { status: 'ready', revision: observedRevision, content: { kind: 'base64', base64: 'BAUG' } };
+        expect(expectedRevision).toBe(pageRevision);
+        return { status: 'ready', revision: pageRevision, content: { kind: 'base64', base64: 'BAUG' } };
     });
     const binding = {
         ref: { kind: 'workspaceFile', handle: 'page-content' } as const,
-        stat: async () => latest,
+        stat: async () => ({ ...latest, revision: pageRevision }),
         read,
         save: copy,
     } satisfies PluginSurfaceOpenableContentBinding;
@@ -256,5 +267,104 @@ it('asks for neither an extra stat nor a draft until an editor connection become
         await vi.waitFor(() => expect(hook.getCurrent().recovery).toMatchObject({ draft }));
         expect(stat).toHaveBeenCalledOnce();
         expect(fixture.events).toEqual(['discover draft']);
+    } finally { fixture.withdraw(); }
+});
+
+async function offeredDraft(fixture: Awaited<ReturnType<typeof arrange>>) {
+    const hook = await renderHook(useWorkspaceOfficeRecovery, { initialProps: fixture.props });
+    await vi.waitFor(() => expect(hook.getCurrent().recovery).toMatchObject({ draft }));
+    return hook;
+}
+
+/** What the App's own window is asked to open. */
+function watchOpened() {
+    const opened = vi.fn();
+    onTestFinished(registerMountedWorkspaceAction(async ({ input }) => {
+        opened(input);
+        return { ok: true };
+    }));
+    return opened;
+}
+
+it.each([
+    { copied: { name: 'Board notes (copy 2).docx' }, path: 'minutes/Board notes (copy 2).docx' },
+    { copied: { name: 'Board notes (copy).docx', topFolder: true as const }, path: 'Board notes (copy).docx' },
+])('names the copy a Project got, $path, and opens it', async ({ copied, path }) => {
+    const fixture = await arrange();
+    const opened = watchOpened();
+    const { serverId } = fixture.props.requester!.scope;
+    await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [WorkspaceRefV1Schema.parse({
+        id: projectSource.workspaceId, serverId, machineId, rootPath: '/work/clay', createdAtMs: 1,
+    })] }));
+    fixture.copy.mockResolvedValueOnce({ status: 'saved', revision: 'new-copy', ...copied });
+    try {
+        const hook = await offeredDraft(fixture);
+        await act(async () => hook.getCurrent().saveCopy());
+        // The notice belongs to the App, not to the page that asked for the copy.
+        await hook.unmount();
+        expect(readPresentationNotices()).toMatchObject([{ severity: 'info',
+            message: `Saved as ${copied.name}`, emphasis: copied.name, action: { label: 'Open' } }]);
+        await act(async () => readPresentationNotices()[0]!.action!.run());
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledWith({
+            resource: { kind: 'workspace_file', workspaceId: projectSource.workspaceId, machineId, path },
+        }));
+    } finally { fixture.withdraw(); }
+});
+
+it('names the copy of a kept file and opens its own page', async () => {
+    const fixture = await arrange(keptSource);
+    const opened = watchOpened();
+    fixture.copy.mockImplementationOnce(async (_request, options) => {
+        options?.onArtifactCopy?.('copied-notes');
+        return { status: 'saved', revision: 'new-copy', name: 'Board notes copy.docx' };
+    });
+    try {
+        const hook = await offeredDraft(fixture);
+        await act(async () => hook.getCurrent().saveCopy());
+        await hook.unmount();
+        expect(readPresentationNotices()).toMatchObject([{ message: 'Saved as Board notes copy.docx', action: { label: 'Open' } }]);
+        await act(async () => readPresentationNotices()[0]!.action!.run());
+        const { serverId } = fixture.props.requester!.scope;
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledWith({ href: `/artifacts/copied-notes?serverId=${encodeURIComponent(serverId)}` }));
+    } finally { fixture.withdraw(); }
+});
+
+it('still names a copy that cannot be opened from here', async () => {
+    const fixture = await arrange();
+    fixture.copy.mockResolvedValueOnce({ status: 'saved', revision: 'new-copy', name: 'Board notes (copy).docx' });
+    try {
+        const hook = await offeredDraft(fixture);
+        await act(async () => hook.getCurrent().saveCopy());
+        expect(readPresentationNotices()).toMatchObject([{ message: 'Saved as Board notes (copy).docx' }]);
+        expect(readPresentationNotices()[0]).not.toHaveProperty('action');
+    } finally { fixture.withdraw(); }
+});
+
+it('names a copy that stands although its page was closed meanwhile', async () => {
+    const fixture = await arrange();
+    const pending = createDeferred<Awaited<ReturnType<typeof fixture.copy>>>();
+    fixture.copy.mockReturnValueOnce(pending.promise);
+    try {
+        const hook = await offeredDraft(fixture);
+        const { saveCopy } = hook.getCurrent();
+        let settled: Promise<void> | undefined;
+        await act(async () => { settled = saveCopy(); await vi.waitFor(() => expect(fixture.copy).toHaveBeenCalledOnce()); });
+        await hook.unmount();
+        pending.resolve({ status: 'saved', revision: 'new-copy', name: 'Board notes (copy).docx' });
+        await settled;
+        expect(readPresentationNotices()).toMatchObject([{ message: 'Saved as Board notes (copy).docx' }]);
+        // Its version goes only from an open page: the next one offers it again.
+        expect(fixture.discard).not.toHaveBeenCalled();
+    } finally { fixture.withdraw(); }
+});
+
+it('says nothing of a copy that was refused', async () => {
+    const fixture = await arrange();
+    fixture.copy.mockResolvedValueOnce({ status: 'refused', errorCode: 'permission_denied' });
+    try {
+        const hook = await offeredDraft(fixture);
+        await act(async () => hook.getCurrent().saveCopy());
+        expect(hook.getCurrent().error).toMatchObject({ choiceFailure: 'copyNotWritten' });
+        expect(readPresentationNotices()).toEqual([]);
     } finally { fixture.withdraw(); }
 });

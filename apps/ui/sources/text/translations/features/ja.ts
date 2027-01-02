@@ -7790,6 +7790,7 @@ const filesPaneTranslations = { ja: {
             connectedEditorChanged: "編集中にこのファイルが変更されました。",
             connectedEditorRefused: "あなたの版をここに保存できませんでした。",
             connectedEditorCopyFailed: "コピーを保存できませんでした。あなたの版はここに残っています。",
+            connectedEditorCopySaved: ({ name }) => name + " として保存しました",
             connectedEditorChoiceFailed: "完了しませんでした。もう一度お試しください。",
             connectedEditorNotSaved: "何も失われていません。両方の版をここに表示します。",
             connectedEditorYours: "あなたの版",

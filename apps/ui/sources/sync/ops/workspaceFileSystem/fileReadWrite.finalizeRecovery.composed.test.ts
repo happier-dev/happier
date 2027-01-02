@@ -459,6 +459,16 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const copy = await readArtifactViewThroughAction(copiedId, scope, new AbortController().signal);
     expect(copy?.artifact.bodyVersion).toBe(1);
     expect(readArtifactBodyEditionFactsV1(copy?.artifact.provenance)).toEqual(facts);
+
+    // The App's own page learns which Document its copy became, also when the answer was lost on the way.
+    const own = createArtifactOpenableContentBinding({ artifactId, name, bodyVersion: revision.bodyVersion, reference, ...facts,
+        save: { revision, account: scope }, readBytes: (id, blob, signal) => account.readArtifactBinary(id, blob, signal) });
+    interruptAfter = loss === 'after';
+    const onArtifactCopy = vi.fn<(artifactId: string) => void>();
+    await expect(own.save!({ ref: own.ref, expectedRevision: `artifact:${revision.bodyVersion}:${reference.sha256}`,
+        base64: Buffer.from(copyBytes).toString('base64'), as: 'copy' }, { onArtifactCopy }))
+        .resolves.toMatchObject({ status: 'saved', name: 'Report copy.pptx' });
+    expect(onArtifactCopy.mock.calls).toEqual([[received.at(-1)!.artifactId]]);
     expect(harness.rpcRequests).toEqual([]);
 });
 

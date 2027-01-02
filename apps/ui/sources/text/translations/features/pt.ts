@@ -7827,6 +7827,7 @@ const filesPaneTranslations = { pt: {
             connectedEditorChanged: "Este arquivo mudou enquanto você o editava.",
             connectedEditorRefused: "Sua versão não pôde ser salva aqui.",
             connectedEditorCopyFailed: "Não foi possível salvar a cópia. Sua versão continua aqui.",
+            connectedEditorCopySaved: ({ name }) => "Salvo como " + name,
             connectedEditorChoiceFailed: "Não foi concluído. Tente mais uma vez.",
             connectedEditorNotSaved: "Nada se perdeu: aqui estão as duas versões.",
             connectedEditorYours: "Sua versão",

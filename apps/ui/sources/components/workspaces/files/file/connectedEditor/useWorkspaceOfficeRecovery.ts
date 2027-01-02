@@ -24,6 +24,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
+import { announceSavedCopy } from './announceSavedCopy';
 import type { ConnectedEditorChoiceFailure } from './connectedEditorView';
 
 type Source = OfficeEditorOpenInput['source'];
@@ -221,9 +222,13 @@ export function useWorkspaceOfficeRecovery(input: Readonly<{
                         ref: binding.ref, expectedRevision: observed.stat.revision, base64: held.bytesBase64, as: 'copy',
                     });
                     if (!request.success) throw failed('invalid_openable_content_copy');
-                    const saved = await binding.save(request.data, { signal });
+                    let artifactId: string | undefined;
+                    const saved = await binding.save(request.data, { signal, onArtifactCopy: id => { artifactId = id; } });
                     if (saved.status !== 'saved') throw failed(('errorCode' in saved && saved.errorCode) || saved.status);
                     run.copySaved = true;
+                    if (saved.name && run.mount.requester.isCurrent()) {
+                        announceSavedCopy(run.mount.source, { name: saved.name, topFolder: saved.topFolder, artifactId }, run.mount.requester);
+                    }
                 }
 
                 if (!run.dropped) {

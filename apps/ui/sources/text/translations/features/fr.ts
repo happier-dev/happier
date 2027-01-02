@@ -7866,6 +7866,7 @@ const filesPaneTranslations = { fr: {
             connectedEditorChanged: "Ce fichier a changé pendant que vous le modifiiez.",
             connectedEditorRefused: "Votre version n’a pas pu être enregistrée ici.",
             connectedEditorCopyFailed: "La copie n’a pas pu être enregistrée. Votre version est toujours ici.",
+            connectedEditorCopySaved: ({ name }) => "Enregistré sous " + name,
             connectedEditorChoiceFailed: "L’opération n’a pas abouti. Réessayez.",
             connectedEditorNotSaved: "Rien n’est perdu : voici les deux versions.",
             connectedEditorYours: "Votre version",

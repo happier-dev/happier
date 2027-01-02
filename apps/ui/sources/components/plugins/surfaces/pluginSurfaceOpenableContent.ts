@@ -63,6 +63,9 @@ import type {
 } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceHostApiError } from './createPluginSurfaceHostApi';
 
+/** The App's own page may learn which kept Document its copy became; a plugin page never does. */
+export type OpenableContentSaveOptions = PluginSurfaceHostApiRequestOptions & Readonly<{ onArtifactCopy?: (artifactId: string) => void }>;
+
 /**
  * The host owns the selected content for the lifetime of the mount.
  * Public Openable Content methods identify the mounted file by its opaque ref.
@@ -76,7 +79,7 @@ type OpenableContentEditionBinding = Readonly<{
     ) => Promise<OpenableContentReadResultV1>;
     save?: (
         request: OpenableContentSaveRequestV1,
-        options?: PluginSurfaceHostApiRequestOptions,
+        options?: OpenableContentSaveOptions,
     ) => Promise<OpenableContentSaveResultV1>;
 }>;
 
@@ -812,7 +815,7 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
     }
 
     const saveInAccount = async (account: LazyActionAccountContext, request: OpenableContentSaveRequestV1,
-        options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentSaveResultV1> => {
+        options?: OpenableContentSaveOptions): Promise<OpenableContentSaveResultV1> => {
         const signal = options?.signal;
         async function changed(edition: ArtifactOpenableContentEdition | undefined): Promise<OpenableContentSaveResultV1> {
             if (!edition) return { status: 'changed' };
@@ -843,6 +846,10 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
         const copy = request.as === 'copy';
         const destination = copy ? randomUUID() : artifactId;
         const copyName = copy ? appendOpenableCopySuffix(name, request.copyNameSuffix ?? ' copy') : undefined;
+        const savedCopy = (bodyVersion: number): OpenableContentSaveResultV1 => {
+            options?.onArtifactCopy?.(destination);
+            return { status: 'saved', revision: artifactOpenableContentRevision(bodyVersion, preparedHash), name: copyName };
+        };
         const current = editionFrom(artifact, account.accountId);
         if (!copy) {
             if (request.expectedRevision !== openedRevision || !current || !isOpened(current)) return changed(current);
@@ -856,9 +863,7 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
                 const observed = await read(destination);
                 const edition = editionFrom(observed, account.accountId);
                 if (!edition) return unconfirmed(copy && !observed ? 'original' : 'unknown');
-                if (copy && edition.reference.sha256 === preparedHash) return {
-                    status: 'saved', revision: artifactOpenableContentRevision(edition.revision.bodyVersion, preparedHash), name: copyName,
-                };
+                if (copy && edition.reference.sha256 === preparedHash) return savedCopy(edition.revision.bodyVersion);
                 if (copy) return unconfirmed('unknown');
                 if (isOpened(edition)) return unconfirmed('original');
                 const author = observed && readArtifactRevisionDisplayAuthorV1(observed);
@@ -905,7 +910,7 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
             const saved = ArtifactActionOutputSchemasV1[actionId].safeParse(result.result);
             if (!saved.success) return { status: 'unavailable' };
             if (!copy) return committed ? savedEdition(committed) : unconfirmed('unknown');
-            return { status: 'saved', revision: artifactOpenableContentRevision(saved.data.revision.bodyVersion, preparedHash), name: copyName };
+            return savedCopy(saved.data.revision.bodyVersion);
         } catch (error) {
             if (signal?.aborted) return { status: 'cancelled' };
             const code = readActionErrorCodeV1(error) ?? readTransferFailureCode(error);
