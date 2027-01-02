@@ -1822,7 +1822,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
-    it('shows Home activation waiting until the runtime attaches', async () => {
+    it('shows Home activation waiting until the Agent takes the first pending input', async () => {
         const screen = await renderSessionView();
         try {
             await changeText(screen, 'hello');
@@ -1839,6 +1839,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting.title');
             await act(async () => {
                 updateSession({ active: true, activeAt: Date.now(), presence: 'online' });
+            });
+            expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting.title');
+            await act(async () => {
+                updateSession({ latestTurnId: 'first-turn', latestTurnStatus: 'in_progress',
+                    latestTurnStatusObservedAt: Date.now() });
             });
             expect(queueLine(screen)?.text).not.toBe('session.pendingActivation.waiting.title');
         } finally { await screen.unmount(); }
