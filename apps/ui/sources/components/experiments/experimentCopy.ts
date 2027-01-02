@@ -100,15 +100,19 @@ export function describeExperimentBeside(item: ExperimentCurrentTry): string {
     return item.stage === 'making' ? t('experiments.sideBySide.beingMade') : describeExperimentStage(item);
 }
 
-/** A Run that stands still says so in place of what its tries do; the one just resumed says that it goes on. */
-export function describeExperimentPause(view: ExperimentView, item?: Pick<ExperimentCurrentTry, 'id'>): string | null {
-    if (!view.paused) return null;
-    return view.resuming && view.hold === undefined && (item === undefined || item.id === view.current?.id) ? t('session.resuming') : t('experiments.paused');
+/** The try that was just resumed says that it goes on; every other one stays what it is. */
+export function describeExperimentResumed(view: ExperimentView, item: Pick<ExperimentCurrentTry, 'id'> | null): string | null {
+    return view.paused && view.resuming && view.hold === undefined && item?.id === view.current?.id ? t('session.resuming') : null;
 }
 
-/** What is being tried, in one line: in the list, on a phone and for a screen reader. */
+/** What the experiment itself says while it stands still. Its open tries keep the words for what they are. */
+export function describeExperimentPause(view: ExperimentView): string | null {
+    return view.paused ? describeExperimentResumed(view, view.current) ?? t('experiments.paused') : null;
+}
+
+/** What is being tried, in one line: in the path, on a phone and for a screen reader. */
 export function describeExperimentOpenTry(view: ExperimentView, item: ExperimentCurrentTry): string {
-    return describeExperimentVisitorRound(view) ?? (view.beside?.length ? describeExperimentBeside(item) : describeExperimentStage(item));
+    return describeExperimentResumed(view, item) ?? describeExperimentVisitorRound(view) ?? (view.beside?.length ? describeExperimentBeside(item) : describeExperimentStage(item));
 }
 
 /** What happens now while several versions are on their way: all of them are made at once, then it names those still being made, then one is measured and the others wait. */

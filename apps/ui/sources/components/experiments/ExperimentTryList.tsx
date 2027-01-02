@@ -24,7 +24,8 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
     const current = open.map((item): Row => {
         const soFar = readExperimentValueSoFar(item);
         return { id: item.id, name: item.name, result: soFar === null ? '' : measure.format(soFar), against: against(readExperimentBaseValue(view, item.baseId), soFar),
-            verdict: describeExperimentPause(view, item) ?? describeExperimentOpenTry(view, item) };
+            // In the last column the try it stands at says that it is paused.
+            verdict: (item.id === view.current?.id ? describeExperimentPause(view) : null) ?? describeExperimentOpenTry(view, item) };
     });
     // On a phone the newest stands first: the rest is a long way down.
     const orders = new Map([...view.tries, ...open].map((item) => [item.id, item.order]));

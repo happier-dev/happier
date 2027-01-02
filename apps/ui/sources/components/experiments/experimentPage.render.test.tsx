@@ -418,4 +418,42 @@ describe('the page of one experiment', () => {
         size.mockRestore();
         expect(bar.getMerged()).toMatchObject({ headerShown: false });
     });
+
+    it('keeps the word for what an open try is while the experiment is paused, and its count', async () => {
+        const { ExperimentPageSpecimen, EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const { describeExperimentTryHeader } = await import('./ExperimentTryDetails');
+        const open = async (view?: string) => await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="three_making" paused view={view} /></AppPaneProvider>);
+        const path = await open();
+        await act(async () => { for (const box of path.root.findAll(({ type, props }) => typeof type === 'string' && props.testID === 'experiment-path')[0]!.findAll(({ type, props }) => typeof type === 'string' && props.onLayout))
+            box.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 680, height: 600 } } }); });
+        const list = await open('list');
+        const making = { ...EXPERIMENT_SCENES.three_making!, paused: true };
+        const phone = await renderScreen(<ExperimentLadder view={making} onOpen={() => {}} />);
+        const resumed = await renderScreen(<ExperimentLadder view={{ ...making, resuming: true }} onOpen={() => {}} />);
+        const made = t('experiments.sideBySide.beingMade');
+        for (const id of ['try-1', 'try-2']) {
+            expect.soft(path.findByTestId(`experiment-step-${id}`)?.props.accessibilityLabel).toContain(made);
+            expect.soft(phone.findByTestId(`experiment-rung-${id}`)?.props.accessibilityLabel).toContain(made);
+            expect.soft(describeExperimentTryHeader(making, id).subtitle).not.toContain(t('experiments.paused'));
+            // Only the one that was resumed says so; the others beside it stay what they are.
+            expect.soft(resumed.findByTestId(`experiment-rung-${id}`)?.props.accessibilityLabel).toContain(id === making.current!.id ? t('session.resuming') : made);
+        }
+        expect.soft(phone.getTextContent()).not.toContain(t('experiments.paused'));
+        // In the list the try it stands at says "Paused", the others what they are; the line above says it of the experiment.
+        expect.soft(list.getTextContent().split(t('experiments.paused'))).toHaveLength(3);
+        expect.soft(list.getTextContent()).toContain(made);
+        const readings = EXPERIMENT_SCENES.three_making!.current!.readingsTotal;
+        expect(React.Children.count(path.findByTestId('experiment-readings')?.props.children)).toBe(readings);
+    });
+
+    it('goes on, stops and leads back to the Experiments in words beside an open try', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="running" paused /></AppPaneProvider>);
+        const text = screen.getTextContent();
+        for (const words of [t('experiments.resume'), t('experiments.stop'), t('experiments.crumb')]) expect(text).toContain(words);
+        expect(screen.findByTestId('experiment-crumb')?.props.accessibilityRole).toBe('link');
+        // What is open beside it is the try that runs, by its number.
+        expect(text).toContain(t('experiments.tryRunning', { count: 6 }));
+    });
 });

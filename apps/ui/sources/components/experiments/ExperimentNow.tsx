@@ -107,12 +107,12 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     const mark = still ? <Icon name={still} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
     if (!current && together) return <ExperimentNowLine icon={mark} title={pause ?? together.title} line={pause ? undefined : together.line} />;
     if (!current) return <ExperimentNowLine icon={mark} title={pause ?? t('experiments.headlineMeasuring')} />;
-    // While it is checked everything is measured already, so its bar stays full.
-    const counted = !view.waitsFor && (current.stage === 'measuring' || current.stage === 'measuring_again' || current.stage === 'checking');
+    // How often it is measured stands there from the start, also while it is made or stands still; only the try after this one has no count yet.
+    const counted = !view.waitsFor && (view.current !== null || current.stage !== 'queued');
     return (
         <ExperimentNowLine icon={mark} title={view.waitsFor ? <ExperimentVersionNames versions={view.waitsFor} openChat={props.openChat} /> : together?.title ?? current.name} line={pause ?? (view.lastTry && view.current ? `${view.waitsFor && together ? together.line : describeExperimentStage(current)} · ${t('experiments.lastTry')}` : together?.line ?? describeExperimentStage(current))} beside={props.beside}>
             {counted ? (
-                <View style={[styles.pips, props.beside ? styles.pipsBeside : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                <View testID="experiment-readings" style={[styles.pips, props.beside ? styles.pipsBeside : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     {Array.from({ length: current.readingsTotal }, (_, index) => <View key={index} style={[styles.pip, index < current.readingsDone ? styles.pipDone : null]} />)}
                 </View>
             ) : null}

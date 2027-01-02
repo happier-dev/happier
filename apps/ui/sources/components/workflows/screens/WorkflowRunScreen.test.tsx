@@ -3640,7 +3640,7 @@ describe('WorkflowRunScreen', () => {
         const screen = await renderRunScreen({ definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
         try {
             await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
-            await screen.pressByTestIdAsync('pane-header.back');
+            await screen.pressByTestIdAsync('experiment-crumb');
             const route = JSON.stringify(routerSpy.push.mock.calls.at(-1));
             expect(route).toContain('teapot-shop');
             expect(route).toContain('experiments');

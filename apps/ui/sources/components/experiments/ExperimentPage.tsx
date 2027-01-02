@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { type LayoutChangeEvent, ScrollView, View } from 'react-native';
+import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
@@ -42,6 +43,8 @@ const MAIN_MINIMUM_PX = 620;
 const DETAILS_WIDTH_PX = 400;
 /** Beside the title there is room for the whole toolbar, and in the dock for the message beside what happens now. */
 const ROOMY_PX = 820;
+/** From here the buttons beside the title say what they do; narrower, their words would take the title's place. */
+const WORDED_PX = 700;
 
 /**
  * One experiment: where it is, what brought it there, what was tried and what happens now. It is a view of an
@@ -110,7 +113,12 @@ export function ExperimentPage(props: Readonly<{
     const { view } = props;
     const { theme } = useUnistyles();
     const [roomy, setRoomy] = React.useState(false);
-    const onMainLayout = React.useCallback((event: LayoutChangeEvent) => setRoomy(event.nativeEvent.layout.width >= ROOMY_PX), []);
+    const [worded, setWorded] = React.useState(true);
+    const onMainLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { width } = event.nativeEvent.layout;
+        setRoomy(width >= ROOMY_PX);
+        setWorded(width >= WORDED_PX);
+    }, []);
     const beside = useDetailsPaneAvailable();
     const [pageView, setPageView] = React.useState<ExperimentPageView>(props.initialView ?? 'path');
     const [chosenId, setChosenId] = React.useState<string | null>(props.initialOpenId ?? null);
@@ -137,7 +145,7 @@ export function ExperimentPage(props: Readonly<{
         <SegmentedTabBar compact={beside && !roomy} segmentSizing="content" accessibilityLabel={t('experiments.viewLabel')} activeTabId={pageView} onSelectTab={setPageView}
             tabs={[{ id: 'path', label: t('experiments.viewPath') }, { id: 'list', label: t('experiments.viewList') }, { id: 'steps', label: t('experiments.viewSteps') }]} />
     );
-    const control = (id: 'resume' | 'pause' | 'stop', icon: 'play' | 'pause' | 'stop', onPress: () => void) => beside && !roomy
+    const control = (id: 'resume' | 'pause' | 'stop', icon: 'play' | 'pause' | 'stop', onPress: () => void) => beside && !worded
         ? <IconButton key={id} testID={`experiment-${id}`} iconName={icon} accessibilityLabel={t(`experiments.${id}`)} onPress={onPress} />
         : <RoundButton key={id} testID={`experiment-${id}`} size="small" display="secondary" title={t(`experiments.${id}`)} onPress={onPress}
             leading={<Icon name={icon} size={ICON_SIZE.xs} color={theme.colors.text.primary} />} />;
@@ -248,9 +256,17 @@ export function ExperimentPage(props: Readonly<{
         );
     }
 
+    const crumb = props.onOpenExperiments ? (
+        <View style={styles.crumb}>
+            <HappierBreadcrumb items={[{ key: 'experiments', testID: 'experiment-crumb', label: t('experiments.crumb'), onPress: props.onOpenExperiments }]} linkStyle={styles.crumbLink}
+                colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.selected }}
+                renderLabel={(item) => <Text variant="body" numberOfLines={1} style={styles.crumbWords}>{item.label}</Text>} />
+            <Icon name="caret-right" size={ICON_SIZE.xxs} color={theme.colors.text.tertiary} />
+        </View>
+    ) : undefined;
     const main = (
         <View testID="experiment-page" style={styles.root} onLayout={onMainLayout}>
-            <PaneHeader toolbarKeepsWidth title={view.title} onBack={props.onOpenExperiments} backLabel={props.onOpenExperiments ? t('experiments.crumb') : undefined}
+            <PaneHeader toolbarKeepsWidth title={view.title} leading={crumb}
                 toolbar={<View style={[styles.toolbar, roomy ? null : styles.toolbarTight]}>{tabs}{spending}{controls}{session}</View>} />
             {props.note ? <View style={styles.note}>{props.note}</View> : null}
             <View style={styles.body}>
@@ -302,6 +318,9 @@ const styles = StyleSheet.create((theme) => ({
     inline: { flexDirection: 'row', alignItems: 'center' },
     toolbar: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
     toolbarTight: { gap: theme.space.s8 },
+    crumb: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    crumbLink: { minHeight: 28, justifyContent: 'center', paddingHorizontal: theme.space.s6, marginLeft: -theme.space.s6, borderRadius: 7 },
+    crumbWords: { color: theme.colors.text.secondary },
     controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     note: { paddingHorizontal: theme.space.s32, paddingBottom: theme.space.s8 },
     body: { flex: 1, minHeight: 0, paddingHorizontal: theme.space.s32, paddingTop: theme.space.s12, gap: theme.space.s8 },
