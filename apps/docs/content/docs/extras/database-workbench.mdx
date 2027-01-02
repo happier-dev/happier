@@ -127,15 +127,21 @@ what the Team gets:
   The Team keeps this login after you stop sharing. To end that, change its
   password in the database, or delete the shared Saved Secret and connect again.
 
+The read-only login can also go to one Group of the Team. Choose it under
+**Whole Team or one Group**. Members and guests of the Group can read while they
+belong to it, and the window says when guests are included. Your own login can
+only be shared with the whole Team.
+
 Each teammate finds the connection under **Databases**, by choosing the Team in
 **Show**. It opens on the Machine they use, not on yours, so that Machine must be
 able to reach the database.
 
-To add another Team, open **Share with Team** again and choose it. It gets the
-same login as the first one, and nobody loses access. Stopping ends the share
-for every Team.
+To add another Team or Group, open **Share with Team** again and choose it. It
+gets the same login as the first one, and nobody loses access. Stopping ends the
+share for every Team and Group.
 
-**Stop sharing with Team** takes the connection back and turns off the read-only
+**Stop sharing with Team** (**Stop sharing this connection** once a Group has it)
+takes the connection back and turns off the read-only
 login. If the database can't be reached, Workbench says that the login still
 works, so you can stop sharing again later. **Remove connection** leaves a shared Saved Secret in place and links to
 it in Saved Secrets.
@@ -175,8 +181,8 @@ run the saved query and use its connection.
 
 When you share a chart, the share window names the query and the database its
 people still need. **Share these too** shares both for reading. It never happens
-by itself, and the database asks you to confirm. Only whole Teams can get the
-database this way. An SQLite file can't be shared, and a query or database that
+by itself, and the database asks you to confirm. Teams and Groups can get the
+database this way, a single person can't. An SQLite file can't be shared, and a query or database that
 belongs to somebody else has to be shared by them. If you take the chart back,
 the query and the database stay shared. The window says so and opens the page
 where you can take them back too.
