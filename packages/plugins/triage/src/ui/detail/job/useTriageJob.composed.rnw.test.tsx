@@ -108,6 +108,55 @@ it('offers Start only for the exact unfinished Workflow claim on a stopped Job',
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
+it('shows the saved Workflow pieces separately in the Job rows', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1 } as const;
+  const piece = { ...root, state: 'started', parentId: 'job', claimedAt: 2,
+    attemptBinding: { sessionId: 'worker', runId: 'run' }, readiness: { ready: false, reason: 'task_claimed' } } as const;
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true }, { ...piece, id: 'write', title: 'Write draft' },
+    { ...piece, id: 'verify', title: 'Verify draft' }, { ...piece, id: 'review', title: 'Review draft' },
+  ] };
+  let read!: ReturnType<typeof useTriageJob>;
+  function Probe() {
+    read = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return <TriageJobStory entryRef={entryRef} sourceInstanceId="internal" read={read} canEdit={false} onApplied={async () => {}}>
+      {story => story?.subTasks}
+    </TriageJobStory>;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'workflow-piece-rows' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <Probe />),
+    surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      executeAction: async () => list,
+      watchSession: () => undefined,
+      readSession: ({ sessionId, taskClaimRunIds }) => ({
+        sessionId, lifecycle: 'active', runtime: 'working', operational: 'working',
+        workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        pendingPermissions: [],
+        ...(taskClaimRunIds?.includes('run') ? { taskClaimFacts: { workflowPieces: [
+          { runId: 'run', taskId: 'write', state: 'working' },
+          { runId: 'run', taskId: 'verify', state: 'waiting' },
+          { runId: 'run', taskId: 'review', state: 'needs_you' },
+        ] } } : {}),
+      }),
+    },
+  }); });
+  try {
+    expect(document.body.textContent).toContain('Write draft');
+    expect(document.body.textContent).toContain('Verify draft');
+    expect(document.body.textContent).toContain('Review draft');
+    expect(read.model?.pieces.map(row => [row.ref.entryId, row.group])).toEqual([
+      ['write', 'working'], ['verify', 'waiting'], ['review', 'needs_you'],
+    ]);
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
 it('follows the new worker after handover and silences linked Sessions after the return', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;

@@ -19,7 +19,9 @@ export function readTriageTaskClaimActivityV1(
 ): TriageTaskClaimActivityV1 {
   const release = readTriageTaskClaimReleaseV1(claim, taskId, claimant?.taskClaimFacts);
   if (release !== null) return { kind: 'released', ...release };
-  return { kind: 'held', activity: claimant === undefined ? 'unobserved' : claimant.workStatus.bucket === 'working' ? 'working' : 'notWorking' };
+  const exact = claimant?.taskClaimFacts?.workflowPieces?.find(piece => piece.runId === claim.attemptBinding?.runId && piece.taskId === taskId);
+  return { kind: 'held', activity: exact ? exact.state === 'working' ? 'working' : 'notWorking'
+    : claimant === undefined ? 'unobserved' : claimant.workStatus.bucket === 'working' ? 'working' : 'notWorking' };
 }
 
 /**
@@ -47,6 +49,7 @@ export function readTriageTaskClaimReleaseV1(
         })
       : null;
   if (terminal !== null) return { reason: terminal, ...(workflow === undefined ? {} : { workflowStep: true }) };
+  if (facts.workflowPieces?.some(piece => piece.runId === runId && piece.taskId === taskId)) return null;
   const hostLost = facts.hostLostAt === undefined ? null
     : deriveTodoClaimReleaseV1(claim, { kind: 'host_lost', sessionId, observedAt: facts.hostLostAt });
   return hostLost === null ? null : { reason: hostLost };

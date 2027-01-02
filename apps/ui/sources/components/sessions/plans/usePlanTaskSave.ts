@@ -941,6 +941,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         ? buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, accountId) }))
         : null, [accountId, inApp]);
     const openHref = openTaskId ? taskHref(openTaskId) : null;
+    const readSavedTasks = async (pressedAccount: ServerAccountScopeLifetime) => {
+        if (!offer.presented.saved) await offer.lookup;
+        if (!pressedAccount.isCurrent()) return [];
+        const saved = offer.presented.saved;
+        if (saved) return saved.tasks;
+        const reply = await ask(makePlan(), true, pressedAccount);
+        return reply?.status === 'plan_applied' ? reply.tasks : [];
+    };
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
         hasWorkToStart, savedAssignments,
@@ -953,6 +961,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         ready,
         draftAddress: JSON.stringify([sessionId, kind, id]),
         prepareStart,
+        readSavedTasks,
         chooseSavedStepAgent,
         openHref,
         taskHref,

@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
-import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createTodoItemV1, resolveTodoStateV1, TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { act } from 'react-test-renderer';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionPlanOfferInputV1Schema, SessionPlanOfferResponseV1Schema, type SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { setWorkflowBlockName } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -517,6 +519,9 @@ it('starts the card and full-editor edits with the offered conditions, plugin op
             throw new Error('Expected a saved Task link for each piece');
         }
         expect(home.task(piece.task.taskId).title).toEqual(piece.title);
+        expect.soft(TodoItemV1StoredSchema.parse(home.task(piece.task.taskId)).attemptBinding).toEqual({
+            sessionId: 'lead', runId: starts[0]?.runId,
+        });
     }
 
     const run = admittedRun;
@@ -626,10 +631,25 @@ it('shows a missing Run for a historical answered offer', async () => {
     expect(runReads).toEqual([responseId]);
 });
 
-async function mountSharedStartHome() {
+async function mountSharedStartHome(waits = false, missingFolder = false) {
+    const coordinator = missingFolder ? createWorkflowAccountRunActionOwner({
+        resolveAccountId: async () => 'owner',
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        resolveRunReportPolicy: async () => ({ preset: 'important' }),
+        normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+        randomBytes: () => { throw new Error('Plain Runs need no keys'); },
+        definitions: { get: async () => { throw new Error('Expected the offered definition'); } },
+        storage: { execute: async operation => {
+            if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+            throw new Error(`Unexpected Home operation ${operation.operation}`);
+        } },
+        admitProjectWorkspace: async () => ({ ok: false, code: 'workspace_unavailable' }),
+    }) : undefined;
+    const coordinatorAnswers: unknown[] = [];
+    let coordinatorFailure: unknown;
     const attempts: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
     const readIds: unknown[] = [];
-    const breaks = { beforeAdmission: false, beforeAnswer: false, refuse: false, hideRun: false };
+    const breaks = { beforeAdmission: false, beforeAnswer: false, refuse: false, hideRun: false, failRead: false };
     const stopIds: unknown[] = [];
     let beforeAnswer: (() => Promise<void>) | undefined;
     let beforeAdmission: (() => Promise<void>) | undefined;
@@ -639,16 +659,47 @@ async function mountSharedStartHome() {
     }>();
     const conflict = Symbol('admission conflict');
     const refused = Symbol('admission refusal');
+    let readSavedTask: (taskId: string) => unknown;
     const actions = await createExternalActionAccountHttpBoundary({
         serverUrl: 'https://plan-save.test', serverIdentityId: 'srv_plan_save', accountId: 'owner',
         machineId: 'machine-1', sessionId: 'lead', actionId: 'workflow.run.start', tokenEpoch: 0,
         failure: result => result === conflict
             ? { errorCode: 'currentness_conflict', error: 'currentness_conflict', effectAttempted: false }
-            : result === refused ? { errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } : null,
+            : result === refused ? { errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }
+                : parseActionExecuteFailure(result),
         execute: async input => {
             const request = WorkflowRunStartRequestV1Schema.parse(input);
             attempts.push(request);
+            const pieces = request.inputs?.pieces;
+            expect(Array.isArray(pieces) && pieces.length).toBe(2);
+            if (!Array.isArray(pieces)) throw new Error('Expected plan pieces');
+            for (const piece of pieces) {
+                if (!isJsonObject(piece) || !isJsonObject(piece.task)
+                    || typeof piece.task.taskId !== 'string') throw new Error('Expected a saved Task');
+                const task = TodoItemV1StoredSchema.parse(readSavedTask(piece.task.taskId));
+                if (!['completed', 'canceled', 'ready_for_review'].includes(resolveTodoStateV1(task))) {
+                    expect(task.attemptBinding).toEqual({ sessionId: 'lead', runId: request.runId });
+                }
+            }
             await beforeAdmission?.();
+            if (coordinator) {
+                try {
+                    return await coordinator.execute({ actionId: 'workflow.run.start', input: request, context: {
+                        surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', defaultSessionId: 'lead',
+                        executeOrdinaryChildAction: async () => ({ ok: true, result: {
+                            kind: 'observed', entryRef: request.subject?.entryRef, observation: { outcome: { kind: 'present' } },
+                        } }),
+                        externalActionTarget: { kind: 'machine', machineId: 'machine-1',
+                            project: { machineId: 'machine-1', directory: '/origin/project' } },
+                    } });
+                } catch (error) {
+                    const failure = parseActionExecuteFailure(error);
+                    coordinatorFailure = error;
+                    coordinatorAnswers.push(failure ?? error);
+                    if (!failure) throw error;
+                    return failure;
+                }
+            }
             if (breaks.refuse) return refused;
             const first = accepted.get(request.runId);
             if (first) {
@@ -664,7 +715,10 @@ async function mountSharedStartHome() {
         },
     });
     let cutStarts = 0;
-    const home = await mountPlanSaveHome({ versioned: true, route: async ({ url, method, headers, body }) => {
+    const origin = createSessionFixture({ id: 'lead' });
+    const home = await mountPlanSaveHome({ versioned: true, readSession: async () => Response.json(createPlainSessionByIdResponseFixture({
+        ...origin, metadata: { ...origin.metadata!, machineId: 'machine-1', path: '/origin/project' },
+    })), route: async ({ url, method, headers, body }) => {
         if (url.pathname === '/v1/features') {
             return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
         }
@@ -687,6 +741,7 @@ async function mountSharedStartHome() {
             }
             if (body.operation !== 'get') return;
             readIds.push(body.runId);
+            if (breaks.failRead) return Response.json({ error: 'service_unavailable' }, { status: 503 });
             if (!found || breaks.hideRun) return Response.json({ error: 'run_not_found' }, { status: 404 });
             const { run } = found;
             const fixture = await createWorkflowRunListStorageFixture({
@@ -700,13 +755,21 @@ async function mountSharedStartHome() {
         }
         return await actions.handle(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }) ?? undefined;
     } });
+    readSavedTask = home.task;
     const machine = actions.machineProjection;
     storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [home.offer.serverId!]: [machine] } });
     const answers: unknown[] = [];
     const plan = SessionPlanOfferInputV1Schema.parse({ mode: 'wait', plan: {
-        ...answeredWorkflow, tasks: [{ id: 'open', title: 'Open' }],
+        ...answeredWorkflow, tasks: [{ id: 'open', title: 'Open' },
+            { id: 'verify', title: 'Verify', ...(waits ? { blockedBy: ['open'] } : {}) }],
         sharedWorkflow: { ...answeredWorkflow.sharedWorkflow,
-            inputs: [{ name: 'pieces', valueType: 'json', required: false, default: [{ id: 'open', title: 'Open' }] }],
+            ...(missingFolder ? { defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } : {}),
+            inputs: [{ name: 'pieces', valueType: 'json', required: false,
+                default: [{ id: 'open', title: 'Open' }, { id: 'verify', title: 'Verify' }] }],
+            blocks: [{ kind: 'loop', id: 'each-piece',
+                repetition: { kind: 'items', items: { kind: 'input', name: 'pieces' }, execution: 'sequential', failurePolicy: 'fail_stop' },
+                body: answeredWorkflow.sharedWorkflow!.blocks,
+            }],
         },
     } }).plan;
     const sessionId = 'lead';
@@ -756,7 +819,8 @@ async function mountSharedStartHome() {
         return await renderOffer(home, plan, answer(), undefined, { waitForStart: false });
     };
     return {
-        accepted, answers, attempts, breaks, home, plan, readIds, reopen, answer, stopIds,
+        accepted, answers, attempts, breaks, coordinatorAnswers, home, plan, readIds, reopen, answer, stopIds,
+        coordinatorFailure: () => coordinatorFailure,
         transcriptAnswer: () => transcriptAnswer, cutStarts: () => cutStarts,
         interceptAnswer: (intercept: () => Promise<void>) => { beforeAnswer = intercept; },
         interceptAdmission: (intercept: () => Promise<void>) => { beforeAdmission = intercept; },
@@ -769,7 +833,11 @@ it('keeps the offer waiting when the connection cuts before Run admission', asyn
     test.breaks.beforeAdmission = true;
     const original = await renderOffer(test.home, test.plan);
     await original.pressByTestIdAsync('plan-card-start');
-    await vi.waitFor(() => expect(test.cutStarts()).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(original.getTextContent()).toContain(t('workflows.problem.unanswered')));
+    expect(test.cutStarts()).toBeGreaterThan(0);
+    const ids = pieceIds(test);
+    const id = derivePlanOfferRunId({ serverId: test.home.offer.serverId!, accountId: 'owner' }, 'lead', 'shop-work');
+    expect(pieceBindings(test, ids)).toEqual([id, id]);
     expect(test.accepted.size).toBe(0);
     expect(test.answer()).toEqual({ status: 'waiting' });
     expect(test.answers).toEqual([]);
@@ -778,6 +846,11 @@ it('keeps the offer waiting when the connection cuts before Run admission', asyn
     const fresh = await test.reopen();
     await vi.waitFor(() => expect(fresh.findByTestId('plan-card-start')).toBeTruthy());
     expect(fresh.findByTestId('plan-card-shared-open-run')).toBeNull();
+    expect(pieceBindings(test, ids)).toEqual([id, id]);
+    test.breaks.beforeAdmission = false;
+    await fresh.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(test.answer()).toEqual({ status: 'started', responseId: id }));
+    expect([...test.accepted.keys()]).toEqual([id]);
 });
 
 it.each([true, false])('answers a waiting offer after reopening the admitted Run (cold Account: %s)', async restart => {
@@ -882,11 +955,148 @@ it('shows a typed admission refusal and keeps Start on the waiting offer', async
     expect(test.answer()).toEqual({ status: 'waiting' });
     expect(test.answers).toEqual([]);
     expect(test.accepted.size).toBe(0);
-    const taskWrites = test.home.writes;
+    expect(first?.subject?.entryRef).toMatchObject({ kindId: 'task', collisionScope: 'personal' });
+    const piece = first?.inputs?.pieces;
+    if (!Array.isArray(piece) || !isJsonObject(piece[0]) || !isJsonObject(piece[0].task)
+        || typeof piece[0].task.taskId !== 'string') throw new Error('Expected the saved piece');
+    const taskId = piece[0].task.taskId;
+    expect(TodoItemV1StoredSchema.parse(test.home.task(taskId))).toMatchObject({ state: 'backlog' });
+    expect(TodoItemV1StoredSchema.parse(test.home.task(taskId)).attemptBinding).toBeUndefined();
 
     test.breaks.refuse = false;
     await screen.pressByTestIdAsync('plan-card-start');
     await vi.waitFor(() => expect(test.answer()).toEqual({ status: 'started', responseId: first?.runId }));
     expect(test.attempts).toEqual([first, first]);
-    expect(test.home.writes).toBe(taskWrites);
+    expect(TodoItemV1StoredSchema.parse(test.home.task(taskId)).attemptBinding).toEqual({ sessionId: 'lead', runId: first?.runId });
+});
+
+function pieceIds(test: Awaited<ReturnType<typeof mountSharedStartHome>>) {
+    return test.home.taskIds().filter(id => !TodoItemV1StoredSchema.parse(test.home.task(id)).group);
+}
+
+function pieceBindings(test: Awaited<ReturnType<typeof mountSharedStartHome>>, ids: readonly string[]) {
+    return ids.map(id => TodoItemV1StoredSchema.parse(test.home.task(id)).attemptBinding?.runId);
+}
+
+it.each([false, true])('starts an ordered plan with a dependency on its own piece (first piece already completed: %s)', async finished => {
+    const test = await mountSharedStartHome(true);
+    const screen = await renderOffer(test.home, test.plan);
+    if (finished) {
+        await screen.pressByTestIdAsync('plan-card-save');
+        await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
+        const open = pieceIds(test).find(id => test.home.task(id).title === 'Open')!;
+        await act(async () => { test.home.finish(open); test.home.pushTaskChange(900, open); });
+    }
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(test.answer()).toMatchObject({ status: 'started' }));
+    expect(test.attempts).toHaveLength(1);
+    expect(pieceBindings(test, pieceIds(test)).filter(Boolean)).toHaveLength(finished ? 1 : 2);
+});
+
+it('tells the person when an unfinished Task outside the plan blocks Start', async () => {
+    const test = await mountSharedStartHome();
+    const screen = await renderOffer(test.home, test.plan);
+    await screen.pressByTestIdAsync('plan-card-save');
+    await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
+    const verify = pieceIds(test).find(id => test.home.task(id).title === 'Verify')!;
+    const row = await test.home.taskStore.read(`todo.${verify}`);
+    const blockerId = 'shop-external-blocker';
+    await act(async () => {
+        await test.home.taskStore.mutate([
+            { key: `todo.${blockerId}`, version: -1, value: createTodoItemV1({ id: blockerId, title: 'External blocker' }, 1) },
+            { key: row.key, version: row.version, value: { ...row.value, blockedBy: [blockerId] } },
+        ]);
+        test.home.pushTaskChange(900, verify);
+    });
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('inbox.actionOperations.taskWaitingForBlocker')));
+    expect(test.attempts).toEqual([]);
+});
+
+it('keeps the existing Run’s takes after a conflict with an unreadable exact Run', async () => {
+    const test = await mountSharedStartHome();
+    test.breaks.beforeAnswer = true;
+    const first = await renderOffer(test.home, test.plan);
+    await first.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(test.answers).toHaveLength(1));
+    const [runId] = test.accepted.keys();
+    const ids = pieceIds(test);
+    await first.unmount();
+    test.breaks.failRead = true;
+    test.breaks.beforeAnswer = false;
+    const second = await test.reopen();
+    await vi.waitFor(() => expect(second.findByTestId('plan-card-start')).toBeTruthy());
+    const card = () => (second.findByType(PlanCard).props as React.ComponentProps<typeof PlanCard>).model.sharedWorkflow!;
+    await act(async () => card().onEdit?.({ kind: 'rename', blockId: 'open', name: 'Open later' }));
+    await second.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(second.getTextContent()).toContain(t('workflows.problem.conflict')));
+    expect(test.attempts.map(request => request.runId)).toEqual([runId, runId]);
+    expect(pieceBindings(test, ids)).toEqual([runId, runId]);
+});
+
+it.each([false, true])('gives back another press’s takes only after an explicit decline and an exact absent Run (read fails: %s)', async failRead => {
+    const { writePlanRunPieces } = await import('@/sync/ops/actions/internalTaskAction');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const test = await mountSharedStartHome();
+    test.breaks.refuse = true;
+    const first = await renderOffer(test.home, test.plan);
+    await first.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(first.getTextContent()).toContain(t('workflows.problem.targetUnavailable')));
+    const ids = pieceIds(test);
+    const { runId } = test.attempts[0]!;
+    expect(pieceBindings(test, ids)).toEqual([undefined, undefined]);
+    await first.unmount();
+    await test.home.switchAccount('another-account');
+    await test.home.switchAccount('owner');
+    storage.setState({ workflowRunsById: {}, workflowRunDetailsById: {} });
+    const row = await test.home.taskStore.read(`todo.${ids[0]}`);
+    const assignee = { kind: 'bot', botId: 'saved-worker' };
+    await test.home.taskStore.mutate([{ key: row.key, version: row.version, value: { ...row.value, assignee } }]);
+    // The other device has taken the pieces and its admission request is still on the way.
+    await writePlanRunPieces(captureActiveServerAccountScopeLifetime()!, {
+        attempt: { sessionId: 'lead', runId }, change: { kind: 'take', taskIds: ids },
+    });
+    test.breaks.failRead = failRead;
+    const releaseLookup = createDeferred<void>();
+    if (!failRead) {
+        onTestFinished(() => releaseLookup.resolve());
+        test.home.onNextLookup(async response => {
+            await releaseLookup.promise;
+            return response;
+        });
+    }
+    const second = await test.reopen(false);
+    await vi.waitFor(() => expect(second.findByTestId('plan-card-decline')).toBeTruthy());
+    if (failRead) await vi.waitFor(() => expect(second.findByTestId('plan-task-save-open')).toBeTruthy());
+    expect(pieceBindings(test, ids)).toEqual([runId, runId]);
+    const readsBeforeDecline = test.readIds.length;
+    const decline = second.pressByTestIdAsync('plan-card-decline');
+    try {
+        await vi.waitFor(() => expect(test.answer().status).toBe('declined'));
+        await vi.waitFor(() => expect(test.readIds.slice(readsBeforeDecline)).toContain(runId));
+    } finally {
+        releaseLookup.resolve();
+        await decline;
+    }
+    await vi.waitFor(() => expect(pieceBindings(test, ids)).toEqual(failRead ? [runId, runId] : [undefined, undefined]));
+    expect(test.home.task(ids[0]!).assignee).toEqual(assignee);
+    if (!failRead) expect(test.home.task(ids[0]!).state).toBe('backlog');
+});
+
+it('shows the coordinator’s missing-folder refusal and gives the plan Tasks back', async () => {
+    const test = await mountSharedStartHome(false, true);
+    const screen = await renderOffer(test.home, test.plan);
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => {
+        const failure = test.coordinatorFailure();
+        expect(test.coordinatorAnswers, failure instanceof Error ? failure.stack : undefined).toMatchObject([{
+            errorCode: 'target_unavailable', effectAttempted: false, details: { reason: 'workspace_unavailable' },
+        }]);
+        expect(screen.getTextContent()).toContain(t('workflows.problem.workspaceUnavailable'));
+        const pieces = test.home.taskIds().map(id => TodoItemV1StoredSchema.parse(test.home.task(id))).filter(task => !task.group);
+        expect(pieces).toHaveLength(2);
+        expect(pieces.map(task => task.attemptBinding)).toEqual([undefined, undefined]);
+    });
+    expect(test.accepted.size).toBe(0);
+    expect(test.answers).toEqual([]);
 });

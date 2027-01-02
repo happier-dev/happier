@@ -390,6 +390,11 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
     /** All open questions have these Task addresses. Omitted when their scope is unknown. */
     questionTaskAddresses: z.optional(z.array(TaskResourceAddressV1Schema).check(z.minLength(1))),
     terminalRunIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+    workflowPieces: z.optional(z.array(z.strictObject({
+      runId: z.string().check(z.minLength(1)),
+      taskId: z.string().check(z.minLength(1)),
+      state: z.enum(['waiting', 'working', 'needs_you', 'failed', 'returned']),
+    }))),
     /** A terminal Workflow alone cannot tell whether an individual saved Task is finished. */
     terminalWorkflowRuns: z.optional(z.array(z.strictObject({
       runId: z.string().check(z.minLength(1)),

@@ -8,10 +8,10 @@ import { replaceStoredObject } from '../json/storedReadSchema.js';
 import { sameTriageEntryReference } from '../tasks/entryRefV1.js';
 import type { WorkflowInvocationPathV1 } from '../workflows/workflowInvocationPathV1.js';
 import type { TaskResourceAddressV1 } from './taskResourceV1.js';
-import { findTodoJobIssueMatchesV1 } from './todoReadinessGraphV1.js';
+import { findTodoJobIssueMatchesV1, readTodoReadinessGraphV1 } from './todoReadinessGraphV1.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import type { AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
-import { bindTodoClaimV1, canChooseTodoPlanAgentV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, sameTodoAttempt, selectTodoOutsideTakeV1, transitionTodoItemV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
+import { bindTodoClaimV1, canChooseTodoPlanAgentV1, createTodoItemV1, isTodoBlockerFinishedV1, matchesTodoTakeIdentityV1, readTodoResponsibleAccountIdV1, transitionTodoClaimV1, type TodoClaimAttemptBindingV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, sameTodoAttempt, selectTodoOutsideTakeV1, transitionTodoItemV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
 
 type SessionPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
 type TodoPlan = Omit<SessionPlan, 'sessionId' | 'source'> & (
@@ -105,6 +105,92 @@ function applyWorkObservation(todo: TodoItemV1, work: TodoPlan['tasks'][number][
       settledClaim: { attempt }, ...(runId === undefined ? {} : { runLink: { sessionId, runId } }) };
   }
   return todo;
+}
+
+/** The pressing Account uses the same versioned writer as Save Plan, even for private Tasks. */
+export async function writeTodoPlanRunPiecesV1({
+  scope, port, resources, attempt, change,
+}: Readonly<{
+  scope: InternalTaskScope;
+  port: Pick<AccountJsonKvCollectionPort, 'read'>;
+  resources: Pick<TaskResourceClientV1, 'list' | 'savePlanBatch'>;
+  attempt: TodoClaimAttemptBindingV1 & { runId: string };
+  change: { kind: 'take' | 'give_back'; taskIds: readonly string[] }
+    | { kind: 'return'; pieces: readonly { taskId: string; work: Extract<NonNullable<TodoPlan['tasks'][number]['work']>, { state: 'returned' }> }[] };
+}>): Promise<readonly string[]> {
+  const taskIds = new Set(change.kind === 'return' ? change.pieces.map(({ taskId }) => taskId) : change.taskIds);
+  if (taskIds.size === 0) return [];
+  const readSelection = async (addresses: readonly TaskResourceAddressV1[]) => {
+    const requests = [];
+    for (let start = 0; start < addresses.length; start += LOOK_UP_IDS_PER_REQUEST) {
+      requests.push(resources.list({ selection: { kind: 'ids', tasks: addresses.slice(start, start + LOOK_UP_IDS_PER_REQUEST) } }));
+    }
+    const replies = await Promise.all(requests);
+    return { rows: replies.flatMap(({ tasks }) => tasks.map(opened => ({ ownerAccountId: opened.resource.ownerAccountId, todo: opened.todo, opened }))),
+      unavailable: replies.flatMap(({ unavailableTasks }) => unavailableTasks) };
+  };
+  const [inventory, index] = await Promise.all([
+    readSelection([...taskIds].map(taskId => ({ ownerAccountId: scope.accountId, taskId }))),
+    port.read(INDEX_KEY),
+  ]);
+  const owned = inventory.rows.filter(({ ownerAccountId }) => ownerAccountId === scope.accountId);
+  if (change.kind === 'take' && owned.length !== taskIds.size) throw new TaskResourceClientErrorV1('task_content_unavailable');
+  const readMembership = async () => {
+    const { tasks, unavailableTasks } = await resources.list({ ownerAccountId: scope.accountId });
+    return { rows: tasks.map(({ resource, todo }) => ({ ownerAccountId: resource.ownerAccountId, todo })), unavailable: unavailableTasks };
+  };
+  const graph = change.kind === 'take' ? await readTodoReadinessGraphV1(owned, inventory, scope.accountId, {
+    select: readSelection, membership: readMembership,
+  }) : undefined;
+  const now = Date.now();
+  const takeKey = savedWorkRunNameV1(attempt.runId);
+  const returns = change.kind === 'return' ? new Map(change.pieces.map(piece => [piece.taskId, piece.work])) : undefined;
+  const writes: { todo: TodoItemV1; current: OpenedTaskResourceV1 }[] = [];
+  for (const row of owned) {
+    const { todo, opened } = row;
+    const ours = matchesTodoTakeIdentityV1({ todo, requester: scope.accountId, attempt, key: takeKey });
+    if (change.kind === 'take') {
+      const state = resolveTodoStateV1(todo);
+      if (ours || isTodoBlockerFinishedV1(state) || state === 'ready_for_review') continue;
+      if (todo.attemptBinding) throw new TaskResourceClientErrorV1('task_claimed');
+      const responsible = readTodoResponsibleAccountIdV1(todo);
+      if ((todo.ask && todo.ask.answer === undefined) || (responsible !== undefined && responsible !== scope.accountId)) {
+        throw new TaskResourceClientErrorV1('task_claimed');
+      }
+      const readiness = graph?.takeReadiness(row, taskIds);
+      const result = transitionTodoClaimV1(todo, 'started', { kind: 'take', takeKey, attemptBinding: attempt },
+        undefined, readiness, now, scope.serverId);
+      if (!result.ok) throw new TaskResourceClientErrorV1(result.reason === 'task_not_ready' && readiness?.ready === false
+        ? readiness.reason : result.reason);
+      // The Run's worker is the attempt binding. Keep the person's original assignment for give-back.
+      const { assignee: _worker, ...taken } = result.todo;
+      writes.push({ current: opened, todo: { ...taken,
+        ...(todo.assignee === undefined ? {} : { assignee: todo.assignee }),
+        takeReceipt: { key: takeKey, requester: scope.accountId } } });
+    } else if (ours && resolveTodoStateV1(todo) === 'started') {
+      const work = returns?.get(todo.id);
+      if (work) {
+        writes.push({ current: opened, todo: applyWorkObservation(todo, { ...work, attempt }, now) });
+      } else if (change.kind === 'give_back') {
+        const released = transitionTodoClaimV1(todo, 'unstarted', { kind: 'release', attemptBinding: attempt,
+          beforeTake: { takeKey, state: 'backlog', ...(todo.assignee === undefined ? {} : { assignee: todo.assignee }),
+            ...(todo.assignee?.kind === 'person' && todo.owner !== undefined ? { owner: todo.owner } : {}) },
+        }, undefined, undefined, now, scope.serverId);
+        if (!released.ok) throw new TaskResourceClientErrorV1(released.reason);
+        writes.push({ current: opened, todo: released.todo });
+      }
+    }
+  }
+  if (writes.length === 0) return [];
+  const changed = new Set(writes.map(({ todo }) => todo.id));
+  const checks = owned.filter(row => !changed.has(row.todo.id))
+    .map(({ opened }) => ({ taskId: opened.resource.taskId, expectedVersion: opened.resource.version }));
+  const { results } = await resources.savePlanBatch({ root: writes[0]!.current, writes, checks, removals: [], index });
+  const written = new Set(results.map(({ key }) => key));
+  if (!written.has(INDEX_KEY) || writes.some(({ todo }) => !written.has(taskKey(todo.id)))) {
+    throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
+  }
+  return writes.map(({ todo }) => todo.id);
 }
 
 function appendStepParts(notes: string | undefined, parts: readonly string[] | undefined): string | undefined {

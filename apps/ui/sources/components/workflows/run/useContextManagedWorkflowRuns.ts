@@ -265,6 +265,8 @@ export async function readSessionManagedWorkflowRunFlow(
 ): Promise<SessionManagedWorkflowRunFlow & Readonly<{
     runState: WorkflowRunSummaryV1['state'];
     evidence: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
+    acceptedInputs?: WorkflowRunGetResultV1['acceptedContext']['inputs'];
+    definition?: WorkflowDefinitionV1;
 }>> {
     const [definition] = await Promise.all([
         readFlowRunDefinitionOnce(lifetime, runId, signal),
@@ -285,7 +287,8 @@ export async function readSessionManagedWorkflowRunFlow(
         if (!opened || !readCurrentWorkflowInvocationProgress(invocation, opened)) throw new Error('Workflow Run history unavailable');
         evidence.set(invocation.id, opened);
     }
-    return { projection: projectRunFlowDefinition(definition), runStates: projectRunFlowStates(definition, invocations, evidence), runState, evidence };
+    return { projection: projectRunFlowDefinition(definition), runStates: projectRunFlowStates(definition, invocations, evidence), runState, evidence,
+        definition, acceptedInputs: state.workflowRunDetailsById[key]?.acceptedContext.inputs };
 }
 
 /**

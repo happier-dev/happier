@@ -1,9 +1,11 @@
 import type { WorkSpendingLimitCheckInputV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { fetchSessionListPageCompat } from '@/sync/engine/sessions/sessionHttpCompat';
+import { writeTodoPlanRunPiecesV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { InternalTaskActionId, InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKvTransport';
@@ -13,7 +15,7 @@ import { sync } from '@/sync/sync';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { randomUUID } from '@/platform/randomUUID';
-import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
+import { createUiTaskResourceClient, createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
@@ -79,6 +81,22 @@ export async function readTaskSpendingSessionMembers(account: LazyActionAccountC
   account.assertCurrent();
   return { ...check, members: [...sessionIds].map(sessionId => ({ kind: 'session', sessionId })),
     omitsOtherAccounts: omitsOtherAccounts || outcomes.some(outcome => outcome.status === 'rejected') };
+}
+
+/** A plan Run writes as the Account whose press or open surface supplied the Run. */
+export async function writePlanRunPieces(
+  lifetime: ServerAccountScopeLifetime,
+  args: Pick<Parameters<typeof writeTodoPlanRunPiecesV1>[0], 'attempt' | 'change'>,
+  signal?: AbortSignal,
+): Promise<readonly string[]> {
+  const account = captureActiveTaskAccount(signal);
+  if (!account || !lifetime.isCurrent() || !areServerAccountScopesEqual(account.scope, lifetime.scope)) {
+    throw Object.assign(new Error('task_scope_mismatch'), { code: 'task_scope_mismatch' });
+  }
+  const options = { ...account, ...account.scope, signal,
+    request: nameUnreachableHome(account.request, account.credentials) };
+  return await writeTodoPlanRunPiecesV1({ ...args, scope: account.scope,
+    port: createTodoAccountKvTransport(options), resources: createUiTaskResourceClient(options) });
 }
 
 export async function executeInternalTaskHostAction(args: Readonly<{

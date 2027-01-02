@@ -198,7 +198,7 @@ export function presentTriageJobStartPiece(piece: TriageJobPiece, readyKeys?: Re
 
 export function canStartTriageJobPiece(piece: TriageJobPiece): boolean {
   return piece.group === 'can_start'
-    || (piece.group === 'stopped' && piece.access !== 'view' && piece.releasedClaim !== undefined);
+    || ((piece.group === 'stopped' || piece.group === 'failed') && piece.access !== 'view' && piece.releasedClaim !== undefined);
 }
 
 // A projected Task can still be offered while its deletion rewrite is waiting for a new version.

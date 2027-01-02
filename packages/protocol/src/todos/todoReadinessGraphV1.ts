@@ -249,13 +249,16 @@ export async function readTodoReadinessGraphV1(
     return stateReader().blocker(address.ownerAccountId, address.taskId);
   };
 
-  const readReadiness = (row: TaskGraphRow, admittedPredecessorKey?: string) =>
+  const readReadiness = (row: TaskGraphRow, admittedPredecessorKey?: string, sameRunTaskIds?: ReadonlySet<string>) =>
     resolveTodoReadinessV1(row.todo, {
       ancestors: readAncestors(row),
       blockerState: (blocker, source) => {
-        const address = admittedPredecessorKey && source === row.todo && readTaskBlockerAddressV1(blocker, row.ownerAccountId);
-        return address && buildTaskAddressKeyV1(address) === admittedPredecessorKey
-          ? 'completed' : blockerState(blocker, row.ownerAccountId);
+        if (sameRunTaskIds || admittedPredecessorKey) {
+          const address = readTaskBlockerAddressV1(blocker, row.ownerAccountId);
+          if (address && ((address.ownerAccountId === row.ownerAccountId && sameRunTaskIds?.has(address.taskId))
+            || (source === row.todo && buildTaskAddressKeyV1(address) === admittedPredecessorKey))) return 'completed';
+        }
+        return blockerState(blocker, row.ownerAccountId);
       },
       blockerDisplay: blocker => {
         const address = readTaskBlockerAddressV1(blocker, row.ownerAccountId);
@@ -321,9 +324,9 @@ export async function readTodoReadinessGraphV1(
     unfinishedBlockers: (row: TaskGraphRow) => (row.todo.blockedBy ?? [])
       .filter(blocker => !isTodoBlockerFinishedV1(blockerState(blocker, row.ownerAccountId))),
     readiness: (row: TaskGraphRow) => start(row).readiness,
-    takeReadiness: (row: TaskGraphRow) => {
+    takeReadiness: (row: TaskGraphRow, sameRunTaskIds?: ReadonlySet<string>) => {
       const earlier = readBasePredecessor(row);
-      return readReadiness(row, earlier?.merged ? earlier.key : undefined);
+      return readReadiness(row, earlier?.merged ? earlier.key : undefined, sameRunTaskIds);
     },
     canReadParent: (row: TaskGraphRow) => {
       const parent = parentAddress(row);

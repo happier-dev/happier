@@ -68,6 +68,8 @@ type Scenario = Readonly<{
   /** What the Home answers for this computer; null is a refused read. */
   machines?: readonly unknown[] | null;
   recipe?: 'works' | 'fails' | 'hangs';
+  folderGone?: true;
+  homeAdmission?: 'disabled' | 'lost';
   existingInstall?: true;
   runtime?: 'own' | 'requester';
   /** An encrypted Account's first start: this computer holds no sign-in that reads the Home's record. */
@@ -161,6 +163,12 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       if (body && typeof body === 'object' && 'operation' in body
         && (body.operation === 'accepted-snapshot.resolve' || body.operation === 'admit')) {
         accepted.push(body);
+        if (body.operation === 'admit' && scenario.homeAdmission === 'disabled') {
+          throw Object.assign(new Error('Workflows off'), { isAxiosError: true, response: { status: 409, data: { error: 'feature_disabled' } } });
+        }
+        if (body.operation === 'admit' && scenario.homeAdmission === 'lost') {
+          throw Object.assign(new Error('Connection reset'), { isAxiosError: true, code: 'ECONNRESET' });
+        }
         throw new Error('accepted_snapshot_captured');
       }
       throw new Error(`Unexpected Home write ${path}`);
@@ -273,7 +281,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks } },
       ...(scenario.runsIn ? { executionTarget: { kind: scenario.runsIn } } : {}) }, {
       ...(scenario.asks ? { surface: 'mcp', authority: 'account_automation' } : { surface: 'ui', authority: 'present_user' }), signal: stop.signal,
-      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: root } },
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: scenario.folderGone ? join(root, 'gone') : root } },
     });
     return { finished, stop, owner, installs, installResponses, accepted, existing, releaseInstall };
   }
@@ -339,9 +347,30 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
   it('ends "Run now" with the installer\'s reason when the install fails', async () => {
     const run = await runNow({ machines: [managedRecord()], recipe: 'fails' });
     await expect(run.finished).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
-      details: { reason: 'agent_not_installed', agentId, blockId: 'ask', errorCode: 'install_failed' } });
+      effectAttempted: false, details: { reason: 'agent_not_installed', agentId, blockId: 'ask', errorCode: 'install_failed' } });
     expect(run.installs).toHaveLength(1);
     expect(run.accepted).toEqual([]);
+  });
+
+  it('refuses a missing folder before admitting a Run', async () => {
+    const run = await runNow({ machines: [managedRecord()], folderGone: true });
+    await expect(run.finished).resolves.toMatchObject({
+      ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+      details: { reason: 'workspace_unavailable', errorCode: 'workspace_unavailable' },
+    });
+    expect(run.accepted).toEqual([]);
+  });
+
+  it.each([
+    { homeAdmission: 'disabled', errorCode: 'feature_disabled', refusedBeforeEffect: true },
+    { homeAdmission: 'lost', errorCode: 'workflow_outcome_unresolved', refusedBeforeEffect: false },
+  ] as const)('reports an admission reply from Home as $errorCode ($homeAdmission)', async ({ homeAdmission, errorCode, refusedBeforeEffect }) => {
+    const run = await runNow({ machines: [managedRecord()], homeAdmission });
+    const result = await run.finished;
+    expect(run.accepted).toContainEqual(expect.objectContaining({ operation: 'admit' }));
+    expect(result).toMatchObject({ ok: false, errorCode });
+    if (refusedBeforeEffect) expect(result).toHaveProperty('effectAttempted', false);
+    else expect(result).not.toHaveProperty('effectAttempted', false);
   });
 
   it('stops the installer when "Run now" is stopped during the install', async () => {

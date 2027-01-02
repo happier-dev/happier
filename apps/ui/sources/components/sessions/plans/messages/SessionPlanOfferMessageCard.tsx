@@ -1,4 +1,8 @@
 import React from 'react';
+import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import { log } from '@/log';
+import { writePlanRunPieces } from '@/sync/ops/actions/internalTaskAction';
+import { taskFailure } from '@/components/sessions/plans/planTaskTakes';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -10,7 +14,7 @@ import type { SessionPlanOfferResponseV1, SessionPlanOfferV1 } from '@happier-de
 import { OfferedPlanTasks, savedPlanTasks, useOpenPlanPage } from '@/components/sessions/plans/OfferedPlanTasks';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { editPlanSharedWorkflow, planSharedWorkflowInputs, projectPlanSharedWorkflow } from '@/components/sessions/plans/planSharedWorkflow';
+import { editPlanSharedWorkflow, planSharedWorkflowInputs, projectPlanSharedWorkflow, readPlanSharedWorkflowPieces } from '@/components/sessions/plans/planSharedWorkflow';
 import { useWorkflowRunDetailRead } from '@/components/workflows/run/useOpenedWorkflowRunDetail';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -143,6 +147,14 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         const refusal = await wakeSessionForPlanOffer(sessionId, pressedAccount);
         if (refusal) requireActionSuccess({ ...refusal, effectAttempted: false });
     };
+    const giveBackSharedRunPieces = async (pressedAccount: NonNullable<typeof account>, runId: string, taskIds: readonly string[]) => {
+        if (taskIds.length === 0) return;
+        try {
+            await writePlanRunPieces(pressedAccount, { attempt: { sessionId, runId }, change: { kind: 'give_back', taskIds } });
+        } catch (error) {
+            log.log(`[PlanStart] Task release failed: ${readActionErrorCodeV1(error) ?? 'unknown'}`);
+        }
+    };
     const attemptedSharedAnswer = React.useRef<{ runId: string; account: NonNullable<typeof account> } | null>(null);
     const deliverSharedAnswer = (pressedAccount: NonNullable<typeof account>, admitted: WorkflowRunSummaryV1): Promise<PlanSubmission> => {
         const responseId = admitted.id;
@@ -244,6 +256,16 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 const answer = async (): Promise<PlanSubmission> => {
                     const alreadyAnswered = await respond(decision);
                     if (alreadyAnswered) return alreadyAnswered;
+                    if (decision === 'decline' && sharedStartId && sharedWorkflow) {
+                        try {
+                            await createWorkflowRunDetailActions({ accountLifetime: account }).getRun(sharedStartId, undefined, { includeUsage: false });
+                        } catch (error) {
+                            if (readActionErrorCodeV1(error) === 'run_not_found' && account.isCurrent()) {
+                                const savedTasks = await taskSave.readSavedTasks(account);
+                                if (account.isCurrent()) await giveBackSharedRunPieces(account, sharedStartId, savedTasks.map(({ taskId }) => taskId));
+                            }
+                        }
+                    }
                     settle?.(true);
                     if (decision === 'wait') return 'revision_requested';
                     return submitsInput ? accepted : 'declined_offer';
@@ -265,13 +287,33 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                     if (sharedStart && sharedWorkflow) {
                         await work?.afterRelease?.();
                         const title = plan.summary.trim();
+                        const saved = work?.forAgent;
+                        const jobTaskId = saved && 'jobTaskId' in saved ? saved.jobTaskId : undefined;
+                        const inputs = planSharedWorkflowInputs(sharedWorkflow, saved?.tasks ?? []);
+                        const taskIds = readPlanSharedWorkflowPieces(sharedWorkflow, inputs).map(({ taskId }) => taskId);
+                        let takeFailure: Error | undefined;
+                        let acquiredTaskIds: readonly string[] = [];
                         const admitted = await runNow.runNow({
-                            ...(title ? { metadata: { title } } : {}),
-                            runId: sharedStart, source: { kind: 'inline', definition: toWorkflowRunDefinition(sharedWorkflow) },
-                            inputs: planSharedWorkflowInputs(sharedWorkflow, work?.forAgent?.tasks ?? []),
-                            originSessionId: sessionId, onComplete: { kind: 'originating_session' },
-                            confirmed: true, refusal: 'inline', rejoinOnConflict: true,
+                            runId: sharedStart, refusal: 'inline',
+                            onAdmissionRefused: () => giveBackSharedRunPieces(account, sharedStart, acquiredTaskIds),
+                            beforeAdmission: async (runId) => {
+                                try {
+                                    acquiredTaskIds = await writePlanRunPieces(account, { attempt: { sessionId, runId }, change: { kind: 'take', taskIds } });
+                                } catch (error) {
+                                    takeFailure = taskFailure(readActionErrorCodeV1(error) ?? 'unknown');
+                                    throw takeFailure;
+                                }
+                            },
+                            prepareRequest: async () => ({ ...(title ? { metadata: { title } } : {}),
+                                    source: { kind: 'inline', definition: toWorkflowRunDefinition(sharedWorkflow) }, inputs,
+                                    originSessionId: sessionId, onComplete: { kind: 'originating_session' },
+                                    ...(jobTaskId ? { subject: {
+                                        entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(jobTaskId) },
+                                        sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+                                    } } : {}),
+                                    confirmed: true, rejoinOnConflict: true }),
                         });
+                        if (!admitted && takeFailure) throw takeFailure;
                         return admitted && account.isCurrent() ? deliverSharedAnswer(account, admitted.run) : 'not_released';
                     }
                     let afterRelease = work?.afterRelease;

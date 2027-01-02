@@ -18,6 +18,9 @@ import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
     prepareWorkflowRunStartV1} from '@happier-dev/protocol/workflows';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createDeferred, renderScreen, teamSummaryFixture } from '@/dev/testkit';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { WorkflowStartSelection } from './WorkflowStartPicker';
@@ -80,7 +83,7 @@ function withAdditiveFields(value: unknown): unknown {
         futureField: true };
 }
 
-async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer' | 'offline-missing-key' | 'online-missing-key' | 'offline-home-refusal' | 'additive-start' | 'additive-recovery', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
+async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer' | 'offline-missing-key' | 'online-missing-key' | 'offline-home-refusal' | 'additive-start' | 'additive-recovery', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, loseFirstAnswer = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -194,6 +197,17 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 grants: ['team-a', 'team-b'].map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'edit',
                     createdByAccountId: accountId, createdAt: 1, display: { name: teamId } })),
             }));
+            if (loseFirstAnswer && path === '/v1/artifacts/repository-start-approval') {
+                const request: ApprovalRequestV2 = { v: 2, status: outcome === 'approval_rejected' ? 'rejected' : 'canceled',
+                    createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'system' }, requestedSurface: 'ui',
+                    executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+                        serverId: serverIdentityId, accountId, actionId: 'workflow.run.start', requestId: 'start-approval-request' },
+                    actionId: 'workflow.run.start', actionArgs: dispatchedInput, summary: 'Start the Workflow',
+                    ...(outcome === 'approval_rejected' ? { decision: { kind: 'reject', decidedAtMs: 2 } } : {}) };
+                return json(projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture({ id: 'repository-start-approval', title: null, isDecrypted: true,
+                    header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 }, accountId)));
+            }
             if (path === '/v1/teams/get') {
                 const { teamId } = JSON.parse(String(init?.body));
                 return json(teamSummaryFixture({ id: teamId, name: teamId, viewerRole: 'member' }));
@@ -267,6 +281,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         dispatches++;
         const actual = WorkflowRunStartRequestV1Schema.parse(request);
         dispatchedInput = actual;
+        if (loseFirstAnswer && dispatches === 1) throw new Error('Start response lost before approval');
         if (currentOutcome === 'managed-computer') {
             admissions++;
             return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: createWorkflowRunSummaryFixture({
@@ -279,7 +294,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
             await releaseOriginal.promise;
             return owner.execute({ actionId: 'workflow.run.start', input: actual, context });
         }
-        if (currentOutcome === 'approval') {
+        if (currentOutcome === 'approval' || (loseFirstAnswer && currentOutcome.startsWith('approval_'))) {
             return { kind: 'approval_request_created', artifactId: 'repository-start-approval', actionId: 'workflow.run.start' };
         }
         if (currentOutcome === 'approval_canceled' || currentOutcome === 'approval_rejected') {
@@ -559,8 +574,11 @@ it('lets the requester reopen the exact pending Start after closing the review',
     expect(h.counts()).toMatchObject({ dispatches: 1, admissions: 0 });
 });
 
-it.each(['approval_canceled', 'approval_rejected'] as const)('settles %s without a technical failure and enables a fresh Start', async (outcome) => {
-    const h = await harness(outcome);
+it.each([
+    ['approval_canceled', false], ['approval_rejected', false],
+    ['approval_canceled', true], ['approval_rejected', true],
+] as const)('settles %s without a technical failure and enables a fresh Start (first answer lost: %s)', async (outcome, firstAnswerLost) => {
+    const h = await harness(outcome, false, false, false, false, firstAnswerLost);
     await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
     await act(async () => { await h.pending(); });
     expect(h.screen.findByTestId('workflow-run-inputs-start-problem-details')).toBeNull();
@@ -573,7 +591,7 @@ it.each(['approval_canceled', 'approval_rejected'] as const)('settles %s without
     expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
     await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
     await act(async () => { await h.pending(); });
-    expect(h.counts()).toMatchObject({ dispatches: 2, admissions: 0 });
+    expect(h.counts()).toMatchObject({ dispatches: firstAnswerLost ? 3 : 2, admissions: 0 });
 });
 
 describe('Stop while Run now waits for admission', () => {

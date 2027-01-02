@@ -1,4 +1,5 @@
 import { PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1 as piecesInput } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isJsonObject, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     collectWorkflowBlockIds, createWorkflowBlock, insertWorkflowBlock, moveWorkflowBlock, moveWorkflowBlockToSlot, removeWorkflowBlock, setWorkflowBlockName, setWorkflowBlockOnlyWhen,
@@ -175,6 +176,19 @@ export function editPlanSharedWorkflow(definition: WorkflowDefinitionV1, command
     if (edited === draft) return definition;
     const { name: _name, ...result } = edited;
     return result;
+}
+
+/** The accepted items are ordered exactly as the coordinator assigns iteration scopes. */
+export function readPlanSharedWorkflowPieces(definition: WorkflowDefinitionV1, inputs: JsonObject | undefined) {
+    const { list } = readList(definition);
+    const pieces = inputs?.[piecesInput];
+    if (list.kind !== 'loopBody' || !Array.isArray(pieces)) return [];
+    return pieces.flatMap((piece, index) => {
+        if (!isJsonObject(piece) || !isPiece(piece) || !isJsonObject(piece.task) || typeof piece.task.taskId !== 'string') return [];
+        const path: WorkflowInvocationPathV1 = { blockId: list.loopId,
+            scope: [{ kind: 'iteration', blockId: list.loopId, index }] };
+        return [{ taskId: piece.task.taskId, path }];
+    });
 }
 
 export function planSharedWorkflowInputs(definition: WorkflowDefinitionV1, saved: readonly Readonly<{ planTaskId: string; taskId: string }>[]) {

@@ -81,6 +81,27 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       return scope;
     };
     for (const { piece, statusIds } of statusPieces ?? []) {
+      const binding = piece.claim?.attemptBinding;
+      const runSession = binding?.runId ? readState(binding.sessionId) : undefined;
+      const workflow = runSession?.taskClaimFacts?.workflowPieces?.find(({ runId, taskId }) =>
+        runId === binding?.runId && taskId === piece.ref.entryId);
+      if (binding && runSession && workflow) {
+        const claim = piece.claim;
+        const release = claim === undefined ? null
+          : readTriageTaskClaimReleaseV1(claim, piece.ref.entryId, runSession.taskClaimFacts);
+        const releasedClaim = claim !== undefined && release?.workflowStep === true
+          && readInternalTaskStartBlockV1(piece.readiness) === undefined ? { ...claim, ...release } : undefined;
+        const agent = runSession.agent;
+        questionScope(binding.sessionId, runSession);
+        activity.set(piece.key, { sessionId: binding.sessionId, readable: true, agentId: agent?.agentId,
+          agentName: agent?.displayName, brandPluginId: agent?.brand?.pluginId,
+          running: workflow.state === 'working', held: (workflow.state === 'waiting' && !releasedClaim) || workflow.state === 'returned',
+          atRest: releasedClaim !== undefined,
+          questionWaiting: workflow.state === 'needs_you', lastAttempt: workflow.state === 'failed' ? 'failed' : undefined,
+          ...(releasedClaim === undefined ? {} : { releasedClaim }),
+        });
+        continue;
+      }
       const firstLink = statusIds[0];
       if (firstLink === undefined) {
         // Before the Session takes the Task and after it returned it, what it does elsewhere is not this piece's state.

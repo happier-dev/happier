@@ -16,6 +16,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1, TriageGetResultV1Schema, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createDeferred } from '@/dev/testkit';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -78,6 +79,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { createPluginSurfaceSessionHandlers } = await import('./pluginSurfaceSessionState');
 
 it.each([
+    { viewer: 'owner', page: 'Task page', selected: 'verify', mode: 'ordinary', active: true },
     { viewer: 'owner', page: 'Task page', selected: 'verify', mode: 'ordinary' },
     { viewer: 'owner', page: 'Task page', selected: 'send', mode: 'ordinary' },
     { viewer: 'editor', page: 'Task list', selected: 'send', mode: 'ordinary' },
@@ -90,10 +92,11 @@ it.each([
     const { viewer, page, selected, mode } = scenario;
     const pending = 'pending' in scenario ? scenario.pending : undefined;
     const retry = 'retry' in scenario;
+    const active = 'active' in scenario;
     await homes.reset();
     historyRead.mockReset();
     runRead.mockReset();
-    const scenarioId = `${viewer}-${selected}-${mode}-${pending ?? (retry ? 'retry' : 'opened')}`;
+    const scenarioId = `${viewer}-${selected}-${mode}-${pending ?? (retry ? 'retry' : active ? 'active' : 'opened')}`;
     const sessionId = `shop-${scenarioId}`;
     const liveRun = createWorkflowRunSummaryFixture({ id: `workflow-run-${scenarioId}`, startedBy: 'agent', ownerAccountId: 'account',
         origin: { kind: 'direct', originSessionId: sessionId } });
@@ -101,14 +104,16 @@ it.each([
         state: pending ?? (mode === 'ordinary' ? 'cancelled' : 'succeeded'),
         workflowCustodyState: 'settled',
         revision: pending ? 3 : 2, finishedAt: liveRun.updatedAt });
+    const beforeCustody = { ...endedRun, workflowCustodyState: 'pending' as const, revision: liveRun.revision };
     const unrelated = createWorkflowRunSummaryFixture({ ...endedRun, id: `${liveRun.id}-unrelated` });
-    const blocks = ['brief', 'draft', 'verify', 'send', 'close'] as const;
+    const additionalPieces = active ? ['pack', 'label', 'stock', 'price', 'display'] : [];
+    const blocks = ['brief', 'draft', 'verify', 'send', 'close', ...additionalPieces];
     const definition = createWorkflowDefinitionFixture({ blocks: blocks.map(id => ({
         kind: 'step', id, name: id, document: { text: id, references: [], attachments: [] },
         input: [], result: { kind: 'text' },
     })) });
-    runRead.mockReturnValue({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
-        run: endedRun, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+    const openRun = (run: typeof liveRun) => ({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
+        run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
         acceptedContext: {
             startedBy: 'agent', source: { kind: 'inline' }, inputs: {},
             machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
@@ -116,8 +121,9 @@ it.each([
             origin: endedRun.origin,
         },
     }) });
+    runRead.mockImplementation(() => openRun(endedRun));
     const names = new Map(blocks.map(blockId => [blockId, savedWorkWorkflowPartNameV1(liveRun.id, { blockId, scope: [] })]));
-    const titles = { brief: 'Read brief', draft: 'Write draft', verify: 'Verify draft', send: 'Send draft', close: 'Close job' };
+    const titles: Record<string, string> = { brief: 'Read brief', draft: 'Write draft', verify: 'Verify draft', send: 'Send draft', close: 'Close job' };
     const rows = new Map<string, { value: unknown; version: number }>();
     const saver = await graphFixture({ rows });
     const joins = mode === 'joins' ? InternalTaskPlanCreateAppliedSchema.parse(await saver.execute('tasks.internal.create', {
@@ -127,7 +133,7 @@ it.each([
     const saved = InternalTaskPlanCreateAppliedSchema.parse(await saver.execute('tasks.internal.create', {
         plan: { sessionId, source: { kind: 'session_work', id: 'save' },
             ...(mode === 'copy' ? { copy: true } : joins ? { joins } : {}),
-            tasks: blocks.map(block => ({ id: names.get(block)!, title: titles[block],
+            tasks: blocks.map(block => ({ id: names.get(block)!, title: titles[block] ?? block,
                 work: { state: 'working', attempt: { sessionId, runId: liveRun.id } } })) },
     }));
     await saver.kit.dispose();
@@ -135,15 +141,28 @@ it.each([
     const accountId = graph.viewer.accountId;
     const serverId = await homes.addHome({ name: 'Shop', serverUrl: 'https://workflow-task-release.test', accountId, currentAccount: true });
     const scope = { serverId, accountId };
-    const task = { id: saved.tasks.find(task => task.planTaskId === names.get(selected))!.taskId, title: titles[selected] };
+    const task = { id: saved.tasks.find(task => task.planTaskId === names.get(selected))!.taskId, title: titles[selected]! };
     if (mode !== 'ordinary') expect(task.id).not.toBe(savedWorkTaskIdV1(sessionId, names.get(selected)!));
     storage.getState().applySessions([createSessionFixture({
         id: sessionId, serverId, active: true, activeAt: Date.now(),
         metadata: { path: '/shop', host: 'shop', name: 'Workflow work' },
         access: createSessionAccessFixture(viewer === 'owner' ? 'owner' : 'edit'),
     })]);
+    if (active) {
+        runRead.mockImplementation(() => openRun(liveRun));
+        const activeDetails = ['$root', 'brief'].map((blockId, order) => {
+            const index = createWorkflowInvocationIndexFixture({ id: `active-${order}`, runId: liveRun.id,
+                sequence: String(order), parentRecordId: order === 0 ? null : 'active-0', lifecycle: 'running' });
+            return WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: liveRun.revision,
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId, scope: [] },
+                    blockKind: order === 0 ? 'root' : 'step', logicalInvocationRecordId: index.id, attempt: index.attempt },
+            });
+        });
+        historyRead.mockResolvedValue({ ok: true, result: { invocationDetails: activeDetails,
+            invocations: activeDetails.map(({ index }) => index), parentRevision: liveRun.revision } });
+    }
     const windowId = workflowRunListWindowStoreKey(sessionWorkflowRunListFilterId(sessionId, 'work'), scope);
-    storage.getState().applyWorkflowRunListPage({ scope, windowId, runs: page === 'Task list' ? [liveRun, unrelated] : [liveRun], nextCursor: null, mode: 'replace' });
+    storage.getState().applyWorkflowRunListPage({ scope, windowId, runs: page === 'Task list' ? [beforeCustody, unrelated] : [active ? liveRun : beforeCustody], nextCursor: null, mode: 'replace' });
 
     const { collections } = createTestkitCorpusCollections();
     const accountKv = createTestkitAccountKv();
@@ -284,6 +303,48 @@ it.each([
             expect(document.body.textContent).not.toContain(task.title);
         }
 
+        if (active) {
+            const readClaimFacts = async () => PluginUiReadSessionResultV1Schema.parse(
+                await host.readSession(sessionId, { taskClaimRunIds: [liveRun.id] }),
+            )?.taskClaimFacts;
+            await vi.waitFor(async () => expect((await readClaimFacts())?.workflowPieces).toEqual(expect.arrayContaining([
+                { taskId: saved.tasks.find(savedTask => savedTask.planTaskId === names.get('brief'))!.taskId, runId: liveRun.id, state: 'working' },
+                { taskId: task.id, runId: liveRun.id, state: 'waiting' },
+            ])), { timeout: 5000 });
+            expect((await ui.queryAllByRole('button')).some(({ name }) => /^Start(?: with .+)?$/.test(name ?? ''))).toBe(false);
+            expect(historyRead).toHaveBeenCalledWith(expect.objectContaining({ runId: liveRun.id, includeContent: true }), accountId);
+            expect((await readClaimFacts())?.workflowPieces).toHaveLength(10);
+            const stateOf = async () => (await readClaimFacts())?.workflowPieces?.find(piece => piece.taskId === task.id)?.state;
+            const wake = async () => act(async () => { publishHomeAccountChange(serverId, [`workflow-run:${liveRun.id}`]); });
+            const dispatched = ['$root', 'brief', 'verify'].map((blockId, order) => {
+                const index = createWorkflowInvocationIndexFixture({ id: `active-${order}`, runId: liveRun.id,
+                    sequence: String(order), parentRecordId: order === 0 ? null : 'active-0', lifecycle: 'running' });
+                return WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: liveRun.revision,
+                    progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId, scope: [] },
+                        blockKind: order === 0 ? 'root' : 'step', logicalInvocationRecordId: index.id, attempt: index.attempt },
+                });
+            });
+            const opened = { ok: true, result: { invocationDetails: dispatched,
+                invocations: dispatched.map(({ index }) => index), parentRevision: liveRun.revision } };
+            const overtaken = createDeferred<typeof opened>();
+            const beforeWake = historyRead.mock.calls.length;
+            historyRead.mockReturnValueOnce(overtaken.promise);
+            await wake();
+            await vi.waitFor(() => expect(historyRead).toHaveBeenCalledTimes(beforeWake + 1));
+            expect(await stateOf()).toBe('waiting');
+            historyRead.mockResolvedValue(opened);
+            await wake();
+            await vi.waitFor(async () => expect(await stateOf()).toBe('working'));
+            await act(async () => overtaken.resolve(opened));
+            expect(await stateOf()).toBe('working');
+            expect(historyRead).toHaveBeenCalledTimes(beforeWake + 2);
+            await act(async () => { await ui.dispose(); });
+            fixture = undefined;
+            host.dispose();
+            await wake();
+            expect(historyRead).toHaveBeenCalledTimes(beforeWake + 2);
+            return;
+        }
         await act(async () => { storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(endedRun, null)], { ...scope, accountId: 'other' }); });
         expect.soft(historyRead).not.toHaveBeenCalled();
         expect(document.body.textContent).not.toContain('Released');

@@ -12,6 +12,10 @@ import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendi
 import { createAccountKvCipher, type AccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { writeTodoPlanRunPiecesV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
+import { createTaskResourceClientV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows';
+import { PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
@@ -26,6 +30,10 @@ import { createDiscussion } from '@/app/discussions/mutations';
 import { getDiscussion } from '@/app/discussions/queries';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
+import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { seedCountedUsageFacts } from '@/testkit/countedUsageFacts';
@@ -139,6 +147,8 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: spending ?? options?.spending,
             ...(claimant ? { acceptanceAuthor: { kind: 'session' as const, sessionId: claimant.sessionId } } : {}) });
     return { state, grantTransport, port, run, send,
+        writePieces: (args: Pick<Parameters<typeof writeTodoPlanRunPiecesV1>[0], 'attempt' | 'change'>) =>
+            writeTodoPlanRunPiecesV1({ ...args, scope, port, resources: createTaskResourceClientV1(resources) }),
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
         remove: (taskId: string) => run('tasks.internal.delete', { taskId }) };
@@ -199,6 +209,92 @@ describe('Saved plan through the Home', () => {
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['plain', 'e2ee'] as const)('holds saved plan pieces when the %s Workflow Run is admitted', async mode => {
+        const keys = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : undefined;
+        const account = keys ? await signIn(keys.id, 'e2ee') : await signedInAccount('plain');
+        const accountId = account.id;
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } });
+        const lead = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: mode } });
+        const runId = randomUUID();
+        const origin = { kind: 'direct' as const, originSessionId: lead.id };
+        const inputName = PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1;
+        const tasks = [{ id: 'one', title: 'Write the first page' }, { id: 'two', title: 'Write the second page' }];
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = keys ? await encryptedDevice(baseUrl, keys) : device(baseUrl, account);
+            const saved = await author.save({ source: { kind: 'plan_run', id: runId }, sessionId: lead.id, title: 'Write the handbook', tasks });
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const inputPieces = tasks.map(task => ({
+                ...task,
+                task: { taskId: saved.tasks.find(savedTask => savedTask.planTaskId === task.id)!.taskId },
+            }));
+            const taskIds = saved.tasks.map(({ taskId }) => taskId);
+            const attempt = { sessionId: lead.id, runId };
+            const take = () => author.writePieces({ attempt, change: { kind: 'take', taskIds } });
+            const readPiece = async (taskId: string) => {
+                const reply = InternalTaskReadOutputSchema.parse(await author.run('tasks.internal.read', { taskId }));
+                if (reply.status !== 'applied') throw new Error(JSON.stringify(reply));
+                return reply.todo;
+            };
+            const [first, second] = taskIds;
+            await author.writePieces({ attempt: { sessionId: lead.id, runId: randomUUID() }, change: { kind: 'take', taskIds: [second!] } });
+            const other = (await readPiece(second!)).attemptBinding;
+            expect(other?.runId).toBeDefined();
+            await expect(take()).rejects.toMatchObject({ code: 'task_claimed' });
+            expect((await readPiece(first!)).attemptBinding).toBeUndefined();
+            await author.writePieces({ attempt: { sessionId: lead.id, runId: other!.runId! }, change: { kind: 'give_back', taskIds: [second!] } });
+            await take();
+            await author.writePieces({ attempt, change: { kind: 'give_back', taskIds } });
+            for (const id of taskIds) expect((await readPiece(id)).attemptBinding).toBeUndefined();
+            await take();
+            const versions = await Promise.all(taskIds.map(async id => (await readPiece(id)).version));
+            await take();
+            expect(await Promise.all(taskIds.map(async id => (await readPiece(id)).version))).toEqual(versions);
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: {
+                    version: 1, inputs: [{ name: inputName, valueType: 'json', required: true }],
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                    blocks: [{
+                        kind: 'loop', id: 'write-each-page',
+                        repetition: { kind: 'items', items: { kind: 'input', name: inputName }, execution: 'sequential', failurePolicy: 'fail_stop' },
+                        body: [{ kind: 'step', id: 'write', document: { text: 'Write the page', references: [], attachments: [] },
+                            input: [], result: { kind: 'text' } }],
+                    }],
+                },
+                context: { source: { kind: 'inline' }, inputs: { [inputName]: inputPieces }, machineId: machine.id,
+                    executionTarget: { kind: 'session' }, origin, authorization: { principal: { kind: 'host' } },
+                    workspaceTarget: { project: { machineId: machine.id, directory: '/repo', checkoutRootPath: '/repo' } } },
+            });
+            const accountCurrentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, accountId));
+            if (!accountCurrentness) throw new Error('Expected the Account currentness witness');
+            const runDataKey = keys ? randomBytes(32) : undefined;
+            const sealed = sealWorkflowRunAcceptedEnvelopesV1({ accountId, runId, acceptedSnapshot,
+                ...(runDataKey ? { mode: 'e2ee', runDataKey, randomBytes } : { mode: 'plain' }) });
+            const recipientKeyEnvelopes = runDataKey
+                ? [await sealResourceRecipientEnvelopeFixture(accountId, 'workflow-run', runDataKey)] : undefined;
+
+            await expect(admitWorkflowRun({ accountId, runId, machineId: machine.id, origin,
+                accountCurrentness, ...sealed, recipientKeyEnvelopes }))
+                .resolves.toMatchObject({ kind: 'created', run: { id: runId, state: 'queued' } });
+
+            for (const { taskId } of saved.tasks) {
+                const read = InternalTaskReadOutputSchema.parse(await author.run('tasks.internal.read', { taskId }));
+                if (read.status !== 'applied') throw new Error(JSON.stringify(read));
+                expect.soft(read.todo.attemptBinding).toEqual({ sessionId: lead.id, runId });
+                await expect.soft(author.run('tasks.internal.transition', {
+                    taskId, expectedVersion: read.todo.version, state: 'started',
+                    claim: { kind: 'take', takeKey: 'second-press', attemptBinding: { sessionId: 'second-worker' } },
+                })).resolves.toMatchObject({ status: 'refused', reason: 'task_claimed' });
+            }
+            await expect(author.run('tasks.internal.transition', {
+                taskId: second!, expectedVersion: (await readPiece(second!)).version, state: 'completed',
+            })).resolves.toMatchObject({ status: 'applied', todo: { state: 'completed' } });
+            await author.writePieces({ attempt, change: { kind: 'give_back', taskIds } });
+            expect(await readPiece(first!)).toMatchObject({ state: 'backlog' });
+            expect(await readPiece(second!)).toMatchObject({ state: 'completed' });
+        }, { authentication: 'real' });
+    });
 
     async function withPersonOffer(run: (fixture: {
         address: { ownerAccountId: string; taskId: string };
@@ -1142,7 +1238,7 @@ describe('Saved plan through the Home', () => {
                     payload: { queries: queries.map(query => usageQueryToAnalyticsRequest(query)) } });
                 expect(response.statusCode, response.body).toBe(200);
                 const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
-                return { v: 1, results: queries.map((query, index) => {
+                return { v: 1 as const, results: queries.map((query, index) => {
                     const slice = batch.results[index];
                     return { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query,
                         sources: slice && 'error' in slice ? [{ source: 'accounting', status: 'error' as const, errorCode: slice.error === 'not_found' ? 'denied' : slice.error }] : [],

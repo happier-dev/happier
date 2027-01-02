@@ -1,3 +1,4 @@
+import { describeTaskActionRefusal } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     admitSelectedTaskStartsV1,
@@ -30,7 +31,7 @@ type ExecuteTask = (action: 'tasks.internal.read' | 'tasks.internal.list' | 'tas
 export function taskFailure(code: string) {
     const words = code === 'task_claimed' ? t('session.planOutput.taskTaken')
         : code === 'task_version_conflict' || code === 'task_claim_lost' ? t('session.planOutput.saveConflict')
-        : t('session.planOutput.tasksUnavailable');
+        : describeTaskActionRefusal(code) ?? t('session.planOutput.tasksUnavailable');
     return Object.assign(new Error(words), { code });
 }
 

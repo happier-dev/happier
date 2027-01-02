@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunStartRequestV1, type WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
@@ -135,6 +135,8 @@ export type WorkflowRunNowRequest = Readonly<{
 
 /** Preparation is part of this same press, including its retained id and pending/reconciliation custody. */
 export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'> & Readonly<{
+    beforeAdmission?: (runId: string) => Promise<void>;
+    onAdmissionRefused?: () => Promise<void>;
     preparation?: Pick<WorkflowRunNowRequest, 'inputs'>;
     prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
 }>;
@@ -745,6 +747,7 @@ export function useWorkflowRunNowController(
                 admission.unresolved = false;
                 requestState.publish(key);
             };
+            const onAdmissionRefused = 'prepareRequest' in request ? request.onAdmissionRefused : undefined;
             let didSubmit = false;
             let accepted = false;
             let submitted: PreparedWorkflowRunNowRequest | null = null;
@@ -776,6 +779,9 @@ export function useWorkflowRunNowController(
                             requestState.publish(key);
                         } }, requestLifetime);
                     }
+                    if ('prepareRequest' in request && request.beforeAdmission) {
+                        await request.beforeAdmission(runId);
+                    }
                     if (!admission.computer && submitted.context?.externalActionTarget?.machineId) {
                         admission.stop ??= { abort: new AbortController(), issued: false, requested: false, retrying: false };
                     }
@@ -788,9 +794,14 @@ export function useWorkflowRunNowController(
                     try { result = await startWorkflowRun(submitted, requestLifetime, onApprovalPending, admission.stop); }
                     catch (error) {
                         if (admission.stop?.requested && !admission.stop.issued && !admission.unresolved) return null;
-                        if (isUnknownWorkflowStartError(error) || (admission.stop?.requested && isUnparsedStartResponseError(error))) {
+                        const failure = error instanceof WorkflowActionError ? error.actionFailure : undefined;
+                        if (isUnknownWorkflowStartError(error)
+                            || (onAdmissionRefused && (!failure || failure.errorCode === 'currentness_conflict'
+                                || !isActionRefusedBeforeEffectV1(failure)))
+                            || (admission.stop?.requested && isUnparsedStartResponseError(error))) {
                             admission.unresolved = true;
                         } else {
+                            if (!admission.unresolved) await onAdmissionRefused?.();
                             // The next press asks for a Run of its own.
                             for (const [place, { run, ...computer }] of computers) if (run) computers.set(place, computer);
                         }
@@ -818,10 +829,14 @@ export function useWorkflowRunNowController(
                         admission.unresolved = true;
                         if (submitted === null) throw unresolvedAdmission();
                         try {
-                            const result = await reconcileWorkflowRunStart(submitted, lifetime, onApprovalPending, admission.stop);
+                            const result = onAdmissionRefused
+                                ? await readAdmittedWorkflowRun(runId, lifetime)
+                                : await reconcileWorkflowRunStart(submitted, lifetime, onApprovalPending, admission.stop);
+                            if (!result) throw unresolvedAdmission();
                             return await settleStart(result);
                         }
                         catch (error) {
+                            if (onAdmissionRefused) throw unresolvedAdmission();
                             if (admission.unresolved && !admission.stop?.requested && canPresentRefusal() && requestState.byRunId.get(runId) === admission) {
                                 requestState.refusals.set(key, resolveWorkflowProblemPresentation(unresolvedAdmission()));
                                 requestState.publish(key);
@@ -858,7 +873,9 @@ export function useWorkflowRunNowController(
                     const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
                     const machineName = machine ? getMachineDisplayName(machine) : null;
                     const described = nameMissingAgentProblem(resolveWorkflowProblemPresentation(
-                        admission.unresolved ? unresolvedAdmission() : error,
+                        admission.unresolved && (!onAdmissionRefused || !(error instanceof WorkflowActionError)
+                            || isUnknownWorkflowStartError(error) || isUnparsedStartResponseError(error))
+                            ? unresolvedAdmission() : error,
                         submitted?.input.testSelection?.kind === 'failed_in_run' ? 'failedTests' : undefined, {
                             machineName,
                             readPresetName: profileId => readSessionPresetName(getProfileCatalogSnapshot(requestLifetime.scope), profileId),
@@ -894,7 +911,7 @@ export function useWorkflowRunNowController(
                 requestState.publish(key);
             }
             if (!admission.stop?.requested && canPresentRefusal() && admission.unresolved && state === 'idle' && requestState.byRunId.get(runId) === admission
-                && requestState.refusals.get(key)?.code !== 'workflow_outcome_unresolved') {
+                && !requestState.refusals.has(key)) {
                 requestState.refusals.set(key, resolveWorkflowProblemPresentation(unresolvedAdmission()));
                 requestState.publish(key);
             }
