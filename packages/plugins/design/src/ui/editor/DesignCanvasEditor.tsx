@@ -1355,6 +1355,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     target: DesignLayerInsertTarget;
     continueDrop?: () => Promise<void>;
   }> | null>(null);
+  const canImportAssets = Boolean(props.importAssets || props.onImportRepoFolder);
+  if (importAssetsOpen && !canImportAssets) setImportAssetsOpen(null);
   /** Places media where Insert would put a layer (the replaced image, the frame in view, or a first frame) and selects it. */
   const placeMedia = async (
     write: (target: DesignLayerInsertTarget) => Promise<DesignImageInsertResult>,
@@ -1430,7 +1432,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       if (frameId) select(frameId, []);
       return frameId !== undefined;
     } } : {}),
-    ...(props.importAssets || props.onImportRepoFolder ? { importAssets: () => { if (chrome === 'touch') setInsertPanel(null); setImportAssetsOpen(true); } } : {}),
+    ...(canImportAssets ? { importAssets: () => { if (chrome === 'touch') setInsertPanel(null); setImportAssetsOpen(true); } } : {}),
   };
   /** The Insert panel's switch (touch, `I`) and the shapes with keys of their own. */
   const canvasInsert: CanvasInsert | undefined = editable ? {
@@ -2096,7 +2098,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     : insertBody;
   const closeAssetImport = () => setImportAssetsOpen(null);
   const mediaReview = importAssetsOpen && importAssetsOpen !== true ? importAssetsOpen : undefined;
-  const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
+  const assetImport = importAssetsOpen && canvasInsert && canImportAssets
     ? <DesignSheet label={say('plugins.design.ui.importAssets', 'Import assets')} detent="large" desktopModal={chrome !== 'touch'} onClose={closeAssetImport}>
       {props.importAssets ? <div className="dce-libsave-body">
         <DesignAssetImportPicker key={mediaReview?.item.prepared.layerTree.roots[0]} signal={props.importAssets.signal}

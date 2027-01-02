@@ -7646,6 +7646,51 @@ describe('Studio tools on a brand-new Work', () => {
         expect(saved.ref).toEqual(ref);
     });
 
+    it('refreshes after a refused picture import and waits for the person to open Import assets again', async () => {
+        const { opened, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture();
+        const studio = await mountBlank({ opened, executeAction: async (id, value) =>
+            id === 'discussion.list' ? emptyDiscussions : invoke(id, value) });
+        const dialog = () => studio.host.querySelector('[role="dialog"][aria-label="Import assets"]');
+        const openImport = async () => {
+            const panel = await openInsertPanel(studio.host, 'uploads');
+            await act(async () => insertChoice(panel, 'Import assets').click());
+            expect(dialog()).toBeTruthy();
+        };
+        const choosePictures = async () => {
+            const files = checkoutPictures.map((picture, index) => {
+                const file = new File([picture], `picture-${index}.png`, { type: 'image/png' });
+                Object.defineProperty(file, 'arrayBuffer', { value: async () => picture.buffer });
+                return file;
+            });
+            const chooser = dialog()!.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+            Object.defineProperty(chooser, 'files', { value: files });
+            await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+        };
+
+        await openImport();
+        await choosePictures();
+        const tree = structuredClone(opened.work.frames[frameId]!.layerTree);
+        const heading = Object.values(tree.nodes).find(node => node.kind === 'text')!;
+        heading.text = 'Pricing from disk';
+        await editFrameFile(frameId, tree);
+        await act(async () => studio.button('Import into design').click());
+        await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+        expect((await read()).work.assets).toEqual([]);
+
+        await act(async () => studio.button('Refresh').click());
+        await vi.waitFor(() => expect(checkoutLayer(studio.host, frameId, 'h1[data-sc-layer]').textContent).toBe('Pricing from disk'));
+        expect(dialog()).toBeNull();
+        expect(studio.button('Undo').disabled).toBe(false);
+
+        await openImport();
+        await choosePictures();
+        await act(async () => studio.button('Import into design').click());
+        await vi.waitFor(() => expect(dialog()).toBeNull());
+        const saved = await read();
+        expect(saved.work.assets).toEqual(checkoutPictures.map(picture => createDesignPackageAssetV1('image/png', picture).assetId));
+        expect(Object.values(saved.work.frames[frameId]!.layerTree.nodes)).toContainEqual(heading);
+    });
+
     it.each(['page', 'viewport'] as const)('draws a checkout picture first seen in a %s receipt', async mutation => {
         const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
         const work = createPricingWork();
