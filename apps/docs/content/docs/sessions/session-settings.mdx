@@ -549,8 +549,9 @@ caller an Agent: selected-source consent, See/Use access and native OS permissio
 still apply. Choosing or handing back a target does not itself grant observation
 consent. See [Permissions](/sessions/permissions) for the shared approval controls.
 
-Linux X11 window and primary-display capture are supported by the development
-native driver. The macOS implementation uses the same source and control path;
+Linux X11 window and desktop capture are supported by the development native
+driver. Its desktop entry, **Whole desktop**, shows and controls every connected
+monitor at once. The macOS implementation uses the same source and control path;
 physical macOS permission and input certification remains pending. Windows uses
 the native primary desktop, with capture and input coordinates in physical pixels
 even at high DPI. Window input stays in background mode; native capture, input

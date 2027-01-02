@@ -241,7 +241,7 @@ describe('native primary-display and macOS contract', () => {
     } finally { await relay.dispose(); await routes.dispose(); }
   });
 
-  it('carries the enumerated primary-display label through selection and subsequent target reads', async () => {
+  it('names the X11 desktop, which spans every monitor, as a whole through selection and subsequent target reads', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [] } }
       : name === 'get_screen_size' ? { structuredContent: { width: 200, height: 100, scale_factor: 1 } }
         : name === 'get_desktop_state' ? desktopResult() : { structuredContent: { x11: true, xsend_event: false } });
@@ -257,10 +257,10 @@ describe('native primary-display and macOS contract', () => {
       const selection = ComputerSelectedTargetResponseV1Schema.parse(await routes.dispatch('computer.target.select',
         { machineId: 'machine', target: { kind: 'display', displayId: ':73' }, access: 'see' },
         { authority: 'present_user', defaultSessionId: 'session' }));
-      expect(selection.approvalDisplay.target).toEqual({ kind: 'display', title: 'Main display' });
+      expect(selection.approvalDisplay.target).toEqual({ kind: 'display', title: 'Whole desktop' });
       expect(await routes.dispatch('computer.target.get', { machineId: 'machine' },
         { authority: 'present_user', defaultSessionId: 'session' }))
-        .toMatchObject({ approvalDisplay: { target: { kind: 'display', title: 'Main display' } } });
+        .toMatchObject({ approvalDisplay: { target: { kind: 'display', title: 'Whole desktop' } } });
     } finally { await routes.dispose(); }
   });
 

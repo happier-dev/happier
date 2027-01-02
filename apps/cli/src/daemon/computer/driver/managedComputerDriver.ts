@@ -462,7 +462,8 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       const size = screenSizeSchema.safeParse(screen.structuredContent);
       if (!screen.isError && size.success) {
         // Read by a person in the picker, the status line and an approval; the native id stays in the target.
-        const label = 'Main display';
+        // On X11 Cua captures and controls the whole desktop, across every connected monitor.
+        const label = process.platform === 'linux' && !wayland ? 'Whole desktop' : 'Main display';
         targets.push({ target: { kind: 'display', displayId: params.displayId },
           label, title: label, width: size.data.width, height: size.data.height });
       }
