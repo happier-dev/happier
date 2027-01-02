@@ -360,8 +360,15 @@ describe('HomeAuthenticationFlow', () => {
         await several.unmount();
     });
 
-    it('lists a certificate that signs in and creates an unencrypted Account once', async () => {
-        const certificate = (action: 'login' | 'provision', mode: 'keyed' | 'keyless') => actionFromEntry({
+    it.each([
+        { creates: ['keyed', 'keyless'] as const, listed: ['login-keyless'] },
+        { creates: ['either'] as const, listed: ['login-keyless'] },
+        { creates: ['keyed'] as const, listed: ['login-keyless', 'provision-keyed'] },
+        { creates: ['keyless'] as const, listed: ['login-keyless'] },
+        // The browser return of a Team sign-in has no choice of Account, so both stay named.
+        { creates: ['keyed', 'keyless'] as const, team: true, listed: ['login-keyless', 'provision-keyed'] },
+    ])('lists a certificate once unless it only adds encrypted Accounts (creates: $creates, Team: $team)', async ({ creates, team, listed }) => {
+        const certificate = (action: 'login' | 'provision', mode: 'keyed' | 'keyless' | 'either') => actionFromEntry({
             kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' } });
         const screen = await renderScreen(<AuthProvider initialCredentials={null}>
             <HomeAuthenticationFlow
@@ -369,12 +376,14 @@ describe('HomeAuthenticationFlow', () => {
                     v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example.test', revision: 1,
                     endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
                 } }}
-                actions={[certificate('login', 'keyless'), certificate('provision', 'keyed'), certificate('provision', 'keyless')]}
+                actions={[certificate('login', 'keyless'), ...creates.map((mode) => certificate('provision', mode))]}
+                teamAdmission={team ? { teamId: 'team-1', accountSelection: 'current' } : undefined}
                 returnTo="/" onAuthenticated={vi.fn()} onBack={vi.fn()} />
         </AuthProvider>);
         expect(screen.findByTestId('home-auth-mtls-login-keyless')?.props.accessibilityLabel).toBe('welcome.signInWithCertificate');
-        expect(screen.findByTestId('home-auth-mtls-provision-keyed')?.props.accessibilityLabel).toBe('welcome.continueWithCertificate');
-        expect(screen.findByTestId('home-auth-mtls-provision-keyless')).toBeNull();
+        const shown = ['login-keyless', 'provision-keyed', 'provision-keyless', 'provision-either']
+            .filter((way) => screen.findByTestId(`home-auth-mtls-${way}`) !== null);
+        expect(shown).toEqual(listed);
         await screen.unmount();
     });
 

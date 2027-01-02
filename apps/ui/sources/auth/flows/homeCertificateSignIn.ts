@@ -1,3 +1,5 @@
+import { resolveEmailPasswordProvisionModes } from '@/auth/capabilities/authMethodCapabilities';
+import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
@@ -61,11 +63,12 @@ export function confirmCertificateAccountCreation(
     );
 }
 
-/** Creating an Account at an Account Service with a certificate: the person picks the protection, or confirms the only one offered. */
+/** Creating an Account with a certificate: the person picks the protection, or confirms the only one offered. */
 export async function chooseCertificateAccountCreation(
     modes: readonly ('plain' | 'e2ee')[],
     reason: 'chosen' | 'no_account',
     signal?: AbortSignal,
+    at: 'home' | 'account_service' = 'account_service',
 ): Promise<'plain' | 'e2ee' | null> {
     const noAccount = reason === 'no_account' ? t('welcome.certificateNoAccountTitle') : undefined;
     const [only] = modes;
@@ -73,12 +76,31 @@ export async function chooseCertificateAccountCreation(
         return await confirmCertificateAccountCreation(only, signal, undefined, noAccount) ? only : null;
     }
     let chosen: 'plain' | 'e2ee' | null = null;
-    await Modal.alertAsync(noAccount ?? t('welcome.chooseEncryptionTitle'), t('welcome.chooseEncryptionServiceBody'), [
+    await Modal.alertAsync(noAccount ?? t('welcome.chooseEncryptionTitle'), t(at === 'home' ? 'welcome.chooseEncryptionBody' : 'welcome.chooseEncryptionServiceBody'), [
         { text: t('welcome.chooseEncryptionEncrypted'), onPress: () => { chosen = 'e2ee'; } },
         { text: t('welcome.chooseEncryptionPlain'), onPress: () => { chosen = 'plain'; } },
         { text: t('common.cancel'), style: 'cancel' },
     ], { signal });
     return signal?.aborted ? null : chosen;
+}
+
+/**
+ * A Home found no Account for this certificate and may create an unencrypted one. Its own ways in say whether the
+ * person can also have an encrypted one; when that can't be read, nothing is created.
+ */
+export async function chooseHomeCertificateAccountCreation(
+    home: NonNullable<Parameters<typeof fetchHomeAuthEntry>[0]>,
+    signal?: AbortSignal,
+): Promise<'plain' | 'e2ee' | 'unavailable' | null> {
+    const entry = await fetchHomeAuthEntry({ ...home, signal });
+    if (signal?.aborted) return null;
+    if (entry.kind !== 'unsupported' && (entry.kind !== 'ready' || entry.projection.state !== 'ready')) return 'unavailable';
+    const encrypted = entry.kind === 'ready' && entry.projection.state === 'ready' && entry.projection.actions.some((action) =>
+        action.kind === 'authenticate' && action.methodId === 'mtls' && action.action === 'provision'
+        && resolveEmailPasswordProvisionModes(action.mode).includes('e2ee'));
+    return encrypted
+        ? await chooseCertificateAccountCreation(['plain', 'e2ee'], 'no_account', signal, 'home')
+        : await confirmCertificateAccountCreation('plain', signal) ? 'plain' : null;
 }
 
 export async function prepareCertificateBrowserProof(webOrigin: string | undefined, desktop: boolean) {

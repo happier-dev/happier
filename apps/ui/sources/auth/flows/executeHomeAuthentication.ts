@@ -67,7 +67,7 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
-import { confirmCertificateGateway, confirmCertificateAccountCreation, prepareCertificateBrowserProof, readCertificateAccountCreationChallenge, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
+import { confirmCertificateGateway, chooseHomeCertificateAccountCreation, confirmCertificateAccountCreation, prepareCertificateBrowserProof, readCertificateAccountCreationChallenge, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
@@ -383,19 +383,26 @@ async function readHomeForCertificate(
 ): Promise<Pick<ExecuteHomeAuthenticationOptions, 'transport' | 'verifiedServerFeatures'> | undefined> {
     const transport = await acquireHomeTransport(home).catch(() => null);
     if (!transport || options.signal?.aborted) return undefined;
+    const verifiedServerFeatures = await readHomeFeaturesForCertificate(home, transport, options.signal);
+    return verifiedServerFeatures && { transport, verifiedServerFeatures };
+}
+
+/** What the Home says now, for a start that may need a newer certificate address than the saved one. */
+export async function readHomeFeaturesForCertificate(
+    home: Readonly<{ endpointUrl: string; serverId: string }>,
+    transport: AccountDirectoryAuthTransport,
+    signal?: AbortSignal,
+): Promise<VerifiedHomeServerFeaturesObservation | undefined> {
     const address = { endpointUrl: home.endpointUrl, serverId: home.serverId };
     const snapshot = await probeServerFeaturesAtUrl({
-        ...address, ...homeTransportFields(transport), force: true, signal: options.signal,
+        ...address, ...homeTransportFields(transport), force: true, signal,
     }).catch(() => null);
     return snapshot?.status === 'ready' ? {
-        transport,
-        verifiedServerFeatures: {
-            ...address,
-            snapshot,
-            runtimeOrigin: transport.runtimeOrigin ?? undefined,
-            homeCarrierEndpointId: transport.homeCarrier?.endpointId,
-            source: 'endpoint_probe',
-        },
+        ...address,
+        snapshot,
+        runtimeOrigin: transport.runtimeOrigin ?? undefined,
+        homeCarrierEndpointId: transport.homeCarrier?.endpointId,
+        source: 'endpoint_probe',
     } : undefined;
 }
 
@@ -836,8 +843,34 @@ async function runExecutableHomeAuthentication(
             });
             return;
         }
+        const saveCertificate = async () => {
+            if (!trial || options.signal?.aborted) return;
+            try {
+                const failure = await commitVerifiedHomeClientCertificate(trial.address, trial.attempt);
+                if (!failure) {
+                    trial = undefined;
+                    return;
+                }
+                log.log(`[homeAuthentication] Could not save the certificate used for sign-in: ${failure.code}`);
+            } catch {
+                log.log('[homeAuthentication] Could not save the certificate used for sign-in');
+            }
+            publishPresentationNotice({
+                key: 'home-sign-in-certificate-save',
+                severity: 'warning',
+                message: `${t('settingsAccount.certificateOnThisDevice')}. ${t('common.saveError')}`,
+            });
+        };
+        const complete = async (credentials: AuthCredentials, teamId: string | null | undefined) => {
+            const save = saveCertificate();
+            try {
+                await authenticated(credentials, teamId);
+            } finally {
+                await save;
+            }
+        };
         const keyedEnrollment = request.action.id === 'provision' && request.action.mode === 'keyed';
-        if (keyedEnrollment && !needsBrowserHandoff) {
+        const enrollEncrypted = async (): Promise<AuthenticationProblem | void> => {
             const expectedAudience = resolveHomeKeyChallengeExpectedAudience(homeTarget);
             if (!expectedAudience) {
                 return { kind: 'certificate_failed', reason: 'destination_unavailable' };
@@ -850,6 +883,7 @@ async function runExecutableHomeAuthentication(
                 canonicalAuthUrl: resolvedTarget.canonicalServerUrl,
                 expectedHome: { serverIdentityId: resolvedTarget.serverIdentityId, verification: { kind: 'enrollment' } },
                 credentials: null,
+                certificateAttempt: trial?.attempt,
                 signal: options.signal,
             }, requestCertificate => requestCertificate('/v1/auth/mtls', {
                 method: 'POST',
@@ -873,7 +907,7 @@ async function runExecutableHomeAuthentication(
                 const teamId = readAdmittedTeam(pending);
                 await presentFirstKeyCredentialLifecycle({
                     run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-                    onCompleted: () => authenticated(credentials, teamId),
+                    onCompleted: () => complete(credentials, teamId),
                 });
                 return;
             }
@@ -927,14 +961,14 @@ async function runExecutableHomeAuthentication(
                     onCompleted: async () => {
                         if (options.signal?.aborted || !targetIsCurrent()) return;
                         await options.onProvisioned?.();
-                        await authenticated(credentials, teamId);
+                        await complete(credentials, teamId);
                     },
                 });
             } finally {
                 secret.fill(0);
             }
-            return;
-        }
+        };
+        if (keyedEnrollment && !needsBrowserHandoff) return await enrollEncrypted();
         if (needsBrowserHandoff) {
             let gatewayUnreadable = false;
             if (needsGatewayConfirmation
@@ -1122,8 +1156,19 @@ async function runExecutableHomeAuthentication(
         const creationChallenge = readCertificateAccountCreationChallenge(response.status, payload);
         if (creationChallenge) {
             if (options.automatic) return { kind: 'certificate_failed', reason: 'consent_required' };
-            if (!await confirmCertificateAccountCreation('plain', options.signal, creationChallenge) || options.signal?.aborted) return;
+            const chosen = options.teamAdmission || creationChallenge.teamInvitation
+                ? await confirmCertificateAccountCreation('plain', options.signal, creationChallenge) ? 'plain' : null
+                : await chooseHomeCertificateAccountCreation({
+                    endpointUrl: callbackTarget.serverUrl,
+                    serverId: callbackTarget.serverId,
+                    ...homeTransportFields(await acquireHomeTransport(resolvedTarget)),
+                }, options.signal);
+            if (!chosen || options.signal?.aborted) return;
             if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            if (chosen === 'unavailable') {
+                return { kind: 'certificate_failed', reason: 'request_failed', message: t('connectedServices.errors.accountAuthenticationUnavailable') };
+            }
+            if (chosen === 'e2ee') return await enrollEncrypted();
             const review = await reviewSavedAccountKeyBeforeCreation(persistenceTarget,
                 () => !options.signal?.aborted && targetIsCurrent());
             if (!review) return;
@@ -1142,32 +1187,6 @@ async function runExecutableHomeAuthentication(
         if (options.signal?.aborted) return;
         const credentials = { token: String(payload.token) };
         const teamId = readAdmittedTeam(payload);
-        const saveCertificate = async () => {
-            if (!trial || options.signal?.aborted) return;
-            try {
-                const failure = await commitVerifiedHomeClientCertificate(trial.address, trial.attempt);
-                if (!failure) {
-                    trial = undefined;
-                    return;
-                }
-                log.log(`[homeAuthentication] Could not save the certificate used for sign-in: ${failure.code}`);
-            } catch {
-                log.log('[homeAuthentication] Could not save the certificate used for sign-in');
-            }
-            publishPresentationNotice({
-                key: 'home-sign-in-certificate-save',
-                severity: 'warning',
-                message: `${t('settingsAccount.certificateOnThisDevice')}. ${t('common.saveError')}`,
-            });
-        };
-        const complete = async () => {
-            const save = saveCertificate();
-            try {
-                await authenticated(credentials, teamId);
-            } finally {
-                await save;
-            }
-        };
         await presentFirstKeyCredentialLifecycle({
             run: () => options.signal?.aborted
                 ? Promise.resolve({ kind: 'kept' as const })
@@ -1176,7 +1195,7 @@ async function runExecutableHomeAuthentication(
                     signInMethodId: request.method.id,
                     ...(reviewedCredentials !== undefined ? { reviewedCredentials } : {}),
                 }),
-            onCompleted: complete,
+            onCompleted: () => complete(credentials, teamId),
         });
     } catch (error) {
         if (options.signal?.aborted) return;

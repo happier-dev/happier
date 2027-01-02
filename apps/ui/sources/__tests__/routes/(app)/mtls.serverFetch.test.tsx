@@ -69,6 +69,7 @@ importBrowser.restore();
 const initialStorageState = storage.getState();
 const homes: Array<Readonly<{ id: string; serverUrl: string; serverIdentityId?: string | null }>> = [];
 
+const leaveFor = vi.fn<(url: string) => void>();
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let browser: LocalStorageMockHandle;
 let browserRuntime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
@@ -89,7 +90,7 @@ const teamReturn = () => '/teams/team-1/sign-in?target=' + home.id;
 
 beforeEach(async () => {
     vi.clearAllMocks();
-    browserRuntime = await installBrowserRuntimeForTests({ url: 'https://app.example.test/' });
+    browserRuntime = await installBrowserRuntimeForTests({ url: 'https://app.example.test/', onNavigate: url => leaveFor(url) });
     browser = installLocalStorageMock();
     restoreLocks = installWebLockManagerMock().restore;
     resetServerProfilesRuntimeForTests({ preserveGenerations: true });
@@ -267,6 +268,75 @@ describe('MtlsCallbackScreen', () => {
         ]);
         if (accepted) expect(login).toHaveBeenCalledOnce();
         else expect(login).not.toHaveBeenCalled();
+    });
+
+    it.each(['plain', 'e2ee', 'e2ee at a newer gateway', 'e2ee on a phone', 'cancel', 'unreadable', 'existing Account'] as const)('asks a new person which Account their Home should make on the browser return (%s)', async outcome => {
+        const respond = request.getMockImplementation()!;
+        // The saved description is revision 1 and names only the Home's own address.
+        const newerGateway = outcome === 'e2ee at a newer gateway' ? 'https://certificates.example.test:9443' : null;
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (newerGateway && url.pathname === '/v1/features' && [home.serverUrl, newerGateway].includes(url.origin)) return json({
+                ...await (await respond(home.serverUrl + '/v1/features', init)).json(),
+                homeConnectionDescriptor: { v: 1, revision: 2, homeServerIdentityId: 'srv_home_a',
+                    canonicalServerUrl: home.serverUrl, endpoints: [{ kind: 'https', url: newerGateway }] },
+            });
+            if (url.origin !== home.serverUrl) return respond(input, init);
+            if (url.pathname === '/v1/auth/entry') return outcome === 'unreadable' ? json({}, 503) : json({
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [['login', 'keyless'], ['provision', 'keyed'], ['provision', 'keyless']].map(([action, mode]) => ({
+                    kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
+                })),
+            });
+            if (url.pathname !== '/v1/auth/mtls/claim' || outcome === 'existing Account') return respond(input, init);
+            return JSON.parse(String(init?.body)).provisionPlain === true
+                ? json({ token }) : json({ error: 'keyed-authentication-required' }, 403);
+        });
+        const encrypted = outcome.startsWith('e2ee');
+        const choose = vi.mocked(Modal.alertAsync).mockReset().mockImplementation(async (_title, _message, buttons) => {
+            const chosen = encrypted ? 'welcome.chooseEncryptionEncrypted'
+                : outcome === 'plain' ? 'welcome.chooseEncryptionPlain' : 'common.cancel';
+            buttons?.find(({ text }) => text === chosen)?.onPress?.();
+        });
+        vi.mocked(Modal.confirm).mockClear();
+        const openFromPhone = vi.spyOn(Linking, 'openURL').mockImplementation(async url => { leaveFor(url); });
+        const previousPlatform = Platform.OS;
+        if (outcome === 'e2ee on a phone') {
+            Platform.OS = 'ios';
+            await seedPending();
+        }
+        onTestFinished(() => {
+            choose.mockReset();
+            openFromPhone.mockRestore();
+            Platform.OS = previousPlatform;
+        });
+
+        await mountRoute();
+        if (encrypted) await vi.waitFor(() => expect(leaveFor).toHaveBeenCalledOnce());
+        if (encrypted && outcome !== 'e2ee on a phone') expect(boundary.replace).not.toHaveBeenCalled();
+        else if (outcome === 'unreadable') await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        else await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+
+        const asks = outcome === 'plain' || encrypted || outcome === 'cancel';
+        expect(choose).toHaveBeenCalledTimes(asks ? 1 : 0);
+        if (asks) expect(choose).toHaveBeenCalledWith('welcome.certificateNoAccountTitle', 'welcome.chooseEncryptionBody', [
+            expect.objectContaining({ text: 'welcome.chooseEncryptionEncrypted' }),
+            expect.objectContaining({ text: 'welcome.chooseEncryptionPlain' }),
+            expect.objectContaining({ text: 'common.cancel' }),
+        ], expect.anything());
+        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(claimCalls().map(([, init]) => JSON.parse(String(init?.body)).provisionPlain === true))
+            .toEqual(outcome === 'plain' ? [false, true] : [false]);
+        expect(login).toHaveBeenCalledTimes(outcome === 'plain' || outcome === 'existing Account' ? 1 : 0);
+        const pending = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+        if (encrypted) {
+            const start = new URL(leaveFor.mock.calls[0]![0]);
+            expect(start.origin + start.pathname).toBe((newerGateway ?? home.serverUrl) + '/v1/auth/mtls/start');
+            expect(start.searchParams.get('purpose')).toBe('mtls_account_enrollment');
+            expect(pending).toMatchObject({ provider: 'mtls', intent: 'signup', returnTo: '/setup/wizard' });
+            expect(pending?.proof).not.toBe('client-held-attempt-proof');
+            expect(createHash('sha256').update(pending!.proof!).digest('hex')).toBe(start.searchParams.get('proofHash'));
+        } else if (outcome !== 'unreadable') expect(pending).toBeNull();
     });
 
     it.each(['plain', 'e2ee'] as const)('keeps the saved key before finalizing new certificate enrollment (%s)', async (mode) => {

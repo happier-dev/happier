@@ -92,6 +92,25 @@ export function omitRepeatedCertificateSignUp<Row>(
 }
 
 /**
+ * A Home's ways in for a person outside any Team. With both kinds of Account on offer, certificate sign-in asks a new
+ * person which one to make, so the certificate is listed once.
+ */
+export function omitChosenCertificateSignUp<Row>(
+    rows: readonly Row[],
+    read: (row: Row) => Readonly<{ methodId: string; actionId: string; mode: 'keyed' | 'keyless' | 'either' }> | null,
+): readonly Row[] {
+    const isCertificate = (row: Row, actionId: string) => {
+        const action = read(row);
+        return action?.methodId === 'mtls' && action.actionId === actionId;
+    };
+    const signUps = rows.filter((row) => isCertificate(row, 'provision'));
+    const kinds = new Set(signUps.flatMap((row) => resolveEmailPasswordProvisionModes(read(row)?.mode ?? 'either')));
+    return kinds.size > 1 && rows.some((row) => isCertificate(row, 'login'))
+        ? rows.filter((row) => !signUps.includes(row))
+        : omitRepeatedCertificateSignUp(rows, read);
+}
+
+/**
  * One provider browser start per authority. A keyless proof can return to an
  * existing Account or let a new person choose an allowed protection mode.
  */

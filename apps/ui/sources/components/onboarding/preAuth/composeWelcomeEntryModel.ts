@@ -2,7 +2,7 @@ import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/aut
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
 import type { AccountDirectoryAuthenticationAction, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { omitRepeatedCertificateSignUp, selectAccountServiceEntryActions, selectOAuthEntryActions, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import { omitChosenCertificateSignUp, selectAccountServiceEntryActions, selectOAuthEntryActions, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 
 type CatalogMethod = ProjectedAuthenticationCatalog['methods'][number];
@@ -248,7 +248,16 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         && (input.target.kind !== 'none' || input.serviceCatalogState.kind === 'not_offered' || sameServer);
     if (!showHomeStatus) input = { ...input, homeMethods: [], observedHomeServerIdentityId: undefined };
     const homeMethods = selectOAuthEntryActions(input.homeMethods);
-    const homeProvision = homeMethods.filter((row) => row.action.id === 'provision');
+    const listedOnce = omitChosenCertificateSignUp(homeMethods, (row) => ({
+        methodId: row.method.id, actionId: row.action.id, mode: row.action.mode,
+    }));
+    // A certificate that leads a new person to either kind of Account is also their way to start here.
+    const certificateEntry = homeMethods.some((row) => row.execution.kind === 'mtls' && row.action.id === 'provision'
+        && row.action.mode !== 'keyless' && !listedOnce.includes(row))
+        ? homeMethods.find((row) => row.execution.kind === 'mtls' && row.action.id === 'login')
+        : undefined;
+    const homeProvision = homeMethods.filter((row) => row.action.id === 'provision'
+        && !(certificateEntry && row.execution.kind === 'mtls'));
     // Certificate linking belongs to the signed-in Account Security flow.
     const homeDirect = preferCatalogSignIn(
         homeMethods.filter(({ action, execution }) => action.id !== 'provision' && !(action.id === 'connect' && execution.kind === 'mtls')),
@@ -264,9 +273,6 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ? homeProvision.find((row) => row.execution.kind === 'generated_key')
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
-    const listedOnce = omitRepeatedCertificateSignUp(homeMethods, (row) => ({
-        methodId: row.method.id, actionId: row.action.id, mode: row.action.mode,
-    }));
     const remainingProvision = homeProvision.filter((row) => row !== primaryProvision && listedOnce.includes(row));
     const certificateEnrollment = remainingProvision.find((row) =>
         row.execution.kind === 'mtls' && row.execution.mode === 'keyed');
@@ -275,7 +281,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         const provider = oauthProviderOf(row);
         return provider !== null && !homeDirect.some((direct) => oauthProviderOf(direct) === provider);
     });
-    const newHereService = primaryProvision
+    const newHereService = primaryProvision || certificateEntry
         ? undefined
         : serviceMethods.find((row) => row.action.id === 'provision')
             ?? offeredByService.find((row) => row.action.id === 'provision' && row.execution.kind === 'mtls');
@@ -309,7 +315,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
             .map((row) => methodAction(row)),
     ];
     const newHere = [
-        ...(primaryProvision ? [methodAction(primaryProvision, 'new_here')] : []),
+        ...(primaryProvision ? [methodAction(primaryProvision, 'new_here')]
+            : certificateEntry ? [methodAction(certificateEntry, pairingDoor ? 'new_here' : 'method')] : []),
         ...(newHereService ? [methodAction(newHereService, 'new_here')] : []),
     ];
 
@@ -348,7 +355,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         if (input.allowedNavigation.scanOrPasteHome) actions.push(pairingLogin);
     } else if (oneTapProvision && homeLogin) {
         actions.push(methodAction(oneTapProvision, 'new_here'), homeLogin);
-        if (certificateEnrollment) actions.push(methodAction(certificateEnrollment));
+        const certificate = certificateEntry ?? certificateEnrollment;
+        if (certificate) actions.push(methodAction(certificate));
     } else if (firstTime) {
         // Service-backed and sign-in-only Homes need to show their actual ways in.
         actions.push(...newHere, ...createPersonalHome);

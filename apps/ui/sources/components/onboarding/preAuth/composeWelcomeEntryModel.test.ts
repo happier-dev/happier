@@ -42,7 +42,7 @@ describe('composeWelcomeEntryModel', () => {
     });
 
     it.each((['home', 'restore', 'ways'] as const).flatMap((kind) => (['first_time', 'returning'] as const).map((userHistory) => ({ kind, userHistory }))))(
-        'offers certificate sign-in, and encrypted certificate sign-up outside the list of an account someone already has ($kind, $userHistory)', ({ kind, userHistory }) => {
+        'offers a certificate once when the Home makes both kinds of Account with it ($kind, $userHistory)', ({ kind, userHistory }) => {
         const catalog = projectAuthEntryMethodCapabilities({
             v: 1,
             state: 'ready',
@@ -71,10 +71,35 @@ describe('composeWelcomeEntryModel', () => {
 
         const requests = model.actions.flatMap(({ action }) => action.kind === 'authenticate' ? [action.request] : []);
         expect(requests.some(({ execution }) => execution.kind === 'generated_key')).toBe(true);
-        // A first launch keeps to its two doors, New here and Login; every other list also has certificate sign-in.
-        const signIn = kind === 'home' && userHistory === 'first_time' ? [] : [{ kind: 'mtls' }];
-        const signUp = kind === 'restore' ? [] : [{ kind: 'mtls', action: 'provision', mode: 'keyed' }];
-        expect(requests.flatMap(({ execution }) => execution.kind === 'mtls' ? [execution] : [])).toEqual([...signIn, ...signUp]);
+        expect(requests.flatMap(({ execution }) => execution.kind === 'mtls' ? [execution] : [])).toEqual([{ kind: 'mtls' }]);
+    });
+
+    it.each([
+        { creates: ['keyed', 'keyless'], listed: ['login'] },
+        { creates: ['keyed'], listed: ['login', 'provision'] },
+        { creates: ['keyless'], listed: ['login', 'provision'] },
+    ] as const)('leads a new person to the certificate of a Home with no other way in (creates: $creates)', ({ creates, listed }) => {
+        const model = composeWelcomeEntryModel({
+            ...ownHome,
+            homePairingAvailable: true,
+            homeMethods: [method('mtls', 'login', 'keyless'), ...creates.map((mode) => method('mtls', 'provision', mode))],
+        });
+        const certificates = model.actions.flatMap(({ action }) => action.kind === 'authenticate' ? [action.request.action.id] : []);
+        expect([...certificates].sort()).toEqual(listed);
+        expect(model.actions[0]).toMatchObject({ emphasis: 'primary', action: { kind: 'authenticate' } });
+        expect(model.hasLoginDoor).toBe(true);
+        expect(model.actions.some(({ action }) => action.kind === 'run_own_home')).toBe(false);
+    });
+
+    it('names the certificate for everybody when it is the only way into a Home', () => {
+        const model = composeWelcomeEntryModel({
+            ...ownHome,
+            homeMethods: [method('mtls', 'login', 'keyless'), method('mtls', 'provision', 'keyed'), method('mtls', 'provision', 'keyless')],
+        });
+        // Not "First time here": somebody with an Account has no other row to press.
+        expect(model.actions.flatMap(({ action, emphasis }) => action.kind === 'authenticate'
+            ? [{ emphasis, labelRole: action.labelRole, action: action.request.action.id }] : [],
+        )).toEqual([{ emphasis: 'primary', labelRole: 'method', action: 'login' }]);
     });
 
     it('lists one Home\'s ways in as one list: the last-used way first when returning, a new account first when new', () => {

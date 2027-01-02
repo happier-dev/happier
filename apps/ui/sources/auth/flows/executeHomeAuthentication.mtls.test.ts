@@ -969,6 +969,100 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
+    const certificateEntry = (...creates: readonly ('keyed' | 'keyless' | 'either')[]) => Response.json({
+        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+        actions: [['login', 'keyless'], ...creates.map(mode => ['provision', mode])].map(([action, mode]) => ({
+            kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
+        })),
+    });
+
+    it.each(['welcome.chooseEncryptionPlain', 'welcome.chooseEncryptionEncrypted', 'common.cancel', 'unreadable'] as const)(
+        'lets a new person choose the protection their Home allows (%s)', async choice => {
+            boundary.approvedCertificateOrigin.current = 'https://edge.example.test';
+            const signIns: Record<string, unknown>[] = [];
+            boundary.request.mockImplementation(async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/features') {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+                }
+                if (path === '/health') return Response.json({});
+                if (path === '/v1/auth/entry') {
+                    return choice === 'unreadable' ? new Response(null, { status: 503 }) : certificateEntry('keyed', 'keyless');
+                }
+                expect(path).toBe('/v1/auth/mtls');
+                const body = JSON.parse(String(init?.body));
+                signIns.push(body);
+                if (body.provisionPlain === true) return Response.json({ success: true, token: 'new-account' });
+                // The encrypted creation has its own start; another person's Account behind it still asks for its key.
+                return body.purpose === 'mtls_account_enrollment'
+                    ? Response.json({ error: 'restore-required' }, { status: 409 })
+                    : Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+            });
+            vi.mocked(Modal.confirm).mockClear();
+            const choose = vi.mocked(Modal.alertAsync).mockReset().mockImplementation(async (_title, _body, buttons) => {
+                buttons?.find(({ text }) => text === t(choice === 'unreadable' ? 'common.cancel' : choice))?.onPress?.();
+            });
+            onTestFinished(() => { choose.mockReset(); });
+            const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+            const outcome = await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/' });
+
+            if (choice === 'unreadable') {
+                expect(choose).not.toHaveBeenCalled();
+                expect(outcome).toMatchObject({ kind: 'certificate_failed', reason: 'request_failed' });
+            } else {
+                expect(choose).toHaveBeenCalledOnce();
+                expect(choose.mock.calls[0]?.[0]).toBe(t('welcome.certificateNoAccountTitle'));
+                expect(choose.mock.calls[0]?.[2]?.map(({ text }) => text)).toEqual([
+                    t('welcome.chooseEncryptionEncrypted'), t('welcome.chooseEncryptionPlain'), t('common.cancel'),
+                ]);
+            }
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(signIns).toEqual([{},
+                ...(choice === 'welcome.chooseEncryptionPlain' ? [{ provisionPlain: true }] : []),
+                ...(choice === 'welcome.chooseEncryptionEncrypted'
+                    ? [{ purpose: 'mtls_account_enrollment', proofHash: expect.stringMatching(/^[a-f0-9]{64}$/) }] : []),
+            ]);
+            if (choice === 'welcome.chooseEncryptionEncrypted') expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+            expect(loginWithCredentials).toHaveBeenCalledTimes(choice === 'welcome.chooseEncryptionPlain' ? 1 : 0);
+        },
+    );
+
+    it('creates the encrypted Account with the certificate this sign-in just tried', async () => {
+        const gateway = 'https://edge.example.test';
+        boundary.approvedCertificateOrigin.current = gateway;
+        boundary.trial.enabled = true;
+        const presented: Array<[string, string]> = [];
+        boundary.request.mockImplementation(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+            }
+            if (path === '/health') return Response.json({});
+            if (path === '/v1/auth/entry') return certificateEntry('keyed', 'keyless');
+            const { purpose = 'sign_in' } = JSON.parse(String(init?.body));
+            presented.push([purpose, new Headers(init?.headers).get(admissionHeader) ?? '']);
+            return purpose === 'sign_in'
+                ? Response.json({ error: 'keyed-authentication-required' }, { status: 403 })
+                : Response.json({ error: 'not-eligible' }, { status: 403 });
+        });
+        const choose = vi.mocked(Modal.alertAsync).mockReset().mockImplementation(async (_title, _body, buttons) => {
+            buttons?.find(({ text }) => text === t('welcome.chooseEncryptionEncrypted'))?.onPress?.();
+        });
+        onTestFinished(() => { choose.mockReset(); });
+        const screen = await renderScreen(createElement(ModalProvider));
+        let ongoing!: ReturnType<typeof executeHomeAuthentication>;
+        await act(async () => {
+            ongoing = executeHomeAuthentication({ request, loginWithCredentials: vi.fn(), returnTo: '/', chooseAnotherCertificate: true });
+        });
+        await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        await ongoing;
+        expect(presented).toEqual([['sign_in', 'staged'], ['mtls_account_enrollment', 'staged']]);
+        // Nothing was created, so the certificate saved on this device stays the one it had.
+        expect(boundary.trial.saved).toBe('original');
+        await screen.unmount();
+    });
+
     it.each([
         { decision: 'accepted', invitation: false },
         { decision: 'declined', invitation: false },
@@ -992,6 +1086,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                     return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
                 }
                 if (path === '/health') return Response.json({});
+                if (path === '/v1/auth/entry') return certificateEntry('keyless');
                 expect(path).toBe('/v1/auth/mtls');
                 const body = JSON.parse(String(init?.body));
                 signIns.push(body);

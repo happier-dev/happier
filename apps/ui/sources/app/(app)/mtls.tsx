@@ -6,8 +6,9 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
-import { confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
+import { chooseHomeCertificateAccountCreation, confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
 import { completeMtlsTeamConnect } from '@/auth/flows/completeMtlsTeamConnect';
+import { executeHomeAuthentication, readHomeFeaturesForCertificate } from '@/auth/flows/executeHomeAuthentication';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { readReportedHomeAddress } from '@/auth/flows/challenge';
 import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
@@ -470,8 +471,59 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 let reviewedCredentials: AuthCredentials | null | undefined;
                 const creationChallenge = !keyedEnrollment && readCertificateAccountCreationChallenge(res.status, json);
                 if (creationChallenge) {
-                    const accepted = await confirmCertificateAccountCreation('plain', controller.signal, creationChallenge);
+                    const chosen = pending.teamContinuation || creationChallenge.teamInvitation
+                        ? await confirmCertificateAccountCreation('plain', controller.signal, creationChallenge) ? 'plain' : null
+                        : await chooseHomeCertificateAccountCreation({
+                            endpointUrl: address, serverId, ...acquired.transport,
+                        }, controller.signal);
                     if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                    if (chosen === 'unavailable') {
+                        setFailure({ kind: 'unavailable', code: 'http_unavailable', serverId, returnTo: failureReturnTo });
+                        return;
+                    }
+                    if (chosen === 'e2ee') {
+                        // This link is for signing in. An encrypted Account has its own start, with the same certificate.
+                        // The saved description may be older than the certificate address the Home names now.
+                        const verifiedServerFeatures = await readHomeFeaturesForCertificate(
+                            { endpointUrl: address, serverId }, acquired.transport, controller.signal,
+                        );
+                        if (currentProfileAddress() !== address || !await clearExact() || !mounted) return;
+                        let elsewhere = false;
+                        let leavesTab = false;
+                        const home = { kind: 'saved_profile' as const, profileRef: serverId };
+                        const action = { id: 'provision' as const, mode: 'keyed' as const };
+                        const outcome = await executeHomeAuthentication({
+                            request: {
+                                method: { id: 'mtls', enabledActions: [action] },
+                                action,
+                                execution: { kind: 'mtls', action: 'provision', mode: 'keyed' },
+                                authority: { purpose: 'home', target: home },
+                                intendedHome: home,
+                                certificateSource: 'browser',
+                            },
+                            loginWithCredentials,
+                            returnTo: failureReturnTo,
+                            accountContinuation: pending.accountContinuation,
+                            transport: acquired.transport,
+                            verifiedServerFeatures,
+                            confirmCertificateGateway: true,
+                            signal: controller.signal,
+                            onBrowserHandoff: () => { elsewhere = true; },
+                            onExternalAuthStarted: () => { leavesTab = !elsewhere; },
+                        });
+                        if (!mounted) return;
+                        if (outcome.kind === 'certificate_failed') {
+                            setFailure(outcome.reason === 'transport_failed'
+                                ? { kind: 'certificate-transport', code: outcome.code, returnTo: failureReturnTo }
+                                : outcome.reason === 'no_https_address' || outcome.reason === 'destination_unavailable'
+                                    ? { kind: 'unverified-home', code: 'no_approved_application_origin', serverId, returnTo: failureReturnTo }
+                                    : { kind: 'failed', returnTo: failureReturnTo });
+                        } else if (outcome.kind !== 'handled') setFailure({ kind: 'failed', returnTo: failureReturnTo });
+                        // Another browser brings its own return, so this page is done unless its own tab is leaving.
+                        else if (!leavesTab) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                        return;
+                    }
+                    const accepted = chosen === 'plain';
                     const isCurrent = async () => currentProfileAddress() === address && await ownsContinuation();
                     const review = accepted ? await reviewSavedAccountKeyBeforeCreation(target, isCurrent) : null;
                     if (!review) {
