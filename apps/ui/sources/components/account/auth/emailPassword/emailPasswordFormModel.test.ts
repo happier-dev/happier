@@ -1,3 +1,4 @@
+import { preloginEmailPassword } from '@/sync/api/auth/emailPassword';
 import { describe, expect, it } from 'vitest';
 
 import { HappyError } from '@/utils/errors/errors';
@@ -137,6 +138,17 @@ describe('native email/password failure copy', () => {
             messageKey: 'welcome.serverIncompatibleBody',
             params: { serverUrl: 'Studio' },
         });
+    });
+
+    it("says that this version can't read the Home's answer instead of blaming the network", async () => {
+        const unreadable = await preloginEmailPassword(async () => Response.json({
+            v: 1, kind: 'password_sign_in', kdf: { v: 99 },
+        }), 'person@example.test').then(() => null, (error: unknown) => error);
+
+        expect(describeEmailPasswordFailure(unreadable, { homeLabel: 'Studio' })).toEqual({
+            field: 'form', messageKey: 'welcome.serverIncompatibleBody', params: { serverUrl: 'Studio' },
+        });
+        expect(describeEmailPasswordFailure(unreadable).messageKey).toBe('welcome.homeIncompatibleReason');
     });
 
     it('treats a transport failure and an explicit cancellation as their own states', () => {

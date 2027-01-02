@@ -2,6 +2,8 @@ import { acceptPasswordTextV1 } from '@happier-dev/protocol/auth/accountPassword
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 
+import { core } from 'zod/mini';
+
 import { t, tLoose } from '@/text';
 import {
     HOME_ADDRESS_MISMATCH_AUTH_CODE,
@@ -241,6 +243,12 @@ export function describeEmailPasswordFailure(
     }
     if (error instanceof Error && error.message === 'Failed to save credentials') {
         return { field: 'form', messageKey: 'settingsAccount.accountServiceOAuth.errors.storage.title' };
+    }
+    // The Home answered, in a shape this version can't read. That is not a lost connection.
+    if (error instanceof core.$ZodError) {
+        return context.homeLabel
+            ? { field: 'form', messageKey: 'welcome.serverIncompatibleBody', params: { serverUrl: context.homeLabel } }
+            : { field: 'form', messageKey: 'welcome.homeIncompatibleReason' };
     }
     // Only the transport's typed settlement establishes an unknown outcome.
     if (status === null && !(error instanceof HappyError)) {
