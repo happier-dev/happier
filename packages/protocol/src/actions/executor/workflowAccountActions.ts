@@ -395,6 +395,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
             ?? { targetValidation: 'unavailable' as const }
           : { targetValidation: 'not_requested' as const };
         let validation = validateWorkflowDefinition(definition, {
+          forAuthoring: true,
           ...(context ? { context } : {}),
           ...target,
         });

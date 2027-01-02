@@ -27,6 +27,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { WorkflowConditionEditor } = await import('./WorkflowConditionEditor');
+const { WorkflowInputsEditor } = await import('./WorkflowInputsEditor');
 const { WorkflowLoopOptions } = await import('./WorkflowLoopEditor');
 const { WorkflowEventValueContext } = await import('./WorkflowEventValueContext');
 
@@ -96,6 +97,69 @@ describe('building a condition as one sentence', () => {
         await expect(evaluateWorkflowCondition(gate.when, runtime)).resolves.toBe(true);
         await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'branch' },
             right: { kind: 'literal', value: '1000' } }, runtime)).resolves.toBe(true);
+    });
+
+    it.each([
+        { previousType: 'number', nextType: 'string', previous: 5, value: '5', other: '6' },
+        { previousType: 'string', nextType: 'number', previous: '5', value: 5, other: 6 },
+    ] as const)('corrects the comparison after changing a same-name input from $previousType to $nextType',
+        async ({ previousType, nextType, previous, value, other }) => {
+        const condition: WorkflowCondition = {
+            kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'threshold', path: [] },
+            right: { kind: 'literal', value: previous },
+        };
+        const gate = { ...consumer, when: condition, otherwise: [WorkflowStepSchema.parse({
+            kind: 'step', id: 'leave', document: { text: 'Leave it', references: [], attachments: [] },
+        })] };
+        const open = (definition: ReturnType<typeof buildWorkflowDefinitionCandidate>) => buildWorkflowEditorDraftFromDefinition({
+            draftId: 'threshold', name: 'Check the threshold',
+            definition: parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1({
+                kind: 'happier.workflow', version: 1, definition,
+            })).definition,
+        });
+        const before = open(createWorkflowDefinitionFixture({
+            defaults: testAgentDefaults, blocks: [gate],
+            inputs: [{ name: 'threshold', valueType: previousType, required: false, default: previous }],
+        }));
+        expect(validateWorkflowEditorDraft(before).valid).toBe(true);
+        let changed = before;
+        const inputs = await renderScreen(<WorkflowInputsEditor inputs={before.inputs} presentation="cards"
+            onChange={(next) => { changed = { ...before, inputs: next }; }} testIDPrefix="workflow" />);
+        const menu = inputs.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflow-input-0-type');
+        expect(menu?.props.items).toContainEqual(expect.objectContaining({ id: nextType }));
+        if (!menu) throw new Error('The input type menu is missing');
+        await act(async () => menu.props.onSelect(nextType));
+        expect(changed.inputs).toEqual([{ name: 'threshold', valueType: nextType, required: false, default: value }]);
+        expect(changed.blocks[0]).toMatchObject({ when: condition });
+        expect.soft(validateWorkflowEditorDraft(changed).issues).toContainEqual(
+            expect.objectContaining({ code: 'invalid_condition', blockId: gate.id }),
+        );
+
+        const edited = vi.fn<(next: WorkflowCondition | undefined) => void>();
+        const editor = await renderScreen(<WorkflowConditionEditor label="If" condition={condition} draft={changed}
+            consumerBlockId={gate.id} onChange={edited} testIDPrefix="cond" />);
+        expect(editor.findByTestId('cond-right-literal')?.props.value).toBe('5');
+        expect(edited).not.toHaveBeenCalled();
+        await act(async () => editor.changeTextByTestId('cond-right-literal', '5'));
+        const corrected = edited.mock.lastCall?.[0];
+        if (!corrected) throw new Error('The comparison did not change');
+        const validation = validateWorkflowEditorDraft({ ...changed, blocks: [{ ...gate, when: corrected }] });
+        expect(validation.valid).toBe(true);
+        if (!validation.normalizedDefinition) throw new Error('The corrected definition did not validate');
+        const reopened = open(validation.normalizedDefinition);
+        const saved = reopened.blocks[0];
+        if (saved?.kind !== 'if') throw new Error('The condition did not reopen');
+        expect(saved.when).toEqual({ ...condition, right: { kind: 'literal', value } });
+        const runBranch = async (threshold: typeof value | typeof other) => {
+            const matches = await evaluateWorkflowCondition(saved.when, {
+                inputs: { threshold },
+                resolveResult: async (): Promise<never> => { throw new Error('Unexpected Result'); },
+                resolveWorkspace: async (): Promise<never> => { throw new Error('Unexpected Workspace'); },
+            });
+            return (matches ? saved.then : saved.otherwise)[0]?.id;
+        };
+        await expect(runBranch(value)).resolves.toBe('fix');
+        await expect(runBranch(other)).resolves.toBe('leave');
     });
 
     it.each([

@@ -326,6 +326,15 @@ describe('built-in workflow catalog', () => {
     expect(validateWorkflowDefinition(resolved?.definition).issues).toEqual([]);
   });
 
+  it('keeps every built-in definition valid when opened for authoring', () => {
+    for (const entry of catalog.getBuiltinWorkflowCatalogV1()) {
+      const previous = validateWorkflowDefinition(entry.definition);
+      const authored = validateWorkflowDefinition(entry.definition, { forAuthoring: true });
+      expect(authored.valid, entry.id).toBe(true);
+      expect(authored.issues, entry.id).toEqual(previous.issues);
+    }
+  });
+
   it('supplies the portable body directly when a consumer duplicates a runnable catalog row', () => {
     const entry = catalog.getBuiltinWorkflowCatalogV1().find((item) => item.id === 'builtin:plan-with-a-panel');
     expect(entry).toHaveProperty('definition');
@@ -363,7 +372,7 @@ describe('built-in workflow catalog', () => {
     ]);
     for (const example of examples) {
       expect(WorkflowDefinitionBaseSchema.safeParse(example.definition).success, example.key).toBe(true);
-      expect(validateWorkflowDefinition(example.definition).issues, example.key).toEqual([]);
+      expect(validateWorkflowDefinition(example.definition, { forAuthoring: true }).issues, example.key).toEqual([]);
       expect(parseWorkflowDefinitionRefV1(example.key)).toBeNull();
       if (example.key !== 'review-pull-request' && example.key !== 'review-opened-pull-request'
         && example.key !== 'investigate-new-sentry-issue') {

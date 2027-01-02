@@ -61,7 +61,7 @@ import { workflowBodyOwnsConversation } from './workflowInvocationStructureV1.js
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import {
   createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex,
-  readWorkflowAuthoredComparisonField, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget,
+  readWorkflowAuthoredComparisonField, readWorkflowAuthoredInputType, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget,
   resolveWorkflowItemsReferenceInScope, walkWorkflowBlocks,
 } from './workflowDefinitionEditV1.js';
 import { findInvalidWorkflowCodeResultDeclaration, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
@@ -406,6 +406,7 @@ type ScopeLevel = Readonly<{
 
 type WalkState = {
   readonly definition: WorkflowDefinitionV1;
+  readonly forAuthoring?: boolean;
   readonly allowOutsideServiceRecording?: boolean;
   readonly triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   readonly replacedTriggerEvents?: ValidateWorkflowDefinitionOptions['replacedTriggerEvents'];
@@ -704,8 +705,10 @@ function readComparisonOperandType(state: WalkState, reference: WorkflowValueRef
     case 'session_context_field':
       return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number' ? 'number' : undefined;
     case 'input': {
-      const input = state.workflowInputByName.get(reference.name);
-      return input?.valueType === 'number' && !input.multiple && !reference.path?.length ? 'number' : undefined;
+      const type = readWorkflowAuthoredInputType(state.workflowInputByName.get(reference.name), reference.path);
+      if (type === 'number') return type;
+      if (!state.forAuthoring) return undefined;
+      return type === 'text' ? 'string' : type;
     }
     case 'iteration':
       return reference.field !== 'stopReason' ? 'number' : undefined;
@@ -726,7 +729,8 @@ function readComparisonOperandType(state: WalkState, reference: WorkflowValueRef
     case 'result': {
       const target = resolveWorkflowDraftResultPathTarget(state.definition, reference.producer.blockId, reference.path);
       const type = readWorkflowAuthoredComparisonField(reference, target ?? undefined)?.type;
-      return type === 'number' || type === 'boolean' ? type : undefined;
+      if (type === 'number' || type === 'boolean') return type;
+      return state.forAuthoring && (type === 'text' || type === 'choice') ? 'string' : undefined;
     }
     default:
       return undefined;
@@ -1711,6 +1715,8 @@ export function readWorkflowStartIssuesV1(definition: WorkflowDefinitionV1): Wor
 }
 
 export type ValidateWorkflowDefinitionOptions = Readonly<{
+  /** Check newly authored scalar comparisons while preserving older saved definitions at read and execution time. */
+  forAuthoring?: boolean;
   /** Also report what only a whole new start refuses; saving and reading never ask. */
   forStart?: true;
   allowOutsideServiceRecording?: boolean;
@@ -1784,6 +1790,7 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, options: Valida
   const invocationBlocks = workflowDefinitionInvocationBlocksV1(definition);
   const state: WalkState = {
     definition,
+    forAuthoring: options.forAuthoring,
     allowOutsideServiceRecording: options.allowOutsideServiceRecording,
     triggerEvents: options.triggerEvents,
     replacedTriggerEvents: options.replacedTriggerEvents,

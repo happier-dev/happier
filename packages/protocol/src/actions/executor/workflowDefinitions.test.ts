@@ -39,6 +39,55 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
 });
 
 describe('Workflow definition Save validation', () => {
+  it('keeps an existing named-result comparison readable and requires a correction before saving it', async () => {
+    const makeDefinition = (type: 'number' | 'string', comparison: number | string) => WorkflowDefinitionV1Schema.parse({
+      ...definition,
+      blocks: [{ ...definition.blocks[0], result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
+        required: ['score'], properties: { score: { type } } } } }, {
+        kind: 'if', id: 'gate', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'result', producer: { blockId: 'review', scope: { kind: 'current' } }, path: ['score'] },
+          right: { kind: 'literal', value: comparison } },
+        then: [{ kind: 'wait', id: 'matched', document: { text: 'Matched' } }],
+        otherwise: [{ kind: 'wait', id: 'different', document: { text: 'Different' } }],
+      }],
+    });
+    const previous = makeDefinition('number', 5);
+    const stale = makeDefinition('string', 5);
+    const corrected = makeDefinition('string', '5');
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const metadata = { title: 'Review score' };
+    let stored = {
+      revision,
+      header: { kind: 'workflow-definition.v1', definitionId, revision, metadata },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: previous }),
+    };
+    const update = vi.fn<WorkflowDefinitionArtifactOperations['update']>(async request => {
+      const revision = { headerVersion: 2, bodyVersion: 2 };
+      stored = { revision, header: { ...stored.header, revision }, body: request.body };
+      return { ok: true, revision };
+    });
+    const actions = createWorkflowDefinitionActions({
+      artifactStore: {
+        read: async () => ({ ...stored, artifactId: definitionId, ownerAccountId: 'owner', access: 'owner' }),
+        list: async () => ({ items: [] }), create: async () => {}, update, delete: async () => ({ ok: true }),
+      },
+      encodeListCursor: () => '', assertDefinitionWriteAllowed: () => {},
+    });
+    const save = (candidate: typeof definition) => actions.update(
+      { definitionId, expectedRevision: revision, metadata, definition: candidate }, undefined, { surface: 'ui' },
+    );
+    await expect(actions.get({ definitionId })).resolves.toMatchObject({ definition: previous });
+    await expect.soft(save(stale)).rejects.toMatchObject({ code: 'invalid_input',
+      details: { issues: [expect.objectContaining({ code: 'invalid_condition', blockId: 'gate' })] } });
+    expect.soft(update).not.toHaveBeenCalled();
+
+    stored = { revision, header: { ...stored.header, revision },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: stale }) };
+    await expect(actions.get({ definitionId })).resolves.toMatchObject({ definition: stale });
+    await expect(save(corrected)).resolves.toMatchObject({ revision: { headerVersion: 2, bodyVersion: 2 } });
+    await expect(actions.get({ definitionId })).resolves.toMatchObject({ definition: corrected });
+  });
+
   const producer = { kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] },
     result: { kind: 'text' } } as const;
   const cleanup = { kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] } } as const;

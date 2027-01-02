@@ -794,6 +794,20 @@ export function resolveWorkflowDraftResultPathTarget(
   return resolveWorkflowResultPathTarget(blocksById.get(producerId) ?? branchesById.get(producerId), path);
 }
 
+/** Type a single declared input read without a projection. */
+export function readWorkflowAuthoredInputType(
+  input: WorkflowInputDefinition | undefined,
+  path?: readonly (string | number)[],
+): WorkflowResultListItemType | undefined {
+  if (input === undefined || input.multiple || path?.length) return undefined;
+  switch (input.valueType) {
+    case 'string': return 'text';
+    case 'number':
+    case 'boolean': return input.valueType;
+    default: return undefined;
+  }
+}
+
 /** Type an authored comparison operand that reads a result or counts a run of matching results. */
 export function readWorkflowAuthoredComparisonField(
   reference: WorkflowResultPathReference,

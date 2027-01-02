@@ -209,6 +209,9 @@ function ConditionComparedValue(props: RuleContext & Readonly<{
     const swap = <ConditionCompareSwap {...props} testID={`${props.testID}-swap`} />;
     if (facts.type === 'boolean') {
         return <>
+            {typeof right.value !== 'boolean'
+                ? <Text style={workflowEditorStyles.metaText}>{literalText(right.value)}</Text>
+                : null}
             <SegmentedTabBar<'yes' | 'no'> role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.condition.valuePlaceholder')}
                 testIDPrefix={`${props.testID}-boolean`} activeTabId={right.value === true ? 'yes' : right.value === false ? 'no' : null}
                 tabs={[{ id: 'yes', label: t('common.yes') }, { id: 'no', label: t('common.no') }]}
@@ -217,10 +220,12 @@ function ConditionComparedValue(props: RuleContext & Readonly<{
         </>;
     }
     if (facts.type === 'choice' && facts.choices !== undefined && facts.choices.length > 0) {
+        const selected = literalText(right.value);
+        const items = facts.choices.map((choice) => ({ id: choice, testID: `${props.testID}-choice-${choice}`, title: choice }));
         return <>
             <WorkflowFieldSelect testID={`${props.testID}-choice`} label={t('workflows.condition.valuePlaceholder')}
-                items={facts.choices.map((choice) => ({ id: choice, testID: `${props.testID}-choice-${choice}`, title: choice }))}
-                selectedId={typeof right.value === 'string' ? right.value : null}
+                items={facts.choices.includes(selected) ? items : [{ id: selected, title: selected, disabled: true }, ...items]}
+                selectedId={selected}
                 onSelect={(value) => props.onChange({ kind: 'literal', value })} />
             {swap}
         </>;

@@ -218,7 +218,7 @@ function SavedStartReview(props: Readonly<{ saved: WorkflowDefinitionGetResultV1
     const { authoringFacts } = useWorkflowAuthoringHost({ projectTarget: project, serverId });
     const readDraft = React.useCallback(() => draft, [draft]);
     const subject = React.useMemo(() => {
-        const validation = validateWorkflowEditorDraft(draft, { forStart: true });
+        const validation = validateWorkflowEditorDraft(draft, { forStart: true, forAuthoring: draft !== savedDraft });
         const issue = firstBlockingWorkflowIssue(validation);
         const definition = validation.normalizedDefinition;
         const { title, description } = saved.metadata;

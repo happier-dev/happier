@@ -126,7 +126,7 @@ const PLUGIN_WORKFLOW_CURSOR_PREFIX = WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V
 
 function normalize(definition: unknown, context?: WorkflowIngressContextV1,
   triggerEvents?: NonNullable<Parameters<typeof validateWorkflowDefinition>[1]>['triggerEvents']) {
-  const validated = validateWorkflowDefinition(definition, { ...(context ? { context } : {}), ...(triggerEvents === undefined ? {} : { triggerEvents }) });
+  const validated = validateWorkflowDefinition(definition, { forAuthoring: true, ...(context ? { context } : {}), ...(triggerEvents === undefined ? {} : { triggerEvents }) });
   if (!validated.valid || !validated.normalizedDefinition) {
     throw Object.assign(new Error('workflow_definition_invalid'), { code: 'invalid_input', details: { issues: validated.issues } });
   }

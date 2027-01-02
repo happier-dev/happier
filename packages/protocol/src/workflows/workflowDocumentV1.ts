@@ -7,7 +7,7 @@ import type {
   WorkflowIngressContextV1,
   WorkflowValidationIssue,
 } from './workflowV1.js';
-import { validateWorkflowDefinition } from './workflowValidationV1.js';
+import { validateWorkflowDefinition, type ValidateWorkflowDefinitionOptions } from './workflowValidationV1.js';
 import { readYamlDocument, serializeWorkflowYaml } from './workflowDocumentYaml.js';
 export { editWorkflowYamlLocatorsV1 } from './workflowDocumentYaml.js';
 
@@ -64,6 +64,7 @@ const WorkflowDocumentIngressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
 export function parseWorkflowDocumentIngressV1(
   value: unknown,
   context?: WorkflowIngressContextV1,
+  options?: Pick<ValidateWorkflowDefinitionOptions, 'forAuthoring'>,
 ): WorkflowDocumentParseResultV1 {
   const envelope = WorkflowDocumentIngressEnvelopeV1Schema.safeParse(value);
   if (!envelope.success) {
@@ -83,10 +84,7 @@ export function parseWorkflowDocumentIngressV1(
     return { ok: false, code: 'workflow_document_invalid', issues: [] };
   }
 
-  const validation = validateWorkflowDefinition(
-    envelope.data.definition,
-    context === undefined ? {} : { context },
-  );
+  const validation = validateWorkflowDefinition(envelope.data.definition, { context, ...options });
   if (!validation.valid || validation.normalizedDefinition === undefined) {
     return {
       ok: false,
@@ -133,9 +131,13 @@ export async function readWorkflowDocumentSourceV1(source: string): Promise<Read
 }
 
 /** Declarative YAML uses the same ingress as JSON, without aliases, custom tags or merges. */
-export async function parseWorkflowDocumentYamlIngressV1(yaml: string, context?: WorkflowIngressContextV1): Promise<WorkflowDocumentParseResultV1> {
+export async function parseWorkflowDocumentYamlIngressV1(
+  yaml: string,
+  context?: WorkflowIngressContextV1,
+  options?: Pick<ValidateWorkflowDefinitionOptions, 'forAuthoring'>,
+): Promise<WorkflowDocumentParseResultV1> {
   const parsed = await readYamlDocument(yaml);
-  if (parsed.ok) return parseWorkflowDocumentIngressV1(parsed.value, context);
+  if (parsed.ok) return parseWorkflowDocumentIngressV1(parsed.value, context, options);
   return { ...parsed, code: 'workflow_document_invalid_yaml', issues: [] };
 }
 

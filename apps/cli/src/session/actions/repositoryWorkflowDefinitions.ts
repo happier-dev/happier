@@ -217,10 +217,10 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           throw error;
         }) : undefined;
       const currentDetails = current === undefined ? undefined : 'document' in current ? current.document : current.failure;
-      const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress)
+      const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress, { forAuthoring: true })
         : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1,
           ...readWorkflowDocumentAuthoredDetailsV1({ ...readWorkflowDocumentAuthoredDetailsV1(currentDetails),
-            ...readWorkflowDocumentAuthoredDetailsV1(input) }), definition: input.definition }, params.ingress);
+            ...readWorkflowDocumentAuthoredDetailsV1(input) }), definition: input.definition }, params.ingress, { forAuthoring: true });
       if (!parsed.ok) return refuse('invalid_input', workflowDocumentRefusalDetails(parsed));
       const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition);
       if (editability) return refuse('invalid_input', { issues: [editability.issue] });

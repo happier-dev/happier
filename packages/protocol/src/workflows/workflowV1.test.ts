@@ -1329,6 +1329,36 @@ describe('workflow container policies', () => {
     }
   });
 
+  it('leaves JSON and projected inputs untyped when authoring comparisons', () => {
+    const source = textStep('source', 'Report', { result: { kind: 'json', schema: { type: 'object' } } });
+    const check = (left: unknown, value: unknown, forAuthoring = true) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      inputs: [
+        { name: 'options', valueType: 'json', required: true },
+        { name: 'label', valueType: 'string', required: true },
+        { name: 'participants', valueType: 'json', inputType: { hostType: 'agentParticipant' }, multiple: true, required: true },
+        { name: 'enabled', valueType: 'boolean', required: true },
+      ],
+      blocks: [source, textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'eq', left, right: { kind: 'literal', value },
+      } })],
+    }, { forAuthoring });
+    for (const left of [
+      { kind: 'input', name: 'options' },
+      { kind: 'input', name: 'options', path: ['unknown'] },
+      { kind: 'input', name: 'label', path: ['unknown'] },
+      { kind: 'input', name: 'participants' },
+      { kind: 'input', name: 'participants', path: [0] },
+      { kind: 'result', producer: { blockId: source.id }, path: ['unknown'] },
+    ]) {
+      expect(check(left, 5).issues).toEqual([]);
+    }
+    const enabled = { kind: 'input', name: 'enabled' };
+    expect(check(enabled, true).issues).toEqual([]);
+    expect(check(enabled, 'true', false).issues).toEqual([]);
+    expect(codesOf(check(enabled, 'true'))).toContain('invalid_condition');
+  });
+
   it.each([5, true])('flags a retained text comparison after changing the item list to %s', item => {
     const validate = (items: unknown[], value: unknown) => validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET },

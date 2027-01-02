@@ -272,6 +272,35 @@ describe('repository Workflow save', () => {
     expect(await readFile(file, 'utf8')).toBe(output);
   });
 
+  it.each(['yaml', 'definition'] as const)('opens a saved stale comparison and refuses an uncorrected %s save', async format => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const file = join(rootPath, path);
+    const stale = document('Check the threshold')
+      .replace('  blocks:', '  inputs: [{name: threshold, valueType: string, default: "5", required: false}]\n  blocks:')
+      .replace('      document:', '      onlyWhen: {kind: compare, operator: eq, left: {kind: input, name: threshold}, right: {kind: literal, value: 5}}\n      document:');
+    await writeFile(file, stale);
+    const get = () => execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person });
+    const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await get());
+    const [leaf] = opened.document.definition.blocks;
+    if (leaf?.kind !== 'wait' || leaf.onlyWhen?.kind !== 'compare') throw new Error('Expected the saved comparison');
+    expect(leaf.onlyWhen.right).toEqual({ kind: 'literal', value: 5 });
+    const save = (yaml: string, definition: typeof opened.document.definition) => execute({
+      actionId: 'workflow.definition.update', context: person,
+      input: { workflow, expectedHash: opened.digest, ...(format === 'yaml' ? { yaml } : { definition }) },
+    });
+    await expect(save(stale, opened.document.definition)).resolves.toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { issues: [{ code: 'invalid_condition', blockId: leaf.id }] },
+    });
+    expect(await readFile(file, 'utf8')).toBe(stale);
+    await expect(save(stale.replace('value: 5}', 'value: "5"}'), {
+      ...opened.document.definition, blocks: [{ ...leaf, onlyWhen: { ...leaf.onlyWhen, right: { kind: 'literal', value: '5' } } }],
+    })).resolves.toMatchObject({ workflow });
+    await expect(get()).resolves.toMatchObject({ document: { definition: { blocks: [
+      { onlyWhen: { right: { kind: 'literal', value: '5' } } },
+    ] } } });
+  });
+
   it('preserves invalid YAML diagnostics through the real Workflow Action executor on open and save', async () => {
     const { action, rootPath } = await fixture();
     const execute = action('author', person);

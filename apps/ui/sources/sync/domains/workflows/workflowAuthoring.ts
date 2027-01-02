@@ -147,7 +147,7 @@ export function validateWorkflowEditorDraft(
         message: `Input "${field}" needs a value.`, severity: 'error' });
     }
   }
-  return validateWorkflowDefinition(buildWorkflowDefinitionCandidate(draft), { ...options, targetIssues });
+  return validateWorkflowDefinition(buildWorkflowDefinitionCandidate(draft), { forAuthoring: true, ...options, targetIssues });
 }
 
 /** The first blocking issue, which is what the page-level action reason names. */

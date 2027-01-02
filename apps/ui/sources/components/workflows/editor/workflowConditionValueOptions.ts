@@ -1,7 +1,7 @@
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, readWorkflowAuthoredInputType, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -129,22 +129,15 @@ function eventFieldFacts(schema: PluginJsonSchemaV2): WorkflowConditionValueFact
 }
 
 function factsForInput(
-  input: WorkflowEditorDraft['inputs'][number],
+  input: WorkflowEditorDraft['inputs'][number] | undefined,
+  path?: readonly (string | number)[],
 ): WorkflowConditionValueFacts {
-  if (input.enum !== undefined)
-    return {
-      type: 'choice',
-      choices: input.enum.filter(
-        (value): value is string => typeof value === 'string',
-      ),
-    };
-  return input.valueType === 'boolean'
-    ? { type: 'boolean' }
-    : input.valueType === 'number'
-      ? NUMBER
-      : input.valueType === 'string'
-        ? TEXT
-        : UNKNOWN;
+  const type = readWorkflowAuthoredInputType(input, path);
+  if (type === undefined) return UNKNOWN;
+  if (type === 'text' && input?.enum !== undefined) {
+    return { type: 'choice', choices: input.enum.filter((value): value is string => typeof value === 'string') };
+  }
+  return { type };
 }
 
 function factsForField(
@@ -192,12 +185,8 @@ export function resolveWorkflowConditionValueFacts(
             ? TEXT
             : UNKNOWN;
     case 'input': {
-      if (reference.path !== undefined && reference.path.length > 0)
-        return UNKNOWN;
-      const input = draft.inputs.find(
-        (candidate) => candidate.name === reference.name,
-      );
-      return input === undefined ? UNKNOWN : factsForInput(input);
+      const input = draft.inputs.find((candidate) => candidate.name === reference.name);
+      return factsForInput(input, reference.path);
     }
     case 'loop_trailing_count': {
       const field = readWorkflowAuthoredComparisonField(reference);

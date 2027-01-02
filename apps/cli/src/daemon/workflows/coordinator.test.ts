@@ -57,6 +57,7 @@ import {
   type WorkflowStepExecutionResult,
   type WorkflowWorkspaceResolver,
 } from './coordinator';
+import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { createDaemonAdmissionDrain, waitForDaemonAdmission } from '../lifecycle/admissionDrain';
@@ -4726,6 +4727,29 @@ describe('workflow coordinator', () => {
       nextMemberIndex: '3',
       nextBodyBlockOrdinal: '0',
     });
+  });
+
+  it.each([
+    { threshold: '5', expectedBranch: 'then', result: 'matched' },
+    { threshold: '6', expectedBranch: 'otherwise', result: 'different' },
+  ] as const)('executes the $expectedBranch of a reopened text comparison', async ({ threshold, expectedBranch, result }) => {
+    const authored: WorkflowDefinitionV1 = { ...definition([{
+      kind: 'if', id: 'check',
+      when: { kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'threshold' }, right: { kind: 'literal', value: '5' } },
+      then: [step('matched')], otherwise: [step('different')],
+    }]), inputs: [{ name: 'threshold', valueType: 'string', required: false, default: '5' }] };
+    const reopened = parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1({
+      kind: 'happier.workflow', version: 1, definition: authored,
+    })).definition;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executeStep = vi.fn<WorkflowStepExecutor>(async ({ step: current }) => ({ kind: 'completed', result: current.id }));
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep });
+    await expect(coordinator.run({
+      runId: 'threshold', definition: reopened, inputs: { threshold }, executionTarget, authorization,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(executeStep).toHaveBeenCalledTimes(1);
+    expect(executeStep).toHaveBeenCalledWith(expect.objectContaining({ step: expect.objectContaining({ id: result }) }));
+    expect(store.list().find(row => row.blockId === 'check')?.container).toMatchObject({ kind: 'if', selected: expectedBranch });
   });
 
   it.each([true, false])('edits one canonical If condition and retains branch semantics across restart (chooseThen: %s)', async chooseThen => {
