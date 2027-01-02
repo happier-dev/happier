@@ -2,9 +2,8 @@ import * as React from 'react';
 import type { Socket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
-import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { teamDirectoryQueryKeyV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
-import type { ProjectSourcesUpdateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ProjectSourceDraft } from '@/components/projects/sources/projectSourcesController';
 
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -132,11 +131,11 @@ describe('Team Source save from the mounted App into a real Home', () => {
             const selectedSocket = syncSockets.find(socket => socket.connected);
             expect(selectedSocket?.auth).toMatchObject(buildAccountChangeRowsSocketAuthV1(['account']));
             const detailPath = `/v1/projects/sources/${id}`;
-            const grant = (teamId: string): ProjectSourcesUpdateInputV1['patch'] => ({
+            const grant = (teamId: string): Partial<ProjectSourceDraft> => ({
                 audience: [{ principal: { kind: 'team', teamId }, level: 'view' }],
             });
-            const save = async (label: string, patch: ProjectSourcesUpdateInputV1['patch'], revision: number,
-                firstCount: number, secondCount: number, name: string, traffic?: 'cold-audience' | 'warm-audience') => {
+            const save = async (label: string, patch: Partial<ProjectSourceDraft>, revision: number,
+                firstCount: number, secondCount: number, name: string, audienceChanged = false) => {
                 await flushHookEffects();
                 const before = requests.length;
                 await act(async () => { controller.edit(patch); await controller.save(); });
@@ -152,7 +151,6 @@ describe('Team Source save from the mounted App into a real Home', () => {
                 console.info('Real Home Source save HTTP', label, JSON.stringify(actual));
                 const currentness = { method: 'GET', path: '/v1/account/encryption/currentness' };
                 const admissionAndSave = [
-                    ...(traffic === 'cold-audience' ? [{ method: 'GET', path: AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 }] : []),
                     currentness,
                     { method: 'PATCH', path: detailPath },
                 ];
@@ -160,15 +158,15 @@ describe('Team Source save from the mounted App into a real Home', () => {
                 // The deployment owner prepares these two reads concurrently. Keep
                 // both visible and require that no other post-save request is made.
                 expect.soft(actual.slice(admissionAndSave.length).sort((a, b) => a.path.localeCompare(b.path)), label).toEqual(
-                    traffic ? [
+                    audienceChanged ? [
                         { method: 'GET', path: '/v1/deployments/environments' },
                         { method: 'GET', path: `/v1/projects/${id}/deployment-defaults` },
                     ] : [currentness],
                 );
             };
-            await save('first Team Source', grant(first.id), 2, 1, 0, 'Before editing', 'cold-audience');
+            await save('first Team Source', grant(first.id), 2, 1, 0, 'Before editing', true);
             await save('rename', { name: 'Renamed in the editor' }, 3, 1, 0, 'Renamed in the editor');
-            await save('audience transfer', grant(second.id), 4, 0, 1, 'Renamed in the editor', 'warm-audience');
+            await save('audience transfer', grant(second.id), 4, 0, 1, 'Renamed in the editor', true);
             expect(await db.projectSource.findUniqueOrThrow({ where: { id }, select: { revision: true } })).toEqual({ revision: 4 });
         } finally {
             stopDirectory?.();
