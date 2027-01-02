@@ -175,6 +175,7 @@ export type OwnServerDeploymentRuntime = Readonly<{
         /** Selected by the retained-serving source owner for a joining deployment. */
         retainedSourceIntent?: DeploymentOwnServerContentV1['sourceIntent'] | null;
         retainedFolderReceipt?: OwnServerDeploymentReceipt;
+        retainedFolderHistory?(): AsyncIterable<OwnServerDeploymentReceipt>;
         servingFolderSnapshot?: DeploymentOwnServerContentV1['servingFolderSnapshot'];
         readReferenceEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
         readTelemetryCollectorDomain?: OwnServerDeploymentTargetHostInput['readTelemetryCollectorDomain'];

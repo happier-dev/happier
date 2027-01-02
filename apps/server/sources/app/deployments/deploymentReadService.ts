@@ -1431,8 +1431,10 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
         : [...(await readReceiptLinkGranteesInTx(tx, { environmentId }, actorAccountId, authentication))]
             .flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []);
     const linkScope = guestLinkIds === undefined ? {} : { targetLinkId: { in: guestLinkIds } };
+    const receiptHistoryWhere = acceptedRead?.environmentId === environmentId ? acceptedRead.receiptHistoryWhere : undefined;
     const filters: Prisma.DeploymentWhereInput = { environmentId: input.environmentId,
         ...linkScope,
+        ...(receiptHistoryWhere ? { AND: receiptHistoryWhere } : {}),
         ...(input.state ? { state: input.state } : {}),
         ...(input.attemptsOnly ? { NOT: { state: DEPLOYMENT_SKIPPED_STATE_V1 } } : {}),
         ...(input.actorAccountId ? { requestedByAccountId: input.actorAccountId } : {}),
@@ -1445,13 +1447,13 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
         // The Environment lock admits one in-progress receipt, so observing
         // that fact never needs to page settled history or fetch content.
         const busy = await tx.deployment.findFirst({ where: { ...filters,
-            AND: { state: { in: deploymentInProgressStates() } } }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
+            AND: [{ state: { in: deploymentInProgressStates() } }, ...(receiptHistoryWhere ? [receiptHistoryWhere] : [])] }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
         return { ok: true as const, items: busy ? [projectDeploymentReceiptHeader(busy)] : [], nextCursor: null };
     }
     const orderBy = input.orderBy ?? 'requestedAt';
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     const cursor = input.cursor ? await tx.deployment.findFirst({
-        where: { id: input.cursor, environmentId, ...linkScope }, select: { id: true, requestedAt: true, settledAt: true },
+        where: { id: input.cursor, environmentId, ...linkScope, AND: receiptHistoryWhere }, select: { id: true, requestedAt: true, settledAt: true },
     }) : null;
     if (input.cursor && (!cursor || (orderBy === 'settledAt' && cursor.settledAt === null))) return deploymentFailure('deployment_invalid');
     const rows = await tx.deployment.findMany({

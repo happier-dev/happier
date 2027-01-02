@@ -4015,13 +4015,19 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             const folderSnapshot = await host.runtime.publishRetainedFolderSnapshot({
                                 retained: { ...retained, content: retainedContent }, builder: { machineId: host.machineId, installationId },
                                 contentArtifactId: created.artifactId, context, history,
+                            }).catch(error => {
+                                // The reviewing installation can already hold the exact join archive.
+                                if (errorCode(error) !== 'deployment_source_unavailable') throw error;
+                                return undefined;
                             });
-                            stagedContent = DeploymentOwnServerContentV1Schema.parse({ ...content, folderSnapshot });
-                            const updated = await atHome(() => artifacts.update({ artifactId: created.artifactId, expectedRevision: revision,
-                                header, body: JSON.stringify(stagedContent), signal: context.signal, beforeWrite: () => assertCurrent(context),
-                                authorizationHeaders: candidateArtifactAuthorization(context) }));
-                            if (!updated.ok) return refuse(updated.errorCode);
-                            revision = updated.revision;
+                            if (folderSnapshot) {
+                                stagedContent = DeploymentOwnServerContentV1Schema.parse({ ...content, folderSnapshot });
+                                const updated = await atHome(() => artifacts.update({ artifactId: created.artifactId, expectedRevision: revision,
+                                    header, body: JSON.stringify(stagedContent), signal: context.signal, beforeWrite: () => assertCurrent(context),
+                                    authorizationHeaders: candidateArtifactAuthorization(context) }));
+                                if (!updated.ok) return refuse(updated.errorCode);
+                                revision = updated.revision;
+                            }
                         }
                     }
                     preparedCandidate = { title: header.title, content: stagedContent };

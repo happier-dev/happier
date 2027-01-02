@@ -6,7 +6,8 @@ import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readAdmittedDeploymentReadScopeInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { readMemberDeploymentDomainContentInTx } from '@/app/deployments/deploymentDomainService';
-import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import type { Prisma } from '@prisma/client';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { readAcceptedLaunchCollectorInTx, type DeploymentChildAdmission } from '@/app/deployments/deploymentChildAuthorization';
 import { isDeploymentEnvironmentRemoval } from '@/app/deployments/deploymentLiveReferences';
@@ -53,7 +54,7 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         nativeIncumbentSource?: DeploymentChildExecutionProofV1['nativeIncumbentSource'] }>,
     admittedChild?: DeploymentChildAdmission,
 ): Promise<boolean | Readonly<{ artifactContentReference: DeploymentArtifactContentReferenceV1 }>
-    | Readonly<{ metadataRead: Readonly<{ environmentId: string; deploymentId?: string; contentCustody: true; liveReferences?: true }> }>> {
+    | Readonly<{ metadataRead: Readonly<{ environmentId: string; deploymentId?: string; contentCustody: true; liveReferences?: true; receiptHistoryWhere?: Prisma.DeploymentWhereInput }> }>> {
     const method = proof.method.toUpperCase();
     const readScope = getActionSpec(routing.actionId).deploymentReadScope;
     const matchesDeclaredRead = (actionId: Parameters<typeof getActionSpec>[0], input: unknown): boolean => {
@@ -270,11 +271,13 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     if (!native && matchesDeclaredRead(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId: input.serverId, sourceId: environment.projectSourceId })) return true;
     const readLineage = async () => {
         const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: input.environmentId, role: 'runtime' },
-            select: { id: true, environmentId: true, predecessorTargetLinkId: true, contentArtifactId: true, activeDeploymentId: true } });
-        const selected = links.find(link => link.id === input.targetLinkId);
-        const lineage = selected ? getDeploymentTargetLinkLineageV1({ ...selected, predecessorTargetLinkId: selected.predecessorTargetLinkId ?? undefined },
-            links.map(link => ({ ...link, predecessorTargetLinkId: link.predecessorTargetLinkId ?? undefined }))) : new Set<string>();
-        return { links, lineage, selected };
+            select: { id: true, environmentId: true, predecessorTargetLinkId: true, contentArtifactId: true, activeDeploymentId: true,
+                createdAt: true, deletedAt: true, detachedAt: true, state: true, targetKind: true } });
+        const headers = links.map(link => ({ ...link, predecessorTargetLinkId: link.predecessorTargetLinkId ?? undefined,
+            createdAtMs: link.createdAt.getTime(), deletedAtMs: link.deletedAt?.getTime(), detachedAtMs: link.detachedAt?.getTime() }));
+        const selected = headers.find(link => link.id === input.targetLinkId);
+        const lineage = selected ? getDeploymentTargetLinkLineageV1(selected, headers) : new Set<string>();
+        return { links: headers, lineage, selected };
     };
     let lineageRead: ReturnType<typeof readLineage> | undefined;
     const getLineage = () => lineageRead ??= readLineage();
@@ -312,23 +315,36 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         && environmentRead.data.environmentId === promotionReceipt.environmentId
         && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, environmentRead.data))
         return { metadataRead: { environmentId: promotionReceipt.environmentId, contentCustody: true } };
-    // Preparation reconstructs member versions from the same runtime history
-    // that execution and retention consume. Passive review needs only the selected
-    // rollback and currently serving release.
+    // Preparation reconstructs member versions from the same runtime history that execution and retention consume.
+    // A native rollback review may also reopen a capture retained by a successful join of its selected release.
+    const reviewScope = routing.kind === 'review' ? await getLineage() : null;
+    const reviewLink = reviewScope?.selected;
+    const rollbackSelection = admittedChild && routing.kind === 'review'
+        && routing.actionId === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+        && reviewLink?.targetKind === 'ownServer' ? routing.input.deploymentId : undefined;
+    const rollbackLinks = rollbackSelection && reviewLink && reviewScope
+        ? [...getDeploymentTargetLinkCustodyLineageV1(reviewLink, reviewScope.links)] : [];
+    const rollbackCaptureWhere = rollbackSelection ? ({
+        operation: 'deploy', predecessorDeploymentId: rollbackSelection,
+        state: { in: ['succeeded', 'running_unverified'] },
+    } satisfies Prisma.DeploymentWhereInput) : undefined;
     const sourceCustodyRead = routing.kind === 'prepare' || routing.kind === 'retention' || routing.kind === 'member'
         || routing.kind === 'build' || routing.kind === 'teardown';
-    if (sourceCustodyRead) {
+    if (sourceCustodyRead || rollbackCaptureWhere) {
         const list = DeploymentReceiptListInputV1Schema.safeParse(proof.routeInput);
         if (list.success && list.data.serverId === input.serverId && list.data.environmentId === input.environmentId
             && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, list.data)) {
             // Archive retirement reads live references: retention, and a member's Environment Delete step.
             const liveReferences = routing.kind === 'retention' || routing.kind === 'teardown'
                 && admittedChild?.acceptedReceipt !== undefined && isDeploymentEnvironmentRemoval(admittedChild.acceptedReceipt);
-            return { metadataRead: { environmentId: input.environmentId, contentCustody: true,
+            if (sourceCustodyRead) return { metadataRead: { environmentId: input.environmentId, contentCustody: true,
                 ...(liveReferences ? { liveReferences: true as const } : {}) } };
+            if (list.data.attemptsOnly && !list.data.inProgressOnly && list.data.teardownRequestKey === undefined && rollbackCaptureWhere) {
+                return { metadataRead: { environmentId: input.environmentId, contentCustody: true,
+                    receiptHistoryWhere: { ...rollbackCaptureWhere, targetLinkId: { in: rollbackLinks } } } };
+            }
         }
     }
-    const reviewScope = routing.kind === 'review' ? await getLineage() : null;
     const receiptIds = [...new Set([parent?.id, parent?.rollbackOfDeploymentId, promotedFromDeploymentId,
         ...(routing.kind === 'review' ? [routing.input.deploymentId, reviewScope?.selected?.activeDeploymentId] : []),
         ...(routing.kind === 'member' ? [routing.selectedDeploymentId] : [])].filter((id): id is string => !!id))];
@@ -346,9 +362,10 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         return false;
     };
     const receiptRead = DeploymentReceiptGetInputV1Schema.safeParse(proof.routeInput);
-    const sourceReceipt = sourceCustodyRead && receiptRead.success && receiptRead.data.environmentId === input.environmentId
-        && !receiptIds.includes(receiptRead.data.deploymentId)
-        && await hasDeploymentInLineage([...(await getLineage()).lineage], {
+    const sourceReceipt = (sourceCustodyRead || rollbackCaptureWhere) && receiptRead.success
+        && receiptRead.data.environmentId === input.environmentId && !receiptIds.includes(receiptRead.data.deploymentId)
+        && await hasDeploymentInLineage(sourceCustodyRead ? [...(await getLineage()).lineage] : rollbackLinks, {
+            ...rollbackCaptureWhere,
             id: receiptRead.data.deploymentId,
             environmentId: input.environmentId,
         });
@@ -374,9 +391,11 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     if ((routing.kind !== 'prepare' && artifactId === routing.input.contentArtifactId) || artifactId === environment.contentArtifactId) return true;
     const { links, lineage } = await getLineage();
     if (links.some(link => lineage.has(link.id) && link.contentArtifactId === artifactId)) return true;
-    if (sourceCustodyRead && await hasDeploymentInLineage([...lineage], {
-        environmentId: input.environmentId, contentArtifactId: artifactId,
-    })) return true;
+    if ((sourceCustodyRead || rollbackCaptureWhere)
+        && await hasDeploymentInLineage(sourceCustodyRead ? [...lineage] : rollbackLinks, {
+            ...rollbackCaptureWhere,
+            environmentId: input.environmentId, contentArtifactId: artifactId,
+        })) return true;
     if (receiptIds.length === 0) return false;
     if (reviewScope) {
         return await hasDeploymentInLineage([...reviewScope.lineage], {

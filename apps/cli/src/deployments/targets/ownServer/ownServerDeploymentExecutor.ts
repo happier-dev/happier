@@ -12,7 +12,7 @@ import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1, readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import { DeploymentMissingRequiredSecretsV1Schema, DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -483,11 +483,25 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             startFirst: serving.content.ownServer?.approvedInputBasis.ownServer?.rollout === 'startFirst' } : undefined;
         const materializationId = request.materialization.kind === 'review' ? request.materialization.contentArtifactId
             : request.materialization.kind === 'restoration' ? request.materialization.sourceDeploymentId : request.materialization.deploymentId;
+        const selectedRollback = rollbackReceipt?.deployment;
+        const readBuildHistory = host.readBuildHistory?.bind(host);
         const runtime = await host.runtime.acquire(request, { environment, content, readReferenceEnvironment: host.readEnvironment,
             readTelemetryCollectorDomain: host.readTelemetryCollectorDomain,
             readPreviewDomain: host.readPreviewDomain,
             ...(retainedSourceIntent ? { retainedSourceIntent } : {}),
             ...(retainedFolderReceipt ? { retainedFolderReceipt } : {}),
+            ...(retainedFolderReceipt && selectedRollback && readBuildHistory ? {
+                retainedFolderHistory() {
+                    const lineage = getDeploymentTargetLinkCustodyLineageV1(link, environment.targetLinks.map(item => item.targetLink));
+                    return readBuildHistory({ environmentId: environment.environment.id, context: request.context,
+                        requestedAt: { requestedAtFromMs: selectedRollback.requestedAtMs },
+                        skip: deployment => !lineage.has(deployment.targetLinkId)
+                            || deployment.predecessorDeploymentId !== selectedRollback.id
+                            || deployment.operation !== 'deploy'
+                            || (deployment.state !== 'succeeded' && deployment.state !== 'running_unverified'),
+                    });
+                },
+            } : {}),
             ...(snapshot.servingFolderSnapshot ? { servingFolderSnapshot: snapshot.servingFolderSnapshot } : {}),
             ...(snapshot.deployment ? { deployment: snapshot.deployment } : {}) });
         let stageOutput: StageOutput | undefined;

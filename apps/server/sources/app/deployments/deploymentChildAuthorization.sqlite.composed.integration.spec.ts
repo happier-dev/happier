@@ -14280,7 +14280,7 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await f.verify(observe)).not.toBeNull();
     });
 
-    it('opens only selected and serving receipt content for a current signed rollback review', async () => {
+    it('opens selected, serving and direct candidate custody history for a current signed rollback review', async () => {
         const f = await fixture('team');
         const predecessor = await db.deploymentTargetLink.create({ data: { environmentId: f.environment.id,
             createdByAccountId: f.account.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'prior-runtime',
@@ -14292,6 +14292,10 @@ describe('deployment children retain their controller Action authority', () => {
                 ...await f.content('deployment-receipt.v1') } });
         }
         const selected = await retained(), serving = await retained(), unrelated = await retained();
+        const joined = await retained();
+        const failedJoin = await retained();
+        await db.deployment.update({ where: { id: joined.id }, data: { predecessorDeploymentId: selected.id } });
+        await db.deployment.update({ where: { id: failedJoin.id }, data: { predecessorDeploymentId: selected.id, state: 'failed' } });
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: serving.id } });
         const input = { ...f.input, expectedRevision: f.environmentRevision, deploymentId: selected.id,
             ...await f.content('deployment-receipt.v1') };
@@ -14338,6 +14342,17 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await getReceipt(selected.id, 'foreign-environment')).toBeNull();
         const listInput = DeploymentReceiptListInputV1Schema.parse({ serverId, environmentId: f.environment.id });
         expect(await verify(bindHomeDomainHttpRequestV1({ transport: list.serverTransport, inputSchema: list.inputSchema, input: listInput }).path, listInput)).toBeNull();
+        const attempts = { ...listInput, attemptsOnly: true as const };
+        const attemptPath = bindHomeDomainHttpRequestV1({ transport: list.serverTransport, inputSchema: list.inputSchema, input: attempts }).path;
+        const authorized = await verify(attemptPath, attempts);
+        expect(authorized?.acceptedDeploymentReceipt?.read).toBeDefined();
+        const { listDeploymentReceiptsInTx } = await import('./deploymentReadService');
+        const result = await listDeploymentReceiptsInTx(db, f.account.id, attempts, {}, authorized?.acceptedDeploymentReceipt?.read);
+        expect(result).toMatchObject({ ok: true, items: [{ id: joined.id }], nextCursor: null });
+        expect(await getReceipt(joined.id)).not.toBeNull();
+        expect(await verify(`/v1/artifacts/${joined.contentArtifactId}`)).not.toBeNull();
+        expect(await getReceipt(failedJoin.id)).toBeNull();
+        expect(await verify(`/v1/artifacts/${failedJoin.contentArtifactId}`)).toBeNull();
         const nativeIncumbentSource = { environmentId: f.environment.id, sourceDeploymentId: unrelated.id, rootFingerprint: 'a'.repeat(64) };
         const nativeInput = get.inputSchema.parse({ serverId, environmentId: f.environment.id, deploymentId: unrelated.id });
         const nativePath = bindHomeDomainHttpRequestV1({ transport: get.serverTransport, inputSchema: get.inputSchema, input: nativeInput }).path;
@@ -14356,6 +14371,14 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: serving.id } });
         const sibling = await db.deploymentTargetLink.create({ data: { ...f.link, id: crypto.randomUUID(),
             ...await f.content('deployment-target-link.v1') } });
+        await db.deployment.update({ where: { id: joined.id }, data: { targetLinkId: sibling.id } });
+        expect(await getReceipt(joined.id)).toBeNull();
+        expect(await verify(`/v1/artifacts/${joined.contentArtifactId}`)).toBeNull();
+        await db.deployment.update({ where: { id: joined.id }, data: { targetLinkId: predecessor.id } });
+        await db.deploymentTargetLink.update({ where: { id: predecessor.id }, data: { detachedAt: new Date() } });
+        expect(await getReceipt(joined.id)).toBeNull();
+        expect(await verify(`/v1/artifacts/${joined.contentArtifactId}`)).toBeNull();
+        await db.deploymentTargetLink.update({ where: { id: predecessor.id }, data: { detachedAt: null } });
         await db.deployment.update({ where: { id: unrelated.id }, data: { targetLinkId: sibling.id } });
         expect(await verify(nativePath, nativeInput, nativeIncumbentSource)).toBeNull();
         await db.deployment.update({ where: { id: unrelated.id }, data: { targetLinkId: predecessor.id } });

@@ -284,13 +284,14 @@ beforeEach(async () => {
 
 describe('own-server installed host acquisition', () => {
     it.each(['missing original root', 'kept original root', 'original file access refused',
-        'holder archive', 'missing holder archive'] as const)(
+        'holder archive', 'missing holder archive', 'exact join, builder removed, v2 served by the joiner'] as const)(
         'stages exact rollback bytes with %s', async original => {
+        const rollbackOnSurvivor = original === 'exact join, builder removed, v2 served by the joiner';
         const builder = { machineId: 'machine', installationId: 'installation' };
         const survivor = { machineId: 'nl3', installationId: 'nl3-installation' };
         const keys = nacl.sign.keyPair();
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: builder.installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: (rollbackOnSurvivor ? survivor : builder).installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const environmentId = 'split-folder-rollback';
@@ -330,12 +331,13 @@ describe('own-server installed host acquisition', () => {
         // The captured bytes now live only in the archive and the working folder has moved on.
         await writeFile(join(directory, entries[1]!.digest.slice(7)), v2);
         const originalRoot = resolveDeploymentSourcePathForHost({ ...placement, deploymentId: 'release-v1' });
-        if (!useHolderArchive && original !== 'missing original root') {
+        const originalRootMissing = rollbackOnSurvivor || original === 'missing original root';
+        if (!useHolderArchive && !originalRootMissing) {
             await mkdir(originalRoot, { recursive: true });
             for (const entry of entries) await writeFile(join(originalRoot, entry.relativePath), entry.bytes);
         }
         const originalSource = { ...builder, role: 'runtime' as const, deploymentId: 'release-v1',
-            rootFingerprint: useHolderArchive || original === 'missing original root'
+            rootFingerprint: useHolderArchive || originalRootMissing
                 ? 'removed-original-runtime-root' : await computeWorkspaceSyncRootFingerprint(originalRoot),
             manifestFingerprint, manifestEntries, sharedBinds: [] };
         const images = [{ service: 'web', platform: 'linux/amd64', configDigest: `sha256:${'1'.repeat(64)}`, manifestDigest: `sha256:${'2'.repeat(64)}` }];
@@ -357,6 +359,44 @@ describe('own-server installed host acquisition', () => {
                 ownServer: { ...provenance, sources: [{ ...originalSource, ...survivor, restorationForDeploymentId: 'nl3-join' }] },
                 machineResults: [{ ...survivor, currentDeploymentId: retained.deployment.id, steps: [], activation: 'succeeded', health: 'unverified' }] },
         };
+        if (rollbackOnSurvivor) {
+            // A built and served v1. B joined that exact release and kept the join
+            // archive. A has now left, and only B serves the v2 build from A.
+            const v2Root = resolveDeploymentSourcePathForHost({ ...placement, deploymentId: 'release-v2' });
+            await mkdir(v2Root, { recursive: true });
+            await writeFile(join(v2Root, 'index.html'), v2);
+            const selectedEnvironment = { ...environment, environment: { ...environment.environment, id: environmentId },
+                targetLinks: [{ ...environment.targetLinks[0]!, targetLink: { ...environment.targetLinks[0]!.targetLink,
+                    machines: [survivor.machineId], members: [{ ...survivor, state: 'active' as const }], activeDeploymentId: 'release-v2' } }] };
+            const retainedJoinArchive = { ...folderSnapshot, holder: { ...folderSnapshot.holder,
+                rootPath: '/builder/deployments', path: `/builder/deployments/${folderSnapshot.sha256}.tar` } };
+            const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
+            onTestFinished(() => mounted.dispose());
+            const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
+                serverId: 'home', serverHttpBaseUrl: collectorHome.url, machineId: survivor.machineId,
+                async resolveRequesterIdentity() { throw new Error('Rollback must use the exact join capture'); },
+                async readEnvironmentSecretLaunchAdmission() { return { grants: [], async assertCurrent() {} }; },
+                async acquirePluginRuntimeRegistryLease() { return mounted.lease; } });
+            const rollback = { ...request, actionId: 'deployments.rollback', executionRole: 'runtime',
+                input: { ...request.input, environmentId, deploymentId: retained.deployment.id, contentArtifactId: candidateArtifact.deploymentId },
+                materialization: { kind: 'review', contentArtifactId: candidateArtifact.deploymentId } } as const satisfies OwnServerDeploymentRuntimeRequest;
+            const snapshot = { environment: selectedEnvironment, content: { ...retained.content, machines: [survivor.machineId] },
+                retainedFolderReceipt: retained, retainedFolderHistory: async function* () {
+                    yield { ...joined, content: { ...joined.content, servingFolderSnapshot: retainedJoinArchive } };
+                } };
+            const acquired = await runtime.acquire(rollback, snapshot);
+            try {
+                const materialized = await createDeploymentSourceMaterializationPort({
+                    registry: createScmBackendRegistry([]),
+                    admit: async () => ({ ...acquired.source, assertCurrent: acquired.assertSourceCurrent }),
+                }).materialize({ environmentId, deploymentId: acquired.source.deploymentId });
+                try {
+                    expect(await readFile(join(materialized.rootPath, 'index.html'), 'utf8')).toBe(v1);
+                    expect(await readFile(join(v2Root, 'index.html'), 'utf8')).toBe(v2);
+                } finally { await materialized.abort(); }
+            } finally { await acquired.release(); }
+            return;
+        }
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
             serverId: 'home', serverHttpBaseUrl: collectorHome.url, machineId: builder.machineId,
             async resolveRequesterIdentity() { throw new Error('Rollback must use the captured release instead of opening the editor'); },

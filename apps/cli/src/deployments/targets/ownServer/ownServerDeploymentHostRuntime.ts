@@ -169,6 +169,38 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         }
         return undefined;
     };
+    const readJoinedFolderSnapshot = async (
+        retained: OwnServerDeploymentReceipt,
+        sourceIntent: Extract<DeploymentSourceIntentV1, { kind: 'folder' }>,
+        placement: Awaited<ReturnType<typeof readRootIdentity>>,
+        history: AsyncIterable<OwnServerDeploymentReceipt>,
+        signal: AbortSignal,
+        assertAuthority: () => Promise<void>,
+    ) => {
+        const environmentId = retained.deployment.environmentId;
+        // A successful exact join can leave a local copy under the join's artifact, even if its holder has left.
+        for await (const { deployment, content } of history) {
+            const snapshot = content.servingFolderSnapshot;
+            if (deployment.environmentId !== environmentId || deployment.operation !== 'deploy'
+                || deployment.predecessorDeploymentId !== retained.deployment.id
+                || (deployment.state !== 'succeeded' && deployment.state !== 'running_unverified')
+                || !snapshot || snapshot.holder.serverId !== placement.homeServerIdentityId
+                || !isDeepStrictEqual(content.sourceIntent, sourceIntent)
+                || !isDeepStrictEqual(content.images, retained.content.images)
+                || !content.ownServer?.sources?.some(source => source.role === 'runtime'
+                    && source.deploymentId === retained.deployment.id && source.restorationForDeploymentId === deployment.id
+                    && source.manifestFingerprint === sourceIntent.manifestFingerprint)) continue;
+            await assertAuthority();
+            try {
+                return await openDeploymentFolderSnapshot({ snapshot, signal, environmentId,
+                    placement: { ...placement, deploymentId: deployment.contentArtifactId },
+                    manifestFingerprint: sourceIntent.manifestFingerprint });
+            } catch (error) {
+                if (readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
+            }
+        }
+        return undefined;
+    };
     async function acquire(request: Pick<OwnServerDeploymentRuntimeRequest, 'actionId' | 'context' | 'executionRole'> & Readonly<{
         input: Pick<OwnServerDeploymentRuntimeRequest['input'], 'serverId' | 'environmentId' | 'targetLinkId'>
             & Partial<Pick<OwnServerDeploymentRuntimeRequest['input'], 'contentArtifactId'>>;
@@ -179,6 +211,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
     }>), snapshot: Readonly<{ environment: DeploymentEnvironmentDetailV1; content?: DeploymentOwnServerContentV1;
         retainedSourceIntent?: DeploymentOwnServerContentV1['sourceIntent'] | null;
         retainedFolderReceipt?: OwnServerDeploymentReceipt;
+        retainedFolderHistory?(): AsyncIterable<OwnServerDeploymentReceipt>;
         servingFolderSnapshot?: DeploymentOwnServerContentV1['servingFolderSnapshot'];
         deployment?: DeploymentReceiptHeaderV1;
         requirePublishedCommit?: true;
@@ -274,20 +307,33 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     || request.actionId === 'deployments.backups.prune');
                 let retainedFolder: Awaited<ReturnType<typeof readRetainedFolder>> | undefined;
                 if (!repoOnlyBackup && folderIntent && matchingReceipt) {
-                    if (retained) {
-                        retainedFolder = await readRetainedFolder(matchingReceipt.deployment.environmentId, retained, assertAuthority).catch(error => {
-                            if (candidateFolder && readActionErrorCodeV1(error) === 'deployment_source_unavailable') return undefined;
-                            throw error;
-                        });
-                    } else {
-                        retainedFolder = await readHeldFolderSnapshot(matchingReceipt, folderIntent, rootIdentity, installation, signal, assertAuthority);
+                    try {
+                        retainedFolder = retained
+                            ? await readRetainedFolder(matchingReceipt.deployment.environmentId, retained, assertAuthority)
+                            : await readHeldFolderSnapshot(matchingReceipt, folderIntent, rootIdentity, installation, signal, assertAuthority);
+                    } catch (error) {
+                        if ((!snapshot.retainedFolderHistory && !(retained && candidateFolder))
+                            || readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
                     }
+                }
+                let candidateSource: Awaited<ReturnType<typeof openCandidateFolder>> | undefined;
+                if (!repoOnlyBackup && folderIntent && !retainedFolder && candidateFolder) {
+                    try {
+                        candidateSource = await openCandidateFolder(folderIntent, candidateFolder);
+                    } catch (error) {
+                        if (!matchingReceipt || !snapshot.retainedFolderHistory
+                            || readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
+                    }
+                }
+                if (!repoOnlyBackup && folderIntent && matchingReceipt && !retainedFolder && !candidateSource && snapshot.retainedFolderHistory) {
+                    retainedFolder = await readJoinedFolderSnapshot(matchingReceipt, folderIntent, rootIdentity,
+                        snapshot.retainedFolderHistory(), signal, assertAuthority);
                 }
                 const capturedSource = captured = repoOnlyBackup
                     ? { sourceIntent: content.sourceIntent, folderExport: undefined, assertSourceCurrent: assertAuthority }
                     : folderIntent && retainedFolder ? { sourceIntent: folderIntent,
                         folderExport: retainedFolder, assertSourceCurrent: assertAuthority }
-                    : folderIntent && candidateFolder ? await openCandidateFolder(folderIntent, candidateFolder)
+                    : candidateSource ? candidateSource
                     : folderIntent && retainedReceipt ? refuse('deployment_source_unavailable')
                     : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority,
                         ...(snapshot.requirePublishedCommit ? { resolveRepositoryRef: (repository, ref, context) => resolveScmHostingRefForHost({
@@ -783,30 +829,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     if (readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
                 }
             }
-            if (!folderExport) {
-                // A successful join captured the serving release under its own artifact. Re-stage those bytes
-                // if the original runtime has since been removed, without opening the editing folder.
-                for await (const joined of history ?? []) {
-                    const { deployment, content } = joined;
-                    const snapshot = content.servingFolderSnapshot;
-                    if (deployment.environmentId !== environmentId || deployment.operation !== 'deploy'
-                        || deployment.predecessorDeploymentId !== retained.deployment.id
-                        || (deployment.state !== 'succeeded' && deployment.state !== 'running_unverified')
-                        || !snapshot || snapshot.holder.serverId !== placement.homeServerIdentityId
-                        || !isDeepStrictEqual(content.sourceIntent, sourceIntent)
-                        || !isDeepStrictEqual(content.images, retained.content.images)
-                        || !content.ownServer?.sources?.some(source => source.role === 'runtime'
-                            && source.deploymentId === retained.deployment.id && source.restorationForDeploymentId === deployment.id
-                            && source.manifestFingerprint === sourceIntent.manifestFingerprint)) continue;
-                    try {
-                        folderExport = await openDeploymentFolderSnapshot({ snapshot, signal, environmentId,
-                            placement: { ...placement, deploymentId: deployment.contentArtifactId },
-                            manifestFingerprint: sourceIntent.manifestFingerprint });
-                        break;
-                    } catch (error) {
-                        if (readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
-                    }
-                }
+            if (!folderExport && history) {
+                folderExport = await readJoinedFolderSnapshot(retained, sourceIntent, placement, history, signal, assertCurrent);
             }
             if (!folderExport) return refuse('deployment_source_unavailable');
             const captured = folderExport;

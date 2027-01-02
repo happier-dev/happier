@@ -2125,6 +2125,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         manageBindings?: true;
         /** Archive retirement (retention or Environment Delete) of this Environment reads live references. */
         liveReferences?: true;
+        /** Admission-limited receipt history for a review of a retained release. */
+        receiptHistoryWhere?: import('@prisma/client').Prisma.DeploymentWhereInput;
         /** Readiness consumes controller availability and secret-scope coverage. */
         readinessFacts?: true }> }>;
     quotaBrokerAdmission?: Readonly<{ resourceId: string; machineId: string }>;
