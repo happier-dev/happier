@@ -574,21 +574,40 @@ describe('browser extension tab groups', () => {
     }
   });
 
-  it('settles Close when Chrome interrupts preparation before reporting Cancel', async () => {
+  it.each([false, true])('reports native Cancel when Chrome interrupts Close preparation (during move: %s)', async moving => {
     const ext = await connectExtension();
     const preparing = Promise.withResolvers<Record<string, unknown>>();
     try {
       await expect(ext.routes.dispatchCommand(page('userBrowser'), ext.context))
         .resolves.toMatchObject({ status: 'dispatched' });
-      ext.mock.chrome.debugger.sendCommand.mockReturnValueOnce(preparing.promise);
+      if (moving) await ext.open('https://example.test/beta', 'Beta', 'sess-beta');
+      const [tab, beta] = [...ext.mock.tabs.values()];
+      const command = ext.mock.chrome.debugger.sendCommand;
+      command.mockClear();
+      command.mockReturnValueOnce(preparing.promise);
       const closing = ext.routes.dispatchCommand(close, ext.context);
-      preparing.reject(new Error('Detached while handling command.'));
-      await expect(closing).resolves.toMatchObject({
-        status: 'failed', error: { code: 'debugger_detached' },
-      });
-      expect(ext.mock.chrome.tabs.remove).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(command).toHaveBeenCalledWith({ tabId: tab!.id }, 'Target.getTargetInfo', {}));
 
-      ext.mock.emitDebuggerDetach(10, 'canceled_by_user');
+      if (moving) {
+        const send = ext.mock.nativePort.postMessage.getMockImplementation()!;
+        ext.mock.nativePort.postMessage.mockImplementation(message => {
+          if ((message as { kind?: string }).kind !== 'drag_in_authorize') send(message);
+        });
+        tab!.groupId = beta!.groupId;
+        ext.mock.emitTabUpdated(tab!.id, { groupId: beta!.groupId });
+        expect(ext.controller.getAttachedTabs().get(tab!.id)?.suspended).toBe('move');
+      }
+
+      preparing.reject(new Error('Detached while handling command.'));
+      const beforeCancel = await Promise.race([closing, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+      ext.mock.emitDebuggerDetach(tab!.id, 'canceled_by_user');
+      await expect(closing).resolves.toMatchObject({
+        status: 'failed', completion: 'known', error: { code: 'user_revoked' },
+      });
+      expect(beforeCancel).toBe('pending');
+      expect(ext.mock.chrome.tabs.remove).not.toHaveBeenCalled();
+      expect(ext.mock.tabs.has(tab!.id)).toBe(true);
+      if (moving) return;
       expect((await ext.popup()).notices).toContainEqual(
         expect.objectContaining({ actionLabel: 'Hand back', groupKey: identity.browserSessionId }),
       );

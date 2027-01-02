@@ -165,6 +165,10 @@ export function createMockChrome() {
       onDetach: {
         addListener: (fn: (source: { tabId?: number }, reason: string) => void) =>
           debuggerDetachListeners.push(fn),
+        removeListener: (fn: (source: { tabId?: number }, reason: string) => void) => {
+          const index = debuggerDetachListeners.indexOf(fn);
+          if (index >= 0) debuggerDetachListeners.splice(index, 1);
+        },
       },
       onEvent: {
         addListener: (fn: (source: { tabId?: number }, method: string, params?: unknown) => void) =>

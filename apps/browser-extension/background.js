@@ -1132,16 +1132,32 @@ export function createExtensionController(chromeApi) {
     return error === CDP_COMMAND_INTERRUPTED_BY_DETACH && attachedTabs.get(record.tabId) === record;
   }
 
+  function debuggerDetachCause(reason) {
+    return reason === 'canceled_by_user' ? 'user_revoked' : 'debugger_detached';
+  }
+
   async function closeOwnedTab(record) {
     const { tabId } = record;
-    const events = chromeApi.debugger.onEvent;
+    const { onEvent: events, onDetach: detachEvents } = chromeApi.debugger;
     if (!events) return chromeApi.tabs.remove(tabId);
-    // This browser-side query stays responsive while the page is waiting for a document.
-    await chromeApi.debugger.sendCommand({ tabId }, 'Target.getTargetInfo', {}).catch(error => {
-      if (isPendingDebuggerDetach(record, error instanceof Error ? error.message : String(error))) {
-        throw new EndedTabAttachment('debugger_detached');
-      }
+    let onDetach;
+    const detached = new Promise(resolve => {
+      onDetach = (source, reason) => {
+        if (source?.tabId === tabId) resolve(debuggerDetachCause(reason));
+      };
     });
+    detachEvents.addListener(onDetach);
+    try {
+      // This browser-side query stays responsive while the page is waiting for a document.
+      const preparation = chromeApi.debugger.sendCommand({ tabId }, 'Target.getTargetInfo', {}).then(
+        () => undefined,
+        error => isPendingDebuggerDetach(record, error instanceof Error ? error.message : String(error)) ? detached : undefined,
+      );
+      const cause = await Promise.race([detached, preparation]);
+      if (cause) throw new EndedTabAttachment(cause);
+    } finally {
+      detachEvents.removeListener(onDetach);
+    }
     // The person can take the tab or hand it over during that call. It is no longer ours to remove then.
     assertCommandAttachment(record);
     let beforeUnload = false;
@@ -1835,9 +1851,10 @@ export function createExtensionController(chromeApi) {
       chromeApi.debugger.onDetach.addListener(onceRestored((source, reason) => {
         if (typeof source?.tabId !== 'number') return;
         const end = (detachReason) => detachTabRecord(source.tabId, { reason: detachReason, debuggerEnded: true });
-        if (reason === 'canceled_by_user') void end('user_revoked');
+        const cause = debuggerDetachCause(reason);
+        if (cause === 'user_revoked') void end(cause);
         // Chrome says the target closed both for a closed tab and for one that moved to a page it protects.
-        else void readTabEnd(source.tabId, 'debugger_detached').then(end);
+        else void readTabEnd(source.tabId, cause).then(end);
       }));
     }
 
