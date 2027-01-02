@@ -240,6 +240,8 @@ const guardInputDelivery = `(control, kind) => {
   const guard = {
     // What a frame receives is not seen here.
     control, before: control.value, delivered: /^I?FRAME$/.test(control.tagName),
+    // The browser cuts off what a field with a maxlength has no room for.
+    room: control.maxLength >= 0 ? control.maxLength - control.value.length + control.selectionEnd - control.selectionStart : Infinity,
     handleEvent(event) {
       page.removeEventListener(kind, guard, true);
       const receiver = event.composedPath()[0];
@@ -1319,8 +1321,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
                   if (!control.isConnected) return true;
                   ${resolveField('allowHidden')}
                   if (target.element !== control && field !== control) return 'selector_not_found';
-                  // A page can take the text back at once. An editor writes it itself, maybe a moment later.
-                  return !('value' in control) || control.value !== this.before || control.value.includes(${JSON.stringify(text)})
+                  const text = ${JSON.stringify(text)};
+                  // A page can take the text back at once or write it its own way. An editor writes it itself, maybe a moment later.
+                  return !('value' in control) || control.value.includes(text) || control.value !== this.before && text.length <= this.room
                     ? true : 'field_value_rejected';
                 }`,
               }));

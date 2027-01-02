@@ -169,6 +169,20 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
             const result = await act('type', { locator: '#a', text: 'Z' });
             expect.soft(result.ok, `type into ${field} ${script}: ${JSON.stringify(result)}`).toBe(ok);
         }
+        // A field that has room for a part of the text keeps only that part. A page that writes the whole text its own way keeps all of it.
+        for (const [field, script, text, value, ok] of [
+            ['<input id="a" maxlength="3">', '', 'abcdef', 'abc', false],
+            ['<textarea id="a" maxlength="3">x</textarea>', '', 'abc', 'abx', false],
+            ['<input id="a" maxlength="3">', '', 'abc', 'abc', true],
+            ['<input id="a" maxlength="3" value="xyz">', 'a.onfocus = () => a.select();', 'abc', 'abc', true],
+            ['<input id="a" maxlength="3" value="xyz">', `a.onfocus = () => a.select(); a.oninput = () => { a.value = a.value.toUpperCase(); };`, 'abc', 'ABC', true],
+            ['<input id="a" maxlength="9">', `a.oninput = () => { a.value = a.value.replace(/(.{4})(?=.)/, '$1 '); };`, '42424242', '4242 4242', true],
+        ] as const) {
+            await draw(field, `const a = document.querySelector('#a'); ${script}`);
+            const result = await act('type', { locator: '#a', text });
+            expect.soft([await evaluate('document.querySelector("#a").value'), result.ok, result.ok ? undefined : result.errorCode],
+                `type ${text} into ${field} ${script}: ${JSON.stringify(result)}`).toEqual([value, ok, ok ? undefined : 'field_value_rejected']);
+        }
         await draw('<input id="a" type="number">');
         expect.soft([(await act('type', { locator: '#a', text: '7' })).ok, await evaluate('document.querySelector("#a").value')], 'type into a number').toEqual([true, '7']);
 
