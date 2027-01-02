@@ -1,3 +1,4 @@
+import { readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { vercelRoleSchema } from './selection.js';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -40,9 +41,8 @@ async function openRuntimePages(raw: JsonValue, context: PluginAccountActionCont
             ...(resetAtMs === null ? {} : { resetAtMs }) },
           failureCause: { phase: 'deployment.vercel.logs.runtime', errorClass: 'Error', errorCode: 'rate_limited', httpStatus: 429 } });
       }
-      return fail(response.status === 401 || response.status === 403
-        ? 'deployment_access_denied' : response.status === 404 ? 'deployment_unavailable'
-          : response.status === 410 ? 'expired_resource' : response.status === 400 ? 'invalid_parameters' : 'provider_request_failed');
+      return fail(readDeploymentPlatformKeyRefusalV1(response.status) ?? (response.status === 404 ? 'deployment_unavailable'
+          : response.status === 410 ? 'expired_resource' : response.status === 400 ? 'invalid_parameters' : 'provider_request_failed'));
     }
     return (async function* () { try {
       const decoder = new TextDecoder('utf-8', { fatal: true });

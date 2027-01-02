@@ -1,3 +1,4 @@
+import { readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 import { withActionFailureDiagnostic, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetDomainResultV1ProtocolSchema as output,
@@ -39,9 +40,8 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
     }
   }
   function check(response: Awaited<ReturnType<typeof request>>) {
-    if (response.status < 200 || response.status >= 300) return fail(response.status === 401 || response.status === 403
-      ? 'deployment_access_denied' : response.status === 404 ? 'deployment_unavailable' : response.status === 409
-        ? 'deployment_conflict' : 'provider_request_failed');
+    if (response.status < 200 || response.status >= 300) return fail(readDeploymentPlatformKeyRefusalV1(response.status) ?? (response.status === 404 ? 'deployment_unavailable' : response.status === 409
+        ? 'deployment_conflict' : 'provider_request_failed'));
     try { return JSON.parse(new TextDecoder().decode(response.body)) as unknown; } catch { return fail('provider_response_invalid'); }
   }
   function selected(domain: unknown): asserts domain is Record<string, unknown> {

@@ -1324,8 +1324,9 @@ it.each(['empty', 'denied', 'missing project', 'new project'] as const)('settles
       const refusal = () => screen.root.findAllByType(SurfaceStateCard).find(card =>
         card.props.testID === 'project-deployments.platform.choicesFailed');
       if (scenario === 'denied') {
-        await waitForHomeGovernance(() => expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBe('deployment_access_denied'));
-        expect(surfaceAction(refusal()).onPress).toBeTypeOf('function');
+        await waitForHomeGovernance(() => expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBe('deployment_platform_key_refused'));
+        expect(screen.getTextContent()).toContain("The platform didn't accept this key for this step.");
+        expect(refusal()?.props.action).toBeUndefined();
       } else if (scenario === 'missing project') {
         await waitForHomeGovernance(() => expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBe('deployment_unavailable'));
         expect(refusal()?.props.action).toBeUndefined();

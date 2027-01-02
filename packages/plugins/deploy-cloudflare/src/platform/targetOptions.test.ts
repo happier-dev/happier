@@ -98,7 +98,7 @@ it.each([
     await expect(read()).resolves.toEqual(verified);
     await expect(read({ query: 'nowhere' })).resolves.toEqual({ options: [] });
     await expect(read({ product: 'pages', providerAccountId: 'verified-account', fieldPath: 'preparedNative.projectName' }))
-      .rejects.toMatchObject({ code: 'deployment_access_denied' });
+      .rejects.toMatchObject({ code: 'deployment_platform_key_refused' });
     for (const status of [401, 429]) {
       reply = refusal(status);
       await expect(read()).rejects.toMatchObject({ data: { failureCause: { httpStatus: status } } });

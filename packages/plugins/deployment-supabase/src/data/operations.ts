@@ -1,7 +1,7 @@
 import { withDatabaseConnectionLogin } from '@happier-dev/databases/connection';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { isDeploymentCredentialRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import { projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -70,9 +70,9 @@ export async function request(context: Pick<Context, 'signal'> & Readonly<{ serv
   if (readOnly && (response.status < 200 || response.status >= 300)) return failure(`provider_http_${response.status}`);
   if (response.status < 200 || response.status >= 300) {
     const error = new PluginError({
-      code: response.status === 401 || response.status === 403 ? 'deployment_access_denied'
-        : response.status === 404 ? 'deployment_unavailable'
-          : method !== 'GET' && response.status >= 500 ? 'outcome_unknown' : 'provider_request_failed',
+      code: readDeploymentPlatformKeyRefusalV1(response.status)
+        ?? (response.status === 404 ? 'deployment_unavailable'
+          : method !== 'GET' && response.status >= 500 ? 'outcome_unknown' : 'provider_request_failed'),
       details: { httpStatus: response.status },
       failureCause: projectActionFailureCauseV1({ response: { status: response.status } }, 'deployment.supabase.provider'),
     });

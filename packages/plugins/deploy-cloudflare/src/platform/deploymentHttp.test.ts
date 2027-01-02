@@ -20,7 +20,7 @@ it('retains the native access refusal cause and attempted mutation without provi
       errors: [{ code: 10000, message: 'private-provider-message' }] })) };
   } });
   await expect(request({ http, signal: new AbortController().signal, now: Date.now }, 'account', '/workers/workers', 'link', ['write', 'POST'], { name: 'app' }))
-    .rejects.toMatchObject({ code: 'deployment_access_denied', data: { effectAttempted: true,
+    .rejects.toMatchObject({ code: 'deployment_platform_key_refused', data: { effectAttempted: true,
       failureCause: { errorCode: null, nativeErrorCode: '10000', httpStatus: 403 } } });
 });
 
@@ -30,7 +30,7 @@ it('leaves effect evidence unknown for a refused prerequisite read', async () =>
   } });
   const error = await request({ http, signal: new AbortController().signal, now: Date.now }, 'account', '/pages/projects', 'observe')
     .catch((error: unknown) => error);
-  expect(error).toMatchObject({ code: 'deployment_access_denied', data: { failureCause: { httpStatus: 403 } } });
+  expect(error).toMatchObject({ code: 'deployment_platform_key_refused', data: { failureCause: { httpStatus: 403 } } });
   expect(error).not.toHaveProperty('data.effectAttempted');
 });
 

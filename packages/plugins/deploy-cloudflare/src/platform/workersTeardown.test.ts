@@ -123,7 +123,7 @@ it.each(['bare', 'envelope', 'timeout', 'verification'] as const)('preserves the
 it('retains authorization refusal instead of treating it as resource absence', async () => {
   const { kit } = await fixture(async () => response(403, { success: false, errors: [{ code: 10000 }] }));
   try {
-    await expect(kit.invokeAction('workers-teardown', input())).rejects.toMatchObject({ code: 'deployment_access_denied',
+    await expect(kit.invokeAction('workers-teardown', input())).rejects.toMatchObject({ code: 'deployment_platform_key_refused',
       data: { failureCause: { httpStatus: 403, nativeErrorCode: '10000' } } });
   } finally { await kit.dispose(); }
 });
@@ -175,7 +175,7 @@ it('surfaces a typed destination delete refusal before attempting to remove the 
   try {
     await expect(kit.invokeAction('workers-teardown', { ...input(),
       ownedTelemetryDestinations: [{ type: 'traces', slug: 'trace-owned' }] }))
-      .rejects.toMatchObject({ code: 'deployment_access_denied' });
+      .rejects.toMatchObject({ code: 'deployment_platform_key_refused' });
     expect(requests.map(({ method, url }) => [method, url])).toEqual([['GET', list], ['DELETE', destination]]);
   } finally { await kit.dispose(); }
 });
@@ -238,7 +238,7 @@ it('surfaces a typed refusal when deleting the owned Workers Builds trigger is d
       ...base,
       preparedNative: { ...base.preparedNative, triggerUuid },
     })).rejects.toMatchObject({
-      code: 'deployment_access_denied',
+      code: 'deployment_platform_key_refused',
       data: { failureCause: { httpStatus: 403, nativeErrorCode: '10000' } },
     });
     expect(requests.map(({ method, url }) => [method, url])).toEqual([['DELETE', triggerUrl]]);

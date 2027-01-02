@@ -64,7 +64,7 @@ it('keeps lost native identity unknown with no replacement write, and does not d
 
 it('preserves provider denial and canonical credential errors without exposing payloads', async () => {
   const h = fixture({ message: 'private-provider-detail' }, 403);
-  await expect(observePagesDeployment(scope, h.context)).rejects.toMatchObject({ code: 'deployment_access_denied',
+  await expect(observePagesDeployment(scope, h.context)).rejects.toMatchObject({ code: 'deployment_platform_key_refused',
     data: { failureCause: { phase: 'deployment.provider.observe', httpStatus: 403 } } });
   const error = new PluginError({ code: 'credential_unavailable' });
   h.request.mockRejectedValueOnce(error);

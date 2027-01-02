@@ -473,8 +473,8 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
                         targetLinkId: env.targetLinkId,
                         failure: {
                             ok: false,
-                            errorCode: 'deployment_access_denied',
-                            error: 'deployment_access_denied',
+                            errorCode: 'deployment_platform_key_refused',
+                            error: 'deployment_platform_key_refused',
                         },
                     });
                     expect('result' in entry).toBe(false);

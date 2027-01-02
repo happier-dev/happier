@@ -421,7 +421,7 @@ describe('ordinary preview data teardown composition', () => {
                         expect(providerRequests).toEqual([]);
                         expect(transitions).toEqual([]);
                     } else if (scenario === 'project delete refusal') {
-                        expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_access_denied', failureCause: { httpStatus: 403 } });
+                        expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_platform_key_refused', failureCause: { httpStatus: 403 } });
                         expect(providerRequests).toEqual([{ method: 'DELETE', pathname: '/v1/projects/parent-project-A', authorization: 'Bearer original-A' }]);
                         expect(receipt.state).toBe('failed');
                         const recovered = await retry('ui');
@@ -460,10 +460,10 @@ describe('ordinary preview data teardown composition', () => {
                         throw new Error('Expected plain receipt body');
                     }
                     const content = DeploymentDataTeardownContentV1Schema.parse(JSON.parse(body.body));
-                    expect(content.failure, diagnostic).toMatchObject({ code: 'deployment_access_denied',
+                    expect(content.failure, diagnostic).toMatchObject({ code: 'deployment_platform_key_refused',
                         failureCause: { httpStatus: 403 } });
                     expect(receipt.state).toBe(content.failure?.effectAttempted === true ? 'outcome_unknown' : 'failed');
-                    expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_access_denied',
+                    expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_platform_key_refused',
                         failureCause: content.failure?.failureCause, details: { serverId: 'home', environmentId: environment.id,
                             targetLinkId: link.id, deploymentId: receipt.id, failure: content.failure } });
                     if (scenario === 'provider refusal') {

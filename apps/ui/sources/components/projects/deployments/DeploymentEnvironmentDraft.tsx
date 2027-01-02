@@ -1471,7 +1471,6 @@ export const DeploymentEnvironmentDraft = React.memo(
         // A Team's Environment goes on from its own page, where the platform is checked and linked (the page's own sheet);
         // closing that leaves the Environment there with the same way to link it.
         if (linksAfterCreate && place.kind === 'home' && createdEnvironment.projectSourceId) {
-          openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
           showDeploymentPlatformTargetSheet({
             name: name.trim(), initialTargetKey: platformTarget?.key ?? null,
             environment: { id: createdEnvironment.environmentId, revision: createdEnvironment.revision,
@@ -1479,6 +1478,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             ownerAccountId: props.lifetime.scope.accountId, lifetime: props.lifetime, actions, onApproval: onApprovalRequested,
             ...(projectOwner?.kind === 'team' ? { teamId: projectOwner.teamId } : {}),
           });
+          openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
           return;
         }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the

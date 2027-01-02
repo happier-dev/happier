@@ -1,5 +1,5 @@
 import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
-import { settleDeploymentTargetResourceRemovalV1, type DeploymentTargetTeardownInputV1, type DeploymentTargetRoleResultV1 } from '@happier-dev/plugin-sdk';
+import { readDeploymentPlatformKeyRefusalV1, settleDeploymentTargetResourceRemovalV1, type DeploymentTargetTeardownInputV1, type DeploymentTargetRoleResultV1 } from '@happier-dev/plugin-sdk';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 import { deleteVercelManagedPreviewDeployment, listVercelManagedPreviewDeploymentIds, requireVercelManagedPreviewBranch,
   vercelEndpoint, vercelRequest, type VercelPlatformContext } from './operations.js';
@@ -36,8 +36,7 @@ async function requestProject(input: Selection, operation: Operation, context: V
   if (response.status === 404) return undefined;
   if (response.status >= 200 && response.status < 300) return response;
   if (operation[0] === 'read' || (response.status >= 400 && response.status < 500)) {
-    throw new PluginError({ code: response.status === 401 || response.status === 403 ? 'deployment_access_denied'
-      : response.status === 409 ? 'deployment_conflict' : 'provider_request_failed', retryable: false,
+    throw new PluginError({ code: readDeploymentPlatformKeyRefusalV1(response.status) ?? (response.status === 409 ? 'deployment_conflict' : 'provider_request_failed'), retryable: false,
     details: { phase: 'teardown' }, failureCause: projectActionFailureCauseV1(response,
       operation[0] === 'read' ? 'deployment.vercel.teardown.observe' : 'deployment.vercel.teardown.send') });
   }

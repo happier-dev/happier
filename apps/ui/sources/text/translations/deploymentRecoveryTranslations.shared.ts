@@ -1,7 +1,7 @@
 import type { DeploymentRecoveryNamedSentenceV1, DeploymentRecoverySentenceIdV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { fillTranslation } from './fillTranslation';
 
-type Id = DeploymentRecoverySentenceIdV1 | DeploymentRecoveryNamedSentenceV1['id'];
+type DeploymentRecoveryCopyId = DeploymentRecoverySentenceIdV1 | DeploymentRecoveryNamedSentenceV1['id'];
 
 /** Every sentence the Protocol's recovery owner can say; a new one there does not compile here without its words. */
 export type DeploymentRecoveryCopy = Readonly<{
@@ -17,8 +17,8 @@ export type DeploymentRecoveryCopy = Readonly<{
     installationKeyUnboundOwner: string;
     backupBusy: string;
     backupBusyUnnamed: string;
-    remedy: Readonly<Record<Id, string>>;
-    action: Readonly<Record<Id, string>>;
+    remedy: Readonly<Record<DeploymentRecoveryCopyId, string>>;
+    action: Readonly<Record<DeploymentRecoveryCopyId, string>>;
 }>;
 
 export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCopy) {

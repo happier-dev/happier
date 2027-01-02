@@ -1,3 +1,4 @@
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED } from './deploymentTargetRoleFailureV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from '../../deployments/deploymentIdentifiersV1.js';
@@ -20,7 +21,7 @@ export const DeploymentTelemetryDestinationSyncResultV1Schema = lazyZodSchema(()
     owned: DeploymentOwnedTelemetryDestinationsV1Schema,
     configured: DeploymentConfiguredTelemetryDestinationsV1Schema,
     failures: z.array(z.strictObject({ type: telemetryDestinationType, code: z.enum([
-        'deployment_conflict', 'deployment_access_denied', 'provider_request_failed', 'provider_response_invalid',
+        'deployment_conflict', 'deployment_access_denied', DEPLOYMENT_PLATFORM_KEY_REFUSED, 'provider_request_failed', 'provider_response_invalid',
         'outcome_unknown', 'secret_use_client_required', 'secret_missing', 'plugin_secret_custody_unavailable',
     ]) })),
 }));
@@ -39,7 +40,7 @@ export const DeploymentTargetVariablesSyncResultV1Schema = lazyZodSchema(() => z
     v: z.literal(1), owned: z.array(DeploymentTargetOwnedVariableV1Schema),
     variables: z.array(DeploymentTargetVariableMetadataV1Schema),
     failures: z.array(z.strictObject({ key: id, code: z.enum(['deployment_conflict', 'deployment_content_unavailable',
-        'provider_request_failed', 'provider_response_invalid', 'outcome_unknown', 'secret_use_client_required',
+        DEPLOYMENT_PLATFORM_KEY_REFUSED, 'provider_request_failed', 'provider_response_invalid', 'outcome_unknown', 'secret_use_client_required',
         'secret_missing', 'plugin_secret_custody_unavailable']) })),
     telemetryDestination: z.optional(DeploymentTelemetryDestinationSyncResultV1Schema),
 }));

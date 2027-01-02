@@ -145,7 +145,7 @@ describe('Railway custom Domain Actions through brokered HTTP', () => {
 
   it('preserves known access refusal on Add', async () => {
     const api = vendor({ status: 403, body: { error: 'private vendor refusal' } });
-    await expect(api.invoke('domains-add')).rejects.toMatchObject({ code: 'deployment_access_denied' });
+    await expect(api.invoke('domains-add')).rejects.toMatchObject({ code: 'deployment_platform_key_refused' });
     expect(api.documents).toHaveLength(1);
   });
 

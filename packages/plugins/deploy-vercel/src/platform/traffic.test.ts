@@ -250,7 +250,7 @@ it.each([
 });
 
 it.each([
-  { status: 403, code: 'deployment_access_denied' }, { status: 404, code: 'deployment_unavailable' },
+  { status: 403, code: 'deployment_platform_key_refused' }, { status: 404, code: 'deployment_unavailable' },
   { status: 409, code: 'deployment_conflict' }, { status: 503, code: 'outcome_unknown' },
 ])('retains the traffic mutation refusal $status', async ({ status, code }) => {
   const http = createPluginHttpFixture({ async request(request) {

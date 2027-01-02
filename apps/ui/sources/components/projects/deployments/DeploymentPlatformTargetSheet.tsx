@@ -1,3 +1,4 @@
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import {
   DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION,
@@ -83,7 +84,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentNewProjectV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { t } from '@/text';
@@ -93,7 +94,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { deploymentActionRefusalRemedy, readDeploymentConnectionPermissionRemedy } from './deploymentPresentation';
-import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult } from './deploymentActions';
+import { createDeploymentActions, type DeploymentUiInspectPlatformTargetResult } from './deploymentActions';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
@@ -1419,6 +1420,8 @@ export function DeploymentPlatformTargetEditor(
   // Deploy an app (lab deploy-flow-final-1203 f-c7–c9): the host draws the place's rows (status, connection, account,
   // resource and their check) in its Where row, and keeps what a press leaves (recovery, link outcome) in Setup.
   const placeApart = Boolean(props.placeSlot);
+  const inlineCredential = target && !needsMachine && !connectionNeeded && !privateCustody;
+  const hasInlineKeyRecovery = (code: string | undefined) => inlineCredential && code === DEPLOYMENT_PLATFORM_KEY_REFUSED;
   const createRecoveryRows = <>
     <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
       title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />
@@ -1435,7 +1438,7 @@ export function DeploymentPlatformTargetEditor(
       reason={readDeploymentReadRefusalRecovery(recoveryDrawn.failure.code, recoveryDrawn.failure)?.remedy
         ?? t('projects.deployments.platformLink.choicesFailedBody')}
       diagnosticCode={recoveryDrawn.failure.diagnostic?.reason ?? recoveryDrawn.failure.code}
-      action={{ label: t('common.retry'), onPress: () => options.retry() }} /> : null}
+      action={hasInlineKeyRecovery(recoveryDrawn.failure.code) ? undefined : { label: t('common.retry'), onPress: () => options.retry() }} /> : null}
   </>;
   const createdBranchState = createdBranchOutcome ? <SurfaceStateCard testID="project-deployments.platform.productionBranch" size="line"
     kind={createdBranchOutcome.status === 'set' ? 'success' : 'warning'}
@@ -1447,10 +1450,11 @@ export function DeploymentPlatformTargetEditor(
         .filter(Boolean).join(' ')}
     {...(createdBranchOutcome.status === 'set' ? {} : { diagnosticCode: createdBranchOutcome.failureCause.errorCode ?? undefined })} /> : null;
   const repositoryAccessGrantUrl = linkRefused ? undefined : currentNotice?.repositoryAccessGrantUrl;
-  const inspectState = drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : (
+  const inspectState = drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready' && createRefusal?.code !== DEPLOYMENT_PLATFORM_KEY_REFUSED) ? null : (
     <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
       refusal={createRefusal} repositoryAccessGrantUrl={repositoryAccessGrantUrl}
-      {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
+      {...(props.onOpenRecoveryDestination && !hasInlineKeyRecovery(createRefusal?.code ?? (outcome?.kind === 'refused' ? outcome.code : undefined))
+        ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
         onClose();
         props.onOpenRecoveryDestination?.(destination);
       } } : {})} />
@@ -1579,7 +1583,7 @@ export function DeploymentPlatformTargetEditor(
               reason={optionRecovery?.remedy ?? (missingOptionScope ? t('projects.deployments.platformLink.choicesMissingScope')
                 : t('projects.deployments.platformLink.choicesFailedBody'))}
               diagnosticCode={optionRefusal.diagnostic?.reason ?? optionRefusal.code}
-              action={optionRecovery && (props.onOpenRecoveryDestination || optionRecovery.nextAction.destination === 'machines') ? {
+              action={hasInlineKeyRecovery(optionRefusal.code) ? undefined : optionRecovery && (props.onOpenRecoveryDestination || optionRecovery.nextAction.destination === 'machines') ? {
                 label: optionRecovery.nextAction.label,
                 onPress: () => {
                   if (props.onOpenRecoveryDestination) {
@@ -1655,7 +1659,7 @@ export function DeploymentPlatformTargetEditor(
                 : readDeploymentRefusal(linkRefused.code).reason === 'permission'
                   ? t('projects.deployments.platformLink.managersOnly') : t('projects.deployments.nothingChanged'))}
             diagnosticCode={linkRefused.code}
-            action={linkRefusalRecovery?.nextAction.destination === 'connectedAccounts' ? {
+            action={!hasInlineKeyRecovery(linkRefused.code) && linkRefusalRecovery?.nextAction.destination === 'connectedAccounts' ? {
               label: linkRefusalRecovery.nextAction.label,
               onPress: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices),
             } : undefined}
@@ -1696,9 +1700,14 @@ function PlatformRowsSection(props: Readonly<{ card: boolean; group: Omit<React.
 export function showDeploymentPlatformTargetSheet(
   input: DeploymentPlatformTargetSheetInput,
 ): void {
+  if (!input.lifetime.isCurrent()) return;
+  // This modal belongs to the Account overlay and may survive the route that opened it.
+  const lifetime = readServerAccountScopeOwnerLifetime(input.lifetime);
   showDeploymentSheet({
     component: DeploymentPlatformTargetEditor,
-    props: input,
+    props: lifetime === input.lifetime ? input : {
+      ...input, lifetime, actions: createDeploymentActions(lifetime, input.environment.projectSourceId),
+    },
     title: t('projects.deployments.platformLink.title', { name: input.name }),
     testID: 'project-deployments.platform.modal',
   });

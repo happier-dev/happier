@@ -722,7 +722,7 @@ describe('activated Supabase managed data target', () => {
     }, undefined, () => deleteSent ? 403 : 200);
     try {
       expect(await h.kit.invokeAction('branches-delete', { ...linked, providerEnvironment: { kind: 'native', selection: { branchId: 'preview-ref' } } }))
-        .toMatchObject({ status: 'outcome_unknown', branchProjectRef: 'preview-ref', code: 'deployment_access_denied' });
+        .toMatchObject({ status: 'outcome_unknown', branchProjectRef: 'preview-ref', code: 'deployment_platform_key_refused' });
       expect(h.requests.filter(request => request.method === 'DELETE')).toHaveLength(1);
     } finally { await h.kit.dispose(); }
   });
@@ -756,7 +756,7 @@ describe('activated Supabase managed data target', () => {
   it('settles read permission denial without retrying or leaking vendor error bodies', async () => {
     const h = await host(() => ({ message: 'private-password' }), undefined, 403);
     try {
-      await expect(h.kit.invokeAction('projects-list', preparation('projects-list'))).rejects.toMatchObject({ code: 'deployment_access_denied', message: 'deployment_access_denied' });
+      await expect(h.kit.invokeAction('projects-list', preparation('projects-list'))).rejects.toMatchObject({ code: 'deployment_platform_key_refused', message: 'deployment_platform_key_refused' });
       expect(h.requests).toHaveLength(1);
     } finally { await h.kit.dispose(); }
   });

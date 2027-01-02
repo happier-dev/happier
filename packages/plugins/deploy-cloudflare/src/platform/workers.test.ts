@@ -59,7 +59,7 @@ it.each([
 
 it('preserves proven activation when address discovery is unavailable', async () => {
   const h = fixture([{ deployments: [{ versions: [{ version_id: 'exact', percentage: 100 }] }] },
-    new PluginError({ code: 'deployment_access_denied', retryable: false })]);
+    new PluginError({ code: 'deployment_platform_key_refused', retryable: false })]);
   const outcome = await entry.observeUploadedWorker({ ...scope, providerDeploymentId: 'version:exact' }, h.context);
   expect(outcome).toMatchObject({ state: 'succeeded' });
   expect(outcome).not.toHaveProperty('urls');
@@ -202,7 +202,7 @@ it('keeps malformed or denied vendor output typed and secret-free, and incomplet
   expect(await entry.observeWorker(observed, h.context)).toMatchObject({ code: 'provider_response_invalid', phase: 'observe' });
   h.request.mockImplementationOnce(async () => ({ status: 403, headers: {}, body: new TextEncoder().encode('private-provider-detail') }));
   await expect(entry.observeWorker(observed, h.context)).rejects.toMatchObject({
-    name: 'PluginError', code: 'deployment_access_denied',
+    name: 'PluginError', code: 'deployment_platform_key_refused',
     data: { failureCause: { phase: 'deployment.provider.observe', errorClass: 'Error', errorCode: null, httpStatus: 403 } },
   });
   const incomplete = fixture([build, { deployments: [{ id: 'traffic-1', versions: [] }] }]);

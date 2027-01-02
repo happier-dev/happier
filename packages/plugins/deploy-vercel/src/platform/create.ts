@@ -1,3 +1,4 @@
+import { readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { vercelRoleSchema, vercelSelectorSchema, type VercelRoleInput } from './selection.js';
 import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetLinkProviderContentV1ProtocolSchema as output,
@@ -82,7 +83,7 @@ export const projectCreateAction: AccountAction = {
     try { body = JSON.parse(new TextDecoder().decode(response.body)); } catch { body = undefined; }
     if (response.status < 200 || response.status >= 300) {
       const errorCode = record(body) && record(body.error) && text(body.error.code) ? body.error.code : null;
-      throw new PluginError({ code: response.status === 401 || response.status === 403 ? 'deployment_access_denied' : 'provider_request_failed',
+      throw new PluginError({ code: readDeploymentPlatformKeyRefusalV1(response.status) ?? 'provider_request_failed',
         retryable: false, details: { phase: 'link' }, failureCause: { phase: 'deployment.provider.link',
           errorClass: 'Error', errorCode, httpStatus: response.status } });
     }

@@ -604,8 +604,8 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
                 targetLinkId: targetLink.id,
                 failure: {
                     ok: false,
-                    errorCode: 'deployment_access_denied',
-                    error: 'deployment_access_denied',
+                    errorCode: 'deployment_platform_key_refused',
+                    error: 'deployment_platform_key_refused',
                 },
             });
             expect('result' in denied[0]).toBe(false);

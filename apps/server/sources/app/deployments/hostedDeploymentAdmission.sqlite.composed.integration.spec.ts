@@ -1212,7 +1212,7 @@ describe('hosted deployment admission', () => {
                 await vi.waitFor(async () => {
                     await expect(db.deployment.findUniqueOrThrow({ where: { id: rollbackId } }))
                         .resolves.toMatchObject({ state: 'outcome_unknown',
-                            acceptedHostedOperation: { outcome: { error: 'deployment_access_denied', providerDeploymentId: nativeId } } });
+                            acceptedHostedOperation: { outcome: { error: 'deployment_platform_key_refused', providerDeploymentId: nativeId } } });
                 }, { timeout: 15_000 });
                 rollbackObservation = 'confirmed';
                 if (scenario === 'observe') {
@@ -2550,7 +2550,7 @@ describe('hosted deployment admission', () => {
                         expect(lostCreate.operationId).toBe(deploymentId);
                         const afterLoss = (await ledger()).rows;
                         if (scenario === 'refused') {
-                            expect(afterLoss).toMatchObject([{ result: { ok: false, errorCode: 'deployment_access_denied' } }]);
+                            expect(afterLoss).toMatchObject([{ result: { ok: false, errorCode: 'deployment_platform_key_refused' } }]);
                             expect((await observeAtBroker(original)).statusCode).toBe(403);
                             expect(markerReads).not.toContain(deploymentId);
                             lostCreate = undefined;
@@ -3205,7 +3205,7 @@ describe('hosted deployment admission', () => {
                 await vi.waitFor(async () => {
                     await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } })).resolves.toMatchObject({
                         state: 'outcome_unknown',
-                        ...(lost ? {} : { acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } } }),
+                        ...(lost ? {} : { acceptedHostedOperation: { outcome: { error: 'deployment_platform_key_refused' } } }),
                     });
                 }, { timeout: 15_000 });
             } finally { await worker.stop(); }
@@ -3395,7 +3395,7 @@ describe('hosted deployment admission', () => {
                             acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-op-1' } } } }
                             : { state: 'outcome_unknown',
                                 ...(refusedCancel ? { cancelRequestedAt: expect.any(Date) } : {}),
-                                acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } } });
+                                acceptedHostedOperation: { outcome: { error: 'deployment_platform_key_refused' } } });
                 }, { timeout: 15_000 });
                 const getReceipt = (path: string) => app.inject({ method: 'GET', url: `${path}?serverId=${serverId}`,
                     headers: { authorization: `Bearer ${person}` } });

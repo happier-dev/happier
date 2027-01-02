@@ -72,7 +72,7 @@ it('carries a provider 503 while verifying the serving Preview', async () => {
 });
 
 it.each([
-  [403, 'deployment_access_denied'],
+  [403, 'deployment_platform_key_refused'],
   [503, 'provider_request_failed'],
 ] as const)('retains the accepted Preview build and typed refusal when its serving read returns %s', async (status, errorCode) => {
   const h = fixture([completedBuild]);

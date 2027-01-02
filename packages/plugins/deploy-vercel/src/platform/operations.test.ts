@@ -89,7 +89,7 @@ describe('Vercel internal platform producer', () => {
   });
 
   it.each([
-    { status: 401, body: {}, code: 'deployment_access_denied' },
+    { status: 401, body: {}, code: 'deployment_platform_key_refused' },
     { status: 200, body: {}, code: 'provider_response_invalid' },
   ])('does not infer first Production from an unreadable production list ($code)', async sample => {
     const h = boundary([{ body: project }, sample]);
@@ -279,7 +279,7 @@ describe('Vercel internal platform producer', () => {
       .toEqual({ v: 1, state: 'outcome_unknown', providerDeploymentId: 'dpl_exact', observedAtMs: 1000 });
     const denied = boundary([{ status: 403, body: { error: { message: 'private' } } }]);
     await expect(provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, denied.context))
-      .rejects.toMatchObject({ code: 'deployment_access_denied',
+      .rejects.toMatchObject({ code: 'deployment_platform_key_refused',
         data: { failureCause: { errorCode: null, httpStatus: 403 } } });
   });
 
@@ -345,7 +345,7 @@ describe('Vercel internal platform producer', () => {
   });
 
   it.each([
-    { response: { status: 403, body: { error: { code: 'forbidden' } } }, code: 'deployment_access_denied' },
+    { response: { status: 403, body: { error: { code: 'forbidden' } } }, code: 'deployment_platform_key_refused' },
     { response: { abort: true, failure: new PluginError({ code: 'plugin_fetch_response_too_large' }) }, code: 'outcome_unknown' },
   ])('preserves $code and stops after PATCH when cancel cannot be observed', async ({ response, code }) => {
     const h = boundary([response]);
@@ -587,7 +587,7 @@ describe('Vercel internal platform producer', () => {
 
   it.each([
     { status: 400, errorCode: 'bad_request', expectedCode: 'provider_request_failed' },
-    { status: 403, errorCode: 'forbidden', expectedCode: 'deployment_access_denied' },
+    { status: 403, errorCode: 'forbidden', expectedCode: 'deployment_platform_key_refused' },
     { status: 403, errorCode: 'forbidden', expectedCode: 'vercel_permissions_update_required',
       message: 'Not authorized: Trying to access resource under scope "team_exact". You must re-authenticate to this scope.' },
   ])('surfaces typed provider refusal ($status $errorCode as $expectedCode) from git-namespaces instead of swallowing it as needsGitAccess', async sample => {
@@ -636,7 +636,7 @@ describe('Vercel internal platform producer', () => {
       { status: 403, body: { error: { code: 'forbidden', message: 'Forbidden' } } },
     ]);
     await expect(provider.prepareVercelProject(selection, forbidden.context)).rejects.toMatchObject({
-      code: 'deployment_access_denied',
+      code: 'deployment_platform_key_refused',
       data: { failureCause: { errorCode: 'forbidden', httpStatus: 403 } },
     });
   });

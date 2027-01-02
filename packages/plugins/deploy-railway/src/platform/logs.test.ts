@@ -84,7 +84,7 @@ describe('Railway deployment log roles', () => {
   it('preserves the typed access refusal from Railway without disclosing its response body', async () => {
     const { context } = railwayBoundary({ errors: [{ message: 'vendor-private-detail' }] }, 403);
     await expect(runtimeLogsAction.run(deployedService, context)).rejects.toMatchObject({
-      code: 'deployment_access_denied', message: 'deployment_access_denied',
+      code: 'deployment_platform_key_refused', message: 'deployment_platform_key_refused',
     });
   });
 });

@@ -1,3 +1,4 @@
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED } from '../plugins/contributions/deploymentTargetRoleFailureV1.js';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from './resolvePublishTargetRecommendation.js';
 import { installationKeyRefusedMessage } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -161,6 +162,7 @@ const recoveries = {
     deployment_cancel_too_late: recovery('This deploy can no longer be stopped. Check its receipt for the outcome.', 'history', 'Open deployment history'),
     deployment_conflict: recovery('The Environment changed since this review. Open a fresh review to include the latest changes.', 'review', 'Review latest changes'),
     deployment_link_incomplete: recovery('Open the runtime target chooser and use Finish linking to connect the existing provider project.', 'settings', 'Open Environment settings'),
+    [DEPLOYMENT_PLATFORM_KEY_REFUSED]: recovery("The platform didn't accept this key for this step. Check the key for typing mistakes and its permissions, or choose another key.", 'connectedAccounts', 'Open connected accounts'),
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
     deployment_version_origin_unverified: recovery("This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.", 'domains', 'Open Domains'),
     resource_forbidden: recovery('This app uses a connection your Team doesn’t lend you, or no longer does. Ask the person who shared it to share it with your Team again.', 'permissions', 'View permissions'),
@@ -569,6 +571,7 @@ type SelectedRecovery = Readonly<{ remedy: string; nextAction: DeploymentFailure
 function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1,
     actionCause?: ActionFailureCauseV1): SelectedRecovery {
     details = recoveryDetails(details);
+    if (errorCode === DEPLOYMENT_PLATFORM_KEY_REFUSED) return recoveries[DEPLOYMENT_PLATFORM_KEY_REFUSED];
     if (errorCode === 'machine_offline' && typeof details.machineId === 'string') {
         return recovery(`${details.machineId} is offline.`, 'machines', recoveries.machine_unavailable.nextAction.label, details.machineId);
     }
@@ -730,7 +733,8 @@ export function projectDeploymentFailureRecoveryV1<T extends Record<string, unkn
     const authoredRemedy = typeof facts.remedy === 'string' && !supersededRemedies.has(facts.remedy) ? facts.remedy
         : typeof failure?.remedy === 'string' ? failure.remedy
             : typeof sourceAdmission?.remedy === 'string' ? sourceAdmission.remedy : undefined;
-    const supersededRemedy = typeof authoredRemedy === 'string' && supersededRemedies.has(authoredRemedy)
+    const supersededRemedy = recovery === recoveries[DEPLOYMENT_PLATFORM_KEY_REFUSED]
+        || typeof authoredRemedy === 'string' && supersededRemedies.has(authoredRemedy)
         || recovery === nativeConflictRecovery && authoredRemedy === recoveries.deployment_conflict.remedy
         || recovery === recoveries.native_build_failed && authoredRemedy === recoveries.invalid_request.remedy
         || authoredRemedy === recoveries.deployment_source_unavailable.remedy

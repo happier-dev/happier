@@ -1,3 +1,4 @@
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED } from '@happier-dev/plugin-sdk';
 import {
   createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
   type DeploymentTargetObservedVariableV1,
@@ -101,7 +102,7 @@ function mutationFailureCode(error: unknown, context: VariablesContext): Failure
   switch (failure.code) {
     case 'deployment_conflict': return 'deployment_conflict';
     case 'provider_request_failed':
-    case 'deployment_access_denied':
+    case DEPLOYMENT_PLATFORM_KEY_REFUSED: return failure.code;
     case 'deployment_unavailable': return 'provider_request_failed';
     default: return 'outcome_unknown';
   }

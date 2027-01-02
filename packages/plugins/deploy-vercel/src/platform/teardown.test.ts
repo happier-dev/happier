@@ -120,7 +120,7 @@ it('preserves a denied deletion and never claims absence or reads another resour
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
-    await expect(kit.invokeAction('teardown', input)).rejects.toMatchObject({ code: 'deployment_access_denied',
+    await expect(kit.invokeAction('teardown', input)).rejects.toMatchObject({ code: 'deployment_platform_key_refused',
       data: { failureCause: { httpStatus: 403, errorCode: 'forbidden' } } });
     expect(requests.map(request => request.method)).toEqual(['DELETE']);
   } finally { await kit.dispose(); }

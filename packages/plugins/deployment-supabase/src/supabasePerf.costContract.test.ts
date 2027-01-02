@@ -259,6 +259,6 @@ describe('deployment-supabase perf cost contracts', () => {
         signal: new AbortController().signal,
         services: { http: failingHttp },
       } as unknown as PluginAccountActionContext),
-    ).rejects.toMatchObject({ code: 'deployment_access_denied' });
+    ).rejects.toMatchObject({ code: 'deployment_platform_key_refused' });
   });
 });

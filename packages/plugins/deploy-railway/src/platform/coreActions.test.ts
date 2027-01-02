@@ -294,7 +294,7 @@ it.each([
   withVendor(() => ({ data: { deployment: null, serviceInstance: null }, errors: [{ message, extensions: { code } }] }),
     async kit => {
       await expect(kit.invokeAction('observe', { ...lifecycle, providerDeploymentId: nativeDeploymentId, operation: 'deploy' }))
-        .rejects.toMatchObject({ code: code === 'FORBIDDEN' ? 'deployment_access_denied' : 'provider_unavailable' });
+        .rejects.toMatchObject({ code: code === 'FORBIDDEN' ? 'deployment_platform_key_refused' : 'provider_unavailable' });
     }));
 
 it.each(['FAILED', 'CRASHED', 'SKIPPED', 'REMOVED'])(

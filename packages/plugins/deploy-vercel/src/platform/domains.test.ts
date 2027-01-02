@@ -228,7 +228,7 @@ it('keeps a token denied domain access as a typed refusal rather than pending ow
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
   try {
-    await expect(kit.invokeAction('domains-verify', input)).rejects.toMatchObject({ code: 'deployment_access_denied',
+    await expect(kit.invokeAction('domains-verify', input)).rejects.toMatchObject({ code: 'deployment_platform_key_refused',
       data: { failureCause: { httpStatus: 403, errorCode: 'forbidden' } } });
     expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
   } finally { await kit.dispose(); }

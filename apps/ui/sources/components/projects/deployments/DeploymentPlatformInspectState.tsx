@@ -1,3 +1,4 @@
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import * as React from 'react';
 import { isRecord } from '@happier-dev/protocol/common/records';
 
@@ -25,6 +26,7 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, rep
   checkAgain?: SurfaceStateAction;
 }>) {
   const inspectRefusal = outcome?.kind === 'refused' ? { code: outcome.code, details: outcome.failure?.details } : null;
+  const keyRefusal = (refusal ?? inspectRefusal)?.code === DEPLOYMENT_PLATFORM_KEY_REFUSED;
   const gitRefusal = [inspectRefusal, refusal].find(failure => failure?.code === 'needsGitAccess');
   const grantDetails = gitRefusal?.details;
   const grantUrl = isRecord(grantDetails) && typeof grantDetails.grantUrl === 'string' ? grantDetails.grantUrl
@@ -33,18 +35,18 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, rep
     label: t('projects.deployments.platformLink.grant'),
     onPress: () => { void openExternalUrl(grantUrl); },
   } : undefined;
-  if (outcome?.kind === 'ready') return (
+  if (outcome?.kind === 'ready' && !keyRefusal) return (
     <SurfaceStateCard testID="project-deployments.platform.ready" size="line" kind="success"
       title={t('projects.deployments.platformLink.ready')} />
   );
-  if (outcome?.kind === 'needsGitAccess' || gitRefusal) return (
+  if (!keyRefusal && (outcome?.kind === 'needsGitAccess' || gitRefusal)) return (
     <SurfaceStateCard testID="project-deployments.platform.needsGitAccess" size="line" kind="warning"
       title={t('projects.deployments.platformLink.needsGit', { platform })}
       reason={[t('projects.deployments.platformLink.needsGitBody'), saved].filter(Boolean).join(' ')}
       secondaryAction={checkAgain}
       diagnosticCode={gitRefusal?.code} action={grantAction} />
   );
-  if (repositoryAccessGrantUrl) return (
+  if (repositoryAccessGrantUrl && !keyRefusal) return (
     <SurfaceStateCard testID="project-deployments.platform.repositoryAccessUnobservable" size="line" kind="warning"
       title={t('projects.deployments.platformLink.repositoryAccessUnobservable', { platform })}
       reason={t('projects.deployments.platformLink.repositoryAccessUnobservableBody', { platform })}
@@ -60,16 +62,18 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, rep
       diagnosticCode={outcome.code} />
   );
   // A refusal the shared recovery owner knows says its remedy and offers its next step.
-  const recovery = outcome?.kind === 'refused' ? readDeploymentRefusalRecovery(outcome.code,
-    outcome.failure?.details, outcome.request, outcome.failure?.failureCause?.errorCode, { failureCause: outcome.failure?.failureCause }) : null;
-  if (outcome?.kind === 'refused' && recovery) return (
+  const settledRefusal = keyRefusal ? refusal ?? inspectRefusal : inspectRefusal;
+  const refusedOutcome = settledRefusal === inspectRefusal && outcome?.kind === 'refused' ? outcome : null;
+  const recovery = settledRefusal && readDeploymentRefusalRecovery(settledRefusal.code, settledRefusal.details,
+    refusedOutcome?.request, refusedOutcome?.failure?.failureCause?.errorCode, { failureCause: refusedOutcome?.failure?.failureCause });
+  if (settledRefusal && recovery) return (
     <SurfaceStateCard testID="project-deployments.platform.refused" size="line"
-      kind={outcome.reason === 'repository' ? 'warning' : 'error'}
-      title={outcome.reason === 'repository'
+      kind={refusedOutcome?.reason === 'repository' ? 'warning' : 'error'}
+      title={refusedOutcome?.reason === 'repository'
         ? t('projects.deployments.platformLink.repositoryRequired')
         : t('projects.deployments.platformLink.refused')}
       reason={recovery.remedy}
-      diagnosticCode={outcome.code}
+      diagnosticCode={settledRefusal.code}
       {...(onOpenRecovery ? { action: { label: recovery.nextAction.label, testID: 'project-deployments.platform.refused.next',
         onPress: () => onOpenRecovery(recovery.nextAction.destination) } } : {})} />
   );

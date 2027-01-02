@@ -498,7 +498,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         expect(content.platform.targetLinkRevision).toBe(candidate.content.platform.targetLinkRevision);
         expect(content.platform.observation).toMatchObject({ state, providerDeploymentId: 'dpl_reviewed' });
         if (statusRefused) {
-            expect(content.failure).toMatchObject({ code: 'deployment_access_denied', phase: 'observe', effectAttempted: true });
+            expect(content.failure).toMatchObject({ code: 'deployment_platform_key_refused', phase: 'observe', effectAttempted: true });
             return;
         }
         expect(JSON.stringify({ observed, stored })).not.toContain('provider-private-output-must-not-escape');

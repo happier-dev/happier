@@ -1,5 +1,5 @@
 import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
-import { PluginError, isPluginError, type DeploymentTargetPreparationBaseV1 } from '@happier-dev/plugin-sdk';
+import { PluginError, isPluginError, readDeploymentPlatformKeyRefusalV1, type DeploymentTargetPreparationBaseV1 } from '@happier-dev/plugin-sdk';
 import { isDeploymentCredentialRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { HttpMethod, HttpService } from '@happier-dev/plugin-sdk/http';
@@ -89,8 +89,8 @@ export async function request(context: Context, path: string, method: HttpMethod
     throw new PluginError({ code: method === 'GET' ? 'provider_response_invalid' : 'outcome_unknown' });
   }
   if (response.status < 200 || response.status >= 300) throw new PluginError({
-    code: response.status === 401 || response.status === 403 ? 'deployment_access_denied'
-      : method !== 'GET' && response.status >= 500 && response.status !== 503 ? 'outcome_unknown' : 'provider_request_failed',
+    code: readDeploymentPlatformKeyRefusalV1(response.status)
+      ?? (method !== 'GET' && response.status >= 500 && response.status !== 503 ? 'outcome_unknown' : 'provider_request_failed'),
     details: { httpStatus: response.status,
       ...(method === 'POST' && response.status === 422 && schemaInitializationUnavailable(response.body)
         ? { schemaInitializationUnavailable: true } : {}) },

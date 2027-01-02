@@ -13,8 +13,8 @@ const context: PluginAccountActionContext = {
 
 it.each([
   [400, 'provider_request_failed', 'provider_request_failed'],
-  [401, 'deployment_access_denied', 'deployment_access_denied'],
-  [403, 'deployment_access_denied', 'deployment_access_denied'],
+  [401, 'deployment_platform_key_refused', 'deployment_platform_key_refused'],
+  [403, 'deployment_platform_key_refused', 'deployment_platform_key_refused'],
   [404, 'deployment_unavailable', 'deployment_unavailable'],
   [408, 'provider_unavailable', 'outcome_unknown'],
   [429, 'provider_request_failed', 'provider_request_failed'],
@@ -29,8 +29,8 @@ it.each([
 });
 
 it.each([
-  ['FORBIDDEN', 'deployment_access_denied'],
-  ['UNAUTHENTICATED', 'deployment_access_denied'],
+  ['FORBIDDEN', 'deployment_platform_key_refused'],
+  ['UNAUTHENTICATED', 'deployment_platform_key_refused'],
   ['CONFLICT', 'deployment_conflict'],
   ['PROJECT_LIMIT_REACHED', 'provider_request_failed'],
   ['INTERNAL_SERVER_ERROR', 'outcome_unknown'],

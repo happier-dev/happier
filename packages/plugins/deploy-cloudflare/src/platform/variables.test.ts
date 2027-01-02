@@ -241,7 +241,9 @@ it('does not contact Pages when a mixed sync needs a client to open a Saved Secr
   } finally { await kit.dispose(); }
 });
 
-it.each([401, 403, 404])('retains prior key ownership after a batched provider %s refusal', async status => {
+it.each([
+  [401, 'deployment_platform_key_refused'], [403, 'deployment_platform_key_refused'], [404, 'provider_request_failed'],
+])('retains prior key ownership after a batched provider %s refusal', async (status, code) => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
@@ -255,7 +257,7 @@ it.each([401, 403, 404])('retains prior key ownership after a batched provider %
   try {
     await expect(kit.invokeAction('pages-variables-sync', { ...sync, owned: [owned('EXISTING')], set: [binding('GOOD', 'plain'), binding('BAD', 'plain')] }))
       .resolves.toMatchObject({ owned: [owned('EXISTING')],
-        failures: [{ key: 'GOOD', code: 'provider_request_failed' }, { key: 'BAD', code: 'provider_request_failed' }] });
+        failures: [{ key: 'GOOD', code }, { key: 'BAD', code }] });
     expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH']);
   } finally { await kit.dispose(); }
 });

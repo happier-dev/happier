@@ -54,7 +54,7 @@ it('reports a cursor from another deployment without requesting provider logs', 
 
 it.each([
   { status: 200, body: [], expected: { kind: 'page', page: { text: '', truncated: false } } },
-  { status: 403, body: { secret: 'vendor-private-body' }, code: 'deployment_access_denied' },
+  { status: 403, body: { secret: 'vendor-private-body' }, code: 'deployment_platform_key_refused' },
   { status: 404, body: {}, code: 'deployment_unavailable' },
   { status: 500, body: {}, code: 'provider_request_failed' },
   { status: 200, body: {}, code: 'provider_response_invalid' },

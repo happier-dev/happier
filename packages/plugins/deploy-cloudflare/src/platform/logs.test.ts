@@ -41,7 +41,7 @@ it.each([
   { result: { data: [{ line: 'available', ts: '2026-11-10T10:00:00Z' }], total: 2, includes_container_logs: true }, text: 'available\n', truncated: true },
   { result: { data: [{ line: 42, ts: '2026-11-10T10:00:00Z' }], total: 1, includes_container_logs: true }, code: 'provider_response_invalid' },
   { result: { data: [], total: 'unknown', includes_container_logs: true }, code: 'provider_response_invalid' },
-  { status: 403, code: 'deployment_access_denied' },
+  { status: 403, code: 'deployment_platform_key_refused' },
   { status: 404, code: 'deployment_unavailable' },
 ])('preserves empty, partial and failed Pages log outcomes ($code)', async sample => {
   const http = createPluginHttpFixture({ async request() { return { status: sample.status ?? 200, headers: {},
@@ -115,8 +115,8 @@ it.each([
   { result: { lines: ['invalid row'] }, code: 'provider_response_invalid' },
   { result: { cursor: 42 }, code: 'provider_response_invalid' },
   { result: { truncated: 'unknown' }, code: 'provider_response_invalid' },
-  { status: 401, code: 'deployment_access_denied' },
-  { status: 403, code: 'deployment_access_denied' },
+  { status: 401, code: 'deployment_platform_key_refused' },
+  { status: 403, code: 'deployment_platform_key_refused' },
   { status: 404, code: 'deployment_unavailable' },
   { status: 500, code: 'provider_request_failed' },
 ])('preserves Workers build empty, partial and failed outcomes ($code)', async sample => {

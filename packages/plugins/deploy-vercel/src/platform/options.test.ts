@@ -208,7 +208,7 @@ it.each([
   } finally { await h.kit.dispose(); }
 });
 
-it.each([[403, 'deployment_access_denied'], [429, 'provider_request_failed']] as const)
+it.each([[403, 'deployment_platform_key_refused'], [429, 'provider_request_failed']] as const)
 ('settles provider status %s without retries or provider-error content disclosure', async (status, code) => {
   const h = await host(() => ({ error: { message: 'provider-secret' } }), false, status);
   try {

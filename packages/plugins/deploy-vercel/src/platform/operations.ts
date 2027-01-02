@@ -1,7 +1,7 @@
 import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1 } from '@happier-dev/plugin-sdk/deployment-targets';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectDeploymentTargetHttpFailureV1, projectPluginFailureText } from '@happier-dev/plugin-sdk';
+import { readDeploymentPlatformKeyRefusalV1, projectDeploymentTargetHttpFailureV1, projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import type {
   DeploymentTargetDeployInputV1, DeploymentTargetFindPreviewInputV1, DeploymentTargetFindPreviewMatchV1,
   DeploymentTargetFindPreviewResultV1,
@@ -199,16 +199,16 @@ async function send(context: VercelPlatformContext, url: string, operation: Verc
     // Vercel's own words for a key that was not granted the Team that owns the resource.
     const needsTeamAccess = response.status === 403 && nativeError?.code === 'forbidden' && nativeError.invalidToken !== true
       && /resource under scope/iu.test(text(nativeError.message) ? nativeError.message : '');
+    const keyRefusal = readDeploymentPlatformKeyRefusalV1(response.status);
     throw withActionFailureDiagnostic(new PluginError({ code: uncertainWrite ? 'outcome_unknown' : needsGitAccess ? 'needsGitAccess'
       : needsTeamAccess ? 'vercel_permissions_update_required'
-      : response.status === 401 || response.status === 403 ? 'deployment_access_denied'
-      : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', retryable: false,
-      ...(phase === 'send' && !uncertainWrite && text(nativeError?.message)
+      : keyRefusal ?? (response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed'), retryable: false,
+      ...(phase === 'send' && !uncertainWrite && !keyRefusal && text(nativeError?.message)
         ? { message: projectPluginFailureText(new Error(nativeError.message)) } : {}),
       details: { ...(phase === undefined ? {} : { phase }),
         ...(needsGitAccess ? { reason: repositoryKind === 'github' ? 'vercel_github_app_required' : 'vercel_git_connection_required', grantUrl: vercelGitGrantUrl(repositoryKind) } : {}) },
       failureCause: { phase: phase === undefined ? 'deployment.provider' : `deployment.provider.${phase}`, errorClass: 'Error',
-        errorCode: text(nativeError?.code) ? nativeError.code : null, httpStatus: response.status } }), { phase: `deployment.vercel.provider.${phase ?? 'request'}`, causeKind: response.status === 404 ? 'not_found' : response.status === 401 || response.status === 403 ? 'access_denied' : 'native_failure' });
+        errorCode: text(nativeError?.code) ? nativeError.code : null, httpStatus: response.status } }), { phase: `deployment.vercel.provider.${phase ?? 'request'}`, causeKind: response.status === 404 ? 'not_found' : keyRefusal ? 'access_denied' : 'native_failure' });
   }
   return response;
 }
@@ -229,8 +229,7 @@ export function requestVercelDeployment(providerIdentity: ProjectCoordinates, id
 }
 function rejected(response: HttpResponse, phase: Phase): DeploymentTargetRoleFailureV1 | null {
   if (response.status >= 200 && response.status < 300) return null;
-  return failure(response.status === 401 || response.status === 403 ? 'deployment_access_denied'
-    : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', phase, { status: response.status });
+  return failure(readDeploymentPlatformKeyRefusalV1(response.status) ?? (response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed'), phase, { status: response.status });
 }
 
 /** A managed Preview has no project-wide or unscoped Preview fallback. */

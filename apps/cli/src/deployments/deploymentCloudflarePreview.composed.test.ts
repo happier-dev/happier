@@ -487,7 +487,7 @@ it.each(['queued', 'succeeded', 'second-preview', 'production', 'failed', 'lost-
                 path: `/client/v4/accounts/${providerAccountId}/builds/builds/reviewed-preview-build/cancel`, body: null }];
             expect(providerRequests.slice(1), JSON.stringify(stopped)).toEqual(expectedRequests);
             if (stopRefused) {
-                expect(stopped).toMatchObject({ ok: false, errorCode: 'deployment_access_denied', effectAttempted: true,
+                expect(stopped).toMatchObject({ ok: false, errorCode: 'deployment_platform_key_refused', effectAttempted: true,
                     failureCause: { httpStatus: 403, nativeErrorCode: '10000' } });
                 expect(receipt).toMatchObject({ revision: revision + 1, state: 'outcome_unknown', cancelRequestedAtMs: time });
                 expect(await executor.execute('deployments.cancel', input, stopContext)).toMatchObject({ ok: true,

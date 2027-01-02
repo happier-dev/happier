@@ -1,3 +1,4 @@
+import { readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { decodeVercelProjectsPage, vercelProjectsPageUrl } from '@happier-dev/vercel-api';
 import { PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
@@ -27,10 +28,10 @@ function matches(option: InputOption, query?: string) {
 }
 async function read(url: URL, context: VercelAccountIo): Promise<unknown> {
   const response = await vercelRequest(vercelAccountIo(context), url.href, ['read', 'GET']);
-  if (response.status < 200 || response.status >= 300) throw withActionFailureDiagnostic(new PluginError({ code: response.status === 401 || response.status === 403
-    ? 'deployment_access_denied' : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed',
+  const keyRefusal = readDeploymentPlatformKeyRefusalV1(response.status);
+  if (response.status < 200 || response.status >= 300) throw withActionFailureDiagnostic(new PluginError({ retryable: false, code: keyRefusal ?? (response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed'),
     failureCause: projectActionFailureCauseV1(response, 'deployment.vercel.options') }), { phase: 'deployment.vercel.options', causeKind: response.status === 404 ? 'not_found'
-      : response.status === 401 || response.status === 403 ? 'access_denied' : 'native_failure' });
+      : keyRefusal ? 'access_denied' : 'native_failure' });
   try { return JSON.parse(new TextDecoder().decode(response.body)); } catch { return invalid(); }
 }
 

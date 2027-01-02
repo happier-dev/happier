@@ -38,6 +38,15 @@ it('names who can deploy a private repository, and keeps the ordinary Source sen
     expect(readDeploymentRefusalRecoveryV1(errorCode)?.remedy).not.toMatch(/private/);
 });
 
+it('uses the platform key recovery when a refusal includes an older authored remedy', () => {
+    expect(readDeploymentRefusalRecoveryV1('deployment_platform_key_refused', {
+        remedy: 'You do not have permission to change this Environment. Ask its owner for deployment access.',
+    })).toMatchObject({
+        remedy: "The platform didn't accept this key for this step. Check the key for typing mistakes and its permissions, or choose another key.",
+        nextAction: { destination: 'connectedAccounts' },
+    });
+});
+
 it('explains that an unchecked deployment address must be checked under Environment Domains', () => {
     expect(readDeploymentRefusalRecoveryV1('deployment_access_denied', {
         reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1,
@@ -198,6 +207,7 @@ const reachableFailures = [
     ['port_in_use', 'domains'],
     ['deployment_conflict', 'review'],
     ['deployment_access_denied', 'permissions'],
+    ['deployment_platform_key_refused', 'connectedAccounts'],
     ['machine_unavailable', 'machines'],
     ['source_machine_access_missing', 'machines'],
     ['secret_missing', 'variables'],

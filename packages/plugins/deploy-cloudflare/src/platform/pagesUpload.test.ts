@@ -314,7 +314,7 @@ it('does not resend assets already present at the provider and keeps the complet
 it('preserves provider denial as a closed nonretryable failure before any asset/deployment upload', async () => {
   const h = await fixture('denied');
   try {
-    await expect(h.invoke()).rejects.toMatchObject({ code: 'deployment_access_denied', retryable: false });
+    await expect(h.invoke()).rejects.toMatchObject({ code: 'deployment_platform_key_refused', retryable: false });
     expect(h.projectRequests.map(request => request.method)).toEqual(['GET']);
     expect(h.requests).toEqual([]);
   } finally { await h.dispose(); }
@@ -355,7 +355,7 @@ it.each(['observeLost', 'observeDenied'] as const)('keeps a finite retained-ID %
   const h = await fixture(mode);
   try {
     const outcome = await h.invoke({ providerDeploymentId: 'deployment-exact' }).catch((error: unknown) => error);
-    expect(outcome).toMatchObject({ code: mode === 'observeLost' ? 'provider_request_failed' : 'deployment_access_denied',
+    expect(outcome).toMatchObject({ code: mode === 'observeLost' ? 'provider_request_failed' : 'deployment_platform_key_refused',
       details: { phase: 'observe' } });
     expect(JSON.stringify(outcome)).not.toContain('private-provider-detail');
     expect(JSON.stringify(outcome)).not.toContain('private-upload-jwt');

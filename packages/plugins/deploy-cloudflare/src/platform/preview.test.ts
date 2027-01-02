@@ -159,5 +159,5 @@ it('fetches builds preview and worker metadata concurrently after preview identi
     } }),
     signal: new AbortController().signal, now: () => 123,
   };
-  await expect(preparePreview(selection, ctx2)).rejects.toMatchObject({ code: 'deployment_access_denied', details: { phase: 'link' } });
+  await expect(preparePreview(selection, ctx2)).rejects.toMatchObject({ code: 'deployment_platform_key_refused', details: { phase: 'link' } });
 });

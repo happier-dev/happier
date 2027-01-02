@@ -242,7 +242,7 @@ it.each(['lost', 'malformed', 'denied'] as const)('preserves %s outcome without 
   const h = await fixture(mode);
   try {
     const outcome: unknown = await h.invoke().catch((error: unknown) => error);
-    expect(outcome).toMatchObject({ code: mode === 'denied' ? 'deployment_access_denied' : 'outcome_unknown' });
+    expect(outcome).toMatchObject({ code: mode === 'denied' ? 'deployment_platform_key_refused' : 'outcome_unknown' });
     expect(h.requests).toHaveLength(1);
     expect(JSON.stringify(outcome)).not.toContain('private-provider-detail');
   } finally { await h.dispose(); }

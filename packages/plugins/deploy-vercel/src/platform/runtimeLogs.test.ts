@@ -209,7 +209,7 @@ it.each(['daemon-root', 'portable-account'] as const)('normalizes a split UTF-8 
 });
 
 it.each([
-  { status: 403, body: 'private provider error', code: 'deployment_access_denied' },
+  { status: 403, body: 'private provider error', code: 'deployment_platform_key_refused' },
   { status: 404, body: '', code: 'deployment_unavailable' },
   { status: 429, body: 'private provider throttle', code: 'rate_limited' },
   { status: 429, body: 'private provider throttle', code: 'rate_limited', retryAfter: '7' },

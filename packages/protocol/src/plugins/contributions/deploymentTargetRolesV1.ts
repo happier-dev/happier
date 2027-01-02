@@ -564,7 +564,7 @@ export const DeploymentTargetDataRemovalResultV1Schema = lazyZodSchema(() => z.e
 }));
 export const DeploymentTargetDataRemovalResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDataRemovalResultV1Schema);
 
-export { DeploymentTargetRoleFailureV1Schema, type DeploymentTargetRoleFailureV1 } from './deploymentTargetRoleFailureV1.js';
+export { DEPLOYMENT_PLATFORM_KEY_REFUSED, DeploymentTargetRoleFailureV1Schema, type DeploymentTargetRoleFailureV1 } from './deploymentTargetRoleFailureV1.js';
 
 /** Prepare the same desired set, ownership delta and choices for the Controller and Home. */
 export function projectDeploymentTargetVariableChangesV1<

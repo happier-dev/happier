@@ -1,4 +1,4 @@
-import { projectDeploymentTargetHttpFailureV1 } from '@happier-dev/plugin-sdk';
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED, projectDeploymentTargetHttpFailureV1, readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createMachineProvisionerFetch } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -56,24 +56,24 @@ export function classifyRailwayFailure(
   const graphqlCode = native?.nativeErrorCode;
   const planLimit = graphqlCode === 'PROJECT_LIMIT_REACHED' || graphqlCode === 'ENVIRONMENT_LIMIT_REACHED';
   const conflict = graphqlCode === 'ALREADY_EXISTS' || graphqlCode === 'CONFLICT';
-  const accessDenied = native?.code === 'credential_unavailable' || status === 401 || status === 403
-    || graphqlCode === 'FORBIDDEN' || graphqlCode === 'UNAUTHENTICATED';
   const providerRefusal = native?.code === 'railway_graphql_access_denied' || native?.code === 'railway_commit_not_found'
     || native?.code === 'railway_invalid_request';
+  const keyRefusal = readDeploymentPlatformKeyRefusalV1(status)
+    ?? (!providerRefusal && (native?.code === 'credential_unavailable'
+      || graphqlCode === 'FORBIDDEN' || graphqlCode === 'UNAUTHENTICATED') ? DEPLOYMENT_PLATFORM_KEY_REFUSED : undefined);
   const refusal = effect === 'scope-create' && planLimit ? 'railway_plan_limit'
     : effect === 'scope-create' && (conflict || status === 409) ? 'railway_name_taken'
-    : providerRefusal ? 'provider_request_failed'
-    : accessDenied ? 'deployment_access_denied'
-    : status === 404 || native?.code === 'railway_project_not_found' ? 'deployment_unavailable'
-    : conflict ? 'deployment_conflict'
-    : (status !== undefined && status >= 400 && status < 500 && status !== 408) || planLimit ? 'provider_request_failed'
-    : undefined;
+    : keyRefusal ?? (providerRefusal ? 'provider_request_failed'
+      : status === 404 || native?.code === 'railway_project_not_found' ? 'deployment_unavailable'
+      : conflict ? 'deployment_conflict'
+      : (status !== undefined && status >= 400 && status < 500 && status !== 408) || planLimit
+        ? 'provider_request_failed' : undefined);
   const failureCause = effectAttempted || native
     ? { ...projectActionFailureCauseV1(error, `deployment.railway.${phase}`, { allowUnknownErrorCode: native !== null }),
         ...(native?.nativeErrorCode === undefined ? {} : { nativeErrorCode: native.nativeErrorCode }) }
     : undefined;
   if (refusal) {
-    const remedy = phase === 'send' ? native?.validationMessage : undefined;
+    const remedy = phase === 'send' && !keyRefusal ? native?.validationMessage : undefined;
     return new PluginError({ code: refusal, retryable: false,
       details: remedy ? { requiredFact: 'deploymentActionResult', remedy } : { phase }, failureCause });
   }

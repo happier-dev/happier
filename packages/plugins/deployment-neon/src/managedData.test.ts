@@ -451,7 +451,7 @@ describe('activated Neon managed data target', () => {
       await expect(h.kit.invokeAction('branches-list-read', { ...linked, previewChoices: true }, { surface: 'agent' }))
         .rejects.toMatchObject(status === 404 ? { code: 'deployment_unavailable',
           data: { failureCause: { phase: 'deployment.neon.branch.preview_parent', httpStatus: 404 } } }
-          : { code: 'deployment_access_denied' });
+          : { code: 'deployment_platform_key_refused' });
       expect(h.saved).toEqual([]);
     } finally { await h.kit.dispose(); }
   });
@@ -1016,7 +1016,7 @@ describe('activated Neon managed data target', () => {
   });
 
   it.each([
-    { resetStatus: 403, deleteStatus: 200, code: 'deployment_access_denied' },
+    { resetStatus: 403, deleteStatus: 200, code: 'deployment_platform_key_refused' },
     { resetStatus: 500, deleteStatus: 403, code: 'outcome_unknown' },
     { resetStatus: 200, deleteStatus: 200, code: 'neon_branch_reset_password_unconfirmed' },
   ])('does not save when child password preparation fails ($code)', async ({ resetStatus, deleteStatus, code }) => {
@@ -1043,7 +1043,7 @@ describe('activated Neon managed data target', () => {
     try {
       await expect(h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization: 'parent-schema' }))
         .rejects.toMatchObject({ code, ...(resetStatus >= 400 ? { details: { httpStatus: resetStatus,
-          ...(deleteStatus >= 400 ? { remedy: expect.stringMatching(new RegExp(`${branch.id}.*deployment_access_denied.*delete this branch at Neon`)) } : {}),
+          ...(deleteStatus >= 400 ? { remedy: expect.stringMatching(new RegExp(`${branch.id}.*deployment_platform_key_refused.*delete this branch at Neon`)) } : {}),
         } } : {}) });
       expect(h.saved).toEqual([]);
       expect(h.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname))
@@ -1279,7 +1279,7 @@ describe('activated Neon managed data target', () => {
       status = 503;
       await expect(h.kit.invokeAction('branches-create', input)).rejects.toMatchObject({ code: 'provider_request_failed', details: { httpStatus: 503 } });
       status = 403;
-      await expect(h.kit.invokeAction('branches-create', input)).rejects.toMatchObject({ code: 'deployment_access_denied', details: { httpStatus: 403 } });
+      await expect(h.kit.invokeAction('branches-create', input)).rejects.toMatchObject({ code: 'deployment_platform_key_refused', details: { httpStatus: 403 } });
       expect(h.requests.filter(request => request.method === 'GET')).toHaveLength(1);
     } finally { await h.kit.dispose(); }
   });

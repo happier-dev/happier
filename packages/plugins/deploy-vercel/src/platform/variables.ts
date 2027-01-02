@@ -1,3 +1,4 @@
+import { readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetVariablesReadResultV1ProtocolSchema as readOutput,
@@ -23,15 +24,14 @@ type VariablesContext = VercelAccountIo & Readonly<{
   services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
 }>;
 type FailureCode = DeploymentTargetVariablesSyncResultV1['failures'][number]['code'];
-function readFailureCode(status: number): 'deployment_access_denied' | 'deployment_unavailable' | 'provider_request_failed' {
-  if (status === 401 || status === 403) return 'deployment_access_denied';
-  if (status === 404) return 'deployment_unavailable';
-  return 'provider_request_failed';
+function readFailureCode(status: number) {
+  return readDeploymentPlatformKeyRefusalV1(status) ?? (status === 404 ? 'deployment_unavailable' : 'provider_request_failed');
 }
 function writeFailureCode(error: unknown): FailureCode {
   if (!isPluginError(error) || error.code === 'outcome_unknown') return 'outcome_unknown';
   // A received refusal carries its native HTTP status.
-  return typeof error.data.failureCause?.httpStatus === 'number' ? 'provider_request_failed' : 'outcome_unknown';
+  const status = error.data.failureCause?.httpStatus;
+  return readDeploymentPlatformKeyRefusalV1(status) ?? (typeof status === 'number' ? 'provider_request_failed' : 'outcome_unknown');
 }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 function parsed(response: HttpResponse): unknown {
@@ -224,7 +224,7 @@ async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTarge
           body: new TextEncoder().encode(JSON.stringify(variable)),
         });
         if (response.status < 200 || response.status >= 300) {
-          planned.fail(variable.key, 'provider_request_failed');
+          planned.fail(variable.key, readDeploymentPlatformKeyRefusalV1(response.status) ?? 'provider_request_failed');
           continue;
         }
         const updated = writtenVariable(parsed(response), input, ownerId);
@@ -242,7 +242,8 @@ async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTarge
       const response = await vercelRequest(io(ctx), url.href, ['write', 'POST'], { headers: { 'content-type': 'application/json' },
         body: new TextEncoder().encode(JSON.stringify(create.length === 1 ? create[0] : create)) });
       if (response.status < 200 || response.status >= 300) {
-        for (const { key } of create) planned.fail(key, 'provider_request_failed');
+        const code = readDeploymentPlatformKeyRefusalV1(response.status) ?? 'provider_request_failed';
+        for (const { key } of create) planned.fail(key, code);
       } else {
         const body = parsed(response);
         const created = record(body) ? body.created : undefined;
@@ -281,7 +282,9 @@ async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTarge
         ? await vercelRequest(io(ctx), url, ['write', 'PATCH'], { headers: { 'content-type': 'application/json' },
             body: new TextEncoder().encode(JSON.stringify({ target, customEnvironmentIds })) })
         : await vercelRequest(io(ctx), url, ['write', 'DELETE']);
-      if (response.status < 200 || response.status >= 300) return { ok: false as const, key, code: 'provider_request_failed' as const };
+      if (response.status < 200 || response.status >= 300) return {
+        ok: false as const, key, code: readDeploymentPlatformKeyRefusalV1(response.status) ?? 'provider_request_failed' as const,
+      };
       return { ok: true as const, key };
     }));
     for (let i = 0; i < planned.remove.length; i++) {

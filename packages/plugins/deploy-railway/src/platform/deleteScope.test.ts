@@ -150,7 +150,7 @@ it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor ref
       const result = kit.invokeAction('project-delete', { ...credentials, projectId: project.id,
         ...(review as typeof environmentReview) });
       if (outcome === 'vendor refused') {
-        await expect(result).rejects.toMatchObject({ code: 'deployment_access_denied', data: { failureCause: { nativeErrorCode: 'FORBIDDEN' } } });
+        await expect(result).rejects.toMatchObject({ code: 'deployment_platform_key_refused', data: { failureCause: { nativeErrorCode: 'FORBIDDEN' } } });
       } else if (outcome === 'semantic refusal') {
         await expect(result).rejects.toMatchObject({ code: 'provider_request_failed',
           data: { failureCause: { errorCode: 'railway_graphql_access_denied' } } });

@@ -1,3 +1,4 @@
+import { readDeploymentPlatformKeyRefusalV1 } from '@happier-dev/plugin-sdk';
 import { vercelRoleSchema } from './selection.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetLogsResultV1ProtocolSchema as output,
@@ -32,8 +33,7 @@ export const buildLogsAction = {
     url.searchParams.set('limit', '-1');
     if (input.ref) url.searchParams.set('name', input.ref);
     const response = await vercelRequest({ http: context.services.http, signal: context.signal, now: Date.now }, url.href, ['read', 'GET']);
-    if (response.status < 200 || response.status >= 300) return fail(response.status === 401 || response.status === 403
-      ? 'deployment_access_denied' : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed');
+    if (response.status < 200 || response.status >= 300) return fail(readDeploymentPlatformKeyRefusalV1(response.status) ?? (response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed'));
     let events: unknown;
     try { events = JSON.parse(new TextDecoder().decode(response.body)); } catch { return fail('provider_response_invalid'); }
     if (!Array.isArray(events)) return fail('provider_response_invalid');

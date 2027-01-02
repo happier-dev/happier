@@ -1,3 +1,4 @@
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetVariablesReadResultV1ProtocolSchema as readOutput,
@@ -124,19 +125,19 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
     method: 'PATCH' | 'PUT' | 'DELETE',
     payload?: unknown,
     contentType = 'application/json',
-  ): Promise<{ ok: true } | { ok: false; code: 'provider_response_invalid' | 'outcome_unknown' | 'provider_request_failed' }> {
+  ): Promise<{ ok: true } | { ok: false; code: 'provider_response_invalid' | 'outcome_unknown' | 'provider_request_failed' | typeof DEPLOYMENT_PLATFORM_KEY_REFUSED }> {
     const reply = await request(pagesIo(context), input.providerIdentity.providerAccountId, path, 'send', ['write', method], payload, contentType)
       .catch((error: unknown) => {
         // A dispatched write outcome must not discard earlier successful ownership.
         // Host admission/custody errors retain their invocation-level semantics.
         if (isPluginError(error) && error.data.failureCause?.phase === 'deployment.provider.send') {
-          if (error.code === 'outcome_unknown') return { code: error.code };
+          if (error.code === 'outcome_unknown' || error.code === DEPLOYMENT_PLATFORM_KEY_REFUSED) return { code: error.code };
           if (typeof error.data.failureCause.httpStatus === 'number') return { code: 'provider_request_failed' as const };
         }
         throw error;
       });
     if ('code' in reply) {
-      const code = reply.code === 'provider_response_invalid' || reply.code === 'outcome_unknown' ? reply.code : 'provider_request_failed';
+      const code = reply.code === DEPLOYMENT_PLATFORM_KEY_REFUSED || reply.code === 'provider_response_invalid' || reply.code === 'outcome_unknown' ? reply.code : 'provider_request_failed';
       return { ok: false, code };
     }
     return { ok: true };
@@ -220,7 +221,7 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
     if (secretOps.length > 0) {
       const outcomes = new Array<
         | { ok: true }
-        | { ok: false; code: 'provider_response_invalid' | 'outcome_unknown' | 'provider_request_failed' }
+        | { ok: false; code: 'provider_response_invalid' | 'outcome_unknown' | 'provider_request_failed' | typeof DEPLOYMENT_PLATFORM_KEY_REFUSED }
         | undefined
       >(secretOps.length);
       let nextIndex = 0;
@@ -323,6 +324,7 @@ function destinationFailure(error: unknown): DestinationFailure {
   if (httpStatus === 409) return 'deployment_conflict';
   switch (error.code) {
     case 'deployment_access_denied':
+    case DEPLOYMENT_PLATFORM_KEY_REFUSED:
     case 'secret_use_client_required':
     case 'secret_missing':
     case 'plugin_secret_custody_unavailable':

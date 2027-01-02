@@ -9,7 +9,7 @@ import type {
     DatabaseTargetsListResultV1,
 } from './database/projections.js';
 import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from './errors.js';
-import { DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DEPLOYMENT_PLATFORM_KEY_REFUSED, DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { PluginJsonSchema } from './identity.js';
 import type { PluginJsonSchemaValidator, ProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { DeploymentTargetContributionV1 as CanonicalDeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
@@ -95,6 +95,13 @@ function hostedRoleSchema(schema: PluginJsonSchema): PluginJsonSchema {
         ...(schema.oneOf ? { oneOf: schema.oneOf.map(hostedRoleSchema) } : {}),
         ...(schema.anyOf ? { anyOf: schema.anyOf.map(hostedRoleSchema) } : {}),
         ...(schema.allOf ? { allOf: schema.allOf.map(hostedRoleSchema) } : {}) };
+}
+
+export { DEPLOYMENT_PLATFORM_KEY_REFUSED } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+
+/** Provider HTTP authentication and permission refusals are separate from Home admission. */
+export function readDeploymentPlatformKeyRefusalV1(status: number | null | undefined): typeof DEPLOYMENT_PLATFORM_KEY_REFUSED | undefined {
+    return status === 401 || status === 403 ? DEPLOYMENT_PLATFORM_KEY_REFUSED : undefined;
 }
 
 /** Response limits are detected after sending the request. A write may already have taken effect. */

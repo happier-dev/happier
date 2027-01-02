@@ -220,7 +220,7 @@ it.each(['set', 'remove'] as const)('retains acknowledged ownership when a recei
         source: { kind: 'value', value: 'plain' } })), remove: operation === 'remove' ? ['BAD'] : [],
       useOurs: [], keepTheirs: [] }, { signal: controller.signal })).resolves.toMatchObject({
       owned: operation === 'remove' ? [existing, acknowledged] : [acknowledged],
-      failures: [{ key: 'BAD', code: 'provider_request_failed' }],
+      failures: [{ key: 'BAD', code: operation === 'remove' ? 'deployment_platform_key_refused' : 'provider_request_failed' }],
     });
     expect(requests.map(request => request.method)).toEqual(operation === 'remove' ? ['GET', 'POST', 'DELETE'] : ['GET', 'POST']);
   } finally { await kit.dispose(); }
@@ -238,7 +238,7 @@ it('retains only successful per-key provenance when the provider explicitly refu
   try {
     const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned: [owned],
       set: [], remove: ['TOKEN'], useOurs: [], keepTheirs: [] });
-    expect(result).toMatchObject({ owned: [owned], failures: [{ key: 'TOKEN', code: 'provider_request_failed' }] });
+    expect(result).toMatchObject({ owned: [owned], failures: [{ key: 'TOKEN', code: 'deployment_platform_key_refused' }] });
     expect(JSON.stringify(result)).not.toContain('private-echo');
   } finally { await kit.dispose(); }
 });
@@ -405,16 +405,16 @@ it('executes planned.remove HTTP mutations concurrently and preserves index-orde
         { key: 'DEL_3', providerId: 'id-3', desiredRevision: 1, providerRevision: '10' },
       ],
       failures: [
-        { key: 'DEL_2', code: 'provider_request_failed' },
-        { key: 'DEL_3', code: 'provider_request_failed' },
+        { key: 'DEL_2', code: 'deployment_platform_key_refused' },
+        { key: 'DEL_3', code: 'deployment_platform_key_refused' },
       ],
     });
   } finally { await kit.dispose(); }
 });
 
 it.each([
-  { status: 401, expectedCode: 'deployment_access_denied' },
-  { status: 403, expectedCode: 'deployment_access_denied' },
+  { status: 401, expectedCode: 'deployment_platform_key_refused' },
+  { status: 403, expectedCode: 'deployment_platform_key_refused' },
   { status: 404, expectedCode: 'deployment_unavailable' },
 ] as const)('preserves typed error code $expectedCode on HTTP $status in variables-read and variables-sync preflight', async ({ status, expectedCode }) => {
   const http = createPluginHttpFixture({ async request() {

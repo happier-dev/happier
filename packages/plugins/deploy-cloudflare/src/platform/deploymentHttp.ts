@@ -1,5 +1,5 @@
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
-import { isPluginError, PluginError, projectDeploymentTargetHttpFailureV1, type DeploymentTargetRoleFailureV1 } from '@happier-dev/plugin-sdk';
+import { readDeploymentPlatformKeyRefusalV1, isPluginError, PluginError, projectDeploymentTargetHttpFailureV1, type DeploymentTargetRoleFailureV1 } from '@happier-dev/plugin-sdk';
 import type { HttpMethod, HttpRequest, HttpService } from '@happier-dev/plugin-sdk/http';
 import { isObject } from '../connectedAccounts/probe.js';
 
@@ -140,10 +140,11 @@ async function send(context: DeploymentContext, input: HttpRequest, intent: Oper
   if (response.status >= 400 && response.status < 500
     || isObject(body) && body.success === false
     || (response.status < 200 || response.status >= 300) && isObject(nativeError)) {
-    throw withActionFailureDiagnostic(new PluginError({ code: response.status === 401 || response.status === 403 ? 'deployment_access_denied'
-      : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', retryable: false, details: { phase },
+    const keyRefusal = readDeploymentPlatformKeyRefusalV1(response.status);
+    throw withActionFailureDiagnostic(new PluginError({ code: keyRefusal
+      ?? (response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed'), retryable: false, details: { phase },
       ...(mutation ? { effectAttempted: true } : {}),
-      failureCause: { phase: `deployment.provider.${phase}`, errorClass: 'Error', errorCode: null, ...(nativeCode === null ? {} : { nativeErrorCode: nativeCode }), httpStatus: response.status } }), { phase: `deployment.cloudflare.provider.${phase ?? 'request'}`, causeKind: response.status === 404 ? 'not_found' : response.status === 401 || response.status === 403 ? 'access_denied' : 'native_failure' });
+      failureCause: { phase: `deployment.provider.${phase}`, errorClass: 'Error', errorCode: null, ...(nativeCode === null ? {} : { nativeErrorCode: nativeCode }), httpStatus: response.status } }), { phase: `deployment.cloudflare.provider.${phase ?? 'request'}`, causeKind: response.status === 404 ? 'not_found' : keyRefusal ? 'access_denied' : 'native_failure' });
   }
   // Preserve acknowledged results even when local cancellation races with the response.
   if (response.status < 200 || response.status >= 300) {
