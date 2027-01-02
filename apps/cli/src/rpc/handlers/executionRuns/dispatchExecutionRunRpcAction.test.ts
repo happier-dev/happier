@@ -7,6 +7,8 @@ import {
   type ExecutionRunPublicState,
 } from '@happier-dev/protocol';
 
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { projectProtectedSessionRunSettings, type ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
@@ -453,7 +455,14 @@ describe('execution-run RPC Action settings provider', () => {
         getForRequest: async (runId, sessionId) => runId === 'calling-run' && sessionId === 'sess_1' ? callingRun : null }),
       context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner',
         guestSessionRequesterAccountId: 'guest', readHomeServerIdentityId: () => 'home',
-        readProtectedRunSettings: async () => projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true }),
+        readProtectedRunSettings: async () => projectProtectedSessionRunSettings({
+          settings: accountSettingsParse({}), settingsWithheld: true,
+          startValues: { defaultsByAgentTargetKey: { [buildBackendTargetKeyV2(helper)]: {
+            v: 2, bindingsByServiceId: {
+              'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'guest-codex' },
+            },
+          } } },
+        }),
         resolveAccountSettings: async () => accountSettingsParse({}) },
       policy: resolveExecutionRunPolicy(),
       isExecutionRunsEnabled: () => true,
@@ -554,7 +563,7 @@ describe('execution-run RPC Action settings provider', () => {
     await expect(run(undefined).execute('execution.run.start', onDefault, caller)).resolves.toMatchObject({ ok: true });
   });
 
-  it('uses the encrypted guest’s lent Claude account and saved model for a helper in their Session', async () => {
+  it.each([undefined, 'agentDefault'] as const)('uses the encrypted guest’s lent Claude account and saved model (%s)', async (childSelection) => {
     const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const agentTargetKey = buildBackendTargetKeyV2(claude);
     const connectedServices = { v: 2, bindingsByServiceId: {
@@ -568,7 +577,8 @@ describe('execution-run RPC Action settings provider', () => {
     }));
     const executor = createExecutionRunRpcActionExecutor({
       manager: createExecutionRunBridgeWithRun({ start }),
-      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'guest',
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner',
+        guestSessionRequesterAccountId: 'guest', readHomeServerIdentityId: () => 'home',
         readProtectedRunSettings: async () => ({ ...projectProtectedSessionRunSettings({
           settings: accountSettingsParse({}), settingsWithheld: true,
           startValues: { providerDefaultModelSelectionsByAgentTargetKeyV1, defaultsByAgentTargetKey },
@@ -576,21 +586,79 @@ describe('execution-run RPC Action settings provider', () => {
       policy: resolveExecutionRunPolicy(),
       isExecutionRunsEnabled: () => true,
     });
-    const request = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault' as const };
-    const caller = { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+    const request = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection, backendTarget: claude };
+    const caller = { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, authority: 'account_automation' as const,
+      actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+      agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+      admittedRestrictedSessionRunStart: {
+        sessionId: request.sessionId, accountId: 'guest', targetKey: agentTargetKey, agentStartAdmission: { workDepth: 1 },
+      },
       callerPermissionMode: 'yolo' as const, causalPermissionAuthority: {
         kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
       }, actionRequestAttributionV1: { requestRef: 'turn-2', requester: { serverId: 'home', accountId: 'guest' },
         persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } };
-    await expect(executor.execute('execution.run.start', request, caller)).resolves.toMatchObject({
-      ok: false, errorCode: 'connected_account_not_lent',
-    });
-    await expect(executor.execute('execution.run.start', { ...request, backendTarget: claude }, caller))
+    await expect(executor.execute('execution.run.start', request, caller))
       .resolves.toMatchObject({ ok: true, result: { runId: 'run_started' } });
     expect(start).toHaveBeenCalledOnce();
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ connectedServices,
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ admittedAccountId: 'guest', connectedServices,
       modelSelection: providerDefaultModelSelectionsByAgentTargetKeyV1[agentTargetKey].ref }), expect.objectContaining({ directLeadSessionCaller: true }));
   });
+
+  it.each(['brokered Team credential', 'source-bound model'] as const)(
+    'inherits the lead’s %s for an encrypted guest’s different-Agent helper with no choice',
+    async (route) => {
+      const backendTarget = { kind: 'backend', backendId: 'claude' } as const;
+      const leadTarget = { kind: 'backend', backendId: 'codex' } as const;
+      const targetKey = buildBackendTargetKeyV2(backendTarget);
+      const agentTargetKey = buildBackendTargetKeyV2(leadTarget);
+      const modelId = 'lead-model';
+      const parent: Extract<ExecutionRunAppliedParentSelection, { status: 'applied' }> = {
+        status: 'applied', backendTarget: leadTarget, modelId, connectedServices: null,
+        ...(route === 'brokered Team credential' ? {
+          teamCredentialModel: { kind: 'team_credential_provider_model', deliveryMode: 'brokered',
+            teamId: 'lead-team', resourceId: 'lead-resource', expectedResourceRevision: 1, agentTargetKey, modelId },
+        } : { modelSelection: { providerConnectionId: ProviderConnectionIdSchema.parse('lead-provider'), agentTargetKey, modelId } }),
+      };
+      const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async (request, caller) => {
+        expect(request.admittedAccountId).toBe('guest');
+        const selected = resolveExecutionRunChildSelection({
+          backendTarget: request.backendTarget ?? backendTarget, lifecycle: 'attached', parent: caller?.appliedSessionSelection,
+          modelId: request.modelId, modelSelection: request.modelSelection, teamCredentialModel: request.teamCredentialModel,
+          connectedServices: request.connectedServices, childSelection: request.childSelection,
+        });
+        expect(selected).toMatchObject({
+          inheritedFromDifferentAgent: true, modelId,
+          ...(parent.teamCredentialModel ? { teamCredentialModel: { ...parent.teamCredentialModel, agentTargetKey: targetKey } }
+            : { modelSelection: { ...parent.modelSelection, agentTargetKey: targetKey } }),
+        });
+        return { runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1 };
+      });
+      const executor = createExecutionRunRpcActionExecutor({
+        manager: createExecutionRunBridgeWithRun({ start, readAppliedRunSelection: async () => parent }),
+        context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner',
+          guestSessionRequesterAccountId: 'guest', readHomeServerIdentityId: () => 'home',
+          readProtectedRunSettings: async () => projectProtectedSessionRunSettings({
+            settings: accountSettingsParse({}), settingsWithheld: true,
+          }),
+        },
+        policy: resolveExecutionRunPolicy(),
+        isExecutionRunsEnabled: () => true,
+      });
+      const request = { ...AGENT_EXECUTION_RUN_START_REQUEST, backendTarget: { kind: 'builtInAgent', agentId: 'claude' } };
+      const outcome = await executor.execute('execution.run.start', request, {
+        ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, authority: 'account_automation',
+        actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller, agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+        admittedRestrictedSessionRunStart: {
+          sessionId: request.sessionId, accountId: 'guest', targetKey, agentStartAdmission: { workDepth: 1 },
+        },
+        callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        actionRequestAttributionV1: { requestRef: 'turn-2', requester: { serverId: 'home', accountId: 'guest' },
+          persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null },
+      });
+      expect(outcome).toEqual(expect.objectContaining({ ok: true, result: expect.objectContaining({ runId: 'run_started' }) }));
+    },
+  );
 
   it('refuses a contributor’s Agent-default Run when only the Session owner’s settings are available', async () => {
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({

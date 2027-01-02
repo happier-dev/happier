@@ -137,6 +137,9 @@ function projectInheritedConnectedServices(
 export const EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE =
     'The Session can’t confirm which model it is running with, so the Run can’t use the same one. Send the Session a message, then start the Run again. A caller that can choose a model may name one instead.';
 
+export const EXECUTION_RUN_INCOMPATIBLE_PARENT_CHOICE_MESSAGE =
+    "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.";
+
 /** Resolves child omissions once, before credential or Provider materialization. */
 export type ExecutionRunChildSelectionInput = Readonly<{
     backendTarget: BackendTargetRefV2Input;
@@ -223,6 +226,13 @@ export function resolveExecutionRunChildSelection(input: ExecutionRunChildSelect
     }
 }
 
+export function canInheritExecutionRunParentRouteAcrossAgents(parent: ExecutionRunAppliedParentSelection | undefined): parent is Extract<ExecutionRunAppliedParentSelection, { status: 'applied' }> {
+    if (parent?.status !== 'applied') return false;
+    return parent.teamCredentialModel
+        ? parent.teamCredentialModel.deliveryMode !== 'direct'
+        : !!parent.modelSelection && isSessionModelRefSourceBound(parent.modelSelection);
+}
+
 function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectionInput): ResolvedExecutionRunChildSelection {
     const { modelSelection: selection, modelId } = resolveExecutionRunModelInput(input);
     const teamCredentialModel = input.teamCredentialModel
@@ -269,7 +279,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         }
         if (parent?.backendTarget && !areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget)) {
             throw childSelectionRefusal('execution_run_child_choice_required',
-                "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.");
+                EXECUTION_RUN_INCOMPATIBLE_PARENT_CHOICE_MESSAGE);
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
             describeSessionSelectionUnavailableV1('the Run', parent?.failureCause),
@@ -319,9 +329,9 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             "Choose an account for this Run, or leave the model as it is. Its starter's shared account works only with the starter's model.");
     }
     const inheritedModel = parent.modelSelection;
-    if (!sameAgent && !inheritedTeam && !(inheritedModel && isSessionModelRefSourceBound(inheritedModel)) && !modelId) {
+    if (!sameAgent && !canInheritExecutionRunParentRouteAcrossAgents(parent) && !modelId) {
         throw childSelectionRefusal('execution_run_child_choice_required',
-            "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.");
+            EXECUTION_RUN_INCOMPATIBLE_PARENT_CHOICE_MESSAGE);
     }
     const resolvedModelId = modelId ?? parentModelId ?? undefined;
     const agentTargetKey = sameAgent && parentModelTargetKey

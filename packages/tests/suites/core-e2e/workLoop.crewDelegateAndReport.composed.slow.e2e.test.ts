@@ -1195,41 +1195,38 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const named = prepareActionCompletionV1(completion, await nativeAction(leadId, actionId, {
       ...codexInput, crewRowId: reviewer.rowId,
     }, requester));
-    expect(ordinary).toMatchObject({
-      kind: 'failed',
-      errorCode: 'connected_account_not_lent',
-      error: "Your default AI account for Codex isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there.",
-      noRunsLaunched: true,
-      value: {
-        delegates: [],
-        perEngineOutcome: [{
-          key: codexKey,
-          outcome: 'launch_failed',
-          errorCode: 'connected_account_not_lent',
-          effectAttempted: false,
-          details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
-        }],
-      },
-    });
-    // A named retained Crew row still needs an explicit choice for a different Agent.
-    expect(named).toMatchObject({
-      kind: 'failed',
-      errorCode: 'execution_run_child_choice_required',
-      error: "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.",
-      noRunsLaunched: true,
-      value: {
-        delegates: [],
-        perEngineOutcome: [{
-          key: codexKey,
-          outcome: 'launch_failed',
-          errorCode: 'execution_run_child_choice_required',
-          details: {
-            childChoice: { agentTargetKey: codexKey, parentRouteCompatibility: 'incompatible' },
-            executionRunStart: { v: 1, runCreation: 'noRunCreated' },
-          },
-        }],
-      },
-    });
+    for (const result of [ordinary, named]) {
+      expect(result).toMatchObject({ kind: 'failed', errorCode: 'execution_run_child_choice_required',
+        error: "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.", noRunsLaunched: true });
+    }
+    expect(ordinary).toMatchObject({ value: { delegates: [], perEngineOutcome: [{ outcome: 'launch_failed',
+      details: { childChoice: { agentTargetKey: codexKey, parentRouteCompatibility: 'incompatible' } } }] } });
+    const namedAccount = {
+      ...codexInput,
+      modelId: 'gpt-5.3-codex',
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'private-codex' },
+      } },
+    };
+    for (const selector of [{ backendTargetKeys: [codexKey] }, { crewRowId: reviewer.rowId }]) {
+      const result = await nativeAction(leadId, actionId, { ...namedAccount, ...selector }, requester);
+      const explicit = prepareActionCompletionV1(completion, result);
+      if (explicit.kind === 'failed') {
+        expect(explicit).toMatchObject({ errorCode: 'connected_account_not_lent', noRunsLaunched: true });
+        continue;
+      }
+      const runId = readDelegateRun(result);
+      await waitFor(async () => {
+        const { run } = ExecutionRunGetResponseSchema.parse(succeeded(await requester.execute('execution.run.get', {
+          sessionId: leadId, runId,
+        }), 'execution.run.get'));
+        if (run.status === 'running') return false;
+        expect(run).toMatchObject({ status: 'failed', error: {
+          code: 'connected_account_not_lent', inputDispatch: 'not_attempted',
+        } });
+        return true;
+      }, { context: 'the Run refuses an account that was not lent to the Session', timeoutMs: turnWaitMs, failFast: true });
+    }
     expect(await readFakeCodexAppServerRequestLog(codexLog)).toHaveLength(requestsBefore.length);
 
     const delegate = await nativeAction(leadId, actionId, { sessionId: leadId, crewRowId: builder.rowId,

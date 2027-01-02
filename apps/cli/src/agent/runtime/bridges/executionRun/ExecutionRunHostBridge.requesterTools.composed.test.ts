@@ -2007,6 +2007,10 @@ it.each(helperSignInCases)('starts a helper on the new Session sign-in: $title',
         if (choice === 'guest') {
           // Carrying a guest's default belongs to requester qualification; there is no loan in this fixture.
           expect(reply.isError, reply.text).toBe(true);
+          expect(JSON.parse(reply.text)).toMatchObject({
+            errorCode: 'execution_run_child_choice_required',
+            error: expect.stringContaining('Choose a model and an account for this Run.'),
+          });
           expect(materialized).toEqual([]);
           expect(opened).toEqual([]);
           return;

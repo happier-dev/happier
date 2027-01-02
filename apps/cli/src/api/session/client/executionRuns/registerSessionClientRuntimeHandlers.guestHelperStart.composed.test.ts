@@ -23,7 +23,10 @@ const admittedRestrictedSessionRunStart = {
 } as const satisfies AdmittedRestrictedSessionRunStartV1;
 
 /** A guest's Session as it runs on somebody's computer: the computer's sign-in, no sign-in and no settings of the guest. */
-async function startHelper(answer: (request: AgentRuntimeDaemonServiceRequestV1) => unknown): Promise<unknown> {
+async function startHelper(
+    answer: (request: AgentRuntimeDaemonServiceRequestV1) => unknown,
+    childSelection?: 'agentDefault',
+): Promise<unknown> {
     return await withTempDir('happier-guest-helper-start-', async (directory) => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
         vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -55,7 +58,7 @@ async function startHelper(answer: (request: AgentRuntimeDaemonServiceRequestV1)
         }));
         try {
             return await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-                sessionId, intent: 'delegate', backendTarget, childSelection: 'agentDefault', instructions: 'Do this',
+                sessionId, intent: 'delegate', backendTarget, childSelection, instructions: 'Do this',
                 permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
             }, { localActionContext: {
                 surface: 'agent', authority: 'account_automation', actionRequestId: 'helper-request',
@@ -72,15 +75,15 @@ async function startHelper(answer: (request: AgentRuntimeDaemonServiceRequestV1)
     });
 }
 
-it('starts a guest’s helper on what the guest brought for exactly that Agent', async () => {
+it.each([undefined, 'agentDefault'] as const)('asks for a choice when a guest has no lent default (%s)', async (selection) => {
     const demands: unknown[] = [];
     const started = await startHelper((request) => {
         if (request.operation.kind === 'admitted_facts.read') demands.push(request.operation.demand);
         // The guest brought no AI account for this Agent, so the answer shows that their own choices decided.
         return { ok: true, result: { kind: 'admitted_facts', facts: { kind: 'execution_run_settings',
             settings: projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true }) } } };
-    });
-    expect(started).toMatchObject({ ok: false, errorCode: 'connected_account_not_lent' });
+    }, selection);
+    expect(started).toMatchObject({ ok: false, errorCode: 'execution_run_child_choice_required' });
     expect(demands).toEqual([{ kind: 'execution_run_settings', admittedRestrictedSessionRunStart }]);
 });
 

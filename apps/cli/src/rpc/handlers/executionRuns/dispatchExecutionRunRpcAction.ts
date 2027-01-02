@@ -1,6 +1,6 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { canInheritExecutionRunParentRouteAcrossAgents, EXECUTION_RUN_INCOMPATIBLE_PARENT_CHOICE_MESSAGE, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
@@ -32,7 +32,7 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { readRetainedCrewRunSetupV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { projectExecutionRunChildChoiceV1, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -929,10 +929,49 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const usesRequesterCustody = !restrictedStart && usesAttachedAgentDefault && (requesterBinding !== undefined
         || !!turnRequester && (turnRequester.accountId !== params.context.runtimeAccountId || turnRequester.serverId !== hostHomeId)
         || requesterUnidentified);
-      if (usesRequesterCustody && (!requesterBinding
+      const requesterDefaultUnavailable = usesRequesterCustody && (!requesterBinding
         || (requesterUnidentified && requesterBinding.accountId === params.context.runtimeAccountId)
-        || (turnRequester && (turnRequester.accountId !== requesterBinding.accountId || turnRequester.serverId !== requesterBinding.serverIdentityId)))) {
-        return beforeStart(runDefaultAccountNotLent(backendId));
+        || (turnRequester && (turnRequester.accountId !== requesterBinding.accountId || turnRequester.serverId !== requesterBinding.serverIdentityId)));
+      // Both an ordinary helper and an opened Crew row use the guest's choice for this Agent.
+      const sessionAgent = agentStart?.baseline.configuration?.agentTarget
+        ?? (appliedSessionSelection?.status === 'applied' ? appliedSessionSelection.backendTarget : undefined);
+      const helperTarget = readBackendTargetKeyV2(parsed.data.runnerAgentTarget ?? backendTarget);
+      const differentGuestHelper = restrictedStart ? !restrictedStart.inheritsSessionAgent
+        : directLeadSessionCaller && sessionAgent !== undefined && helperTarget !== null
+          && readBackendTargetKeyV2(sessionAgent) !== helperTarget;
+      const guestHelperWithoutChoice = differentGuestHelper
+        && (parsed.data.intent === 'delegate' || parsed.data.intent === 'agent')
+        && parsed.data.modelId === undefined && parsed.data.modelSelection === undefined
+        && parsed.data.teamCredentialModel === undefined && parsed.data.connectedServices === undefined
+        && parsed.data.connectedServicesDefaultServiceIds === undefined;
+      const protectedDefault = !restrictedStart?.inheritsSessionAgent && invocation?.protectedSettings?.settingsWithheld && !usesRequesterCustody
+        && sessionId !== null && !parsed.data.resumeHandle
+        && (guestHelperWithoutChoice || startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data));
+      const effectiveTarget = protectedDefault ? helperTarget : null;
+      const lentDefault = effectiveTarget ? invocation?.protectedSettings?.defaultsByAgentTargetKey?.[effectiveTarget] : undefined;
+      const protectedAgentId = effectiveTarget ? resolveExecutionRunRuntimeBackendId(effectiveTarget) : undefined;
+      if (sessionId !== null && helperTarget && guestHelperWithoutChoice
+        && (requesterDefaultUnavailable || protectedDefault && !lentDefault)) {
+        // Only this Session's Agent can use its already applied route. Other requesters and
+        // child Runs use the bridge's own parent and requester selection.
+        const canUseSessionSelection = !requesterDefaultUnavailable && nativeRequester === undefined && !callingRun;
+        const parent = canUseSessionSelection
+          ? appliedSessionSelection ?? await params.manager.readAppliedRunSelection?.(sessionId, actionOptions?.signal)
+          : undefined;
+        if (parsed.data.childSelection === 'agentDefault' || !canInheritExecutionRunParentRouteAcrossAgents(parent)) {
+          return beforeStart({ ok: false, errorCode: 'execution_run_child_choice_required',
+            error: EXECUTION_RUN_INCOMPATIBLE_PARENT_CHOICE_MESSAGE,
+            details: { childChoice: projectExecutionRunChildChoiceV1({
+              agentTargetKey: helperTarget,
+              parentModelSelection: readExecutionRunParentChoiceModel(parent),
+              parentRouteCompatibility: 'incompatible',
+            }) },
+          });
+        }
+        appliedSessionSelection = parent;
+      } else if (requesterDefaultUnavailable
+        || protectedAgentId && !lentDefault && resolveCatalogAgentConnectedAccountServiceIds(protectedAgentId).length > 0) {
+        return beforeStart(runDefaultAccountNotLent(requesterDefaultUnavailable ? backendId : protectedAgentId));
       }
       let accountSettings: Record<string, unknown> | null;
       try {
@@ -941,14 +980,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : invocation?.protectedSettings ?? (brokeredSessionRequester ? null : await params.context.resolveAccountSettings?.() ?? null);
       } catch (error) {
         return beforeStart(executionRunSetupFailure(error), error);
-      }
-      const protectedDefault = !restrictedStart?.inheritsSessionAgent && invocation?.protectedSettings?.settingsWithheld && !usesRequesterCustody
-        && sessionId !== null && !parsed.data.resumeHandle && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data);
-      const effectiveTarget = protectedDefault ? readBackendTargetKeyV2(parsed.data.runnerAgentTarget ?? backendTarget) : null;
-      const lentDefault = effectiveTarget ? invocation?.protectedSettings?.defaultsByAgentTargetKey?.[effectiveTarget] : undefined;
-      const protectedAgentId = effectiveTarget ? resolveExecutionRunRuntimeBackendId(effectiveTarget) : undefined;
-      if (protectedAgentId && !lentDefault && resolveCatalogAgentConnectedAccountServiceIds(protectedAgentId).length > 0) {
-        return beforeStart(runDefaultAccountNotLent(protectedAgentId));
       }
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
