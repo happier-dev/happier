@@ -1849,7 +1849,7 @@ it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-correspondence-rep
   if (mode === 'lost-claim' || mode === 'lost-correspondence-reply') {
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness,
       acceptedEnvelope, signal: interrupted.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
-    expect(rowFor(kit, 'launch')?.lifecycle).toBe(mode === 'lost-claim' ? 'pending' : 'running');
+    expect(rowFor(kit, 'launch')?.lifecycle).toBe(mode === 'lost-claim' ? 'admitting' : 'running');
     const execution = openRowProgress(kit, rowFor(kit, 'launch')!).execution;
     if (mode === 'lost-claim') expect(execution).toBeUndefined();
     else expect(execution).toMatchObject({ kind: 'action', actionId: 'session.spawn_new', output: { operation: { state: 'running' } } });

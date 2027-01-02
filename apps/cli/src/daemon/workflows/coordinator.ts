@@ -7599,7 +7599,11 @@ async function executeStepBlockOnTarget(
       await context.deps.waitForNewWorkAdmission?.(context.signal);
       assertWorkflowAbortSignal(context);
     };
-    if (boundedSessionStep && preparedStep?.freshSession && !rejoining) await beforeInputAdmission();
+    // A fresh Session can start before its first input. Record admission
+    // before startup, including prompt steps without a Run work-place limit.
+    if (preparedStep?.freshSession && !rejoining && (boundedSessionStep || step.inputMode !== 'none')) {
+      await beforeInputAdmission();
+    }
     const defaultWorkspaceOwner = await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
     const sessionCreationKey = admitted.workspace?.sessionCreationKey ?? (preparedStep?.freshSessionWorkspace
       ? readWorkflowStepSessionCreationKey(context.runId, admitted.recordId) : undefined);

@@ -2,7 +2,9 @@ import './composedWorkflowHarnessCases.composed.testkit';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
-import { currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionInputBoundary, sessionReadiness, step, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
+import { accountId, currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionInputBoundary, sessionReadiness, step, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
+import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
+import { createWorkflowRunRecoveryReader } from './recovery';
 import { describe, expect, it } from 'vitest';
 import { type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
@@ -159,8 +161,61 @@ describe('composed practical large Run without invented limits', () => {
 });
 
 
+function recoverStoppedRun(kit: ReturnType<typeof createWorkflowRunStorageTestkit>, trigger: 'control' | 'reconnect') {
+  const reconcileInvocation = createWorkflowInvocationRecoveryObserver({
+    credentials: { token: 'token', encryption: null },
+    machineId,
+    actionExecutor: { execute: async () => { throw new Error('unexpected_native_action'); } },
+    nativeActionOperations: {
+      findStartup: async () => ({ kind: 'absent' }),
+      findSession: async () => null,
+      get: async () => { throw new Error('unexpected_native_operation'); },
+      wait: async () => { throw new Error('unexpected_native_wait'); },
+      cancel: async () => { throw new Error('unexpected_native_cancel'); },
+    },
+  });
+  return createWorkflowRunRecoveryReader({
+    accountId, machineId, reconcileInvocation,
+    storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+      ? { candidates: [{ run: kit.run(), parentAttempt: 0 }] }
+      : kit.execute(operation, options) },
+    resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
+  })(trigger);
+}
+
 describe('admitted Run places', () => {
-  it('restarts an inputless fresh Session when its place was saved before startup', async () => {
+  it('records admission before an uncapped fresh Session starts', async () => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [step('fresh', { execution: { conversation: { kind: 'fresh' } } })],
+    };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const daemon = new AbortController();
+    const interruption = new WorkflowRuntimeInterruption();
+    const reachedStartup = Promise.withResolvers<string>();
+    const run = workflowDaemonProcess({
+      directory, storage: kit,
+      sessionStartup: async () => {
+        reachedStartup.resolve(rowFor(kit, 'fresh')!.lifecycle);
+        daemon.abort(interruption);
+        throw interruption;
+      },
+    })({ runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: currentness,
+      acceptedEnvelope, signal: daemon.signal });
+    await expect(run).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    expect(await Promise.race([reachedStartup.promise, run.catch(() => 'did not reach Session startup')])).toBe('admitting');
+  });
+
+  it.each([
+    { interruptAt: 'admitting', next: 'resume', expected: 'completed' },
+    { interruptAt: 'admitting', next: 'stop', expected: 'outcome_uncertain' },
+    { interruptAt: 'pending', next: 'stop', expected: 'cancelled' },
+  ] as const)('handles an inputless fresh Session interrupted at $interruptAt ($next)', async ({
+    interruptAt, next, expected,
+  }) => {
     const directory = await projectDirectory();
     const runId = randomUUID();
     const definition: WorkflowDefinitionV1 = {
@@ -180,8 +235,8 @@ describe('admitted Run places', () => {
     };
     const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation, options?: { signal?: AbortSignal }) => {
       const result = await kit.execute(operation, options);
-      if (operation.operation === 'invocations.fact' && operation.lifecycle === 'admitting'
-        && operation.invocationId === rowFor(kit, 'fresh')?.id) {
+      if (operation.operation === (interruptAt === 'pending' ? 'invocations.admit' : 'invocations.fact')
+        && rowFor(kit, 'fresh')?.lifecycle === interruptAt) {
         const interruption = new WorkflowRuntimeInterruption();
         interrupted.abort(interruption);
         throw interruption;
@@ -192,9 +247,19 @@ describe('admitted Run places', () => {
     await expect(workflowDaemonProcess({ directory, storage })({ ...claim, signal: interrupted.signal }))
       .rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
     const reserved = rowFor(kit, 'fresh')!;
-    expect(reserved.lifecycle).toBe('admitting');
+    expect(reserved.lifecycle).toBe(interruptAt);
     expect(openRowProgress(kit, reserved).execution).toBeUndefined();
     expect(launches).toHaveLength(0);
+
+    if (next === 'stop') {
+      await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+        .resolves.toMatchObject({ intent: 'cancel_requested' });
+      expect(rowFor(kit, 'fresh')?.lifecycle).toBe('cancel_requested');
+      await recoverStoppedRun(kit, 'reconnect');
+      expect(rowFor(kit, 'fresh')).toMatchObject({ id: reserved.id, lifecycle: expected });
+      expect(launches).toHaveLength(0);
+      return;
+    }
 
     await kit.execute({ operation: 'transition', runId, parentAttempt: 1, accountCurrentness: currentness,
       expectedRevision: kit.run().revision, state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
@@ -204,10 +269,10 @@ describe('admitted Run places', () => {
     })).resolves.toMatchObject({ state: 'succeeded' });
     expect(launches).toHaveLength(1);
     expect(sessionInput.enqueue).not.toHaveBeenCalled();
-    expect(rowFor(kit, 'fresh')).toMatchObject({ id: reserved.id, lifecycle: 'completed' });
+    expect(rowFor(kit, 'fresh')).toMatchObject({ id: reserved.id, lifecycle: expected });
   });
 
-  it.each(['release', 'restart', 'stop', 'pause', 'existing', 'worktree'] as const)(
+  it.each(['release', 'restart', 'stop', 'stop while offline', 'pause', 'existing', 'worktree'] as const)(
     'holds two of four Agent steps at capacity (%s)', async mode => {
       const runId = randomUUID();
       const directory = await projectDirectory();
@@ -314,10 +379,22 @@ describe('admitted Run places', () => {
           // The source checkout and the two working branches have worktrees.
           expect(git(['worktree', 'list', '--porcelain']).match(/^worktree /gm)).toHaveLength(3);
         }
-        if (mode === 'stop') {
-          kit.requestControl('cancel_requested');
-          firstDaemon.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
-          await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+        if (mode === 'stop' || mode === 'stop while offline') {
+          if (mode === 'stop while offline') {
+            firstDaemon.abort(new WorkflowRuntimeInterruption());
+            await expect(running).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+          }
+          await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+            .resolves.toMatchObject({ intent: 'cancel_requested' });
+          expect(waitingOrder.map(label => rowFor(kit, label)?.lifecycle)).toEqual([
+            'cancel_requested', 'cancel_requested',
+          ]);
+          if (mode === 'stop') {
+            firstDaemon.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+            await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+          }
+          await recoverStoppedRun(kit, mode === 'stop' ? 'control' : 'reconnect');
+          expect(waitingOrder.map(label => rowFor(kit, label)?.lifecycle)).toEqual(['cancelled', 'cancelled']);
           expect(turns).toHaveLength(2);
           expect(launches).toHaveLength(2);
           return;
