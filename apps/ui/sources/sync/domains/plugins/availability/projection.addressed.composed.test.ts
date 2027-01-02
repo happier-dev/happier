@@ -77,7 +77,8 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
         const { origin, pathname } = new URL(String(url));
         const isAddressed = origin === addressedUrl;
         if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
-            features: { plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
+            // Without Workflows the App prepares no automation list, which would keep its own demand on both Homes.
+            features: { workflows: { enabled: false }, plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
             capabilities: { serverIdentity: { serverIdentityId: isAddressed
                 ? 'srv_app_availability_addressed' : 'srv_app_availability_focused' } },
         }));
