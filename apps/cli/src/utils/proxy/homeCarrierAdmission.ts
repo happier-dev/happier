@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { isAxiosError } from 'axios';
 
 import { ConfiguredHomeGatewayRefusal, HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
-import { InvalidHomeProxyConfigurationError } from './resolveProxyForUrl';
+import { InvalidHomeProxyConfigurationError } from './invalidHomeProxyConfigurationError';
 
 /** Marks a request to this process's own Home carrier listener. The listener removes it before forwarding. */
 export const HOME_CARRIER_ADMISSION_HEADER = 'x-happier-home-carrier-admission';
