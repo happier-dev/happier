@@ -1623,13 +1623,14 @@ export function useSessionComposerController({
     }, [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.inputs?.pluginUiProjection, daemonMergedProjection.phase,
         isActiveComposerPresentationCurrent, machineId, readSurfacePresented, sessionRouteServerId]);
     composerDropReferenceHostRef.current = composerDropReferenceHost;
+    // Pieces stay drawn and sendable while another pane, such as the file beside the chat, is the active one.
     const isSessionComposerPluginScopeCurrent = React.useCallback(() => (
         composerPresentationMountedRef.current
         && composerRefV1Key(activeComposerRefRef.current)
             === composerRefV1Key(activeComposerRef)
-        && readSurfaceFocused()
+        && readSurfacePresented()
         && (composerPresentationAccountLifetime === null || composerPresentationAccountLifetime.isCurrent())
-    ), [activeComposerRef, composerPresentationAccountLifetime, readSurfaceFocused]);
+    ), [activeComposerRef, composerPresentationAccountLifetime, readSurfacePresented]);
     const openSessionComposerControlAction = React.useCallback((input: Readonly<{
         controller: PluginContributedActionController;
         action: PluginContributionIdentityV1;
@@ -5773,10 +5774,10 @@ export function useSessionComposerController({
         && !isEncryptedSessionLocked
         // Register only the input presentation that the render branch actually mounts.
         && (embedded === null || (embedded.composer !== 'none' && (!isReadOnly || embeddedComposerControlsOnly)));
-    const readWorkStartDefaultsDemand = () => shouldShowInput && !isReadOnly && !embedded && readSurfacePresented();
-    const workStartDefaultsDemanded = React.useSyncExternalStore(
-        presence.subscribe, readWorkStartDefaultsDemand, readWorkStartDefaultsDemand,
-    );
+    // A message that comes back into view is drawn again, so its pieces return without a press or a key.
+    const readInputPresented = () => shouldShowInput && readSurfacePresented();
+    const inputPresented = React.useSyncExternalStore(presence.subscribe, readInputPresented, readInputPresented);
+    const workStartDefaultsDemanded = inputPresented && !isReadOnly && !embedded;
     const workStartWorkspace = useSessionAcceptedWorkspaceRef(workStartDefaultsDemanded ? sessionId : null, sessionAccountScope);
     const workStartProjectSelection = useProjectSessionDefaultsSelection(workStartWorkspace,
         sessionAccountScope?.serverId, session.projectKey);

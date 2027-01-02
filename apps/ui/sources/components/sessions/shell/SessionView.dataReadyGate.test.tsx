@@ -1532,7 +1532,10 @@ describe('SessionView (data ready gating)', () => {
         ]));
     });
 
-    it('mounts exact admitted attachment display and preview surfaces through the one physical host', async () => {
+    it.each([
+        { place: 'page', presentation: undefined },
+        { place: 'pane of another page', presentation: { kind: 'embedded', composer: 'auto' } as const },
+    ])('mounts exact admitted attachment display and preview surfaces through the one physical host ($place)', async ({ presentation }) => {
         const attachment: ComposerAttachmentDraftV1 = {
             v: 1 as const,
             instanceId: 'issue-42',
@@ -1651,16 +1654,46 @@ describe('SessionView (data ready gating)', () => {
         };
         const { SessionView } = await sessionViewModulePromise;
 
-        await renderScreen(
+        const session = (shown: Readonly<{ focused: boolean; visible: boolean }>) => (
             <AppPaneProvider>
-                <SessionView routeServerId={account.home.id} id="s1" />
-            </AppPaneProvider>,
+                <SessionView routeServerId={account.home.id} id="s1" presentation={presentation}
+                    surfaceFocusedOverride={shown.focused} surfaceVisibleOverride={shown.visible} />
+            </AppPaneProvider>
         );
+        const screen = await renderScreen(session({ focused: true, visible: true }));
+        const show = (shown: Readonly<{ focused: boolean; visible: boolean }>) => (
+            screen.update(<InjectedAuthProvider credentials={account.credentials}>{session(shown)}</InjectedAuthProvider>));
+        const message = () => {
+            const props = agentInputPropsSpy.mock.calls.at(-1)![0] as {
+                attachmentRowItems: readonly Readonly<{ key: string; kind?: string }>[]; hasSendableAttachments: boolean;
+            };
+            return { pieces: props.attachmentRowItems.filter((item) => item.key.startsWith('composer-attachment:')).map((item) => item.kind),
+                sendable: props.hasSendableAttachments };
+        };
+        expect(message()).toEqual({ pieces: ['surface'], sendable: true });
+
+        // The file beside the chat becomes the active pane, and the message is drawn again.
+        await show({ focused: false, visible: true });
+        await act(async () => {
+            (agentInputPropsSpy.mock.calls.at(-1)![0] as { onChangeText(text: string): void }).onChangeText('The third price should be 19');
+        });
+        expect(message()).toEqual({ pieces: ['surface'], sendable: true });
+
+        // The file covers the chat, and a second piece comes from there. Back in the chat both are there at once.
+        await show({ focused: false, visible: false });
+        await act(async () => {
+            writeSessionDraftValue({ serverId: account.home.id, accountId: 'account-1' }, 's1', 'structuredInput.composerAttachments',
+                [attachment, { ...attachment, instanceId: 'issue-43', key: '43', value: { issueId: 43 } }]);
+        });
+        expect(message().pieces).not.toContain('surface');
+        await show({ focused: false, visible: true });
+        expect(message()).toEqual({ pieces: ['surface', 'surface'], sendable: true });
 
         const attachmentSurface = agentInputPropsSpy.mock.calls
             .flatMap(([props]) => (
                 (props as { attachmentRowItems?: readonly unknown[] }).attachmentRowItems ?? []
             ))
+            .reverse()
             .find((item): item is Readonly<{
                 kind: 'surface';
                 key: string;
