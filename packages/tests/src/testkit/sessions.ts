@@ -492,7 +492,10 @@ export type SessionV2 = {
 
 export type SessionV2ListRow = V2SessionListRow;
 
-export type SessionV2ById = SessionV2 & Record<string, unknown>;
+export type SessionV2ById = SessionV2 & Readonly<{
+  pendingActivationAuthorization?: Readonly<{ requestId?: string }> | null;
+  pendingActivationFailureDetails?: Readonly<{ reason?: string }> | null;
+}> & Record<string, unknown>;
 
 function parseSessionV2Common(value: unknown, context: string): SessionV2 {
   if (!isRecord(value)) throw new Error(`Invalid v2 session row shape (${context})`);

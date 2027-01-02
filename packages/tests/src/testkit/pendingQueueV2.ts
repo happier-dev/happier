@@ -11,6 +11,7 @@ export type PendingQueueV2Row = {
   discardedAt?: number | null;
   discardedReason?: string | null;
   authorAccountId?: string | null;
+  deliveryStatus?: unknown;
 };
 
 export async function enqueuePendingQueueV2(params: {

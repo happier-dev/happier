@@ -1910,7 +1910,7 @@ it('settles the exact e2ee guest ordinary Send after Full returns', async () => 
           { timeoutMs: 65_000, context: 'the guest sees the answer to the new App input' });
         expect(delivered()).toMatchObject({ localId });
         const logged = (await readFakeClaudeLogEvents(agent.logPath))
-          .filter(event => event.type === 'sdk_stdin' && (event.userText ?? event.userTextPreview ?? '').includes(message));
+          .filter(event => event.type === 'sdk_stdin' && String(event.userText ?? event.userTextPreview ?? '').includes(message));
         expect(logged).toHaveLength(1);
       } finally { db.close(); }
     } finally { page.close(); }
