@@ -179,6 +179,9 @@ export function readVoiceSendFailurePresentation(result: unknown): Readonly<{ ex
     return explanation ? { explanation, notSent: failure.effectAttempted !== true } : null;
   }
   const details = record(failure.details);
+  if (errorCode === 'target_unavailable' && failure.effectAttempted === false && details?.reason === 'reviewed_picture_changed') {
+    return { explanation: t('approvals.conflictFailure'), notSent: true };
+  }
   if (typeof details?.explanation !== 'string') return null;
   return { explanation: details.explanation,
     notSent: failure.effectAttempted === false && details.reason === 'held_item_unavailable' };

@@ -40,6 +40,7 @@ type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source'];
 // The bare code sounds like an unreachable Session; the reason says what is missing.
 const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
     details: { reason: 'held_item_unavailable' } } as const;
+const reviewedPictureChanged = { ...unavailable, details: { reason: 'reviewed_picture_changed' } } as const;
 const noSendablePicture = { ...unavailable, details: { ...unavailable.details,
     explanation: "There is no requested or marked picture to send. If you mean the last recording, ask to send that." } } as const;
 
@@ -61,7 +62,7 @@ async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldF
     const marked = held.person.marks.length > 0 || !!held.person.crop;
     const image = await renderHeldComputerAttachment(held, uri);
     if (!image.ok) return unavailable;
-    const refusal = () => privateEntry.aborted ? unavailable : review.isCurrent() ? null : noSendablePicture;
+    const refusal = () => privateEntry.aborted ? unavailable : review.isCurrent() ? null : reviewedPictureChanged;
     return { ok: true, label: marked ? t('voicePresence.heldPicture.marked') : t('voicePresence.heldPicture.screen'), refusal,
         source: { kind: 'memory', bytes: image.png, name: marked ? 'Marked picture.png' : 'Picture.png', mimeType: 'image/png' } };
 }

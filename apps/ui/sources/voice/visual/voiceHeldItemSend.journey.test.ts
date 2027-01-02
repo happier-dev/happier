@@ -999,7 +999,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(upload).toHaveBeenCalledTimes(uploads);
         expect(held.received).toHaveLength(uploads);
         if (!uploads) {
-            expect(ending).toEqual({ text: expect.stringContaining('held_item_unavailable'), continues: false });
+            expect(ending).toEqual({ text: expect.stringContaining('reviewed_picture_changed'), continues: false });
             held.told.splice(0);
             expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
                 .toMatchObject({ ok: true, result: { status: 'captured' } });
@@ -1706,8 +1706,9 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         installImageAnnotationCanvasBoundary();
         const direct = await held.send({ kind: 'picture' });
         expect(direct).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'held_item_unavailable' } });
-        const explanation: unknown = direct.details?.explanation;
-        if (typeof explanation !== 'string') throw new Error('Expected the direct picture refusal to explain why it could not send');
+        const noPictureExplanation: unknown = direct.details?.explanation;
+        if (typeof noPictureExplanation !== 'string') throw new Error('Expected the direct picture refusal to explain why it could not send');
+        const explanation = t('approvals.conflictFailure');
 
         expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
             .toMatchObject({ ok: true, result: { status: 'captured' } });
@@ -1729,7 +1730,9 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             expect(held.received).toEqual([]);
             expect.soft(screen.getTextContent()).toContain(t('session.askRecord.notSent'));
             expect.soft(screen.getTextContent()).toContain(explanation);
+            expect.soft(screen.getTextContent()).not.toContain(noPictureExplanation);
             expect.soft(ending).toEqual({ text: expect.stringContaining(explanation), continues: false });
+            expect.soft(ending).not.toEqual({ text: expect.stringContaining(noPictureExplanation), continues: false });
             expect(screen.findByTestId('voice-waiting-approval-approve')).toBeNull();
             await screen.pressByTestIdAsync('voice-waiting-approval-dismiss');
             expect(screen.findByTestId('voice-waiting-approval')).toBeNull();
