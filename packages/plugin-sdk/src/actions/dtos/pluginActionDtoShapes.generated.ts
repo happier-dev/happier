@@ -2825,6 +2825,11 @@ export type ActionDtoShape_09852f50a58aa403 = [
         installationXWingPublicKey?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_098d77524a898fb4 = [
+    {
+        plan: ActionDtoShape_79d57569834c7156;
+    }
+][0];
 export type ActionDtoShape_099a656ab29a7ee4 = [
     {
         value: JsonValue;
@@ -3476,23 +3481,6 @@ export type ActionDtoShape_0bf22aca990abf6a = [
         done: number;
         total: number;
         label?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_0bf6d5dadc189a0c = [
-    {
-        id: string;
-        title: string;
-        details?: string | undefined;
-        howTested?: string | undefined;
-        parts?: string[] | undefined;
-        agent?: ActionDtoShape_db8085eb7e3c408b;
-        blockedBy?: string[] | undefined;
-        baseFromTaskId?: string | undefined;
-        milestoneId?: string | undefined;
-        work?: ActionDtoShape_485117aca606bacc;
-        endedAttempt?: ActionDtoShape_eb8c7681a786de10;
-        representedBy?: ActionDtoShape_0a97716cfaac465c;
-        about?: ActionDtoShape_6ab95c9fdd88ec7a;
     }
 ][0];
 export type ActionDtoShape_0bf7b07163266458 = [
@@ -27604,6 +27592,24 @@ export type ActionDtoShape_6307b5d4032d7cf3 = [
         defaultSize?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
     }
 ][0];
+export type ActionDtoShape_630dbc089c7eed5b = [
+    {
+        id: string;
+        title: string;
+        details?: string | undefined;
+        howTested?: string | undefined;
+        parts?: string[] | undefined;
+        agent?: ActionDtoShape_db8085eb7e3c408b;
+        blockedBy?: string[] | undefined;
+        baseFromTaskId?: string | undefined;
+        milestoneId?: string | undefined;
+        work?: ActionDtoShape_485117aca606bacc;
+        botId?: string | undefined;
+        endedAttempt?: ActionDtoShape_eb8c7681a786de10;
+        representedBy?: ActionDtoShape_0a97716cfaac465c;
+        about?: ActionDtoShape_6ab95c9fdd88ec7a;
+    }
+][0];
 export type ActionDtoShape_63116b4edab79553 = [
     undefined | ActionDtoShape_57e935eb233f25bc[]
 ][0];
@@ -33769,6 +33775,22 @@ export type ActionDtoShape_79d1ef30eca304e4 = [
     {
         state: 'expired' | 'expiresSoon' | 'invalid' | 'not_checked' | 'valid';
         expiresAt: null | number;
+    }
+][0];
+export type ActionDtoShape_79d57569834c7156 = [
+    {
+        source: ActionDtoShape_5decce79456f46b0;
+        sessionId: string;
+        tasks: ActionDtoShape_630dbc089c7eed5b[];
+        useTasks?: ActionDtoShape_4232d82bb48a4267;
+        milestones?: ActionDtoShape_31b61164613c9f00;
+        compare?: true | undefined;
+        revision?: ActionDtoShape_0916f95e04be8862;
+        joins?: string | undefined;
+        owner?: string | undefined;
+        title?: string | undefined;
+        copy?: true | undefined;
+        trackerCopy?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_79d7fd487c535757 = [
@@ -41148,22 +41170,6 @@ export type ActionDtoShape_9604113e96c0019f = [
         directory: string;
     }
 ][0];
-export type ActionDtoShape_960612b34fc22e9d = [
-    {
-        source: ActionDtoShape_5decce79456f46b0;
-        sessionId: string;
-        tasks: ActionDtoShape_0bf6d5dadc189a0c[];
-        useTasks?: ActionDtoShape_4232d82bb48a4267;
-        milestones?: ActionDtoShape_31b61164613c9f00;
-        compare?: true | undefined;
-        revision?: ActionDtoShape_0916f95e04be8862;
-        joins?: string | undefined;
-        owner?: string | undefined;
-        title?: string | undefined;
-        copy?: true | undefined;
-        trackerCopy?: true | undefined;
-    }
-][0];
 export type ActionDtoShape_960dfd50b4d4c467 = [
     {
         host: string;
@@ -41240,11 +41246,6 @@ export type ActionDtoShape_96450bb5e48e66b9 = [
         v: 1;
         kind: 'github_app_identity';
         organizationLogin: string;
-    }
-][0];
-export type ActionDtoShape_9645d0b2c1dde35c = [
-    {
-        plan: ActionDtoShape_960612b34fc22e9d;
     }
 ][0];
 export type ActionDtoShape_964ce6373ebb5217 = [
