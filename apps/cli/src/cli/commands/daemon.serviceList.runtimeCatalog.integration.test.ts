@@ -239,14 +239,14 @@ describe('happier service list --json', () => {
               HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
               HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
               HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-              HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: join(homeDir, '.happier'),
+              HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
             },
             wantedBy: 'default.target',
           }),
           'utf-8',
         );
 
-        const managedCliPath = join(homeDir, '.happier', 'cli', 'current', 'happier');
+        const managedCliPath = join(homeDir, 'cli', 'current', 'happier');
         fs.mkdirSync(dirname(managedCliPath), { recursive: true });
         fs.writeFileSync(
           managedCliPath,
