@@ -628,18 +628,18 @@ function copyBundledWorkspacePackageContents(params: Readonly<{
   removeTypeScriptIncrementalMetadata(bundledDistDir);
   writeJson(resolve(params.tempDir, 'package.json'), sanitizeBundledPackageJson(params.rawPackageJson));
 
-  // A bundled plugin's manifest is runtime input, not source-only package metadata. Preserve the
-  // reserved manifest directory even when this package is being copied from an already-sanitized
-  // workspace runtime whose package.json no longer carries the original `files` declaration.
-  const bundledPluginManifestCopied = copyIfExists(
-    resolve(params.srcDir, '.happier-plugin'),
-    resolve(params.tempDir, '.happier-plugin'),
-  );
-
-  copyIfExists(
-    resolve(params.srcDir, '.happier-plugin-build'),
-    resolve(params.tempDir, '.happier-plugin-build'),
-  );
+  // Reserved plugin trees are runtime input even when a sanitized package no longer
+  // declares them in `files`. Their exports and resources can refer to copied children.
+  const copiedPluginTrees = ['.happier-plugin', '.happier-plugin-build'].filter((directory) =>
+    copyIfExists(resolve(params.srcDir, directory), resolve(params.tempDir, directory)));
+  const copyPackageEntry = (relativePath: string): boolean => {
+    const targetPath = resolve(params.tempDir, relativePath);
+    const targetRelativePath = relative(params.tempDir, targetPath);
+    const covered = copiedPluginTrees.some((directory) =>
+      targetRelativePath === directory || targetRelativePath.startsWith(`${directory}${sep}`));
+    if (covered && existsSync(targetPath)) return true;
+    return copyIfExists(resolve(params.srcDir, relativePath), targetPath);
+  };
 
   const declaredFiles = new Set(resolveWorkspacePackageDeclaredFileEntries(params.srcDir));
   const files = params.includeFiles ?? ['README.md'];
@@ -647,7 +647,7 @@ function copyBundledWorkspacePackageContents(params: Readonly<{
     // Required declarations own overlapping paths. Copying a read-only bundle
     // file twice would attempt to overwrite the first copy's preserved mode.
     if (declaredFiles.has(f) || params.referencedFiles.has(f)) continue;
-    copyIfExists(resolve(params.srcDir, f), resolve(params.tempDir, f));
+    copyPackageEntry(f);
   }
 
   for (const relativePath of [...params.referencedFiles].sort((left, right) => left.localeCompare(right))) {
@@ -669,39 +669,28 @@ function copyBundledWorkspacePackageContents(params: Readonly<{
     // dist for export targets and overwrite a caller-owned source emission.
     if (relativeTargetPath === 'dist' || relativeTargetPath.startsWith(`dist${sep}`)) continue;
     if (declaredFiles.has(relativePath)) continue;
-    copyIfExists(resolve(params.srcDir, relativePath), targetPath);
+    copyPackageEntry(relativePath);
   }
 
   for (const relativePath of declaredFiles) {
-    if (!copyIfExists(resolve(params.srcDir, relativePath), resolve(params.tempDir, relativePath))) {
+    if (!copyPackageEntry(relativePath)) {
       throw new Error(`Bundled workspace package declared file is missing: '${relativePath}'`);
     }
   }
 
-  if (bundledPluginManifestCopied) {
-    copyBundledPluginManifestResources(params.srcDir, params.tempDir);
-  }
-}
+  if (copiedPluginTrees.includes('.happier-plugin')) {
+    // Older sanitized packages may declare resources outside the reserved tree.
+    for (const relativePath of readBundledPluginPackageResourceRelativePaths(params.srcDir)) {
+      copyPackageEntry(relativePath);
+    }
 
-/**
- * Plugin manifest resources are runtime input. Older sanitized package trees may
- * lack `files`, so retain manifest-declared resources when rebundling those trees
- * into daemon payloads as well. Shipping a manifest without its declared bytes
- * produces an artifact the runtime correctly refuses to start from.
- */
-function copyBundledPluginManifestResources(srcDir: string, destDir: string): void {
-  for (const relativePath of readBundledPluginPackageResourceRelativePaths(srcDir)) {
-    copyIfExists(resolve(srcDir, relativePath), resolve(destDir, relativePath));
-  }
-
-  // Fail here rather than at first daemon start: this is the only point that knows both the
-  // manifest's declarations and the bytes the package will actually ship.
-  const unservableResources = findUnservableBundledPluginPackageResources(destDir);
-  if (unservableResources.length > 0) {
-    throw new Error([
-      'Bundled plugin package cannot serve resources its own manifest declares:',
-      ...unservableResources.map((problem) => `- ${problem}`),
-    ].join('\n'));
+    const unservableResources = findUnservableBundledPluginPackageResources(params.tempDir);
+    if (unservableResources.length > 0) {
+      throw new Error([
+        'Bundled plugin package cannot serve resources its own manifest declares:',
+        ...unservableResources.map((problem) => `- ${problem}`),
+      ].join('\n'));
+    }
   }
 }
 

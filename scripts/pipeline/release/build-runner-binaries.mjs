@@ -4,12 +4,12 @@
 import { chmod, copyFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { resolveReleaseArtifactArchiveName } from '@happier-dev/release-runtime/assets';
-import { bundleWorkspaceDeps } from '../../../apps/cli/scripts/bundleWorkspaceDeps.mjs';
 import { writeRunnerReleaseZip } from '../../../apps/cli/scripts/writeRunnerReleaseZip.mjs';
 
 import {
-  CLI_STACK_TARGETS, commandExists, compileBunBinary, ensureFileExists, execOrThrow, signReleaseFile,
+  CLI_STACK_TARGETS, buildCliBundledWorkspaceArtifactClosure, commandExists, compileBunBinary, ensureFileExists, execOrThrow, signReleaseFile,
   normalizeChannel, parseArgs, readVersionFromPackageJson, resolveRepoRoot, resolveTargets, writeChecksumsFile,
 } from './lib/binary-release.mjs';
 import {
@@ -157,9 +157,8 @@ async function buildRunnerPayload({ repoRoot, shellDir, entrypoint, target, vers
   return payloadRoot;
 }
 
-async function main() {
-  const repoRoot = resolveRepoRoot();
-  const { kv } = parseArgs(process.argv.slice(2));
+export async function buildRunnerBinaries({ repoRoot = resolveRepoRoot(), args = process.argv.slice(2) } = {}) {
+  const { kv } = parseArgs(args);
   if (!commandExists('bun')) throw new Error('[release] bun is required to build Runner binaries');
   if (!commandExists('cargo')) throw new Error('[release] cargo is required to build the Runner native shell');
   const channel = normalizeChannel(kv.get('--channel'));
@@ -194,11 +193,11 @@ async function main() {
     // The standalone core resolves private workspace imports through the CLI's
     // artifact-mode publication tree. Refresh it from current source after the
     // release version is applied so both the binary and manifest have one identity.
-    await bundleWorkspaceDeps({
-      repoRoot,
-      happyCliDir: join(repoRoot, 'apps', 'cli'),
-      publicationMode: 'artifact',
-    });
+    // The closure publishes the native files the Iroh workspace declares; a fresh checkout has none.
+    const irohNativeDir = join(repoRoot, 'packages', 'iroh-native');
+    const { buildNodeAddon } = await import(pathToFileURL(join(irohNativeDir, 'scripts', 'build-node-addon.mjs')).href);
+    await buildNodeAddon({ packageDir: irohNativeDir });
+    await buildCliBundledWorkspaceArtifactClosure({ repoRoot });
     const artifacts = [];
     for (const target of targets) {
       const built = await buildRunnerPayload({ repoRoot, shellDir, entrypoint, target, version, tempDir });
@@ -244,4 +243,4 @@ async function main() {
   }
 }
 
-if (process.argv[1]?.endsWith('build-runner-binaries.mjs')) main().catch((error) => { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); });
+if (process.argv[1]?.endsWith('build-runner-binaries.mjs')) buildRunnerBinaries().catch((error) => { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); });

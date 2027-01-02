@@ -4,6 +4,7 @@ export * from './serverSidecars.js';
 export { exportUiWebDist } from './exportUiWebDist.js';
 export * from './cliRuntimeSidecars.js';
 export * from './buildCliBinaryArtifactPayload.js';
+export { buildCliBundledWorkspaceArtifactClosure } from './ensureBundledWorkspacePackagesBuilt.js';
 export { projectRuntimePackageContents } from './finalizeRuntimeArtifactPayload.js';
 export * from './buildCliOptionalComponentArtifactPayload.js';
 export * from './refreshCliBinaryArtifactRuntimeAssetBuildManifest.js';

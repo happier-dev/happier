@@ -26,11 +26,15 @@ function releaseRuntimeScripts(run) {
     .filter((script) => staticallyImportsReleaseRuntime(join(repoRoot, script)));
 }
 
-function localActionRuns(uses) {
-  const name = /^\.\/(?:\.release-control\/)?\.github\/actions\/([\w-]+)$/.exec(String(uses ?? ''))?.[1];
-  if (!name) return [];
-  const action = YAML.parse(readFileSync(join(repoRoot, '.github', 'actions', name, 'action.yml'), 'utf8'));
-  return (action.runs?.steps ?? []).map((step) => step.run);
+function* orderedSteps(steps) {
+  for (const step of steps ?? []) {
+    yield step;
+    const name = /^\.\/(?:\.release-control\/)?\.github\/actions\/([\w-]+)$/.exec(String(step.uses ?? ''))?.[1];
+    if (name) {
+      const action = YAML.parse(readFileSync(join(repoRoot, '.github', 'actions', name, 'action.yml'), 'utf8'));
+      yield* orderedSteps(action.runs?.steps);
+    }
+  }
 }
 
 function providesReleaseRuntime(step) {
@@ -47,11 +51,9 @@ test('every job that runs a trusted release script importing release-runtime pro
     const workflow = YAML.parse(readFileSync(join(repoRoot, '.github', 'workflows', file), 'utf8'));
     for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
       let provided = false;
-      for (const step of job.steps ?? []) {
+      for (const step of orderedSteps(job.steps)) {
         provided ||= providesReleaseRuntime(step);
-        for (const run of [step.run, ...localActionRuns(step.uses)]) {
-          for (const script of releaseRuntimeScripts(run)) if (!provided) missing.push(`${file} ${jobName}: ${script}`);
-        }
+        for (const script of releaseRuntimeScripts(step.run)) if (!provided) missing.push(`${file} ${jobName}: ${script}`);
       }
     }
   }

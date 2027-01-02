@@ -329,6 +329,38 @@ describe('bundleWorkspacePackageWithRuntimeDependencies', () => {
     expect(readFileSync(join(destinationDir, 'API.md'), 'utf8')).toBe('public API inventory');
   });
 
+  it('publishes a read-only plugin tree with overlapping declarations, exports and resources', () => {
+    const root = createTempRoot('workspace-readonly-plugin-files-');
+    const sourceDir = join(root, 'source');
+    const destinationDir = join(root, 'destination');
+    const packageName = '@happier-dev/plugins-fixture';
+    const hostedPage = '.happier-plugin/ui/hosted-web/player/index.html';
+    const privateModule = '.happier-plugin/ui/hosted-web/player/entry.ts';
+    const externalResource = 'assets/player.css';
+    writePackage(sourceDir, {
+      name: packageName, version: '0.0.0',
+      main: './dist/index.js', files: ['dist', '.happier-plugin'],
+      exports: { '.': './dist/index.js', './player': `./${hostedPage}` },
+    }, {
+      'dist/index.js': 'export const marker = true;\n',
+      '.happier-plugin/plugin.json': JSON.stringify({
+        contributes: { resources: [{ path: hostedPage }, { path: externalResource }] },
+      }),
+      [hostedPage]: '<p>Player</p>',
+      [privateModule]: 'export const player = true;',
+      [externalResource]: 'p { color: red }',
+    });
+    for (const path of [hostedPage, privateModule, externalResource]) chmodSync(join(sourceDir, path), 0o444);
+
+    bundleWorkspacePackageWithRuntimeDependencies({
+      packageName, srcDir: sourceDir, destDir: destinationDir, dereferenceRootDir: root, pruneStale: true,
+    });
+
+    expect(readFileSync(join(destinationDir, hostedPage), 'utf8')).toBe('<p>Player</p>');
+    expect(readFileSync(join(destinationDir, privateModule), 'utf8')).toBe('export const player = true;');
+    expect(readFileSync(join(destinationDir, externalResource), 'utf8')).toBe('p { color: red }');
+  });
+
   it('accepts Node-resolvable hoisted dependencies from a linked package physical location', () => {
     const root = createTempRoot('workspace-linked-runtime-health-');
     const consumerDir = join(root, 'consumer');

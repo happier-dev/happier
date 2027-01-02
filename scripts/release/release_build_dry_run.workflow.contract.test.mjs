@@ -47,19 +47,46 @@ test('the weekly build makes the CLI programs with the release command and keeps
   assert.equal(evaluate(cli.if, {}, {}, { ...github, ref: 'refs/heads/dev' }), false);
 });
 
-test('a dispatch can build only the images; the weekly build always makes the CLI programs too', () => {
-  const { docker, cli } = workflow('release-build-dry-run').jobs;
+test('the weekly Runner build verifies the release artifact on the worker without publishing it', () => {
+  const { runner } = workflow('release-build-dry-run').jobs;
+  const release = workflow('release-build-runner').jobs.build_candidate;
+  const buildAction = './.github/actions/build-runner-linux-x64';
+  assert.ok(runner, 'the weekly workflow must build the Runner');
+  assert.equal(runner['runs-on'], release['runs-on']);
+  assert.equal(runner['timeout-minutes'], release['timeout-minutes']);
+  assert.ok(release.steps.some(({ uses }) => uses === buildAction));
+  const [checkout, build] = runner.steps;
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(build.uses, buildAction);
+
+  const action = parse(readFileSync(new URL(`../../${buildAction}/action.yml`, import.meta.url), 'utf8'));
+  const install = action.runs.steps.find(({ uses }) => uses === './.github/actions/install-pnpm-dependencies');
+  assert.equal(install.env.HAPPIER_INSTALL_SCOPE, 'cli,release-runtime');
+  const cacheSetting = build.with['cache-dependencies'] ?? action.inputs['cache-dependencies'].default;
+  const input = /^\$\{\{ inputs\.([\w-]+) \}\}$/.exec(install.with['cache-dependencies'])?.[1];
+  assert.equal(input ? cacheSetting : install.with['cache-dependencies'], 'false');
+  const commands = action.runs.steps.map(({ run }) => run ?? '').join('\n');
+  assert.match(commands, /build-runner-binaries\.mjs[\s\S]*--targets linux-x64/u);
+  assert.match(commands, /verify-artifacts\.mjs[\s\S]*--require-all-archives-checksummed/u);
+  assert.doesNotMatch(JSON.stringify([runner, action]), /secrets\.|upload-artifact|cache\/save|gh release/u);
+});
+
+test('a dispatch can build only the images; the weekly build always makes the CLI and Runner programs too', () => {
+  const { docker, cli, runner } = workflow('release-build-dry-run').jobs;
   const dispatch = { repository: 'happier-dev/happier', event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3' };
-  assert.equal(evaluate(cli.if, { skip_cli: true }, {}, dispatch), false);
   assert.equal(evaluate(docker.if, { skip_cli: true }, {}, dispatch), true);
-  assert.equal(evaluate(cli.if, {}, {}, { ...dispatch, event_name: 'schedule' }), true);
+  for (const program of [cli, runner]) {
+    assert.equal(evaluate(program.if, { skip_cli: true }, {}, dispatch), false);
+    assert.equal(evaluate(program.if, {}, {}, { ...dispatch, event_name: 'schedule' }), true);
+  }
 });
 
 test('a dispatched build takes one exact commit for every program and image', () => {
-  const { docker, cli } = workflow('release-build-dry-run').jobs;
-  const checkout = cli.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
+  const { docker, cli, runner } = workflow('release-build-dry-run').jobs;
+  const checkoutRefs = [cli, runner].map(({ steps }) =>
+    steps.find(({ uses }) => uses?.startsWith('actions/checkout@')).with.ref);
   const dispatch = { event_name: 'workflow_dispatch', sha: 'a'.repeat(40) };
-  for (const source of [docker.with.source_ref, checkout.with.ref]) {
+  for (const source of [docker.with.source_ref, ...checkoutRefs]) {
     assert.equal(evaluate(source, { source_sha: 'b'.repeat(40) }, {}, dispatch), 'b'.repeat(40));
     assert.equal(evaluate(source, { source_sha: '' }, {}, dispatch), dispatch.sha);
     assert.equal(evaluate(source, {}, {}, { ...dispatch, event_name: 'schedule' }), 'refs/heads/v0.3');

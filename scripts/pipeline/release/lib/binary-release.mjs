@@ -20,6 +20,7 @@ const {
   SERVER_BINARY_DEFAULT_EXTERNALS,
   SERVER_BINARY_TARGETS,
   buildCliBinaryArtifactPayload,
+  buildCliBundledWorkspaceArtifactClosure,
   buildCliOptionalComponentArtifactPayload,
   buildServerBinaryArtifactPayload,
   commandExists,
@@ -34,6 +35,7 @@ const {
 
 export {
   buildCliBinaryArtifactPayload,
+  buildCliBundledWorkspaceArtifactClosure,
   buildCliOptionalComponentArtifactPayload,
   buildServerBinaryArtifactPayload,
   commandExists,

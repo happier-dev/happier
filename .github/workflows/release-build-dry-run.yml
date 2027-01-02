@@ -10,7 +10,7 @@ on:
         default: ''
         type: string
       skip_cli:
-        description: "Build only the Docker images, when the CLI programs of this commit need no new proof"
+        description: "Build only the Docker images, when the CLI and Runner programs of this commit need no new proof"
         required: false
         default: false
         type: boolean
@@ -151,3 +151,23 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
         run: node scripts/pipeline/release/verify-released-home-update.mjs "dist/release-assets/server/happier-server-v$CLI_VERSION-$CLI_TARGET.tar.gz" "$CLI_TARGET"
+
+  runner:
+    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') && inputs.skip_cli != true }}
+    name: Build the Runner without publishing (linux-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      HAPPIER_PROTOCOL_EXPORTS_REFRESH: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Build and verify unsigned linux-x64 Runner
+        uses: ./.github/actions/build-runner-linux-x64
+        with:
+          channel: alpha
+          version: 0.3.0-alpha.1
+          embedded-policy: preview
