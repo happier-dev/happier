@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
-import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, writeZipEntriesV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_UPDATES_CHECK_ACTION_ID_V1, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
@@ -842,6 +842,48 @@ it('saves selected Home assets as one reusable Asset Pack from the import previe
   })] });
   await act(async () => button(root, 'Open pack').click());
   expect(openResource).toHaveBeenCalledWith({ kind: 'artifact', artifactId: 'imported' }, expect.anything());
+});
+
+it.each([false, true])('retries a partially saved attributed import (changed name: %s)', async changed => {
+  const installed: string[] = [];
+  let refuseSecond = true;
+  const { root } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' },
+    artifactUpload: {
+      stage() { throw new Error('These small packs save inline'); },
+      async create(input) {
+        const { header } = ArtifactActionInputSchemasV1['artifact.create'].parse(input);
+        if (header.title === 'Imported assets — Second author' && refuseSecond) {
+          refuseSecond = false;
+          throw new Error('Second pack could not be saved.');
+        }
+        installed.push(header.title!);
+        return { artifactId: `pack-${installed.length}`, revision: { headerVersion: 1, bodyVersion: 1 } };
+      },
+    },
+  });
+  const encoder = new TextEncoder();
+  const archive = async (author: string) => {
+    const bytes = await writeZipEntriesV1([
+      { path: 'info.json', bytes: encoder.encode(JSON.stringify({ author: { name: author } })) },
+      { path: 'mark.svg', bytes: encoder.encode('<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>') },
+    ]);
+    const file = new File([], `${author}.zip`, { type: 'application/zip' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(bytes).buffer });
+    return file;
+  };
+  const picker = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  Object.defineProperty(picker, 'files', { value: await Promise.all(['First author', 'Second author'].map(archive)) });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  await act(async () => button(root, 'Save as Asset Pack').click());
+  expect(root.querySelector('[role=alert]')?.textContent).toBe('Second pack could not be saved.');
+  expect(installed).toEqual(['Imported assets — First author']);
+  expect(button(root, 'Open pack')).toBeTruthy();
+
+  if (changed) root.querySelector<HTMLInputElement>('input[name="name"]')!.value = 'New pack';
+  await act(async () => button(root, 'Save as Asset Pack').click());
+  expect(installed).toEqual(changed
+    ? ['Imported assets — First author', 'New pack — First author', 'New pack — Second author']
+    : ['Imported assets — First author', 'Imported assets — Second author']);
 });
 
 it('imports Home images as one populated Design Work and leaves no Work for an invalid batch', async () => {

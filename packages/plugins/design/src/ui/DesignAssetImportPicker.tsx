@@ -61,6 +61,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const pendingImport = useRef<{ selection: DesignAssetImportSelection; retry?: () => Promise<void> } | undefined>(undefined);
+  const pendingPack = useRef<{ selection: DesignAssetImportSelection; form: string; packs: SavedPack[] } | undefined>(undefined);
   const radioGroup = useId();
   const [picked, setPicked] = useState<Readonly<{
     title: string;
@@ -103,6 +104,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
 
   async function read(files: readonly File[], folder: boolean) {
     pendingImport.current = undefined;
+    pendingPack.current = undefined;
     setBusy(true);
     setPicked(undefined);
     setError(undefined);
@@ -165,7 +167,12 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
     const data = new FormData(form);
     const name = String(data.get('name') ?? '').trim();
     const licence = String(data.get('licence') ?? '').trim();
-    const packs: SavedPack[] = [];
+    const formKey = JSON.stringify([name, licence, data.get('type')]);
+    const previous = pendingPack.current;
+    const attempt = previous?.selection === selection.value && previous.form === formKey
+      ? previous : { selection: selection.value, form: formKey, packs: [] };
+    pendingPack.current = attempt;
+    const { packs } = attempt;
     try {
       const itemType = RegistryAssetItemTypeV1Schema.parse(data.get('type'));
       const groups = new Map<string, { metadata: DesignAssetImportMetadataV1 | undefined; items: DesignAssetPackSaveInputV1['items'][number][] }>();
@@ -178,9 +185,11 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
         });
       }
       let index = 0;
+      let groupIndex = 0;
       for (const { metadata, items } of groups.values()) {
         const importedLicence = metadata?.licence;
         const packName = groups.size === 1 ? name : `${name} — ${metadata?.author?.text ?? metadata?.licence?.label ?? ++index}`;
+        if (groupIndex++ < packs.length) continue;
         const input = createDesignAssetPackArtifactInput({
           name: packName,
           itemType, items,
@@ -194,13 +203,14 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
         if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error(say('plugins.design.ui.theSavedAssetPackCould', 'The saved Asset Pack could not be confirmed.'));
         packs.push({ artifactId: created.artifactId, name: packName });
       }
+      pendingPack.current = undefined;
       setNotice(say('plugins.design.ui.savedToYourLibrary', '{name} saved to Your library.', { name }));
       setPicked(undefined);
     } catch (reason) {
       if (!signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.theAssetPackCouldNot', 'The Asset Pack could not be saved.')));
     } finally {
       if (!signal.aborted) {
-        setSavedPacks(packs);
+        setSavedPacks([...packs]);
         setBusy(false);
       }
     }
