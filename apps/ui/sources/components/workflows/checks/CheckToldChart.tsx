@@ -9,7 +9,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import { formatCheckNumber, formatCheckPeriod } from './checkFormat';
+import { formatCheckNumber, formatCheckPeriod, readCheckPeriodMoment } from './checkFormat';
 import { placeLimitMark, readCurveBeyondLimit, readCurveMarks, readCurveRange } from './checkCurve';
 import { checkDomain } from './viewCheck';
 
@@ -51,11 +51,13 @@ export function isToldPastLimit({ limit, pointIndex, points }: WorkflowMetricNot
 
 /** "12 on Wednesday 30 December at 10:00 · Above 5", for somebody who never set that limit; a number back within it stands alone. */
 export function sayToldReading(curve: WorkflowMetricNoticeCurveV1): readonly string[] {
-    const { value: told, periodStart, periodEnd } = curve.points[curve.pointIndex]!;
+    const point = curve.points[curve.pointIndex]!;
+    const { value: told, periodStart, periodEnd } = point;
     const value = formatCheckNumber(told);
     const length = periodEnd - periodStart;
+    const daily = length >= DAY_MS;
     return [length >= 7 * DAY_MS ? t('viewChecks.pastWeek', { value, week: formatCheckPeriod(periodStart, true, 'since') })
-        : t('viewChecks.pastOn', { value, day: formatCheckPeriod(periodStart, length >= DAY_MS, 'day') }),
+        : t('viewChecks.pastOn', { value, day: formatCheckPeriod(momentOf(point, daily), daily, 'day') }),
     ...(curve.limit && isToldPastLimit(curve) ? [t('viewChecks.limitMark', { side: curve.limit.side, limit: formatCheckNumber(curve.limit.value) })] : [])];
 }
 
@@ -83,7 +85,7 @@ export const CheckToldChart = React.memo(function CheckToldChart(props: CurvePro
         const kind = tickKind(points, 'tick');
         return Array.from({ length: count }, (_, index) => {
             const bucket = count === 1 ? 0 : Math.round(index * (points.length - 1) / (count - 1));
-            return { bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, kind) };
+            return { bucket, label: formatCheckPeriod(momentOf(points[bucket]!, daily), daily, kind) };
         });
     }, [daily, phone, points]);
     const scaleTicks = React.useMemo(() => domain.ticks.map(value => ({ value, label: formatCheckNumber(value) })), [domain]);
@@ -108,13 +110,15 @@ export const CheckLooksChart = React.memo(function CheckLooksChart(props: CurveP
     const ahead = Math.max(1, Math.round(points.length * AHEAD_SHARE));
     const axisTicks = React.useMemo(() => {
         const kind = tickKind(points, 'since');
-        return readCurveMarks(points.map(({ periodStart }) => periodStart), daily, Math.ceil((points.length + ahead) * (phone ? 0.34 : 0.13)))
-            .map(bucket => ({ bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, kind) }));
+        return readCurveMarks(points.map(point => momentOf(point, daily)), daily, Math.ceil((points.length + ahead) * (phone ? 0.34 : 0.13)))
+            .map(bucket => ({ bucket, label: formatCheckPeriod(momentOf(points[bucket]!, daily), daily, kind) }));
     }, [ahead, daily, phone, points]);
     const renderOverlay = React.useCallback((plot: Plot) => <LooksOverlay testID={testID} plot={plot} curve={curve} told={told} />, [curve, testID, told]);
     return <CurveChart testID={testID} name={props.name} drawn={curve} onPress={props.onPress} ahead={ahead} variant="line" strokeWidth={LINE_PX} domain={domain} scaleTicks={NO_TICKS} axisTicks={axisTicks}
         viewportHeight={phone ? LOOKS_HEIGHT_PHONE_PX : LOOKS_HEIGHT_PX} showGrid scaleGutter={0} renderPlotOverlay={renderOverlay} />;
 });
+
+const momentOf = ({ periodStart, periodEnd }: WorkflowMetricNoticeCurveV1['points'][number], daily: boolean) => readCheckPeriodMoment({ from: periodStart, to: periodEnd }, daily);
 
 const isDaily = (points: WorkflowMetricNoticeCurveV1['points']) => points.every(({ periodStart, periodEnd }) => periodEnd - periodStart >= DAY_MS);
 
@@ -133,11 +137,11 @@ function CurveChart({ testID, name, drawn, onPress, ahead, washFrom, ...chart }:
         const last = points.at(-1)!;
         const step = Math.max(1, last.periodStart - (points.at(-2)?.periodStart ?? last.periodStart - DAY_MS));
         // Room for the looks still to come: periods without a number yet.
-        const coming = Array.from({ length: ahead }, (_, index) => last.periodStart + step * (index + 1));
-        return [...(washFrom === undefined ? [] : [{ id: 'floor', label: '', color: 'transparent', points: points.map(({ periodStart }) => ({ id: String(periodStart), x: periodStart, y: washFrom })) }]),
+        const coming = Array.from({ length: ahead }, (_, index) => momentOf(last, daily) + step * (index + 1));
+        return [...(washFrom === undefined ? [] : [{ id: 'floor', label: '', color: 'transparent', points: points.map(point => ({ id: String(point.periodStart), x: momentOf(point, daily), y: washFrom })) }]),
             { id: 'value', label: name, color: theme.colors.text.primary, points: [
-            ...points.map(({ periodStart, value }) => ({ id: String(periodStart), x: periodStart, y: value })), ...coming.map(at => ({ id: String(at), x: at, y: null }))] }];
-    }, [ahead, name, points, theme.colors.text.primary, washFrom]);
+            ...points.map(point => ({ id: String(point.periodStart), x: momentOf(point, daily), y: point.value })), ...coming.map(at => ({ id: String(at), x: at, y: null }))] }];
+    }, [ahead, daily, name, points, theme.colors.text.primary, washFrom]);
     const label = limit ? t('viewChecks.chart', { name, side: limit.side, limit: formatCheckNumber(limit.value) }) : name;
     return <HappierPressable testID={testID} accessibilityLabel={label} onPress={onPress}><StackedSeriesChart {...chart} decorative theme={chartTheme} size="full"
         label={label} series={series} bands={washFrom === undefined ? undefined : WASH} showLegend={false} showReadout={false} valuesLabel="" scaleSide="leading"

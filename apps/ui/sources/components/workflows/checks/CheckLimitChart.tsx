@@ -11,7 +11,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import { formatCheckNumber, formatCheckPeriod } from './checkFormat';
+import { formatCheckNumber, formatCheckPeriod, readCheckPeriodMoment } from './checkFormat';
 import { checkDomain, checkLimitStep, isSecondLimitFurther, roundToStep, type CheckDays, type CheckPreview, type CheckSide } from './viewCheck';
 
 type Plot = Parameters<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>[0];
@@ -54,16 +54,16 @@ export const CheckLimitChart = React.memo(function CheckLimitChart(props: Readon
             .filter(({ period }) => period.to > from).sort((a, b) => a.period.from - b.period.from);
         // It begins where the numbers do: a View younger than the look back would otherwise open on empty room.
         const points = all.slice(Math.max(0, all.findIndex(({ value }) => value !== null)));
-        return { points, ats: points.map(({ period }) => period.from),
+        return { points, ats: points.map(({ period }) => readCheckPeriodMoment(period, daily)),
             periods: series.periods.filter(({ period }) => period.to > from) };
-    }, [preview]);
+    }, [preview, daily]);
     // While the line is pulled the scale holds still under it, also where the pull brings a far limit back into the numbers.
     const [held, setHeld] = React.useState<ReturnType<typeof checkDomain> | null>(null);
     const fitted = React.useMemo(() => checkDomain(shown.periods, limit, secondLimit), [shown.periods, limit, secondLimit]);
     const domain = held ?? fitted;
     const step = checkLimitStep(domain.min, domain.max);
     const series = React.useMemo<readonly HappierSeries[]>(() => [{ id: 'value', label: name, fillOpacity: 0.06, color: theme.colors.text.primary,
-        points: shown.points.map(({ period, value }) => ({ id: String(period.from), x: period.from, y: value })) }], [shown.points, name, theme.colors.text.primary]);
+        points: shown.points.map(({ period, value }, index) => ({ id: String(period.from), x: shown.ats[index]!, y: value })) }], [shown, name, theme.colors.text.primary]);
     const axisTicks = React.useMemo(() => {
         const spanDays = shown.ats.length === 0 ? 0 : Math.floor((shown.ats.at(-1)! - shown.ats[0]!) / 86_400_000);
         // Hours within a day are told apart by their time, longer ones by their day, each day named once.

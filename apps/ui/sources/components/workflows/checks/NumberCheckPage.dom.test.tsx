@@ -196,7 +196,7 @@ it('joins the numbers it told about with straight lines', async () => {
 
 it.each([false, true])('names the hours under the numbers of one day (phone: %s)', async (phone) => {
     measureCharts();
-    const { CheckToldChart } = await import('@/components/workflows/checks/CheckToldChart');
+    const { CheckLooksChart, CheckToldChart, sayToldReading } = await import('@/components/workflows/checks/CheckToldChart');
     const { formatCheckPeriod } = await import('@/components/workflows/checks/checkFormat');
     const hour = 3_600_000;
     const start = Date.UTC(2027, 0, 1, 9);
@@ -206,9 +206,17 @@ it.each([false, true])('names the hours under the numbers of one day (phone: %s)
     const curve = { points, pointIndex: 3, limit: { side: 'above' as const, value: 50 } };
     const page = await renderPage(<div data-testid="number-check.page"><CheckToldChart testID="hourly" name="Orders" curve={curve} phone={phone} onPress={() => {}} /></div>);
     await page.shown('hourly.told');
-    for (const index of [0, 3, 5]) {
-        expect(page.text('hourly')).toContain(formatCheckPeriod(points[index]!.periodStart, false, 'hourTick'));
+    for (const index of phone ? [0, 3, 5] : [0, 2, 3, 5]) {
+        expect(page.text('hourly')).toContain(formatCheckPeriod(points[index]!.periodEnd, false, 'hourTick'));
     }
+    // The point it told about has the same hour under it as in the card's sentence.
+    expect(page.text('hourly')).not.toContain(formatCheckPeriod(start, false, 'hourTick'));
+    expect(sayToldReading(curve)[0]).toContain(formatCheckPeriod(points[3]!.periodEnd, false, 'hourTick'));
+    await close?.();
+    const looks = await renderPage(<div data-testid="number-check.page"><CheckLooksChart testID="looks" name="Orders" curve={curve} told={[points[3]!.periodStart]} phone={phone} onPress={() => {}} /></div>);
+    await looks.shown('looks.told');
+    expect(looks.text('looks')).toContain(formatCheckPeriod(points[0]!.periodEnd, false, 'hourTick'));
+    expect(looks.text('looks')).not.toContain(formatCheckPeriod(start, false, 'hourTick'));
 });
 
 it('writes the number before a fall above its peak, clear of the line, also right under the top of the plot', async () => {
@@ -489,6 +497,13 @@ it('names the hour an hourly crossing was counted for, also when it was read the
         record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
         channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} />);
     expect(page.text('number-check.crossing')).toMatch(/As on January 1 at 6:00\sPM/u);
+    await close?.();
+    const [crossed] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [{ ...metric, state: { kind: 'crossed' } }], new Map([['orders', row!.readings]]));
+    const now = await renderPage(<NumberCheckDetail row={crossed!}
+        looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={null} onOpenCrossing={() => {}}
+        record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
+        channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} />);
+    expect(now.text('number-check.past')).toMatch(/41 on Friday(?: at|,)? 6:00\sPM/u);
 });
 
 it('opens the started Run once, and only for somebody still on that crossing', async () => {

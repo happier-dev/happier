@@ -28,10 +28,15 @@ export function formatCheckPeriod(at: number, daily: boolean, kind: keyof typeof
         : { ...DATE[kind], ...(kind === 'day' ? HOUR : {}) });
 }
 
+/** The moment a period is named by: the day or week it was counted for; a shorter one is named by its end, as its alert says. */
+export function readCheckPeriodMoment({ from, to }: CheckPeriod['period'], daily: boolean): number {
+    return daily ? from : to;
+}
+
 /** "Saturday 28 February and Thursday 5 March", in the reader's language; null once there are too many to read. */
 export function formatCheckDays(periods: readonly CheckPeriod['period'][], daily: boolean): string | null {
     if (periods.length === 0 || periods.length > 3) return null;
-    const days = periods.map(({ from }) => formatCheckPeriod(from, daily, 'day'));
+    const days = periods.map(period => formatCheckPeriod(readCheckPeriodMoment(period, daily), daily, 'day'));
     return getConjunctionListFormat().format(days);
 }
 

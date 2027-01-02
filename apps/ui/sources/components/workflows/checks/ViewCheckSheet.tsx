@@ -51,7 +51,7 @@ import { checkSentenceText, CheckSentence } from './CheckSentence';
 import { CheckComputerSends, CheckHomeSecret } from './CheckHomeSecret';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
-import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
+import { formatCheckDays, formatCheckNumber, formatCheckPeriod, readCheckPeriodMoment } from './checkFormat';
 import { stopMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
 import { SharedChecksPlace, useSharedViewChecks } from './SharedCheckRows';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
@@ -384,7 +384,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                         ? <CheckLooksInto key={home ? 'home' : 'computer'} home={home} apart={bare} source={source} value={value} stepId={value.investigation.step.id} machineId={workMachineId} computer={workName} change={changeComputer} lifetime={lifetime} onChange={edit.onLookStepChange} />
                         : <View style={phone ? styles.stack : styles.beside}>
                             {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}
-                                label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')}
+                                label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(readCheckPeriodMoment(example.period, daily), daily, 'since') }) : t('viewChecks.asExample')}
                                 curve={!bare && read.kind === 'ready' && example ? <CheckMessageCurve testID="view-check.message.curve" name={name} preview={read.preview} limit={limit} at={example.period.from} /> : null}
                                 after={runsOwn && ownChoice.chosen ? <CheckOwnReturns name={ownChoice.name ?? t('viewChecks.ownThing')} icon={ownChoice.script ? 'terminal' : ownChoice.prompt ? 'chat-circle' : 'tree-structure'} apart={bare} /> : null} />}
                             <View style={styles.fields}>{runsOwn ? <CheckRunOwnFields choice={ownChoice} beneath={!phone} machineId={workMachineId} computer={workName} change={changeComputer} lifetime={lifetime} pending={pending !== null} /> : <FieldCardRowsContext.Provider value>
@@ -486,7 +486,7 @@ function CheckNumbers(props: Readonly<{
         <Text testID="view-check.would" variant="reading" accessibilityLiveRegion="polite">
             {told.length > 0 ? <View style={[styles.wouldRing, { borderColor: theme.colors.state.warning.textForeground }]} /> : null}
             {limit === null ? t('viewChecks.needsLimit') : known.length < FEWEST_TELLING_PERIODS ? t('viewChecks.tooFew')
-                : t('viewChecks.would', { count: told.length, since: formatCheckPeriod(known[0]!.period.from, daily, 'since'), dates: formatCheckDays(told.map(({ period }) => period), daily) })}
+                : t('viewChecks.would', { count: told.length, since: formatCheckPeriod(readCheckPeriodMoment(known[0]!.period, daily), daily, 'since'), dates: formatCheckDays(told.map(({ period }) => period), daily) })}
             {missing === null ? null : ` ${t('viewChecks.missingBetween', { count: gaps.length, dates: missing })}`}
         </Text>
     </>;
