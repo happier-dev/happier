@@ -226,6 +226,9 @@ describe('Voice Action reference catalog', () => {
       expect(share.marks.read()?.voice.marks).toEqual([expect.objectContaining({ kind: 'arrow', to: { x: 1, y: 1 } })]);
       expect(await draw('draw-elsewhere', 'gone')).toMatchObject({ ok: false,
         details: { explanation: expect.stringMatching(/^I didn't draw anything/) } });
+      const takeAway = { operations: [{ kind: 'mark.remove', id: '1' }] };
+      expect(await draw('take-away-elsewhere', 'gone', takeAway)).toMatchObject({ ok: false,
+        details: { explanation: expect.stringMatching(/^There was nothing to take away/) } });
       expect(await draw('draw-into', 'fresh', { into: { sessionId: 'other' } })).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
         details: { explanation: expect.stringMatching(/^I didn't draw anything/) } });
       expect(share.marks.read()?.voice.marks).toHaveLength(1);

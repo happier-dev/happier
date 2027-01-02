@@ -271,14 +271,18 @@ export function resolveVoiceToolEffectClass(toolName: string, parameters?: unkno
 const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set(['tool_cancelled', 'approval_rejected', 'invalid_tool_call', 'invalid_parameters', 'share_use_required']);
 
 /** Marks that did not reach the picture are a refusal Voice says as such, never a success it can mistake for a drawing. */
-function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult {
+function explainRefusedDrawing(result: ActionExecuteResult, input: Readonly<Record<string, unknown>> | null): ActionExecuteResult {
   const drawing = result.ok ? asPlainObject(result.result) : null;
   const missing = drawing?.status === 'unavailable';
   if (result.ok && !missing) return result;
+  const operations = input?.operations;
+  const takesMarksAway = input?.reset === true || (Array.isArray(operations) && operations.length > 0
+    && operations.every(operation => ['mark.remove', 'reset'].includes(String(asPlainObject(operation)?.kind))));
   return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', ...(result.ok ? {} : result), details: {
     ...(result.ok ? {} : asPlainObject(result.details)),
     explanation: drawing?.reason === 'annotation.personMarks'
       ? "Part of that picture is hidden by your marks, so I didn't draw on it."
+      : missing && takesMarksAway ? "There was nothing to take away: my marks went when a newer picture replaced the one they were on."
       : missing ? "I didn't draw anything: that picture is no longer the one on show, so I need to look again."
       : "I didn't draw anything on the picture.",
   } };
@@ -575,7 +579,7 @@ export function createVoiceToolHandlers(
             defaultSessionId: null, serverId: scope.serverId, expectedAccountId: scope.accountId,
             actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal: ctx?.signal,
           }, ctx?.turnOrigin, deps.playHostText);
-        return format(actionId === 'media.annotation.apply' ? explainRefusedDrawing(result) : result);
+        return format(actionId === 'media.annotation.apply' ? explainRefusedDrawing(result, input) : result);
       }
       const requestId = resolveVoiceActionRequestId(ctx);
       const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };
