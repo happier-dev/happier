@@ -814,7 +814,7 @@ export const WorkflowMetricNoticeCopyV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type WorkflowMetricNoticeCopyV1 = z.infer<typeof WorkflowMetricNoticeCopyV1Schema>;
 
-function formatWorkflowNoticePeriod(
+export function formatWorkflowNoticePeriod(
   { periodStart, periodEnd }: WorkflowMetricNoticeCopyV1['latest'],
   now: number,
   earlier?: { latestPeriodEnd: number; clock: WorkflowMetricNoticeCopyV1['clock'] },

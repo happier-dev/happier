@@ -1,4 +1,4 @@
-import { workflowCheckNumberFormatOptions } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { formatWorkflowNoticePeriod, workflowCheckNumberFormatOptions, type WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -6,6 +6,7 @@ import { getConjunctionListFormat } from '@/utils/text/joinList';
 
 import type { CheckPeriod } from './viewCheck';
 
+const DAY_MS = 86_400_000;
 const HOUR = { hour: 'numeric', minute: '2-digit' } as const;
 const DATE = { tick: { day: 'numeric', month: 'short' }, hourTick: HOUR, day: { weekday: 'long', day: 'numeric', month: 'long' },
     since: { day: 'numeric', month: 'long' } } as const;
@@ -31,6 +32,24 @@ export function formatCheckPeriod(at: number, daily: boolean, kind: keyof typeof
 /** The moment a period is named by: the day or week it was counted for; a shorter one is named by its end, as its alert says. */
 export function readCheckPeriodMoment({ from, to }: CheckPeriod['period'], daily: boolean): number {
     return daily ? from : to;
+}
+
+/** An hourly notice names its hours in UTC, as its phone message and its stored words do. Here each of them is the reader's own hour, as in its chart,
+ *  with its day where that isn't the newest number's. */
+export function sayNoticeHours(sentence: string, curve: WorkflowMetricNoticeCurveV1 | undefined): string {
+    const hours = curve?.points.filter(({ periodStart, periodEnd }) => periodEnd - periodStart < DAY_MS
+        && new Date(periodEnd).getTimezoneOffset() !== 0) ?? [];
+    const day = (at: number) => formatCheckPeriod(at, false, 'tick');
+    const today = curve && day(curve.points[curve.pointIndex]!.periodEnd);
+    let said = sentence;
+    // Stored with a date where the UTC day is another one. Those come first: without it they read the same.
+    for (const dated of [true, false]) for (const { value, periodStart, periodEnd } of hours) {
+        const stored = formatWorkflowNoticePeriod({ value: String(value), periodStart, periodEnd }, periodEnd,
+            dated ? { latestPeriodEnd: periodEnd + DAY_MS, clock: 'utc' } : undefined);
+        const own = `at ${formatCheckPeriod(periodEnd, false, 'hourTick')}${day(periodEnd) === today ? '' : ` on ${day(periodEnd)}`}`;
+        said = said.split(`${value} ${stored}`).reduce((before, after) => `${before}${value} ${after.startsWith(' on ') ? stored : own}${after}`);
+    }
+    return said;
 }
 
 /** "Saturday 28 February and Thursday 5 March", in the reader's language; null once there are too many to read. */

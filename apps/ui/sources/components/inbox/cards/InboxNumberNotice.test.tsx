@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -22,6 +22,9 @@ import { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerD
 
 // HTTP, credentials and native rendering are the boundaries; the stored notice, its row and the check behind it stay real.
 installDisconnectedServerSocketBoundary();
+// The App keeps its formatters in the zone it started in: this reader is not in UTC.
+vi.stubEnv('TZ', 'America/New_York');
+afterAll(() => { vi.unstubAllEnvs(); });
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const routerPush = vi.hoisted(() => vi.fn());
@@ -293,6 +296,26 @@ it('shows somebody told by another person’s check its number and curve, and of
   routerPush.mockClear();
   await screen.pressByTestIdAsync(open);
   await waitForHomeGovernance(() => expect(String(routerPush.mock.lastCall?.[0])).toContain('/view-specimen-shared-told?'));
+}, 60_000);
+
+it('says an hourly notice in the reader’s own hours, in its row and what an Agent is asked', async () => {
+  await home();
+  const own = (at: number) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(at);
+  const label = (screen: Awaited<ReturnType<typeof renderScreen>>) => String(screen.root.findAll(node => String(node.props.testID ?? '').endsWith(':specimen-hourly')
+    && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel);
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="numberHourly" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  await waitForHomeGovernance(() => expect(drawnCurves(screen)).toHaveLength(1));
+  const { points } = drawnCurves(screen)[0];
+  const latest = `41 at ${own(points[7].periodEnd)}.`;
+  const earlier = `44 at ${own(points[4].periodEnd)}.`;
+  for (const words of [latest, earlier]) expect(label(screen)).toContain(words);
+  expect(label(screen)).not.toContain('UTC');
+  const ask = () => screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-hourly.number.ask') && typeof node.props.onPress === 'function')[0];
+  await waitForHomeGovernance(() => { expect(ask()).toBeDefined(); expect(ask()!.props.disabled).toBeFalsy(); });
+  act(() => { ask()!.props.onPress(); });
+  const evidence: string = screen.root.findAllByType(InvestigationStart)[0]?.props.sources[0].evidence;
+  for (const words of [latest, earlier]) expect(evidence.split('\n')[0]).toContain(words);
 }, 60_000);
 
 it('asks an Agent why with what the notice says, once', async () => {

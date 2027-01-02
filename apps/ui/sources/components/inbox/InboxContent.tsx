@@ -34,6 +34,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { UsageNoticeInboxRow } from '@/components/inbox/cards/UsageNoticeInboxRow';
 import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
 import { CommunityReportTriageAction } from '@/components/inbox/cards/CommunityReportTriageAction';
+import { sayNoticeHours } from '@/components/workflows/checks/checkFormat';
 import { sayToldReading } from '@/components/workflows/checks/CheckToldChart';
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
@@ -225,9 +226,11 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     // The Home can't name an encrypted Account's View in what it writes; this device can, so two alerts can be told apart.
     const unnamedView = said ? undefined : viewNotice?.viewId ?? undefined;
     const [viewTitle] = useArtifactTitleProjections(numberScope, unnamedView === undefined ? NO_VIEWS : [unnamedView]);
-    const fact = said ?? viewTitle;
-    const curve = React.useMemo(() => onCard && noticeEntry
-        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, onCard]);
+    const isNumber = viewNotice !== null;
+    const told = React.useMemo(() => isNumber && noticeEntry
+        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, isNumber]);
+    const fact = said ? sayNoticeHours(said, told) : said ?? viewTitle;
+    const curve = onCard ? told : undefined;
     const toldReading = React.useMemo(() => shared && curve ? sayToldReading(curve) : [], [curve, shared]);
     // On the page these two stand on their own card, with their answers under the row.
     const framed = Boolean(curve) || asWayCard;
