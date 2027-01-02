@@ -328,13 +328,19 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         review = null;
         const first = await client.list();
         if (signal.aborted) return;
+        const keepRestrictions = (page: PublicShareReviewPage) => {
+            review = lastReview;
+            applyReviewRestrictions(page);
+            lastReview = review;
+            review = null;
+        };
+        if (first.ok && failure === 'comment_missing' && lastReview?.commentVisibility === first.value.review.commentVisibility) {
+            keepRestrictions(first.value);
+        }
         const result = first.ok && failure === 'comment_missing'
             ? await readLoadedRange(first.value, lastReview, comments, () => !signal.aborted,
                 beforeSeq => client.list(beforeSeq), page => {
-                    review = lastReview;
-                    applyNarrowerAudience(page);
-                    lastReview = review;
-                    review = null;
+                    keepRestrictions(page);
                     return client.list();
                 }, true)
             : first;
@@ -806,7 +812,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         else {
             if (typeof notice === 'object') notice = null;
             if (!sameReviewPolicy(reviewAtRequest, result.value.review)) {
-                applyNarrowerAudience(result.value);
+                applyReviewRestrictions(result.value);
                 // Start from the first page Home admits under the changed policy.
                 await refresh(true);
                 return;
@@ -828,14 +834,23 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             && previous.email.mode === incoming.email.mode;
     }
 
-    function applyNarrowerAudience(page: PublicShareReviewPage) {
-        if (review?.commentVisibility !== 'everyone' || page.review.commentVisibility !== 'own_and_replies') return;
+    function applyReviewRestrictions(page: PublicShareReviewPage) {
+        const previous = review;
+        if (!previous) return;
+        // A later read can fail. Apply the narrower write permission as soon as Home returns it.
+        const commentMode = previous.commentMode === 'open' && page.review.commentMode === 'view_only'
+            ? page.review.commentMode : previous.commentMode;
+        if (commentMode !== previous.commentMode) review = { ...previous, commentMode };
+        if (previous.commentVisibility !== 'everyone' || page.review.commentVisibility !== 'own_and_replies') {
+            if (review !== previous) render();
+            return;
+        }
         // Home admits each row in this response. Of the cached rows, only our own are known to stay visible.
         const admitted = new Map(comments.filter(comment => comment.mine).map(comment => [comment.id, comment]));
         for (const comment of page.comments) admitted.set(comment.id, comment);
         const previouslyVisible = comments;
         comments = [...admitted.values()];
-        review = page.review;
+        review = { ...page.review, commentMode };
         nextBeforeSeq = page.nextBeforeSeq;
         if (!admitted.has(selected ?? '')) selected = null;
         if (!admitted.has(deleting ?? '')) deleting = null;
@@ -904,12 +919,16 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             let previous = review;
             const isCurrent = () => !signal.aborted && !writing && review === previous && refreshing === current;
             const restart = (page: PublicShareReviewPage) => {
-                applyNarrowerAudience(page);
+                applyReviewRestrictions(page);
                 previous = review;
                 return readPage();
             };
             const first = await readPage();
             if (!isCurrent()) return;
+            if (first.ok && previous?.commentVisibility === first.value.review.commentVisibility) {
+                applyReviewRestrictions(first.value);
+                previous = review;
+            }
             const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, readPage, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {

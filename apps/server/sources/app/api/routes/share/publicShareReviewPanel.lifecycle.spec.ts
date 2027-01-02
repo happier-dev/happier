@@ -2927,6 +2927,64 @@ it.each(["page", "tab refresh", "unchanged tab refresh"] as const)(
   },
 );
 
+it.each(["earlier page", "retained range", "newest page"] as const)(
+  "applies View only from a %s before the next read finishes", async source => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const failure = createDeferred<Response>();
+    onTestFinished(() => {
+      controller.abort();
+      failure.resolve(new Response(null, { status: 503 }));
+    });
+    const first = plainComment("first", "First comment", 1);
+    const latest = plainComment("latest", "Latest comment", 2);
+    const newest = { ...openReview, comments: [latest], nextBeforeSeq: 2 };
+    const earlier = { ...openReview, comments: [first], nextBeforeSeq: null };
+    const viewOnly = { commentMode: "view_only" as const };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(newest));
+    if (source !== "earlier page") fetch.mockResolvedValueOnce(Response.json(earlier));
+    if (source === "retained range") fetch.mockResolvedValueOnce(Response.json(newest));
+    fetch.mockResolvedValueOnce(Response.json({ ...(source === "newest page" ? newest : earlier), ...viewOnly }))
+      .mockReturnValueOnce(failure.promise)
+      .mockResolvedValueOnce(Response.json({ ...openReview, comments: [latest, first], nextBeforeSeq: null }));
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    const picking = vi.fn();
+    layer.connect({ setPickingEnabled: picking, describe: point => point.frameId, reveal: () => {} });
+    const composer = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+
+    await vi.waitFor(() => expect(panel.textContent).toContain("Latest comment"));
+    if (source !== "earlier page") {
+      clickButton(panel, "Load earlier comments");
+      await vi.waitFor(() => expect(panel.textContent).toContain("First comment"));
+    }
+    typeIn(panel, 'textarea[aria-label="Comment"]', "Keep this draft");
+    clickButton(threadFor(panel, "Latest comment"), "Reply");
+    typeIn(panel, replyEditor, "Keep this reply");
+    expect(picking).toHaveBeenLastCalledWith(true);
+    if (source === "earlier page") clickButton(panel, "Load earlier comments");
+    else document.dispatchEvent(new Event("visibilitychange"));
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(source === "earlier page" ? 3 : source === "newest page" ? 4 : 5));
+    expect(composer()).toBeNull();
+    expect(picking).toHaveBeenLastCalledWith(false);
+    expect(panel.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("Keep this reply");
+    expect(panel.querySelector<HTMLTextAreaElement>(replyEditor)?.readOnly).toBe(true);
+    expect(panel.textContent).toContain("Latest comment");
+    expect(panel.querySelector(sendReply)).toBeNull();
+
+    failure.resolve(new Response(null, { status: 503 }));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Try again"));
+    expect(composer()).toBeNull();
+    expect(picking).toHaveBeenLastCalledWith(false);
+    clickButton(panel, "Try again");
+    await vi.waitFor(() => expect(composer()?.value).toBe("Keep this draft"));
+    expect(panel.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("Keep this reply");
+    expect(panel.querySelector<HTMLTextAreaElement>(replyEditor)?.readOnly).toBe(false);
+    expect(picking).toHaveBeenLastCalledWith(true);
+  },
+);
+
 it("keeps reading comments when a refused post overtook the first read", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
