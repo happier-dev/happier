@@ -16,6 +16,8 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import type { ProjectComputeAgentGuidanceInputV1 } from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
+import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { resolveCliMemoryRecallGuidanceEnabled } from '@/agent/prompts/library/resolveCliMemoryRecallGuidanceEnabled';
 import {
   resolveCliPromptStackSystemAppendBlocks,
@@ -296,7 +298,11 @@ export async function resolveEffectiveCodingPromptPlan(
   const profileSettings = args.credentials && profileCatalog
     ? readProfileSettingsForAccount({ settings, credentials: args.credentials, profileCatalog }) : settings;
   const artifactsById = needsProfile && args.credentials
-    ? await loadAccountLaunchProfileArtifacts(profileSettings, args.credentials, args.signal, profileCatalog) : undefined;
+    ? await loadAccountLaunchProfileArtifacts(profileSettings, args.credentials, args.signal, profileCatalog).catch((error: unknown) => {
+      args.signal?.throwIfAborted();
+      // Only a read that was cut off waits with the input; a refusal stays what it is.
+      throw isHomeReconnectInterruption(error) ? classifyHomeReadPreparationError(error) : error;
+    }) : undefined;
   const selectedProfiles = needsProfile ? readProfileCollectionFromAccountSnapshot(profileSettings, artifactsById, profileCatalog).entries
     .filter((entry) => entry.kind !== 'opaque' && entry.profile.id === profileId) : [];
   const selectedEntry = selectedProfiles.length === 1 ? selectedProfiles[0] : null;

@@ -16,6 +16,8 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Sche
   listMcpServerCatalogSavedSecretRefsV1, remapMcpServerCatalogSavedSecretReferencesV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { adoptParsedNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { homeInterruption, type HomeInterruption } from '@/api/client/retryHomeOperation';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -160,7 +162,8 @@ function createCapturedStore(input: Readonly<{
       throw Object.assign(new Error('MCP Account transport unavailable'), { code: rollback?.code ?? (
         body !== undefined && response.status >= 500 ? 'outcome_unknown'
         : response.status === 401 ? 'unauthorized'
-        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable') });
+        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable'),
+        cause: createHttpStatusError(response.status, 'mcp_catalog_read_unavailable', undefined, readServerRefusalCode(response.data)) });
     }
     return response.data as unknown;
   };
@@ -238,7 +241,11 @@ function createCapturedStore(input: Readonly<{
   const readCatalog = async (onReady?: (catalog: McpServerCatalogSnapshotV1) => void) => {
     const launchRead = input.operationContext?.captureLaunchCatalogRead?.('mcp');
     const context = await readStorageContext('identity');
-    const catalog = await loadMcpServerCatalogV1({ ...context, signal: input.signal, readRow });
+    let interruption: HomeInterruption = {};
+    const read = await loadMcpServerCatalogV1({ ...context, signal: input.signal, readRow: async () => {
+      try { return await readRow(); } catch (error) { interruption = homeInterruption(error); throw error; }
+    } });
+    const catalog = read.status === 'unavailable' ? { ...read, ...interruption } : read;
     const admitted = await readStorageContext('identity');
     await verifyCurrent();
     const result = admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };

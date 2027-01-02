@@ -94,7 +94,7 @@ describe('CLI MCP catalog Account publication', () => {
     });
     const demand = () => prepareActiveMcpServerCatalog({ credentials, scopeKey: resolveAccountSettingsScopeKey(credentials),
       lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), maintainSource: false });
-    await expect(demand()).resolves.toEqual({ status: 'unavailable', reason: 'unreachable' });
+    await expect(demand()).resolves.toEqual({ status: 'unavailable', reason: 'unreachable', homeInterrupted: true });
     expect(privateReads).toBe(0);
     expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog?.status).not.toBe('ready');
     const unavailable = getActiveAccountSettingsSnapshot()!;
@@ -103,6 +103,25 @@ describe('CLI MCP catalog Account publication', () => {
     expect(readMcpServersSettingsForStartup({ snapshot: { ...unavailable,
       settings: accountSettingsParse({ mcpServersStrictMode: false }) } })).toMatchObject({ status: 'unavailable' });
     recovered = true;
+    await expect(demand()).resolves.toMatchObject({ status: 'ready', revision: 4 });
+  });
+
+  it.each([
+    { answer: 'the page of a restarting Home', status: 503, data: 'The Home is restarting', interruption: { homeInterrupted: true } },
+    { answer: 'a named refusal', status: 503, data: { error: 'database_connection_unavailable' }, interruption: {} },
+  ])('reads the catalog again after $answer', async ({ status, data, interruption }) => {
+    const credentials = seedAccount();
+    let away = true;
+    mockAccountReads(async () => present(4));
+    const answered = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) =>
+      away && new URL(String(url)).pathname === '/v1/account/entity-rows/mcp' ? { status, data } : answered(url, config));
+    const demand = () => prepareActiveMcpServerCatalog({ credentials, scopeKey: resolveAccountSettingsScopeKey(credentials),
+      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), maintainSource: false });
+    const unavailable = { status: 'unavailable', reason: 'unreachable', ...interruption };
+    await expect(demand()).resolves.toEqual(unavailable);
+    expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toEqual(unavailable);
+    away = false;
     await expect(demand()).resolves.toMatchObject({ status: 'ready', revision: 4 });
   });
 

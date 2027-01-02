@@ -1,4 +1,5 @@
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
+import { homeInterruption, isHomeReconnectInterruption, type HomeInterruption } from '@/api/client/retryHomeOperation';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { isPluginSkillIdV1, type SkillLibraryItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -79,6 +80,8 @@ export type RunnerSkillsResult = Readonly<{
   /** The rules of a Session's person may add more than the plan names; their device couldn't judge every one. */
   incomplete?: true;
   unavailableReason?: RunnerSkillsUnavailableReason;
+  /** The Home was cut off while these Skills were read. A start that can wait reads them again. */
+  homeInterrupted?: HomeInterruption['homeInterrupted'];
   failureDetails?: readonly Readonly<{ skillId: string; detail: string }>[];
 }>;
 export function readRunnerDeliveredSkillItems(runnerSkills: RunnerSkillsResult | null | undefined) {
@@ -351,7 +354,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     });
     await current();
     if (project.skillMigration.status !== 'ready') return { plan: emptyPlan, indexItems: [], unavailable: true,
-      unavailableReason: 'project_skill_migration_unavailable' };
+      unavailableReason: 'project_skill_migration_unavailable', ...homeInterruption(project.skillMigration) };
     const inheritedProject = project.projectKey !== null && 'workspaceRef' in project && project.workspaceRef
       ? { serverId: project.workspaceRef.serverId, projectKey: project.projectKey } : undefined;
     if (project.projectKey !== null) snapshot = input.operationContext
@@ -360,7 +363,8 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     // Loading is outstanding demand, not a completed unavailable rules read.
     const capture = input.operationContext?.readLaunchCatalogRevisions;
     const refresh = capture !== undefined && capture().skillRules === undefined;
-    if ((refresh || !snapshot?.promptLibraryCatalog || snapshot.promptLibraryCatalog.status === 'loading') && scopeKey) {
+    if ((refresh || !snapshot?.promptLibraryCatalog || snapshot.promptLibraryCatalog.status === 'loading'
+      || isHomeReconnectInterruption(snapshot.promptLibraryCatalog)) && scopeKey) {
       unavailableReason = 'skill_rules_unavailable';
       await traceSkillPreparationPhase('skill_rules', () => prepareActivePromptLibraryRecord({ credentials, key: 'skill-rules', scopeKey,
         lifetimeToken: lifetime, ...(refresh ? { refresh } : {}),
@@ -371,7 +375,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     const rulesRead = readPromptLibraryCatalogRecordV1({ catalog: snapshot.promptLibraryCatalog, key: 'skill-rules',
       rawSettings: snapshot.source === 'none' ? undefined : snapshot.rawSettings });
     if (rulesRead.status !== 'ready' || rulesRead.record.key !== 'skill-rules') return { plan: emptyPlan, indexItems: [], unavailable: true,
-      unavailableReason: rulesRead.status === 'unavailable' ? rulesRead.reason : 'invalid-stored-content' };
+      unavailableReason: rulesRead.status === 'unavailable' ? rulesRead.reason : 'invalid-stored-content', ...homeInterruption(rulesRead) };
     selectedCatalog = { revision: rulesRead.revision, authority: rulesRead.authority };
     const rules = rulesRead.record.value.rules;
     unavailableReason = 'session_skill_selection_unavailable';
@@ -432,6 +436,6 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     if (error instanceof Error && (error.message === 'skill_rules_changed' || error.message === 'scope-retired')) {
       return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: error.message };
     }
-    return { ...(reach ? { reach } : {}), plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
+    return { ...(reach ? { reach } : {}), plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason, ...homeInterruption(error) };
   }
 }

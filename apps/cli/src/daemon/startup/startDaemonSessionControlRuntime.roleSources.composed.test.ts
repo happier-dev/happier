@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -26,9 +27,11 @@ it('reads a selected Role using only the tracked Session requester and refuses a
   const readHome = vi.mocked(axios.get).getMockImplementation()!;
   const readers: unknown[] = [];
   let shared = false;
+  let away = false;
   const role = { ...BUILT_IN_ROLES_V1.builder, instructions: 'Requester instructions' };
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
+    if (away) throw new axios.AxiosError('read ECONNRESET', 'ECONNRESET');
     if (path === `/v2/sessions/${h.sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
       id: h.sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine' }),
       dataEncryptionKey: null, share: shared ? { accessLevel: 'view', canApprovePermissions: false } : null,
@@ -53,7 +56,13 @@ it('reads a selected Role using only the tracked Session requester and refuses a
       instructions: [{ id: 'inline', kind: 'inline', scope: 'session', text: role.instructions }] } }], diagnostics: [],
   } } } });
   expect(readers).toEqual([`Bearer ${h.requester.bootstrap.credentials.token}`]);
+  // A Home that is away for a moment has refused nothing: the runner asks again when it is back.
+  away = true;
+  await expect(read()).rejects.toSatisfy(isHomeReconnectInterruption);
+  away = false;
+  expect(await read()).toMatchObject({ ok: true });
+  expect(readers).toHaveLength(2);
   shared = true;
   expect(await read()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
-  expect(readers).toHaveLength(1);
+  expect(readers).toHaveLength(2);
 });

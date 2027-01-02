@@ -324,6 +324,7 @@ import {
   type ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { homeInterruption, isHomeReconnectInterruption, readAfterHomeReconnect } from '@/api/client/retryHomeOperation';
 import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
@@ -689,6 +690,8 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   readConfigurationMetadata?: () => Metadata | null;
   getWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   resolveFreshSessionSystemPrompt?: SessionPromptPlanResolver;
+  /** A repeatable Home exchange before the first input. A start by the service repeats it when its Home is back. */
+  readStartupHome?: <T>(read: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   // Effective thinking/keepalive is host-owned: the session loop's
   // `setThinkingState` is the single writer, because it is the only path that
   // also publishes the keepalive that carries the fact. Session-runtime
@@ -3498,6 +3501,16 @@ async function runHostedSessionRuntime(
   const receivesUserMcpServers = agentReceivesUserMcpServersV1(agentToolsDelivery);
   const managedMcpExplicitlyEmpty = Object.keys(config.resolvedMcpServers ?? {}).length === 0
     && hasExplicitlyEmptyManagedMcpSelection(runtimeSessionMetadataSnapshot ?? runtimeMetadata);
+  // No Agent has anything yet, so reading again is safe. Somebody at a terminal, and a start admitted
+  // while its Home was away, go on without these reads.
+  const readStartupHomeConnection = () => runtimeOpts.startedBy === 'daemon' && !pendingBirthUnsettled ? session.homeReadConnection : undefined;
+  const startupHomeSignal = AbortSignal.any([startupStop.signal, startupRegistrationLifetime.signal]);
+  const readStartupHome = <T>(read: () => Promise<T>, signal: AbortSignal = startupHomeSignal): Promise<T> =>
+    readAfterHomeReconnect(readStartupHomeConnection(), signal, read);
+  /** An optional part may be left out, but not because the Home was away for a moment. */
+  const requireStartupHome = (part: unknown, code: string) => {
+    if (readStartupHomeConnection() && isHomeReconnectInterruption(part)) throw Object.assign(new Error(code), { code, ...homeInterruption(part) });
+  };
   let mcpExecutionSource: ReturnType<typeof readMcpExecutionSource> | undefined;
   const refuseAgentExecutionHome = () => {
     throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
@@ -3531,7 +3544,10 @@ async function runHostedSessionRuntime(
       signal: startupRegistrationLifetime.signal });
     // A result read before the Home was observed is not this Session's answer.
     if (homeServerIdentityId) mcpExecutionSource = pending;
-    const source = await pending;
+    const source = await pending.catch((error: unknown) => {
+      if (mcpExecutionSource === pending && isHomeReconnectInterruption(error)) mcpExecutionSource = undefined;
+      throw error;
+    });
     signal?.throwIfAborted();
     if (mcpUsesAccountCurrentness && !isSessionOpenAccountCurrent()) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
@@ -3548,7 +3564,7 @@ async function runHostedSessionRuntime(
         throw error;
       }
     }
-    await readSessionMcpExecutionSource();
+    await readStartupHome(() => readSessionMcpExecutionSource());
   }
   const runnerMcpAccountSettings = !managedMcpExplicitlyEmpty && runtimeAuthority.scope === 'account'
     && config.resolveRunnerMcpServersAccountSettings
@@ -3759,7 +3775,7 @@ async function runHostedSessionRuntime(
     });
     return facts;
   };
-  const skillsPreparation = traceCapabilityPreparation('skills_preparation', async () => {
+  const skillsPreparation = traceCapabilityPreparation('skills_preparation', () => readStartupHome(async () => {
     if (isSessionAccountWithheld() || protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
       if (agentToolsDelivery === 'unsupported' && resolveAgentSkillsCapability(policyAgentId, sessionAgentCatalog).delivery === 'none') return null;
       try {
@@ -3773,7 +3789,7 @@ async function runHostedSessionRuntime(
     }
     if (runtimeAuthority.scope !== 'account' || !runtimeAuthority.accountCredentials) return null;
     const accountSnapshot = getActiveAccountSettingsSnapshot();
-    return await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerSkills({
+    const skills = await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerSkills({
       ownerKey: currentLifecycleSession.sessionId,
       agentId: policyAgentId, machineId, directory: runtimeDirectory,
       sessionMetadata: runtimeSessionMetadataSnapshot ?? runtimeMetadata,
@@ -3788,7 +3804,9 @@ async function runHostedSessionRuntime(
       isCurrent: () => getActiveAccountSettingsSnapshot()?.scopeKey === mcpAccountScopeKey
         && getActiveAccountSettingsSnapshotLifetimeToken() === mcpAccountLifetimeToken,
     }));
-  });
+    requireStartupHome(skills, 'skill_plan_unavailable');
+    return skills;
+  }));
   let nativeMcpRuntime: ReturnType<typeof createSessionMcpStdioRuntime> | undefined;
   let agentRunsAsAnotherUser = config.machineMetadata.agentIsolation?.enabled === true;
   let nativeAttachmentRequester: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester | undefined;
@@ -3801,14 +3819,19 @@ async function runHostedSessionRuntime(
       if (facts?.kind !== 'selected_mcp') throw new Error('requester_admitted_facts_unavailable');
       return facts;
     };
-    const admittedManagedMcp = readAdmittedMcp ? await readAdmittedManagedMcp(startupRegistrationLifetime.signal) : undefined;
+    const admittedManagedMcp = readAdmittedMcp
+      ? await readStartupHome(() => readAdmittedManagedMcp(startupRegistrationLifetime.signal)) : undefined;
     if (isSessionAccountWithheld() && receivesUserMcpServers) {
       // No server of its person starts here. The daemon says so in the Session, which goes on without that word if it can't.
       await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'selected_mcp' }, startupRegistrationLifetime.signal)
         .catch(error => logger.debug('[mcp] The tool servers that do not start here could not be named', { error: String(error) }));
     }
     const activeRunnerMcpAccountSnapshot = !readAdmittedMcp && receivesUserMcpServers && !managedMcpExplicitlyEmpty
-      ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
+      ? await readStartupHome(async () => {
+        const snapshot = await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true });
+        requireStartupHome(snapshot?.mcpServerCatalog, 'mcp_catalog_unavailable');
+        return snapshot;
+      }) : null;
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
     const skillSessionId = currentLifecycleSession.sessionId;
     const readAdmittedFacts = readAdmittedSkillFacts();
@@ -4020,7 +4043,7 @@ async function runHostedSessionRuntime(
   const readStartupRoleId = () => readSessionRolesV1(currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata)?.roleId;
   const startupRoleId = readStartupRoleId();
   const prepareStartupRole = () => traceCapabilityPreparation('role_preparation',
-    () => sessionRoleContext.resolvePromptContext(startupRegistrationLifetime.signal));
+    () => readStartupHome(() => sessionRoleContext.resolvePromptContext(startupRegistrationLifetime.signal)));
   const [memoryRecall, nativeReturn, role] = await Promise.allSettled([
     traceCapabilityPreparation('memory_recall_guidance', () => resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['agent'] })),
     nativeReturnRecordStore ? traceCapabilityPreparation('native_return_identity',
@@ -4213,6 +4236,7 @@ async function runHostedSessionRuntime(
     },
     getWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
     resolveFreshSessionSystemPrompt,
+    readStartupHome,
     memoryRecallGuidanceEnabled,
     sessionState: sessionStateBridge.engine,
     observeDaemonIdentityPublication: publication => { daemonIdentityPublication = publication; },

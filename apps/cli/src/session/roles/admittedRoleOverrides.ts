@@ -1,6 +1,7 @@
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 import { logger } from '@/ui/logger';
 
 /**
@@ -20,7 +21,8 @@ export async function demandAdmittedRoleOverrides(
     if (signal?.aborted) throw error;
     const code = error instanceof Error && 'code' in error ? error.code : undefined;
     logger.infoFile('[Roles] Role overrides demand failed', { code });
-    return { status: 'unavailable', reason: code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE ? 'authority-not-confirmed' : 'unreachable' };
+    return { status: 'unavailable', reason: code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE ? 'authority-not-confirmed' : 'unreachable',
+      ...homeInterruption(error) };
   }
 }
 

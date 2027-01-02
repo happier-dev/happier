@@ -2414,7 +2414,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (canApplyNativeStartup
                     && openIntent.startupInstructions === undefined && hostRuntimeParams.resolveFreshSessionSystemPrompt) {
                     // Resolve role sources before capturing their native workspace policy below.
-                    const text = await hostRuntimeParams.resolveFreshSessionSystemPrompt({ signal });
+                    const readPlan = hostRuntimeParams.resolveFreshSessionSystemPrompt;
+                    const text = await (replacementReason === undefined && hostRuntimeParams.readStartupHome
+                        ? hostRuntimeParams.readStartupHome(() => readPlan({ signal }), signal) : readPlan({ signal }));
                     hostRuntimeParams.resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent?.();
                     startupInstructions = hostRuntimeParams.resolveFreshSessionSystemPrompt.readStartupInstructions?.()
                         ?? (text.trim() ? AgentSessionStartupInstructionsV1Schema.parse({

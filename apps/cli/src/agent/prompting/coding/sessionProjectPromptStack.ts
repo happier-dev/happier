@@ -15,6 +15,7 @@ import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protoco
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { classifyHomeReadPreparationError, HomeReadPreparationError, recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 
 export type { SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
 
@@ -44,10 +45,12 @@ export function classifySessionProjectPreparationRefusal(code: unknown) {
 export function throwSessionProjectPreparationPending(
   reason: SessionProjectPreparationReason,
   retryable = false,
+  cause?: unknown,
 ): never {
   throw Object.assign(new Error(reason), {
     code: retryable ? 'preparation_pending' : reason,
     status: 'preparation_pending', reason, retryable, details: { v: 1, source: 'dependency_failure' },
+    ...homeInterruption(cause),
   });
 }
 
@@ -225,7 +228,7 @@ async function readResolvedSessionProjectPromptContext(input: SessionProjectProm
     const result = await sourceOwner.projectSourcesRead!({ serverId, sourceId: sourceSelection.sourceId }, { signal: input.signal })
       .catch(error => {
         input.signal?.throwIfAborted();
-        return throwSessionProjectPreparationPending('project_source_unavailable', classifyServerEndpointError(error).retryable);
+        return throwSessionProjectPreparationPending('project_source_unavailable', classifyServerEndpointError(error).retryable, error);
       });
     const source = ProjectSourcesReadOutputV1Schema.safeParse(result);
     input.signal?.throwIfAborted();

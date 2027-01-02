@@ -78,7 +78,19 @@ export function exchangeAfterHomeReconnect<T>(home: HomeReadConnection | undefin
   return runAfterHomeReconnect(home, signal, operation, false);
 }
 
+/** The only thing a typed failure keeps of a Home read that was cut off: that it was. */
+export type HomeInterruption = Readonly<{ homeInterrupted?: true }>;
+
+export function homeInterruption(failure: unknown): HomeInterruption {
+  return isHomeReconnectInterruption(failure) ? { homeInterrupted: true } : {};
+}
+
+function keepsHomeInterruption(failure: unknown): boolean {
+  return typeof failure === 'object' && failure !== null && 'homeInterrupted' in failure && failure.homeInterrupted === true;
+}
+
 export function isHomeReconnectInterruption(error: unknown): boolean {
+  if (keepsHomeInterruption(error) || error instanceof Error && keepsHomeInterruption(error.cause)) return true;
   if (error instanceof SavedHttpHomeUnavailableError) {
     const readiness = error.readiness;
     return readiness.status === 'retry_later'

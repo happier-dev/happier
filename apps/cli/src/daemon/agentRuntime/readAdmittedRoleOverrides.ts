@@ -1,6 +1,7 @@
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { readRequesterRoleOverridesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { readAdmittedFactHomeAway } from '../sessionEncryption/requesterCurrentness';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 /**
@@ -22,6 +23,8 @@ export async function readAdmittedRoleOverrides(input: Readonly<{
   if (!await bootstrap.isCurrent(signal) || !await input.isCurrent()) {
     return { ok: false, error: { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session facts are unavailable' } };
   }
+  const homeAway = readAdmittedFactHomeAway(overrides);
+  if (homeAway) return homeAway;
   return { ok: true, result: { kind: 'admitted_facts', facts: {
     kind: 'role_overrides', accountId: bootstrap.attribution.accountId, overrides,
   } } };

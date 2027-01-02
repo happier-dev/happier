@@ -1,3 +1,4 @@
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 import { projectSavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { AccountSettings, SavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
@@ -636,7 +637,7 @@ export function readAccountProfilePromptStackSources(snapshot: ActiveAccountSett
     return { status: 'ready', profileEntries: selected.record.promptStack };
   }
   if (catalog && catalog.status !== 'ready') {
-    return { status: 'unavailable', reason: catalog.status === 'unavailable' ? catalog.reason : 'profile-catalog-incomplete' };
+    return { status: 'unavailable', reason: catalog.status === 'unavailable' ? catalog.reason : 'profile-catalog-incomplete', ...homeInterruption(catalog) };
   }
   if (destination) {
     const visible = input.profilesSnapshot?.visibleProfiles.filter(profile => profile.id === profileId);

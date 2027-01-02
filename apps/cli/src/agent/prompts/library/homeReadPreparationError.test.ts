@@ -3,7 +3,25 @@ import { z } from 'zod';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { logger } from '@/ui/logger';
-import { recordPromptPreparationFailure } from './homeReadPreparationError';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
+import { classifyHomeReadPreparationError, recordPromptPreparationFailure } from './homeReadPreparationError';
+
+describe('classifyHomeReadPreparationError', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([
+    ['a cut connection', { code: 'ECONNRESET' }, true],
+    ['a restarting Home', { response: { status: 503, data: { code: 'server_restarting' }, headers: {} } }, true],
+    ['a named Home refusal', { response: { status: 503, data: { error: 'artifact_content_unavailable' }, headers: {} } }, false],
+    ['a missing permission', { response: { status: 403, data: { error: 'forbidden' }, headers: {} } }, false],
+  ])('keeps whether the Home was only away after %s', (_name, failure, away) => {
+    vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+
+    const error = classifyHomeReadPreparationError(Object.assign(new Error('read failed'), { isAxiosError: true }, failure));
+
+    expect(isHomeReconnectInterruption(error)).toBe(away);
+  });
+});
 
 describe('recordPromptPreparationFailure', () => {
   afterEach(() => { vi.restoreAllMocks(); });

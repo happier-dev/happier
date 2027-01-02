@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { logger } from '@/ui/logger';
 import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from './updateSessionMetadataWithRetry';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -85,6 +86,17 @@ describe('metadata tuple terminal diagnostics', () => {
         value: { metadata: { name: 'private-title' } } });
       expect(patch).toHaveBeenCalledTimes(disposition === 'committed' ? 2 : 3);
     }
+  });
+
+  it.each([
+    ['was cut off', () => { throw new axios.AxiosError('read ECONNRESET', 'ECONNRESET'); }, true],
+    ['refused the write itself', () => ({ status: 500, data: { code: 'internal_error' } }), false],
+  ] as const)('tells a caller that can wait whether the Home %s while it took the write', async (_name, answer, cut) => {
+    vi.spyOn(axios, 'patch').mockImplementation(async () => answer());
+    vi.spyOn(axios, 'get').mockImplementation(async () => { throw new axios.AxiosError('read ECONNRESET', 'ECONNRESET'); });
+    const failure: unknown = await updateSessionMetadataEnvelopeTupleWithRetry(await createRequest()).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'metadata_tuple_ambiguous', retryable: false });
+    expect(isHomeReconnectInterruption(failure)).toBe(cut);
   });
 
   it('carries the Home binding refusal to the metadata log and the turn-start cause', async () => {

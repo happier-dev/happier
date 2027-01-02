@@ -9,6 +9,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, Pr
   PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -94,7 +95,8 @@ export function createCliPromptLibraryStore(input: Readonly<{
       throw Object.assign(new Error('Prompt library Account transport unavailable'), { code:
         rollback?.code ?? (body !== undefined && response.status >= 500 ? 'outcome_unknown'
           : response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
-          : response.status === 404 ? 'unsupported' : 'unreachable') });
+          : response.status === 404 ? 'unsupported' : 'unreachable'),
+        cause: createHttpStatusError(response.status, 'prompt_library_read_unavailable', undefined, readServerRefusalCode(response.data)) });
     }
     return { status: response.status, data: response.data as unknown };
   };

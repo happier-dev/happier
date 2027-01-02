@@ -1,4 +1,5 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
@@ -32,8 +33,9 @@ export async function readAdmittedRoleSources(input: Readonly<{
   }
   const session = await fetchSessionById({
     reason: 'session-control', token: credentials.token, sessionId, serverUrl: bootstrap.serverHttpBaseUrl, signal,
-  }).catch(() => {
+  }).catch((error: unknown) => {
     signal?.throwIfAborted();
+    if (isHomeReconnectInterruption(error)) throw error;
     return null;
   });
   if (session?.id !== sessionId || readSessionAccessProjectionRoleV1(session) !== 'owner') return unavailable;

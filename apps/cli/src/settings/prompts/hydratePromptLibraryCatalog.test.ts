@@ -54,6 +54,31 @@ function readPublishedRole() {
 }
 
 describe('CLI prompt catalog acknowledged mutation publication', () => {
+  it.each([
+    { answer: 'the page of a restarting Home', status: 503, data: 'The Home is restarting', interruption: { homeInterrupted: true } },
+    { answer: 'a named refusal', status: 503, data: { error: 'database_connection_unavailable' }, interruption: {} },
+  ])('reads rows and Role overrides again after $answer', async ({ status, data, interruption }) => {
+    const credentials = seedAccount('prompt-home-away');
+    const bound = { credentials, scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
+    beginActivePromptLibraryCatalogRefresh(bound);
+    let away = true;
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v1/account/entity-rows/prompt-library') return away ? { status, data } : { status: 200, data: listed(2) };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      return { status: 404, data: {} };
+    });
+    const unavailable = { status: 'unavailable', reason: 'unreachable', ...interruption };
+    await expect(prepareActivePromptLibraryRecord({ ...bound, key: 'coding' })).resolves.toEqual(unavailable);
+    expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toEqual(unavailable);
+    await expect(prepareActiveAccountRoleOverrides(bound)).resolves.toEqual(unavailable);
+    away = false;
+    await expect(prepareActiveAccountRoleOverrides(bound)).resolves.toMatchObject({ status: 'ready', overrides: { builder: { workspaceWrites: 'deny' } } });
+    await expect(prepareActivePromptLibraryRecord({ ...bound, key: 'coding' })).resolves.toMatchObject({ status: 'ready' });
+  });
+
   it('refreshes demanded prompt rows without reading retained Settings or history', async () => {
     const credentials = seedAccount('prompt-current-demand');
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);

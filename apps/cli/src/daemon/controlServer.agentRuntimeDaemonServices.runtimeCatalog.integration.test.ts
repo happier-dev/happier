@@ -973,6 +973,34 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     }
   });
 
+  it.each([
+    { operation: { kind: 'admitted_facts.read', demand: { kind: 'role_overrides' } }, homeAway: true },
+    { operation: { kind: 'plugin_services.subscription.next_v1', requestId: 'request', invocationId: 'invocation', subscriptionId: 'subscription' }, homeAway: false },
+  ])('answers $operation.kind whose Home was away: asks the runner to read again is $homeAway', async ({ operation, homeAway }) => {
+    const retainedAgent = createRetainedAgent();
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId: 'machine-1', stopSession: async () => ({ status: 'not_found' as const }),
+      spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'control-token',
+      agentRuntimeDaemonServices: { dispatch: async () => { throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); } },
+      foregroundAgentRuntimeAdmission: { authorizeDaemonServiceRequest: () => ({
+        retainedAgent, runner: { pid: 2239, processStartTimeMs: 1, processCommandHash: 'e'.repeat(64), snapshotIdentity: 'snapshot:home-away' },
+        capabilityDigest: hashAgentRuntimeSessionBridgeToken(capabilityA),
+        invocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
+        readAdmission: () => null, recordAdmission: async () => false,
+      }) } as never,
+    });
+    try {
+      const response = await app.inject({ method: 'POST', url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+        headers: { 'x-happier-daemon-token': capabilityA },
+        payload: { v: 1, context: { token: capabilityA, sessionId: 'session-home-away' }, operation } });
+      expect(response.statusCode).toBe(homeAway ? 200 : 500);
+      if (homeAway) expect(response.json()).toMatchObject({ ok: false, error: { code: 'project_requester_home_unavailable', retryable: true } });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('logs one local-only route diagnostic when daemon-service dispatch fails', async () => {
     const sessionId = 'session-dispatch-failure';
     const retainedAgent = createRetainedAgent();

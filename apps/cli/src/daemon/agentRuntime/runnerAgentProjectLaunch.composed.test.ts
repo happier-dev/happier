@@ -477,11 +477,13 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
-    /** A Session of the computer's own Account, which follows the connection of its Home. */
-    async launchForComputerOwner(homeConnection: HomeReadConnection) {
-      const own = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', followsSessionTurns: true, isCurrent: () => true,
+    /** A Session of the computer's own Account, its Run, or a Session of a person with an Account of their own here. */
+    async launchForComputerOwner(homeConnection: HomeReadConnection, kind: 'session' | 'run' | 'requester' = 'session', stop?: AbortSignal) {
+      const own = createRunnerAgentProjectLaunchInvocation({ cwd, signal: stop ?? signal, sessionId: 'session', isCurrent: () => true,
+        ...(kind === 'run' ? {} : { followsSessionTurns: true }),
+        ...(kind === 'requester' ? { requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent } } : {}),
         ...(options.projectSecret === 'profile' ? { references: { profileId: 'native-profile' } } : {}),
-        readInstalledHomeConnection: () => homeConnection,
+        readHomeConnection: () => homeConnection,
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
         resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
       onTestFinished(() => own.disposeProjectAgentLaunch());
@@ -1094,6 +1096,33 @@ it('starts one Agent when the Home restarts twice during the same start', async 
     expect(home.restarts()).toBe(2);
     expect(h.nativeEffects()).toBe(1);
   } finally { await launch.release(); }
+});
+
+it.each(['run', 'requester'] as const)('starts the Agent of a %s once when the Home restarts twice during the start', async kind => {
+  const h = await harness();
+  const home = restartingHome(path => path.endsWith('/project-rows/read'));
+  home.arm([1, 3]);
+  const launch = await h.launchForComputerOwner(home.connection, kind);
+  try {
+    expect(home.restarts()).toBe(2);
+    expect(h.nativeEffects()).toBe(1);
+  } finally { await launch.release(); }
+});
+
+it('ends the wait of a Run for its Home with the Run', async () => {
+  const h = await harness();
+  const home = restartingHome(path => path.endsWith('/project-rows/read'));
+  const stop = new AbortController();
+  home.arm(Array.from({ length: 100 }, (_, call) => call + 1));
+  const launching = h.launchForComputerOwner(home.connection, 'run', stop.signal);
+  void launching.catch(() => {});
+  await expect.poll(() => home.restarts()).toBeGreaterThan(1);
+  stop.abort();
+  await expect(launching).rejects.toBeDefined();
+  const reads = home.restarts();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(home.restarts()).toBe(reads);
+  expect(h.nativeEffects()).toBe(0);
 });
 
 it.each([

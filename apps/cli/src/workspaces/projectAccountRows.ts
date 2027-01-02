@@ -50,6 +50,7 @@ import { readRestrictedProjectCopyRequestRows } from '@/daemon/sessionEncryption
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { homeInterruption, type HomeInterruption } from '@/api/client/retryHomeOperation';
 import { createHttpStatusError, isAuthenticationError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -834,7 +835,7 @@ export async function readProjectAccountRows(input: ProjectAccountRowsReadInput)
   return (await readProjectAccountRowsObservation(input)).snapshot;
 }
 
-export type ProjectStackSkillMigrationResult = Readonly<{ status: 'ready' | 'unavailable' }>;
+export type ProjectStackSkillMigrationResult = Readonly<{ status: 'ready' | 'unavailable' }> & HomeInterruption;
 
 /** Add a viewer's rules through the existing Account CAS; retained entries keep Session exclusion custody. */
 export async function migrateProjectPromptStackSkillRules(input: Readonly<{
@@ -885,7 +886,7 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
         if (readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules' }).status !== 'ready') return { status: 'unavailable' };
       }
       return { status: 'ready' };
-    } catch { input.signal?.throwIfAborted(); return { status: 'unavailable' }; }
+    } catch (error) { input.signal?.throwIfAborted(); return { status: 'unavailable', ...homeInterruption(error) }; }
   });
 }
 

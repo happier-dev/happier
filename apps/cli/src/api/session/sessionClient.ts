@@ -182,7 +182,7 @@ import {
 } from './client/transport/initializeSessionClientConnection';
 import type { SessionClientConnectionContractResult } from './client/transport/sessionClientConnectionContract';
 import { ensureSessionConnectionSupervisionActive } from './connection/ensureSessionConnectionSupervisionActive';
-import { exchangeAfterHomeReconnect, isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
+import { exchangeAfterHomeReconnect, isRetryableHomeOperationError, readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import {
     createSessionClientInteractionApi,
     type ExecutionRunPendingInputBinding,
@@ -1209,6 +1209,11 @@ export class ApiSessionClient extends EventEmitter {
     getAgentStateRequestStore(): AgentStateRequestStore | null {
         return this.agentStateRequestStore;
     }
+
+    readonly homeReadConnection: HomeReadConnection = {
+        read: () => this.currentConnectionState,
+        subscribe: listener => this.subscribeToSessionConnectionState(() => listener(this.currentConnectionState)),
+    };
 
     /** A refused sign-in is the last state of this connection, so a later listener hears it too. */
     subscribeToSessionConnectionState(listener: (state: Readonly<{ phase: string }>) => void): () => void {
@@ -3827,7 +3832,8 @@ export class ApiSessionClient extends EventEmitter {
         const needsConnectionBaseline = !this.isSnapshotCurrentOnThisConnection();
         const previousPendingState = this.materializationRuntime.getPendingQueueState();
         const p = (async (): Promise<boolean> => {
-            try {
+            // Only a start hands over its own signal, and it has no Agent yet: a read that was cut off goes out again.
+            try { return await readAfterHomeReconnect(signal && this.homeReadConnection, signal, async () => {
                 const metadataAuthority = this.readSessionSnapshotMetadataAuthority();
                 const credentials = metadataAuthority !== 'owner' ? null
                     : this.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
@@ -3911,7 +3917,7 @@ export class ApiSessionClient extends EventEmitter {
                     },
                     reason: opts.reason,
                 }));
-            } catch (error) {
+            }); } catch (error) {
                 signal?.throwIfAborted();
                 logger.debug('[API] Failed to sync session snapshot from server', {
                     reason: opts.reason,
@@ -4579,10 +4585,7 @@ export class ApiSessionClient extends EventEmitter {
             )) return true;
             return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(query, scope));
         };
-        return options?.waitForHome ? await exchangeAfterHomeReconnect({
-            read: () => this.currentConnectionState,
-            subscribe: listener => this.subscribeToSessionConnectionState(() => listener(this.currentConnectionState)),
-        }, readSignal, read) : await read();
+        return options?.waitForHome ? await exchangeAfterHomeReconnect(this.homeReadConnection, readSignal, read) : await read();
     }
 
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */
@@ -4990,7 +4993,9 @@ export class ApiSessionClient extends EventEmitter {
         // Close retires reads that could wait. Lifecycle cleanup still publishes
         // its final facts using one attempt on the write transport.
         const readSignal = signal ? AbortSignal.any([signal, lifetime]) : lifetime.aborted ? undefined : lifetime;
-        return this.commitMetadataAsCurrentPublisher(handler, readSignal, signal !== undefined);
+        const commit = () => this.commitMetadataAsCurrentPublisher(handler, readSignal, signal !== undefined);
+        // A start's write that was cut off goes out again outside `metadataLock`, which the reconnect needs.
+        return signal ? exchangeAfterHomeReconnect(this.homeReadConnection, readSignal, commit) : commit();
     }
 
     private async commitMetadataAsCurrentPublisher(

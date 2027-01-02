@@ -10,6 +10,7 @@ import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/r
 import type { RoleSourceReader } from './roleSources';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 
 /** Loading is a phase of the existing demand, never an empty override set. */
 export async function readPreparedAccountRoleOverrides(params: Readonly<{
@@ -74,7 +75,7 @@ export function createSessionRoleContext(params: Readonly<{
     if (complete && roleSourcesUnavailableV1(source)) throw Object.assign(new Error('role_source_incomplete'), { code: 'role_source_incomplete' });
     const overrides = preparedOverrides ?? await readAccountOverrides(signal);
     if (overrides.status !== 'ready') throw Object.assign(new Error('role_overrides_unavailable'), {
-      code: 'role_overrides_unavailable', reason: overrides.reason,
+      code: 'role_overrides_unavailable', reason: overrides.reason, ...homeInterruption(overrides),
     });
     roleSourceInventory = source;
     const sessionRoles = readSessionRolesV1(params.readMetadata()) ?? undefined;

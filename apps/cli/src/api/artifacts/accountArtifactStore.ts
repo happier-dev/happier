@@ -1897,7 +1897,9 @@ export function createAccountArtifactStore(params: Readonly<{
         && Reflect.get(response.data, 'error') === 'artifact_folder_not_found') {
         throw Object.assign(new HttpStatusError(404, 'artifact_folder_not_found'), { code: 'artifact_folder_not_found', status: 404 });
       }
-      throw Object.assign(new HttpStatusError(response.status, response.status === 400 ? 'artifact_list_cursor_invalid' : 'artifact_list_failed'), {
+      throw Object.assign(new HttpStatusError(response.status, response.status === 400 ? 'artifact_list_cursor_invalid' : 'artifact_list_failed',
+        // A restarting Home's page is no refusal: without this the code below would be read as one.
+        readHomeGatewayPageError(response.status, response.data) ? null : undefined), {
         code: response.status === 400 ? 'invalid_cursor' : 'list_failed', status: response.status,
       });
     }

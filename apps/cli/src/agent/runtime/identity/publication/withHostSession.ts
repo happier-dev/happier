@@ -247,8 +247,11 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
               ...(capabilities ? { agentRuntimeCapabilitiesV1: capabilities } : {}),
               ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
             };
-            const publish = () => runtimeParams.session.updateMetadata((metadata) => applySessionOwnerRuntimeFacts(
+            const write = async () => await runtimeParams.session.updateMetadata((metadata) => applySessionOwnerRuntimeFacts(
               applyRuntimeDescriptorSessionMetadata(metadata, openedRuntimeDescriptor) as Metadata, facts));
+            // The Agent is open and has no input yet. Ending here would lose both, so this write waits for the Home;
+            // written again, it changes nothing that already arrived.
+            const publish = () => runtimeParams.readStartupHome ? runtimeParams.readStartupHome(write) : write();
             if (runtimeParams.deferRuntimeIdentityUntilBirth) await runtimeParams.deferRuntimeIdentityUntilBirth(publish);
             else await publish();
           }

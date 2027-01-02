@@ -12,6 +12,7 @@ import { HomeReadPreparationError, classifyHomeReadPreparationError, recordPromp
 import { resolveCliPromptStackSystemAppendBlocks, withCliPromptLibraryArtifactReader,
   type CliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import type { RestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
@@ -23,6 +24,7 @@ type Combined = Extract<RunnerAdmittedFacts, { kind: 'session_prompt_sources' }>
 type Project = NonNullable<Combined['project']>;
 type Sources = NonNullable<Combined['sources']>;
 type Context = Readonly<{
+  demand: Demand;
   sessionId: string;
   machineId: string;
   bootstrap: AdmittedRequesterSessionBootstrap;
@@ -50,6 +52,11 @@ function classifySourcesFailure(error: unknown): Sources {
     return { status: 'refused', reason: 'unavailable' };
   }
   throw error;
+}
+
+/** A prompt plan reads both lists again when its Home is back. The voice and review readers keep their own answer. */
+function throwStartHomeAway(demand: Demand, error: unknown): void {
+  if (demand.kind === 'session_prompt_sources' && isHomeReconnectInterruption(error)) throw error;
 }
 
 async function renderProject(input: Context, projectKey: string | null | undefined, metadata: Record<string, unknown> | null,
@@ -80,6 +87,7 @@ async function renderProject(input: Context, projectKey: string | null | undefin
     return { ok: true, blocks, designPrompt };
   } catch (error) {
     signal?.throwIfAborted();
+    throwStartHomeAway(input.demand, error);
     return classifyProjectFailure(error, terminalReason);
   }
 }
@@ -105,6 +113,7 @@ async function renderSources(input: Context, metadata: Record<string, unknown>,
     return { status: 'ready', inheritedBlocks: inherited.blocks, sessionBlocks: session.blocks, incomplete };
   } catch (error) {
     signal?.throwIfAborted();
+    throwStartHomeAway(input.demand, error);
     return classifySourcesFailure(error);
   }
 }
@@ -116,7 +125,6 @@ export function readBroughtPromptSources({ inheritedBlocks = [], sessionBlocks =
 
 /** Read the placed Session once with its own Account, then render the requested prompt layers. */
 export async function readAdmittedSessionPromptSources(input: Context & Readonly<{
-  demand: Demand;
   startPrompts?: RestrictedStartPromptsV1;
   isCurrent(): Promise<boolean>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
@@ -155,6 +163,7 @@ export async function readAdmittedSessionPromptSources(input: Context & Readonly
   } catch (error) {
     signal?.throwIfAborted();
     if (!await current()) return unavailable;
+    throwStartHomeAway(demand, error);
     return respond(wantsProject ? classifyProjectFailure(error, 'project_association_unavailable') : null,
       wantsSources ? classifySourcesFailure(error) : brought);
   }

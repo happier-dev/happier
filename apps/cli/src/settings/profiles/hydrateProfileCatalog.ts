@@ -4,6 +4,7 @@ import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client/ac
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentials } from '@/persistence';
@@ -81,7 +82,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
           : code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' ? code
           : isRetryableAccountEncryptionCurrentnessError(error) ? 'unreachable'
           : code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable' ? 'encryption-material-unavailable'
-          : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable' };
+          : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable', ...homeInterruption(error) };
       }
       if (!context && reloadAfterPending.has(key)) continue;
       if (!await publishCatalog(catalog)) return { status: 'unavailable', reason: 'scope-retired' };

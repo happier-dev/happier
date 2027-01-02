@@ -3,6 +3,7 @@ import type { CodingPromptBehaviorOverridesV1 } from '@happier-dev/protocol/prom
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 import { PromptStackPreparationError, type PromptStackScopeV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { migrateRetainedSessionWorkContextV1, prepareSessionBirthMemoryV1, readSessionMemoryEnabledV1, SessionDisabledInheritedEntryIdsV1Schema,
   SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -116,7 +117,8 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
     settings: null,
   };
-  const unavailable = (reason?: string, contextSource: 'account_lifetime' | 'account_prompt_inventory' | 'profile_prompt_inventory' = 'account_lifetime'): never => {
+  const unavailable = (reason?: string, contextSource: 'account_lifetime' | 'account_prompt_inventory' | 'profile_prompt_inventory' = 'account_lifetime',
+    failure?: unknown): never => {
     const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     logger.infoFile('[prompts] Context source unavailable', {
       sessionId: input.sessionId, contextSource, reason: reason ?? 'scope-unavailable',
@@ -135,6 +137,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     throw Object.assign(new Error(`context_source_unavailable: ${source} ${detail}.`), {
       code: 'context_source_unavailable', status: 'preparation_pending', contextSource, ...(reason ? { reason } : {}),
       ...(failureCause ? { failureCause } : {}),
+      ...homeInterruption(failure),
     });
   };
   const readCurrentAccount = (): ActiveAccountSettingsSnapshot | null => {
@@ -242,7 +245,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     });
     if (accountSources?.status === 'unavailable') {
       const accountInventory = currentAccount ? readAccountPromptStackSources(currentAccount, { surface: 'coding' }) : null;
-      return unavailable(accountSources.reason, accountInventory?.status === 'ready' ? 'profile_prompt_inventory' : 'account_prompt_inventory');
+      return unavailable(accountSources.reason, accountInventory?.status === 'ready' ? 'profile_prompt_inventory' : 'account_prompt_inventory', accountSources);
     }
     if (!input.credentials && input.admittedProjectKey !== null
       && (input.admittedProjectKey !== undefined || workspaceId !== undefined || projectId !== undefined)) {

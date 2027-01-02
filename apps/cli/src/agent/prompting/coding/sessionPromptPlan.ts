@@ -25,6 +25,7 @@ import { prepareSessionPromptStackInputs } from './sessionPromptStack';
 import { classifySessionProjectPreparationRefusal, throwSessionProjectPreparationPending,
   type SessionProjectPreparationReason } from './sessionProjectPromptStack';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountProfilePromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { homeInterruption } from '@/api/client/retryHomeOperation';
 import { PromptStackPreparationError, type PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { createPromptCompositionScope, type PromptPlanComposition } from '../promptComposition';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -253,7 +254,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
             signal.throwIfAborted();
             if (!(error instanceof Error) || !('code' in error)) throw error;
             if ('retryable' in error && error.retryable === true) {
-              return throwSessionProjectPreparationPending('project_source_unavailable', true);
+              return throwSessionProjectPreparationPending('project_source_unavailable', true, error);
             }
             if (error.code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) return omit(error.code);
             const refusal = classifySessionProjectPreparationRefusal(error.code);
@@ -276,7 +277,9 @@ export function createSessionPromptPlanResolver(params: Readonly<{
             signal.throwIfAborted();
             if (error instanceof PromptStackPreparationError) throw error;
             if (!(error instanceof Error) || !('code' in error)) throw error;
-            if ('retryable' in error && error.retryable === true) throw new PromptStackPreparationError('unavailable');
+            if ('retryable' in error && error.retryable === true) {
+              throw Object.assign(new PromptStackPreparationError('unavailable'), homeInterruption(error));
+            }
             if (error.code !== REQUESTER_ADMITTED_FACTS_UNAVAILABLE) throw error;
             logger.warnLocalFile('[PROMPT] Protected prompt library sources unavailable', { code: error.code });
             return null;

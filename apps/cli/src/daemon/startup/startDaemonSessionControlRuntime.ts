@@ -244,7 +244,7 @@ import { captureOrdinaryAccountOperationContext, captureOrdinaryRequesterSession
 import { hasInstalledRuntimeAccountCustody, projectRpcRequesterWorkAttribution, resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { canTargetConnectedServiceQuotaResetV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, recordRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
-  type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
+  readAdmittedFactHomeAway, type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { FOREGROUND_STOP_REQUESTED_RECOVERY_REASON } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
@@ -16694,6 +16694,8 @@ export async function startDaemonSessionControlRuntime(
                 return { ok: true as const, result: { kind: 'admitted_facts' as const, facts } };
               } catch (error) {
                 input.signal.throwIfAborted();
+                const homeAway = readAdmittedFactHomeAway(error);
+                if (homeAway) return homeAway;
                 const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
                 if (!isPluginError(error) && !(error instanceof PromptStackPreparationError)) throw error;
                 return { ok: false as const, error: { code: error.code, message: error.message,

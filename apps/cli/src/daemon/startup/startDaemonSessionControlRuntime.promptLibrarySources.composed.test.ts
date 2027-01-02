@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -76,11 +77,18 @@ it('renders a placed Session runner’s Account and Session attachments with its
   const writeHome = vi.mocked(axios.post).getMockImplementation()!;
   let foreignOwner = false;
   let missingOptional = false;
+  let cutAt: string | undefined;
+  const cut = (path: string) => {
+    if (path !== cutAt) return;
+    cutAt = undefined;
+    throw new axios.AxiosError('read ECONNRESET', 'ECONNRESET');
+  };
   let sessionReads = 0;
   const sharedDocReads = { headers: 0, body: 0 };
   const libraryReaders: unknown[] = [];
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
+    cut(path);
     if (path === `/v2/sessions/${h.sessionId}`) {
       sessionReads++;
       return { status: 200, data: { session: createSessionRecordFixture({
@@ -102,6 +110,7 @@ it('renders a placed Session runner’s Account and Session attachments with its
   });
   vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
     const path = new URL(String(url)).pathname;
+    cut(path);
     if (path === '/v1/artifacts/read') return artifactReadResponse(body, artifactId => {
       if (artifactId === 'shared-doc') sharedDocReads[body?.projection === 'headers' ? 'headers' : 'body']++;
       return docs.get(artifactId) ?? null;
@@ -166,6 +175,14 @@ it('renders a placed Session runner’s Account and Session attachments with its
   expect.soft(sessionReads, 'Home Session GETs per protected prompt prepare').toBe(1);
   expect.soft(sharedDocReads, 'Home projections per shared Prompt Doc').toEqual({ headers: 1, body: 1 });
   expect(enqueue).not.toHaveBeenCalled();
+
+  // Each of these reads can be the one that is cut off. The start reads again instead of ending.
+  for (const path of [`/v2/sessions/${h.sessionId}`, '/v1/artifacts/read', '/v1/account/project-rows/read']) {
+    cutAt = path;
+    await expect(preparePrompt(), path).rejects.toSatisfy(isHomeReconnectInterruption);
+    expect(cutAt, path).toBeUndefined();
+    expect(await preparePrompt(), path).toBe(prompt);
+  }
 
   missingOptional = true;
   expect(await preparePrompt()).toContain('ACCOUNT_RULE');

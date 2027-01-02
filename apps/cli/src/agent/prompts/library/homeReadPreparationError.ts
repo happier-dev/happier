@@ -2,11 +2,12 @@ import { PromptStackPreparationError, type PromptStackPreparationReason } from '
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import { $ZodError } from 'zod/v4/core';
 import { NETWORK_ERROR_CODES, classifyServerEndpointError, type ServerEndpointErrorClassification } from '@/api/client/classifyServerEndpointError';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { logger } from '@/ui/logger';
 
 /** A classified Home read, without the HTTP body, request config or original message. */
 export class HomeReadPreparationError extends Error {
-  constructor(readonly classification: ServerEndpointErrorClassification) {
+  constructor(readonly classification: ServerEndpointErrorClassification, readonly homeInterrupted = false) {
     super('Home preparation read failed');
     this.name = 'HomeReadPreparationError';
   }
@@ -27,7 +28,8 @@ export function classifyHomeReadPreparationError(error: unknown, ref?: PromptArt
   recordPromptPreparationFailure('home.read', error);
   // Protocol adds partial admission facts by rebuilding the preparation error.
   // Its existing cause carrier preserves this safe Home fact for startup recovery.
-  return Object.assign(new PromptStackPreparationError(reason, ref), { cause: new HomeReadPreparationError(classification) });
+  return Object.assign(new PromptStackPreparationError(reason, ref), {
+    cause: new HomeReadPreparationError(classification, isHomeReconnectInterruption(error)) });
 }
 
 

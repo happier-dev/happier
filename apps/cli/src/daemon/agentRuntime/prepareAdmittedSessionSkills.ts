@@ -6,6 +6,7 @@ import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessi
 
 import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
+import { homeInterruption, isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { readRequiredRunSkillFailure, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { readSkillInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { createStartSkillSource, type StartSkills } from '@/prompts/skills/runtime/startSkills';
@@ -25,7 +26,8 @@ function admitSkillsFacts(skills: RunnerSkillsResult, { runId, lifecycle, capabi
   const opensWithout = runId === undefined && lifecycle === 'start' && skills.unavailableReason === 'native_scan_failed';
   const failure = skills.unavailable && !opensWithout ? skills.unavailableReason ?? 'skill_plan_unavailable'
     : readRequiredRunSkillFailure(skills, capabilitySelection, reopeningRetainedRun);
-  if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' });
+  if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' },
+    isHomeReconnectInterruption(skills) ? { cause: homeInterruption(skills) } : undefined);
   return SelectedSkillsFactsSchema.parse({
     kind: 'selected_skills',
     plan: skills.plan,

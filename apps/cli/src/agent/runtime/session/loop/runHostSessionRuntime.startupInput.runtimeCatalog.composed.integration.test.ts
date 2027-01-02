@@ -3,6 +3,8 @@ import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from '
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -15,6 +17,7 @@ import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/l
 import { ApiClient } from '@/api/api';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 import { createDeferred } from '@/testkit/async/deferred';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createNativeAgentRuntimeSessionPlan } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createExternalContributionFixtures, createLease, createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -407,17 +410,27 @@ const modelSelection = { v: 2, updatedAt: 1, ref: {
     source: 'native', agentTargetKey: `backend:${agentId}`, modelId: 'native',
 } } as const;
 
+/** A Session with a Role asks its Agent to take the Role's file access, so that Agent has to offer it. */
+function createAnsweringAgent(agentId: string, takesRole: boolean): ReturnType<typeof createExternalContributionFixtures> {
+    const contributions = createExternalContributionFixtures(agentId);
+    if (takesRole) Object.assign(contributions.agent.richDefinition.definition.capabilities.sessions, { configuration: true, workspaceWrites: 'deny' });
+    return contributions;
+}
+
 async function startAnsweringRunner(
     fixture: Awaited<ReturnType<typeof home.createSession>>,
-    { onInput }: { onInput: (ids: readonly string[]) => void },
+    { onInput, onOpen, beforeStart, readsCatalogs = false, startedBy = 'daemon' }: { onInput: (ids: readonly string[]) => void; onOpen?: () => void;
+        beforeStart?: () => void;
+        /** The Account's Prompt library is still to be read from the Home, as in a Session that just started. */
+        readsCatalogs?: boolean; startedBy?: 'daemon' | 'terminal' },
 ) {
     const opened = createDeferred<void>();
     let stop: (() => Promise<void>) | undefined;
     const credentials = { token: fixture.token, encryption: null };
     const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
         scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
-            record: emptyPromptLibraryRecordV1(key) })), tombstones: [], diagnostics: [] } };
+        ...(readsCatalogs ? {} : { promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
+            record: emptyPromptLibraryRecordV1(key) })), tombstones: [], diagnostics: [] } }) };
     setActiveAccountSettingsSnapshot(snapshot);
     const pluginRuntime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
         contributes: createResolvedContributionRegistry({}), pluginIds: [],
@@ -425,8 +438,8 @@ async function startAnsweringRunner(
     } });
     onTestFinished(() => pluginRuntime.dispose());
     const plan = await createNativeAgentRuntimeSessionPlan({
-        ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
-        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path, startedBy: 'daemon',
+        ...createAnsweringAgent(agentId, readsCatalogs), lease: createLease(agentId), createSessionHostServiceOwners,
+        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path, startedBy,
             backendTarget: { kind: 'backend', backendId: agentId }, existingSessionId: fixture.sessionId, modelSelection }),
         runtime: { sessions: { async open(request, context) {
             const models = context.session.services.models.bind({
@@ -438,6 +451,7 @@ async function startAnsweringRunner(
             const emit = (event: Record<string, unknown>) => listener?.({
                 sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence, ...event,
             } as AgentSessionRuntimeEvent);
+            onOpen?.();
             opened.resolve();
             return {
                 async send(message) {
@@ -450,13 +464,15 @@ async function startAnsweringRunner(
                     queueMicrotask(() => emit({ kind: 'turn-complete', turnId }));
                     return { status: 'admitted' };
                 },
+                ...(readsCatalogs ? { updateConfiguration: async () => ({ status: 'applied' as const, changed: ['workspaceWrites' as const] }) } : {}),
                 watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
                 dispose() { models.dispose(); },
             };
         } } },
     });
+    beforeStart?.();
     const delivered = runHostSessionRuntime({ credentials, directory: fixture.metadata.path,
-        startedBy: 'daemon', backendTarget: { kind: 'backend', backendId: agentId }, existingSessionId: fixture.sessionId, modelSelection,
+        startedBy, backendTarget: { kind: 'backend', backendId: agentId }, existingSessionId: fixture.sessionId, modelSelection,
         accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
         ...plan.config, pluginRuntimeRegistryLease: pluginRuntime.lease, runtimeActivityApplicability: 'not_applicable', processLifecycleOwnership: 'caller',
         machineMetadata: { host: 'test', platform: process.platform, happyCliVersion: 'test', homeDir: fixture.metadata.path,
@@ -608,3 +624,138 @@ it('stops the startup detail wait before Home permits the next read', async () =
         await runner.outcome;
     }
 }, 4000);
+
+/** How a Home that is away answers: not at all, with the page shown while it restarts, or not after it took the write. */
+type HomeAway = 'cut' | 'restarting' | 'reply lost';
+
+/** Every Home read and write over HTTP fails while the Home is away. */
+function interruptHome(cutAt: string | null, kind: HomeAway, awayMs = 300) {
+    const steps: string[] = [];
+    const cuts: string[] = [];
+    /** The new metadata of each write the Home took, without the versions it expected. */
+    const saved: string[] = [];
+    let metadataWrites = 0;
+    let watching = false;
+    let back: number | undefined;
+    const pass = <T>(method: string, url: unknown, config: unknown, run: () => T) => {
+        if (!watching) return run();
+        const { pathname } = new URL(String(url));
+        const purpose = config && typeof config === 'object' ? Reflect.get(Reflect.get(config, 'headers') ?? {}, 'X-Happier-Request-Purpose') : undefined;
+        // Every metadata write uses the same path, so each has its number.
+        if (method === 'PATCH') metadataWrites += 1;
+        const step = `${method} ${pathname.replaceAll(/[0-9a-f]{8}-[0-9a-f-]{27,}|c[a-z0-9]{20,}/g, ':id')}${purpose ? ` ${purpose}` : ''}${method === 'PATCH' ? ` #${metadataWrites}` : ''}`;
+        steps.push(step);
+        if (step === cutAt) back ??= performance.now() + awayMs;
+        if (back === undefined || performance.now() >= back) return run();
+        cuts.push(step);
+        if (kind === 'reply lost' && step === cutAt) return Promise.resolve(run()).then(() => { throw new axios.AxiosError('read ECONNRESET', 'ECONNRESET'); });
+        if (kind !== 'restarting') throw new axios.AxiosError('read ECONNRESET', 'ECONNRESET');
+        const answer = { status: 503, statusText: '', data: 'The Home is restarting', config: { headers: new axios.AxiosHeaders() },
+            headers: new axios.AxiosHeaders({ 'content-type': 'text/plain', 'x-happier-retry-reason': 'server_restarting' }) };
+        const accepts = config && typeof config === 'object' ? Reflect.get(config, 'validateStatus') : undefined;
+        if (typeof accepts === 'function' && accepts(503)) return answer;
+        throw new axios.AxiosError('Request failed with status code 503', 'ERR_BAD_RESPONSE', answer.config, undefined, answer);
+    };
+    const get = vi.mocked(axios.get);
+    const post = vi.mocked(axios.post);
+    const patch = vi.mocked(axios.patch);
+    const [priorGet, priorPost, priorPatch] = [get.getMockImplementation()!, post.getMockImplementation()!, patch.getMockImplementation()!];
+    get.mockImplementation(async (url, config) => pass('GET', url, config, () => priorGet(url, config)));
+    post.mockImplementation(async (url, body, config) => pass('POST', url, config, () => priorPost(url, body, config)));
+    patch.mockImplementation(async (url, body, config) => pass('PATCH', url, config, async () => {
+        const answer = await priorPatch(url, body, config) as { status: number };
+        if (answer.status === 200 && watching) {
+            const { sharedMetadata, ownerMetadata, agentState } = body as Record<'sharedMetadata' | 'ownerMetadata' | 'agentState', { ciphertext?: unknown } | undefined>;
+            saved.push(JSON.stringify([sharedMetadata?.ciphertext, ownerMetadata, agentState?.ciphertext]));
+        }
+        return answer;
+    }));
+    return { steps, cuts, saved, start: () => { watching = true; }, end: () => { watching = false; },
+        restore: () => { get.mockImplementation(priorGet); post.mockImplementation(priorPost); patch.mockImplementation(priorPatch); } };
+}
+
+const ownProfile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'own-profile', name: 'Own profile', extraEnvironmentVariables: [],
+    defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 });
+
+/** The Account rows a start with a Profile and a Role asks its Home for. */
+function serveAccountCatalogs() {
+    const transfer = { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 1,
+        migratedLogicalRevision: 1, inventory: [{ kind: 'account_row', id: ownProfile.id, revision: 1 }] } } };
+    const catalogs = new Map<string, unknown>([
+        ['/v1/account/entity-rows/prompt-library', { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+            content: { t: 'plain', v: emptyPromptLibraryRecordV1(key, 1) } })) }],
+        ['/v1/account/entity-rows/profiles', { status: 'listed', rows: [{ id: ownProfile.id, revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
+            v: 1, id: ownProfile.id, enabled: true, promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: ownProfile } }) } }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: transfer }],
+    ]);
+    const get = vi.mocked(axios.get);
+    const priorGet = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+        const { pathname } = new URL(String(url));
+        const data = pathname === '/v1/artifacts' ? artifactListResponse(String(url), []) : catalogs.get(pathname);
+        return data === undefined ? priorGet(url, config) : { status: 200, data };
+    });
+    return () => { get.mockImplementation(priorGet); };
+}
+
+async function startWithHomeAwayAt(step: string | null, kind: HomeAway = 'cut', { readsCatalogs }: Readonly<{ readsCatalogs: boolean }>) {
+    const fixture = await home.createSession('unused', { enqueueImmediately: false, metadata: { modelSelectionIntentV2: modelSelection,
+        // A Profile and a Role that isn't inherited need the Account's Profiles, prompt library and Artifacts.
+        ...(readsCatalogs ? { profileId: 'own-profile', work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: '' } } } : {}),
+        mcpSelectionV1: { v: 1, managedServersEnabled: readsCatalogs, forceIncludeServerIds: [], forceExcludeServerIds: [] } } });
+    const localId = await fixture.enqueueOwnerInput('Answer this once', undefined, withSessionMessageModelSelectionV1({}, modelSelection));
+    const stopServing = serveAccountCatalogs();
+    const away = interruptHome(step, kind);
+    const dispatched: string[] = [];
+    let opens = 0;
+    const runner = await startAnsweringRunner(fixture, { readsCatalogs, beforeStart: away.start, onOpen: () => { opens += 1; },
+        onInput: ids => { away.end(); dispatched.push(...ids); } });
+    let answered;
+    try {
+        const failure = await Promise.race([
+            runner.outcome.then(error => error ?? new Error('Session host ended before answering')),
+            vi.waitFor(async () => {
+                expect(dispatched).toEqual([localId]);
+                expect(await fixture.readPending()).toEqual([]);
+                // The first message's own preparation tries again after 5 to 60 s, so one miss needs more than the first pause.
+            }, { timeout: 45_000 }).then(() => null, (error: unknown) => error),
+        ]);
+        answered = { steps: away.steps, cuts: away.cuts, saved: away.saved, opens, dispatched: dispatched.length, failure: failure instanceof Error ? failure.message : failure };
+    } finally {
+        away.restore();
+        stopServing();
+    }
+    // A start that failed must not hide its reason behind a runner that doesn't end.
+    const ended = await Promise.race([
+        (async () => { await runner.stop(); await runner.outcome; await fixture.close(); return true; })(),
+        new Promise<false>(resolve => { setTimeout(resolve, 5_000, false); }),
+    ]);
+    return { ...answered, ended };
+}
+
+it.each(['cut', 'restarting'] as const)('gives the Agent its first input once when the Home goes away (%s) at any read of the start', async kind => {
+    const uncut = await startWithHomeAwayAt(null, kind, { readsCatalogs: true });
+    expect(uncut).toMatchObject({ opens: 1, dispatched: 1, failure: null, ended: true });
+    const steps = [...new Set(uncut.steps)].filter(step => !step.startsWith('PATCH '));
+    const results: Record<string, unknown> = {};
+    for (const step of steps) {
+        const { opens, dispatched, failure, ended, cuts } = await startWithHomeAwayAt(step, kind, { readsCatalogs: true });
+        results[step] = cuts.length === 0 ? 'not cut' : { opens, dispatched, failure, ended };
+    }
+    console.info('Home reads of a start', kind, JSON.stringify(results, null, 1));
+    expect(results).toEqual(Object.fromEntries(steps.map(step => [step, { opens: 1, dispatched: 1, failure: null, ended: true }])));
+}, 600_000);
+
+it.each(['cut', 'restarting', 'reply lost'] as const)('gives the Agent its first input once when the Home goes away (%s) at any write of the start', async kind => {
+    const uncut = await startWithHomeAwayAt(null, kind, { readsCatalogs: false });
+    expect(uncut).toMatchObject({ opens: 1, dispatched: 1, failure: null, ended: true });
+    const steps = [...new Set(uncut.steps)].filter(step => step.startsWith('PATCH '));
+    expect(steps.length).toBeGreaterThan(0);
+    const results: Record<string, unknown> = {};
+    for (const step of steps) {
+        const { opens, dispatched, failure, ended, cuts, saved } = await startWithHomeAwayAt(step, kind, { readsCatalogs: false });
+        results[step] = cuts.length === 0 ? 'not cut' : { opens, dispatched, failure, ended, savedTwice: saved.filter((metadata, index) => index > 0 && metadata === saved[index - 1]).length };
+    }
+    console.info('Home writes of a start', kind, JSON.stringify(results, null, 1));
+    expect(results).toEqual(Object.fromEntries(steps.map(step => [step, { opens: 1, dispatched: 1, failure: null, ended: true, savedTwice: 0 }])));
+}, 600_000);

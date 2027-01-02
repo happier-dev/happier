@@ -40,6 +40,7 @@ import { resolveCliAccountContentStorageForIdentity } from '@/api/client/account
 import type { AdmittedSessionDataKey } from '@/api/client/openSessionDataEncryptionKey';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { homeInterruption, type HomeInterruption } from '@/api/client/retryHomeOperation';
 import {
   decryptStoredSessionPayload,
   encryptStoredSessionPayload,
@@ -926,6 +927,8 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
     currentness?: SessionMetadataMutationCurrentness;
   }> & SessionStoredContentCryptoContext,
 ): Promise<SessionMetadataWriterSnapshot> {
+  // Set when the Home was cut off while it took the last commit, so a caller that can wait for it may write again.
+  let interruption: HomeInterruption = {};
   try {
     const cryptoContext: SessionStoredContentCryptoContext = params;
     const owner = params.authority.kind === 'owner' ? params.authority : null;
@@ -1263,7 +1266,10 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             credentials: owner.credentials, accountEncryptionCurrentness: refreshedAccountCurrentness,
             cryptoContext: authoritativeContext }) : authoritativeSnapshot;
       },
-      isAmbiguousCommitError: isAmbiguousTupleCommitError,
+      isAmbiguousCommitError: error => {
+        interruption = homeInterruption(error);
+        return isAmbiguousTupleCommitError(error);
+      },
       ...(owner
         ? {
           resolveOwnerMigrationCurrentness: () =>
@@ -1312,6 +1318,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
     }
     return updated;
   } catch (error) {
+    if (readSessionMetadataMutationFailureCodeV1(error) === 'metadata_tuple_ambiguous') Object.assign(error as Error, interruption);
     const superseded = typeof error === 'object'
       && error !== null
       && 'code' in error

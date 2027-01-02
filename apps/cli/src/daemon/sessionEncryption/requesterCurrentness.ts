@@ -1,6 +1,7 @@
 import { parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import { delayUnrefAbortable } from '@/utils/time';
@@ -101,6 +102,16 @@ export function projectRequesterHomeReadFailure(error: unknown): unknown {
       } });
   }
   return undefined;
+}
+
+/** An admitted fact whose Home read was cut off. The runner repeats the read when its Home is back. */
+export function readAdmittedFactHomeAway(error: unknown): Readonly<{ ok: false; error: Readonly<{
+  code: 'project_requester_home_unavailable'; message: string; retryable: true;
+  failureCause: ReturnType<typeof projectActionFailureCauseV1>;
+}> }> | undefined {
+  return isHomeReconnectInterruption(error) ? { ok: false, error: { code: 'project_requester_home_unavailable',
+    message: REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE, retryable: true,
+    failureCause: projectActionFailureCauseV1(error, 'requester.home_read') } } : undefined;
 }
 
 /** Project the authored cause through the existing Action failure envelope. */

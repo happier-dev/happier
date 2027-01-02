@@ -1,4 +1,5 @@
 import { PROJECT_SETUP_LEFT_OUT_NOTICE } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
+import { readAfterHomeReconnect } from '@/api/client/retryHomeOperation';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { performance } from 'node:perf_hooks';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
@@ -132,7 +133,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     /** The native invocation's already-qualified installed Account Agent.
      * This is not a substitute for unknown or unrecovered private birth. */
     resolveInstalledAccountRuntime?: (signal: AbortSignal) => Promise<ProjectFiniteActionRuntime | null>;
-    readInstalledHomeConnection?: () => Parameters<typeof createProjectAgentNativeLaunchOwner>[0]['homeConnection'];
+    /** The Home connection of this launch's Account reads. No Agent has started yet, so a read that was cut off repeats. */
+    readHomeConnection?: () => Parameters<typeof createProjectAgentNativeLaunchOwner>[0]['homeConnection'];
 }>) {
     let owner: ReturnType<typeof createProjectAgentNativeLaunchOwner> | undefined;
     let readGitIdentity: (() => Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>) | undefined;
@@ -196,7 +198,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         if (input.scopedSession?.readProject) {
             const { gitIdentity, onlyAgreedSetup, startNames = [], readProject } = input.scopedSession;
             if (!owner) {
-                const scoped = await observe('runtime_resolution', () => readProject(signal));
+                const scoped = await observe('runtime_resolution', () => readAfterHomeReconnect(input.readHomeConnection?.(), signal, () => readProject(signal)));
                 if (scoped) owner = createScopedSessionProjectLaunchOwner({ ...scoped,
                     cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
                     ...(onlyAgreedSetup ? { onlyAgreedSetup } : {}),
@@ -251,7 +253,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             if (!input.operation && input.executionRun) runSetup = retainRunSetup({ runId: input.executionRun.runId,
                 control: input.executionRun, signal: input.signal, runtime, ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const operation = input.operation ?? runSetup?.context;
-            const homeConnection = installedAccount && input.followsSessionTurns ? input.readInstalledHomeConnection?.() : undefined;
+            const homeConnection = input.readHomeConnection?.();
             owner = createProjectAgentNativeLaunchOwner({ runtime: { ...runtime, isCurrent: async () => {
                 await assertCurrent();
                 const current = !runtime.isCurrent || await observe('runtime_currentness', () => runtime.isCurrent!());

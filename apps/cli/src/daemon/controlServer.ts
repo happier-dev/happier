@@ -1,5 +1,6 @@
 import { PURPOSE_CATALOG_START_CONTROL_PATH, PurposeCatalogStartRequestSchema,
   PurposeCatalogStartResponseSchema } from '@/settings/connectedAccounts/purposeCatalogStartControl';
+import { readAdmittedFactHomeAway } from './sessionEncryption/requesterCurrentness';
 import { readRetainedConnectedAccountStartPurposes } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createServer } from 'node:http';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -4366,6 +4367,10 @@ export function createDaemonControlApp({
         result = { ok: true, result: { ...result.result, replyObservation } };
       }
     } catch (error) {
+      if (request.body.operation.kind === 'admitted_facts.read') {
+        const homeAway = readAdmittedFactHomeAway(error);
+        if (homeAway) return homeAway;
+      }
       if (request.body.operation.kind === 'provider_broker.binding.open' && error instanceof MachineCarrierError) {
         reply.code(403);
         return { ok: false as const, error: {
