@@ -20,7 +20,7 @@ import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/s
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from '@/hooks/inbox/useInboxExecutionRunSource';
 import { classifyInboxExecutionRunEntry } from '@/components/inbox/inboxItems';
 import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
-import { peekServerReachabilityState } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { subscribeServerReachabilityState } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -2678,10 +2678,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     /** The start sheet of a Review of a folder, with its footer drawn beside it as its host does. */
-    async function mountReviewSheet(reviewers = [{ kind: 'engine', engineId: 'claude' }]) {
+    async function mountReviewSheet(reviewers = [{ kind: 'engine', engineId: 'claude' }], onFooterChange?: () => void) {
         let footer: React.ReactNode = null;
         await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
-            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            sheet: { onFooterChange: next => { footer = next; onFooterChange?.(); }, onCancel: vi.fn() },
             initialActionInput: { target: { kind: 'detached' }, reviewers } });
         const footerScreen = await renderScreen(<>{footer}</>);
         const start = async () => { await footerScreen.update(<>{footer}</>); return footerScreen.findByTestId('review-start-footer-start'); };
@@ -2894,13 +2894,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(asked).toBe(2);
         } finally { await footerScreen.unmount(); }
     });
-    it('recovers the Review sheet after two Home outages interrupt inventory and Describe', async () => {
+    it('recovers the Review sheet after two Home outages interrupt inventory and Describe', async ({ onTestFinished }) => {
         let describes = 0;
         let inventories = 0;
         let homeAway = false;
         const { serverUrl } = home.homes.home!;
         const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
         if (!credentials) throw new Error('Fixture credentials unavailable');
+        const outages: Array<{ describes: number; inventories: number }> = [];
+        // Restore the fixture Home on the outage publication, before the next probe is due.
+        const unsubscribe = subscribeServerReachabilityState(serverUrl, state => {
+            if (!homeAway || state.phase !== 'offline') return;
+            outages.push({ describes, inventories });
+            homeAway = false;
+        }, credentials.token);
         const cuts = [createDeferred<void>(), createDeferred<void>()];
         const loseDuringCut = async (attempt: number, error: Error) => {
             const cut = cuts[attempt - 1];
@@ -2930,23 +2937,31 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             }
             return next(url, init);
         });
+        let footerChanged = createDeferred<void>();
+        let testFinished = false;
+        onTestFinished(() => {
+            testFinished = true;
+            footerChanged.resolve();
+        });
         try {
-            const { footerScreen, start } = await mountReviewSheet();
+            const { footerScreen, start } = await mountReviewSheet(undefined, () => {
+                const published = footerChanged;
+                footerChanged = createDeferred<void>();
+                published.resolve();
+            });
             try {
-                for (const attempt of [1, 2]) {
-                    await vi.waitFor(() => {
-                        expect(describes).toBe(attempt);
-                        expect(inventories).toBe(attempt);
-                        expect(peekServerReachabilityState(serverUrl, credentials.token)?.phase, `Home outage ${attempt}`).toBe('offline');
-                    }, { timeout: 5000 });
-                    homeAway = false;
+                for (;;) {
+                    const update = footerChanged.promise;
+                    if ((await start())?.props.disabled === false) break;
+                    await update;
+                    if (testFinished) return;
                 }
-                // The Home's third check comes up to 4.8 s after the second failed one (reconnectBackoff).
-                await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false), { timeout: 10_000 });
+                expect(outages).toEqual([{ describes: 1, inventories: 1 }, { describes: 2, inventories: 2 }]);
                 expect({ describes, inventories }).toEqual({ describes: 3, inventories: 3 });
                 expect(relayedReviewStarts).toHaveLength(0);
             } finally { await footerScreen.unmount(); }
         } finally {
+            unsubscribe();
             cuts.forEach(cut => cut.resolve());
             restoreFetch();
         }
