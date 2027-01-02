@@ -15,6 +15,8 @@ import { projectExecutionRunChildChoiceV1, ExecutionRunStartFailureDetailsV1Sche
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { createExecutionRunProviderRefusal, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createSessionClientExecutionRunService } from '@/api/session/client/executionRuns/createSessionClientExecutionRunService';
 
 it('preserves attention selection through the Session client service used by bound MCP', async () => {
@@ -369,6 +371,42 @@ describe('listExecutionRuns', () => {
         expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
         expect(await get('other-requester', 'run-list-marker')).not.toBe('run-list-marker');
         expect(await get('run-requester', 'run-list-unattributed')).not.toBe('run-list-unattributed');
+    });
+
+    it('returns the refused account to the Run starter through local Get and List', async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-local-key-refusal';
+        const runId = 'run-local-key-refusal';
+        const accountId = 'run-starter';
+        const target = { kind: 'account' as const, account: {
+            service: { pluginId: 'fixture.provider', localId: 'api-key' }, accountId: 'private-provider-account',
+        } };
+        const error = projectExecutionRunError(createExecutionRunProviderRefusal(
+            createProviderErrorV1('provider_endpoint_unauthorized', { connectedAccountTarget: target }),
+        ));
+        await retainExecutionRunState({
+            runId, callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'delegate', backendId: 'codex',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'failed',
+            startedAtMs: 1, finishedAtMs: 2, error,
+        }, undefined, { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' });
+        listExecutionRunMarkers.mockResolvedValue([]);
+        readRawSessionHistoryRows.mockResolvedValue([]);
+        const local = (sub: string) => ({
+            token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`, sessionId,
+            mode: 'plain' as const, ctx: null,
+        });
+        const failure = { code: 'provider_endpoint_unauthorized', providerError: { connectedAccountTarget: target } };
+        callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+        const get = await getExecutionRun({ ...local(accountId), request: { runId } });
+        callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+        const list = await listExecutionRuns({ ...local(accountId), request: {} });
+        expect(get).toMatchObject({ ok: true, data: { run: { runId, error: failure } } });
+        expect(list).toMatchObject({ ok: true, data: { runs: [{ runId, error: failure }] } });
+        callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+        const other = await getExecutionRun({ ...local('another-account'), request: { runId } });
+        expect(other).toMatchObject({ ok: true, data: { run: { runId, error: { code: failure.code } } } });
+        expect(JSON.stringify(other)).not.toContain(target.account.accountId);
     });
 
     it('gives the same result for a finished Run after its Session stopped, as far as the caller asks for it', async () => {

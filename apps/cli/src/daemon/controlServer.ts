@@ -1719,15 +1719,15 @@ export function createDaemonControlApp({
   };
 
   const providerRequestEvidenceHeader = 'x-happier-provider-request-evidence';
-  // The managed gateway echoes the exact credential context and its originating turn.
+  // The managed gateway echoes the credential context, scope and original request order.
   let providerRequestEvidenceKey: Buffer | undefined;
   const signProviderRequestEvidence = (
-    request: FastifyRequest, scopeId: string, context: RequestAuthCredentialContextV1,
+    request: FastifyRequest, scopeId: string, startedAtNs: string, context: RequestAuthCredentialContextV1,
   ) => {
     providerRequestEvidenceKey ??= randomBytes(32);
     const { account, group, credentialRevision, failingAccessTokenFingerprint } = context;
     return createHmac('sha256', providerRequestEvidenceKey).update(JSON.stringify([
-      request.headers[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER], scopeId,
+      request.headers[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER], scopeId, startedAtNs,
       account.service.pluginId, account.service.localId, account.accountId, credentialRevision,
       group?.groupId, group?.generation, failingAccessTokenFingerprint,
     ])).digest('base64url');
@@ -1737,11 +1737,13 @@ export function createDaemonControlApp({
   ) => {
     const header = request.headers[providerRequestEvidenceHeader];
     if (typeof header !== 'string' || !providerRequestEvidenceKey) return undefined;
-    const attribution = connectedAccountRequestAuth?.beginProviderRequest?.(principal);
+    const match = /^(\d+)\.([A-Za-z0-9_-]+)$/u.exec(header);
+    if (!match) return undefined;
+    const [, startedAtNs, signature] = match;
+    const attribution = connectedAccountRequestAuth?.beginProviderRequest?.(principal, undefined, BigInt(startedAtNs));
     if (!attribution?.scopeId) return undefined;
-    const expected = signProviderRequestEvidence(request, attribution.scopeId, context);
-    if (header.length !== expected.length) return undefined;
-    const received = Buffer.from(header);
+    const expected = signProviderRequestEvidence(request, attribution.scopeId, startedAtNs, context);
+    const received = Buffer.from(signature);
     return received.length === expected.length && timingSafeEqual(received, Buffer.from(expected)) ? attribution : undefined;
   };
 
@@ -2048,8 +2050,8 @@ export function createDaemonControlApp({
     }
     const requestLifetime = createDaemonControlRequestLifetime(request, reply);
     try {
-      const scopeId = request.headers[providerRequestEvidenceHeader] === '1'
-        ? connectedAccountRequestAuth.beginProviderRequest?.(principal).scopeId : undefined;
+      const attribution = request.headers[providerRequestEvidenceHeader] === '1'
+        ? connectedAccountRequestAuth.beginProviderRequest?.(principal) : undefined;
       const value = await connectedAccountRequestAuth.lookupRequestAuth({
         subject: principal,
         purpose: request.body.purpose,
@@ -2058,7 +2060,11 @@ export function createDaemonControlApp({
       if (!principal.isCurrent()) {
         return sendConnectedAccountRequestAuthError(reply, 'request_auth_not_active');
       }
-      if (scopeId) reply.header(providerRequestEvidenceHeader, signProviderRequestEvidence(request, scopeId, value.credentialContext));
+      if (attribution?.scopeId) {
+        const startedAtNs = attribution.startedAtNs.toString();
+        const signature = signProviderRequestEvidence(request, attribution.scopeId, startedAtNs, value.credentialContext);
+        reply.header(providerRequestEvidenceHeader, `${startedAtNs}.${signature}`);
+      }
       return { ok: true as const, value };
     } catch (error) {
       return sendConnectedAccountRequestAuthFailure(reply, error);

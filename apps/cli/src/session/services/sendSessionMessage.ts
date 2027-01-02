@@ -369,6 +369,8 @@ type SendSessionMessageParams = Readonly<{
   /** The Run host sends the first message of the Run it is starting, so nobody has to ask whether that Run has finished. */
   startsExecutionRun?: true;
   resumeInactiveSession?: boolean;
+  /** Keep a queued continuation from waking the Session through Home. */
+  resumeWhenAvailable?: false;
   /** Host result owner only. Never populated from authored Action or message metadata. */
   informationDelivery?: 'returned_answer' | 'session_follow' | 'file_review_note';
   /** Follow and returned answers: nobody sent this, so starting a stopped receiver needs the receiver's own evidence. */
@@ -2479,6 +2481,7 @@ export async function sendSessionMessage(
   // Ask for startup separately so an unavailable existing Session keeps its delivery action.
   const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
     && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
+  const queuedResumeWhenAvailable = params.resumeWhenAvailable ?? (queuedMessageStartsSession || undefined);
   const requestEqualityEvidenceV1 = machineEqualityContext
     ? {
         kind: 'e2eeTag' as const,
@@ -2642,7 +2645,7 @@ export async function sendSessionMessage(
         ...(executionRunRecipient ? { v: 2 as const, recipient: executionRunRecipient }
           : { v: 1 as const, ...(params.recovery ? { recovery: params.recovery } : {}),
             ...(canWaitForCollection ? { mayWait: true as const } : {}),
-            ...(queuedMessageStartsSession ? { resumeWhenAvailable: true } : {}) }),
+            ...(queuedResumeWhenAvailable === undefined ? {} : { resumeWhenAvailable: queuedResumeWhenAvailable }) }),
         sessionId,
         targetMachineId,
         localId,
@@ -2857,6 +2860,8 @@ export async function sendSessionMessage(
         && params.explicitMessageSend === true && params.executionAuthority === 'present_user'
         && !params.targetMachineId && !params.pendingAdmissionMode;
       const pendingTarget = targetMachineId && !homeSelectsSessionTarget ? { targetMachineId } : {};
+      const resumeWhenAvailable = queuedResumeWhenAvailable ?? (resumeThroughPendingActivation && crossesStopHold || undefined);
+      const pendingWake = resumeWhenAvailable === undefined ? {} : { resumeWhenAvailable };
       enqueueResult = await enqueuePendingQueueV2MessageViaHttp({
         executionAuthority: params.executionAuthority,
         token: params.credentials.token,
@@ -2870,7 +2875,7 @@ export async function sendSessionMessage(
               ...pendingTarget,
               messageRole: 'user',
               requestedAction,
-              ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
+              ...pendingWake,
               ...(nextTurnNote ? { nextTurnNote } : {}),
               ...(canWaitForCollection ? { mayWait: true as const } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
@@ -2889,7 +2894,7 @@ export async function sendSessionMessage(
               ...pendingTarget,
               messageRole: 'user',
               requestedAction,
-              ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
+              ...pendingWake,
               ...(nextTurnNote ? { nextTurnNote } : {}),
               ...(canWaitForCollection ? { mayWait: true as const } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {

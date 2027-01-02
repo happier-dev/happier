@@ -269,6 +269,7 @@ async function getRetainedExecutionRun(
         sessionId: string;
         request: RetainedExecutionRunRequest;
         requesterAccountId?: string;
+        installedAccountId?: string;
     }>,
 ): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
     const { sessionId, requesterAccountId } = params;
@@ -291,8 +292,8 @@ async function getRetainedExecutionRun(
             effectAttempted: refusal.effectAttempted, failureCause: refusal.failureCause };
     }
     if (record.state.status === 'running' && !restingWithoutHost) return { ok: false, code: 'execution_run_target_unavailable' };
-    const data = await projectExecutionRunGetResponse(record.state, {
-        ...params.request, includeStartEnvironmentReceipt: true, requesterAccountId,
+    const data = await projectExecutionRunGetResponse({ ...record.state, requesterWorkAttributionV1: record.requesterWorkAttributionV1 }, {
+        ...params.request, includeStartEnvironmentReceipt: true, requesterAccountId: requesterAccountId ?? params.installedAccountId,
     }, {
         projectPublicState: projectExecutionRunPublicState,
         // Later follow-up Runs of the same Session settle findings, as they do while it runs.
@@ -435,7 +436,10 @@ async function buildExecutionRunListFallbackRuns(
         tryListTranscriptBackedExecutionRuns(params),
         listRetainedExecutionRunRecords(params.sessionId, params.requesterAccountId)
             .then(records => records.map(record => ({
-                ...projectExecutionRunStateForRequester(record.state, projectExecutionRunPublicState(record.state), params.requesterAccountId),
+                ...projectExecutionRunStateForRequester(
+                    { ...record.state, requesterWorkAttributionV1: record.requesterWorkAttributionV1 },
+                    projectExecutionRunPublicState(record.state), params.requesterAccountId ?? installedAccountId,
+                ),
                 ...projectRetainedExecutionRunResult(record, params.sessionId, ownerAccountId),
             }))),
     ]);
@@ -464,7 +468,7 @@ async function buildExecutionRunGetFallback(
     | Readonly<{ ok: false; code?: 'execution_run_target_unavailable' }>> {
     const refusal = refuseRetainedExecutionRunObservation(context.request);
     if (refusal) return refusal;
-    const retained = await getRetainedExecutionRun(context);
+    const retained = await getRetainedExecutionRun({ ...context, installedAccountId: readAccountIdFromToken(context.token) ?? undefined });
     if (retained.ok) return { ok: true, data: retained.data };
     const params = { ...context, runId: context.request.runId };
     let transcriptLookupOk = true;

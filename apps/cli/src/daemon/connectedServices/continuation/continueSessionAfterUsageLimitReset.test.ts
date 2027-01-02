@@ -28,7 +28,7 @@ import type { CliActionMachineAdmissionTransport } from '@/session/actions/creat
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { ConnectedServiceBindingsV2, SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { answerLatestTurnInputsRead, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset, continueSingleAccountUsageLimitReset } from './continueSessionAfterUsageLimitReset';
@@ -978,12 +978,21 @@ describe('continueSessionAfterUsageLimitReset', () => {
     });
     const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
       { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false, rejectedInput = false,
-        interruptedOriginId = null, replacement = waitingWithHelpers,
+        interruptedOriginId = null, replacement = waitingWithHelpers, cancelledTurn = false,
       }: { switchReason?: 'manual' | 'automatic_runtime_failure'; service?: import('@happier-dev/protocol').ConnectedAccountServiceKey; resumePromptMode?: 'standard' | 'off';
-        waitingWithHelpers?: boolean; rejectedInput?: boolean; interruptedOriginId?: string | null; replacement?: boolean } = {}) => {
+        waitingWithHelpers?: boolean; rejectedInput?: boolean; interruptedOriginId?: string | null; replacement?: boolean; cancelledTurn?: boolean } = {}) => {
       http.post.mockClear();
       const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
-      fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
+      const { rawSession } = fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata),
+        ...(cancelledTurn ? { latestTurnStatus: 'cancelled', lastRuntimeIssue: null } as const : {}), ...overrides });
+      if (cancelledTurn) {
+        const turnId = rawSession.latestTurnId!;
+        const projection = createLatestTurnProjectionFixture(sessionId, turnId);
+        const read = http.get.getMockImplementation()!;
+        http.get.mockImplementation(async (url: string) => url.endsWith(`/turns?turnIds=${turnId}`)
+          ? { status: 200, data: { ...projection, turns: [{ ...projection.turns[0], status: 'cancelled', lastRuntimeIssue: signedOut() }] } }
+          : read(url));
+      }
       if (waitingWithHelpers) {
         const read = http.get.getMockImplementation()!;
         http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
@@ -1187,16 +1196,28 @@ describe('continueSessionAfterUsageLimitReset', () => {
     });
 
     it('only lets waiting messages go when the person switched the Continue message off', async () => {
-      expect((await signInAgain({}, ownAccount, { resumePromptMode: 'off' })).map(body => body.deliveryMode)).toEqual(['queued_user_input_only']);
+      const prompts = await signInAgain({}, ownAccount, { resumePromptMode: 'off' });
+      expect(prompts.map(body => body.deliveryMode)).toEqual(['queued_user_input_only']);
+      expect(prompts[0]).not.toHaveProperty('resumeWhenAvailable');
     });
 
-    it.runIf(!active)('keeps the refused Turn first in Pending after Stop and a choice, without waking the Session', async () => {
+    it.runIf(!active)('lets Home start a Session whose Turn failed and that nobody stopped', async () => {
+      const prompts = await signInAgain();
+      expect(prompts).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } })]);
+      expect(prompts[0]).not.toHaveProperty('resumeWhenAvailable');
+    });
+
+    it.runIf(!active).each(['explicit Stop', 'cancelled Turn'] as const)(
+      'keeps the refused Turn first in Pending after %s and a choice, without waking the Session', async stoppedBy => {
       const stopped = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined,
         sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 120 } };
-      const prompts = await signInAgain({ metadata: JSON.stringify(stopped) }, ownAccount, {
-        waitingWithHelpers: true, replacement: false,
+      const cancelledTurn = stoppedBy === 'cancelled Turn';
+      const prompts = await signInAgain(cancelledTurn ? {} : { metadata: JSON.stringify(stopped) }, ownAccount, {
+        waitingWithHelpers: true, replacement: false, cancelledTurn,
       });
-      expect(prompts).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } })]);
+      expect(prompts).toEqual([expect.objectContaining({
+        requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false,
+      })]);
       expect(prompts[0].deliveryMode).toBeUndefined();
       expect(http.post).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining(`/v2/sessions/${sessionId}/pending`), expect.anything(), expect.anything(),

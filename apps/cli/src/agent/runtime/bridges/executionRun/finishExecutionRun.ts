@@ -22,6 +22,7 @@ import { composeExecutionRunWorkerReport, composeExecutionRunWorkerUpdate } from
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
+import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { projectWorkerTaskReturnV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
@@ -36,7 +37,7 @@ import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedSer
 import type { ReviewRoundSettlementDelivery, ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { isExecutionRunResultSettled } from './retainedState';
-import { projectExecutionRunPublicState } from './publicState';
+import { projectExecutionRunPublicState, projectSharedRunError } from './publicState';
 import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
 import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
@@ -218,6 +219,10 @@ export async function finishExecutionRun(args: Readonly<{
     reviewComments: args.reviewComments, ...reviewContext });
   const materializationError = next.status === 'cancelled' ? undefined : readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
+  if (next.error && isRecordOutput(toolResult.output) && isRecordOutput(toolResult.output.error)) {
+    const resultError = ExecutionRunErrorSchema.safeParse(toolResult.output.error).data ?? next.error;
+    toolResult = { ...toolResult, output: { ...toolResult.output, error: projectSharedRunError(resultError) } };
+  }
   structuredMeta = projected.structuredMeta;
 
   if (args.reportArtifacts && (returningPublishedAnswer || (!reusesPublishedResult && next.status !== 'cancelled'))) {

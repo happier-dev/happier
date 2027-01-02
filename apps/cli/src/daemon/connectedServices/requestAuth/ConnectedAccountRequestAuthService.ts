@@ -149,6 +149,7 @@ type CachedHeadersMaterial = Readonly<{
 
 /** Process-local continuation of one outgoing Provider request. */
 export type ProviderRequestAuthAttribution = Readonly<{
+    startedAtNs: bigint;
     turnId?: string;
     onSuccess(signal: AbortSignal): Promise<void>;
     scopeId?: string;
@@ -179,7 +180,7 @@ export type ConnectedAccountRequestAuthServiceDependencies = Readonly<{
         signal: AbortSignal;
     }>, origin?: 'provider_request', attribution?: ProviderRequestAuthAttribution) => Promise<RequestAuthFailureOutcomeV1>;
     /** A stale rejection cannot invalidate its replacement; only independent current expiry may refresh it. */
-    beginProviderRequest?: (subject: ConnectedAccountRequestAuthSubject, runId?: string) => ProviderRequestAuthAttribution;
+    beginProviderRequest?: (subject: ConnectedAccountRequestAuthSubject, runId?: string, startedAtNs?: bigint) => ProviderRequestAuthAttribution;
     refreshExpiredReplacement?: (input: Readonly<{
         subject: ConnectedAccountRequestAuthSubject;
         resolved: ConnectedAccountRequestAuthResolvedBinding;

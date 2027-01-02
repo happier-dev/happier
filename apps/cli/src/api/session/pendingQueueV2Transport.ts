@@ -422,7 +422,7 @@ export type PendingQueueWriteBody = Readonly<(
     usageTimingV1?: UsageTimingBoundsV1 | null;
     targetMachineId?: string;
     /** The person asks for a stopped Session to start for this input. */
-    resumeWhenAvailable?: true;
+    resumeWhenAvailable?: boolean;
     /** After an interruption: the queued message goes first. `queued_user_input_only` starts that one and stores nothing itself. */
     deliveryMode?: 'continuation_if_no_queued_user_input' | 'queued_user_input_only';
     /** Host-derived only. Account/plugin authors never receive this value. */

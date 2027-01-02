@@ -225,6 +225,15 @@ export function createConnectedServiceContinuationHandler(
       : undefined;
     const signInTurnId = afterSignIn && interruptedSession && !isAfterRefusal(interruptedSession)
       ? readTurnEndedBySignIn(interruptedSession, afterSignIn, stoppedTurn) : null;
+    // After a Stop the choice only puts this Turn at the front of Pending. A Turn that failed by itself goes on.
+    const isHeldByStop = async () => {
+      if (repair || !signInTurnId || interruptedSession?.active === true) return false;
+      if (stoppedTurn) return true;
+      const { metadata } = await resolvePersistedConnectedServiceSwitchSessionState({
+        token, credentials: params.credentials, sessionId,
+      });
+      return resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'held_by_person';
+    };
     if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
     const reportedOriginId = params.interruptedOriginId?.trim();
     // Pending can receive both switches while this Turn still projects failed.
@@ -270,7 +279,7 @@ export function createConnectedServiceContinuationHandler(
         if (params.isCurrent && !(await params.isCurrent())) throw new Error('requester_session_not_current');
         const sent = await sendSessionContinuationMessage(repair ? {
           ...message, resumeInactiveSession: repair.resumeInactiveSession ?? true, signal: repair.signal,
-        } : message);
+        } : await isHeldByStop() ? { ...message, resumeWhenAvailable: false } : message);
         // A reset or automatic switch can already have admitted different prompt text for this Turn.
         if ((endedWait || signInTurnId) && !sent.ok && sent.admissionResult?.status === 'rejected'
           && sent.admissionResult.code === 'session_input_idempotency_conflict') {

@@ -145,7 +145,7 @@ function projectSharedRunProviderError(
   return { ...shared, ...(cause ? { failureCause: cause } : {}) };
 }
 
-function projectSharedRunError(error: RunError): RunError {
+export function projectSharedRunError(error: RunError): RunError {
   const { providerError, failureCause, runtimeIssueV1, ...shared } = error;
   const failure = projectSharedActionFailureCauseV1(failureCause);
   const issue = runtimeIssueV1?.source === 'auth_error'

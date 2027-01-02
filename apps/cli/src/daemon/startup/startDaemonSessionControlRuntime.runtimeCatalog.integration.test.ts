@@ -8752,7 +8752,7 @@ describe('startDaemonSessionControlRuntime', () => {
         setVendorQuota: (accountId: string, spent: boolean | 'unreadable') => void;
         vendorQuotaReads: string[];
         vendorModelRequests: string[];
-        refuseInFlightProviderKey: (scenario?: 'pool_moves' | 'turn_moves' | 'followed_by_success' | 'scope' | 'token_scope' | 'auth_type' | 'model_permission' | 'revoked') => Promise<{ issue: unknown; members: ReadonlyMap<string, unknown> }>;
+        refuseInFlightProviderKey: (scenario?: 'pool_moves' | 'turn_moves' | 'earlier_success' | 'followed_by_success' | 'scope' | 'token_scope' | 'auth_type' | 'model_permission' | 'revoked') => Promise<{ issue: unknown; members: ReadonlyMap<string, unknown> }>;
         resumedPiRequests: readonly string[];
         replacementPrompts: readonly string[];
         retryAtPiPoolReset: (resetAtMs: number) => Promise<unknown>;
@@ -9285,6 +9285,9 @@ describe('startDaemonSessionControlRuntime', () => {
             let movePoolDuringRequest = false;
             let changeTurnDuringRequest = false;
             let readDirectRefusal = false;
+            const earlierRequestAdmitted = Promise.withResolvers<void>();
+            const releaseEarlierSuccess = Promise.withResolvers<void>();
+            let holdSuccess = false;
             if (gatewayAgent) {
                 const { createSessionBrokerApplicationEvidence } = await import('@/providers/broker/sessionBrokerApplicationEvidence');
                 const { createRunnerManagedProviderConsumerAccess } = await import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess');
@@ -9309,7 +9312,12 @@ describe('startDaemonSessionControlRuntime', () => {
                         signal: new AbortController().signal, isCurrent: async () => lease.isCurrent(),
                         resolveAddresses: async () => ['192.0.2.1'],
                         transport: createProviderConnectionHttpTransport({ openHttp: async ({ headers }) => {
-                            if (!vendorRefusal) throw new Error('Expected the vendor response');
+                            const response = vendorRefusal;
+                            if (!response) throw new Error('Expected the vendor response');
+                            if (holdSuccess && response.status === 200) {
+                                earlierRequestAdmitted.resolve();
+                                await releaseEarlierSuccess.promise;
+                            }
                             expect(headers.authorization).toBe(`Bearer key-of-${active}`);
                             vendorModelRequests.push(active);
                             if (movePoolDuringRequest) {
@@ -9318,9 +9326,9 @@ describe('startDaemonSessionControlRuntime', () => {
                                 generation += 1;
                             }
                             if (changeTurnDuringRequest) tracked.activeTurnId = 'later-input';
-                            const bytes = Buffer.from(vendorRefusal.body);
+                            const bytes = Buffer.from(response.body);
                             let body: Uint8Array | null = bytes;
-                            return { status: vendorRefusal.status, headers: { 'content-type': 'application/json' },
+                            return { status: response.status, headers: { 'content-type': 'application/json' },
                                 contentLength: bytes.length, read: async () => { const chunk = body; body = null; return chunk; },
                                 cancel: () => { body = null; } };
                         } }),
@@ -10278,7 +10286,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     setVendorQuota: (accountId, spent) => { keyLimits.set(accountId, spent); },
                     vendorQuotaReads,
                     vendorModelRequests,
-                    refuseInFlightProviderKey: async (scenario: 'pool_moves' | 'turn_moves' | 'followed_by_success' | 'scope' | 'token_scope' | 'auth_type' | 'model_permission' | 'revoked' = 'pool_moves') => {
+                    refuseInFlightProviderKey: async (scenario: 'pool_moves' | 'turn_moves' | 'earlier_success' | 'followed_by_success' | 'scope' | 'token_scope' | 'auth_type' | 'model_permission' | 'revoked' = 'pool_moves') => {
                         if (!runner || !requestVendor) throw new Error('Expected a direct model runner');
                         await bindRequestModel('pool-session');
                         readDirectRefusal = true;
@@ -10296,8 +10304,26 @@ describe('startDaemonSessionControlRuntime', () => {
                             body: JSON.stringify({ error: failure ?? { code: 'invalid_api_key' } }), errorMessage: 'Authentication failed' };
                         await runner.prompt({ text: 'Reply briefly', localId: 'in-flight-key' });
                         await expect.poll(() => tracked.activeTurnId === runner?.readActiveTurnId() && !!tracked.activeTurnId).toBe(true);
-                        const reply = await requestVendor();
-                        expect([reply.status, await reply.text()]).toEqual([vendorRefusal.status, vendorRefusal.body]);
+                        const failureResponse = vendorRefusal;
+                        let earlier: Promise<Response> | undefined;
+                        try {
+                            if (scenario === 'earlier_success') {
+                                holdSuccess = true;
+                                vendorRefusal = { status: 200, resetAtMs: null, body: '{}' };
+                                earlier = requestVendor();
+                                await Promise.race([earlierRequestAdmitted.promise, earlier]);
+                                vendorRefusal = failureResponse;
+                            }
+                            const reply = await requestVendor();
+                            expect([reply.status, await reply.text()]).toEqual([failureResponse.status, failureResponse.body]);
+                        } finally {
+                            releaseEarlierSuccess.resolve();
+                        }
+                        if (earlier) {
+                            const reply = await earlier;
+                            expect(reply.status).toBe(200);
+                            await reply.text();
+                        }
                         if (scenario === 'followed_by_success') {
                             vendorRefusal = { status: 200, resetAtMs: null, body: '{}' };
                             const success = await requestVendor();
@@ -10807,11 +10833,11 @@ describe('startDaemonSessionControlRuntime', () => {
             }, true, 'pi');
         });
 
-        it.each(['turn_moves', 'followed_by_success', 'scope', 'token_scope', 'auth_type', 'model_permission', 'revoked'] as const)(
+        it.each(['turn_moves', 'earlier_success', 'followed_by_success', 'scope', 'token_scope', 'auth_type', 'model_permission', 'revoked'] as const)(
             'attributes only a current credential refusal (%s)', async scenario => {
                 await withSessionsOnPool('direct', false, async ({ refuseInFlightProviderKey }) => {
                     const { issue, members } = await refuseInFlightProviderKey(scenario);
-                    if (scenario === 'revoked') {
+                    if (scenario === 'revoked' || scenario === 'earlier_success') {
                         expect(issue).toMatchObject({
                             code: 'provider_endpoint_unauthorized',
                             usageLimit: { connectedService: { profileId: 'first' } },

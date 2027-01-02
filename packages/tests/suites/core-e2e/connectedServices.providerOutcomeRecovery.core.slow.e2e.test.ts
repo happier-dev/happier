@@ -41,6 +41,7 @@ import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/s
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { requestSessionStop } from '../../../../apps/cli/src/session/services/requestSessionStop';
 import { requestInactiveSessionResume } from '../../../../apps/cli/src/session/services/requestInactiveSessionResume';
+import { recoverPendingSessionActivations } from '../../../../apps/cli/src/daemon/sessions/pendingSessionActivationRecovery';
 import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
@@ -99,6 +100,16 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { sleep, waitFor } from '../../src/testkit/timing';
+
+async function expectNoDaemonWake({ baseUrl, token, sessionId }: { baseUrl: string; token: string; sessionId: string }) {
+  const wakes: string[] = [];
+  await runWithServerHttpBaseUrl(baseUrl, () => recoverPendingSessionActivations({
+    token,
+    activate: async input => { if (input.sessionId === sessionId) wakes.push(input.requestId); },
+    warn: (_message, _input, error) => { throw error; },
+  }));
+  expect(wakes).toEqual([]);
+}
 
 const run = createRunDirs({
   runLabel: 'core',
@@ -1516,6 +1527,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       const accepted = () => submissions.filter(row => row.profile === 'chosen' && row.status === 200)
         .map(row => row.continuation ? 'native-continuation' : row.input);
       if (stopFirst) {
+        await expectNoDaemonWake(query);
         expect((await snapshot()).active).toBe(false);
         expect(accepted()).toEqual([]);
         const queue = await pending();

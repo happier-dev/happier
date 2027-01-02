@@ -3028,6 +3028,7 @@ export async function startDaemonSessionControlRuntime(
     triedProfileIds: ReadonlySet<string>;
     /** The turn that worked on that message; null while its turn, or its repeat's, hasn't started. */
     turnId: string | null;
+    requestStartedAtNs?: bigint;
     resetsAtMs: number | null;
     /** No account was left to try for this message. */
     usedUp: boolean;
@@ -3120,6 +3121,7 @@ export async function startDaemonSessionControlRuntime(
     switching: boolean,
     origin?: 'provider_request',
     providerTurnId?: string,
+    requestStartedAtNs?: bigint,
   ) => {
     const reportingSession = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     const readsOnRequest = await readsPoolForEveryRequest(reportingSession, refusal.serviceId);
@@ -3142,7 +3144,11 @@ export async function startDaemonSessionControlRuntime(
     if (signInTurnId && origin !== 'provider_request') {
       return { noticeSessionId: sessionId, refusedSession: null, signInTurnId };
     }
-    const previous = refusal.kind === 'auth_expired' ? undefined : modelSourceRefusals.get(reportingSession);
+    const current = modelSourceRefusals.get(reportingSession);
+    if (refusal.limitCategory === 'auth_invalid' && current?.turnId === providerTurnId
+      && current?.requestStartedAtNs !== undefined && requestStartedAtNs !== undefined
+      && requestStartedAtNs < current.requestStartedAtNs) return { noticeSessionId: sessionId, refusedSession: null };
+    const previous = refusal.kind === 'auth_expired' ? undefined : current;
     const earlier = previous?.usedUp && previous.reported ? undefined : previous;
     const usageLimitRecoveryStartedAtMs = refusal.kind === 'usage_limit' && earlier?.classification.serviceId === refusal.serviceId
       && earlier.classification.groupId === refusal.groupId ? earlier.classification.usageLimitRecoveryStartedAtMs : undefined;
@@ -3151,6 +3157,7 @@ export async function startDaemonSessionControlRuntime(
       triedProfileIds: new Set(refusal.kind === 'auth_expired' ? []
         : [...(earlier?.triedProfileIds ?? []), refusal.profileId].filter(id => typeof id === 'string')),
       turnId: providerTurnId ?? reportingSession.activeTurnId ?? earlier?.turnId ?? null,
+      requestStartedAtNs,
       resetsAtMs: refusal.groupId ? readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs) : refusal.resetsAtMs,
       usedUp: false,
     });
@@ -3427,7 +3434,9 @@ export async function startDaemonSessionControlRuntime(
             }
             if (await (ownPoolSessionId ??= readOwnPoolSessionId()) !== modelSourceSessionId || !input.subject.isCurrent()) return;
             input.signal.throwIfAborted();
-            publication = await publishSessionRequestAuthRefusal(modelSourceSessionId, bindingAccount.context, classification, switching, origin, attribution?.turnId);
+            publication = await publishSessionRequestAuthRefusal(
+              modelSourceSessionId, bindingAccount.context, classification, switching, origin, attribution?.turnId, attribution?.startedAtNs,
+            );
           },
           refreshCredential: async (refreshInput) => {
             input.signal.throwIfAborted();
@@ -3559,14 +3568,15 @@ export async function startDaemonSessionControlRuntime(
     });
   const connectedAccountRequestAuthService =
     createConnectedAccountRequestAuthService({
-      beginProviderRequest: (subject, directRunId) => {
+      beginProviderRequest: (subject, directRunId, startedAtNs = process.hrtime.bigint()) => {
         const runId = directRunId ?? subject.modelSourceRunId;
         const sessionId = subject.modelSourceSessionId;
         const tracked = sessionId && findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
         const turnId = tracked ? tracked.activeTurnId : undefined;
-        const runEvidence = runId && !sessionId ? executionRunConnectedServicesBridge.beginProviderRequest(runId) : undefined;
+        const runEvidence = runId && !sessionId ? executionRunConnectedServicesBridge.beginProviderRequest(runId, startedAtNs) : undefined;
         const scopeId = turnId ?? runEvidence?.scopeId;
         return {
+          startedAtNs,
           ...(scopeId ? { scopeId } : {}),
           ...(turnId ? { turnId } : {}),
           ...(runEvidence ? { recordRunRefusal: runEvidence.record } : {}),
@@ -3576,7 +3586,8 @@ export async function startDaemonSessionControlRuntime(
             if (!sessionId || !tracked || !turnId || tracked.activeTurnId !== turnId) return;
             const canClear = () => {
               const refusal = modelSourceRefusals.get(tracked);
-              return refusal?.turnId === turnId && !refusal.reported && refusal.classification.limitCategory === 'auth_invalid';
+              return refusal?.turnId === turnId && !refusal.reported && refusal.classification.limitCategory === 'auth_invalid'
+                && refusal.requestStartedAtNs !== undefined && refusal.requestStartedAtNs <= startedAtNs;
             };
             if (!canClear()) return;
             await withSessionProcessContext(sessionId, async sessionContext => {

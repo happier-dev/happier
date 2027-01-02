@@ -2675,8 +2675,10 @@ describe('composed finite Run model recovery', () => {
     }, new AbortController().signal)).toEqual({ status: 'failed', reason: 'protocol_validation_failed' });
   });
 
-  it('returns the rejected account when the Run cannot continue after a key refusal', async () => {
+  it.each([false, true])('returns the rejected account after a key refusal (earlier success arrives late: %s)', async lateSuccess => {
     const materialized = await scenario.materialize();
+    const earlier = lateSuccess ? scenario.bridge.beginProviderRequest(runId) : undefined;
+    if (lateSuccess) expect(earlier).toBeDefined();
     const report = scenario.bridge.beginProviderRequest(runId);
     expect(report).toBeDefined();
     scenario.setRecoveryContinuation('off');
@@ -2684,6 +2686,7 @@ describe('composed finite Run model recovery', () => {
       ...scenario.classification(materialized),
       kind: 'auth_expired', limitCategory: 'auth_invalid', source: 'structured_provider_error',
     });
+    earlier?.record(null);
     expect(await scenario.bridge.recoverRuntimeFailure({
       runId, runnerPid, activationId: materialized.activationId,
       nativeResumeId: 'provider-thread', interruptedOriginId: 'failed-turn',

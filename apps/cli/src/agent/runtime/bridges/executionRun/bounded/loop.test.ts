@@ -22,9 +22,10 @@ import { createNativeSessionBoundary, createVoiceSessionContextLease } from '../
 import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } from '../retainedState';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunPublicState } from '../publicState';
-import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
+import { createExecutionRunDiagnosticError, createExecutionRunProviderRefusal, projectExecutionRunError } from '../errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createExecutionRunTranscriptCustodyError, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
-import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { cancelCurrentExecutionRunTurn } from '../cancelCurrentExecutionRunTurn';
 import { createExecutionRunOccurrenceWitnessRegistry } from '../runOccurrenceWitness';
 import { reloadConfiguration } from '@/configuration';
@@ -726,6 +727,38 @@ describe('executeBoundedBackendRun', () => {
       })).rejects.toMatchObject({ code: 'execution_run_transcript_custody_unavailable' });
       expect(runs.get(state.runId)).toMatchObject({ status, summary,
         error: error ?? { code: 'execution_run_transcript_custody_unavailable' } });
+    });
+
+    it('keeps the rejected provider account out of a shared tool result', async () => {
+      const state: ExecutionRunState = {
+        runId: 'private-refusal', callId: 'call', sidechainId: 'side', sessionId: 'session', depth: 0,
+        intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Check the links.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
+      };
+      const target = { kind: 'account' as const, account: {
+        service: { pluginId: 'fixture.provider', localId: 'api-key' }, accountId: 'private-provider-account',
+      } };
+      const error = {
+        ...projectExecutionRunError(createExecutionRunProviderRefusal(
+          createProviderErrorV1('provider_endpoint_unauthorized', { connectedAccountTarget: target }),
+        )),
+        failureCause: { phase: 'provider.request', errorClass: 'HttpStatusError' as const,
+          errorCode: null, nativeErrorCode: 'provider_endpoint_unauthorized', httpStatus: 401, connectedAccountTarget: target },
+      };
+      const summary = 'The provider account could not sign in.';
+      const runs = new Map([[state.runId, state]]);
+      const sendAcp = vi.fn(async (_provider: ACPProvider, _message: ACPMessageData) => {});
+      await finishExecutionRun({ runId: state.runId, next: { status: 'failed', summary, finishedAtMs: 1, error },
+        toolResult: { output: { status: 'failed', summary, runId: state.runId, callId: state.callId, error } },
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'codex', sendAcp,
+        terminalMarkerWritePromises: new Map(), enqueueMarkerWrite: async () => {},
+      });
+      const row = sendAcp.mock.calls.map(([, message]) => message).find(message => message.type === 'tool-result');
+      expect(row).toMatchObject({ output: { status: 'failed', error: { code: 'provider_endpoint_unauthorized' } } });
+      expect(JSON.stringify(row)).not.toContain(target.account.accountId);
+      expect(JSON.stringify(runs.get(state.runId)?.latestToolResult)).not.toContain(target.account.accountId);
+      expect(runs.get(state.runId)?.error?.failureCause).toMatchObject({ connectedAccountTarget: target });
     });
 
     it.each([

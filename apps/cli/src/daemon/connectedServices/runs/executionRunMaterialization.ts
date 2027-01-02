@@ -337,7 +337,7 @@ export type ExecutionRunConnectedServicesBridge = Readonly<{
     recoverRejectedStart: ConnectedServiceRunRejectedStartHandler;
     refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler;
     recoverRuntimeFailure: ConnectedServiceRunRuntimeFailureRecoveryHandler;
-    beginProviderRequest: (runId: string) => Readonly<{ scopeId: string; record: (failure: ConnectedServiceRuntimeFailureClassification | null) => void }> | undefined;
+    beginProviderRequest: (runId: string, startedAtNs?: bigint) => Readonly<{ scopeId: string; record: (failure: ConnectedServiceRuntimeFailureClassification | null) => void }> | undefined;
     recordRequestAuthUsageLimit: (authority: object, failure: ConnectedServiceRuntimeFailureClassification) => void;
     completeRuntimeTurn: ConnectedServiceRunRuntimeTurnCompletedHandler;
     reattestLiveMaterialization: (input: Pick<Parameters<typeof reattestRunningExecutionRunConnectedServices>[0], 'runId' | 'runnerPid' | 'registration'>) => Promise<boolean>;
@@ -436,7 +436,10 @@ export function createExecutionRunConnectedServicesBridge(
     deps: CreateExecutionRunConnectedServicesBridgeDeps,
 ): ExecutionRunConnectedServicesBridge {
     const retainedCleanupByRunKey = new Map<string, RunReleaseEntry>();
-    type RequestEvidence = { scopeId: string; refusal: ConnectedServiceRuntimeFailureClassification | null };
+    type RequestEvidence = { scopeId: string; refusal: {
+        classification: ConnectedServiceRuntimeFailureClassification;
+        startedAtNs?: bigint;
+    } | null };
     const requestAuthEvidence = new WeakMap<object, RequestEvidence>();
     const beginRequestEvidence = (authority: object): RequestEvidence => {
         const evidence = { scopeId: randomUUID(), refusal: null };
@@ -1677,7 +1680,7 @@ export function createExecutionRunConnectedServicesBridge(
         try {
             const authority = entry.purposeBindingLease?.requestAuth ?? entry;
             const evidence = requestAuthEvidence.get(authority);
-            const refusal = evidence?.refusal ?? null;
+            const refusal = evidence?.refusal?.classification ?? null;
             const providerKeyRefusal = refusal?.limitCategory === 'auth_invalid' ? refusal : null;
             if (providerKeyRefusal && evidence) evidence.refusal = null;
             const refusedService = providerKeyRefusal && parseQualifiedPluginContributionKey(providerKeyRefusal.serviceId);
@@ -1956,7 +1959,7 @@ export function createExecutionRunConnectedServicesBridge(
         release,
         recoverRejectedStart,
         recoverRuntimeFailure,
-        beginProviderRequest(runId) {
+        beginProviderRequest(runId, startedAtNs = process.hrtime.bigint()) {
             const entry = retainedCleanupByRunKey.get(runId);
             if (!entry || !entry.authorityActive || entry.retiring || !entry.isCurrent()) return undefined;
             const authority = entry.purposeBindingLease?.requestAuth ?? entry;
@@ -1966,15 +1969,17 @@ export function createExecutionRunConnectedServicesBridge(
                 record(failure) {
                     if (retainedCleanupByRunKey.get(runId) !== entry || !entry.authorityActive || entry.retiring
                         || !entry.isCurrent() || requestAuthEvidence.get(authority) !== evidence) return;
-                    if (failure?.limitCategory === 'auth_invalid' || evidence.refusal?.limitCategory === 'auth_invalid') {
-                        evidence.refusal = failure;
-                    }
+                    const previous = evidence.refusal;
+                    const previousAuthRefusal = previous?.classification.limitCategory === 'auth_invalid' ? previous : null;
+                    if (previousAuthRefusal?.startedAtNs !== undefined && startedAtNs < previousAuthRefusal.startedAtNs) return;
+                    if (failure?.limitCategory === 'auth_invalid') evidence.refusal = { classification: failure, startedAtNs };
+                    else if (previousAuthRefusal) evidence.refusal = failure ? { classification: failure, startedAtNs } : null;
                 },
             };
         },
         recordRequestAuthUsageLimit(authority, failure) {
             const evidence = requestAuthEvidence.get(authority);
-            if (evidence) evidence.refusal = failure;
+            if (evidence) evidence.refusal = { classification: failure };
         },
         completeRuntimeTurn,
         refreshRuntimeAuth,
