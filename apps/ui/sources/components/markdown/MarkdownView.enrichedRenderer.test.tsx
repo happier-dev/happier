@@ -46,6 +46,20 @@ function findFirstNode(root: ASTNode, type: ASTNode['type']): ASTNode | null {
 }
 
 describe('MarkdownView (enriched renderer)', () => {
+    it.each([
+        ['Pull request: https://code.example.test/pull/42 (It couldn’t be added to the results.)', 'https://code.example.test/pull/42'],
+        ['Checklist (https://work.example.test/checklist): It couldn’t be added to the results.', 'https://work.example.test/checklist'],
+    ])('opens the address in a Workflow report line %s', async (markdown, url) => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const onLinkPress = vi.fn(() => true);
+        const screen = await renderScreen(<MarkdownView markdown={markdown} onLinkPress={onLinkPress} />);
+        const run = screen.findByType('EnrichedMarkdownText');
+        const link = findFirstNode(await parseMarkdown(run.props.markdown), 'Link');
+        expect(link?.attributes?.url).toBe(url);
+        await act(async () => { run.props.onLinkPress({ url: link!.attributes!.url }); });
+        expect(onLinkPress).toHaveBeenCalledWith(url);
+    });
+
     it('emits user text on the actual selectable Find fallback leaves', async () => {
         const { MarkdownView } = await import('./MarkdownView');
         const screen = await renderScreen(<MarkdownView markdown={'# Heading\n\nA searchable prompt\n\n- one\n\n1. two'} profile="user" findActive />);

@@ -278,7 +278,7 @@ ${sourceItem.title} (${sourceItem.address.url})` : report;
   it.each(['session', 'run', 'workflow'] as const)('commits the %s report when its item cannot be kept', async host => {
     const report = { summary: 'Returned a result', deliverables: [pullRequest] };
     const expected = (code: string) => host === 'workflow' ? `${report.summary}
-Pull request: ${pullRequest.url}: It couldn’t be added to the results.`
+Pull request: ${pullRequest.url} (It couldn’t be added to the results.)`
       : { ...report, deliverables: [{ ...pullRequest, notKept: { code } }] };
     const refused = await sendReport(host, report, 'unapproved-requester');
     if (host === 'workflow') expect(refused).toEqual(expected('workflow_report_requester_account_mismatch'));

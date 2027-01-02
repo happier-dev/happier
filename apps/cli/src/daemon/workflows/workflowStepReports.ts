@@ -131,7 +131,7 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
         filesNotKept.set(reason, [...filesNotKept.get(reason) ?? [], name]);
         break;
       }
-      case 'pull_request': pullRequests.push(describeListing(`Pull request: ${item.url}`, Boolean(item.notKept))); break;
+      case 'pull_request': pullRequests.push(`Pull request: ${item.url}${item.notKept ? ` (${notAddedToResults})` : ''}`); break;
       case 'preview_url': previews.push(`Preview: ${item.url}`); break;
       case 'source_item': sourceItems.push(describeListing(formatWorkerSourceItemV1(item), Boolean(item.notKept))); break;
       case 'check_outcome': checks.push(`Check ${item.outcome}: ${item.name}`); break;

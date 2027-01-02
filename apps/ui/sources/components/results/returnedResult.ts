@@ -93,8 +93,7 @@ export function describeReturnedItemSource(reference: ReturnedItemReferenceV1, s
 }
 
 /**
- * A Workflow step's file without a kept entry. Its report can't say where the file is: the Run decides that after the
- * answer. `settling`: not decided, or not known here. `not_kept`: the Run is done with the step and kept no entry.
+ * A Workflow step decides what to keep after the answer. Only `not_kept` says the step is done and has no entry.
  */
 export type UnkeptStepFile = 'settling' | 'not_kept';
 
@@ -127,11 +126,12 @@ export function presentReturnedResult(reference: ReturnedResultReference | Retur
             const { pullRequest } = readAddress(reference.url);
             return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),
                 fact: describeReturnedItemSource(reference), open: t('sessionWork.cameBack.open.link'),
-                problem: reference.notKept ? t('sessionWork.cameBack.notKept.notListed') : null };
+                problem: (stepFile ? stepFile === 'not_kept' : reference.notKept) ? t('sessionWork.cameBack.notKept.notListed') : null };
         }
         case 'source_item':
             return { icon: 'link', title: reference.title, fact: joinHappierFacts(describeReturnedItemSource(reference, sourceName), t('sessionInstructions.currentVersion')),
-                open: t('sessionWork.cameBack.open.link'), problem: reference.notKept ? t('sessionWork.cameBack.notKept.notListed') : null };
+                open: t('sessionWork.cameBack.open.link'),
+                problem: (stepFile ? stepFile === 'not_kept' : reference.notKept) ? t('sessionWork.cameBack.notKept.notListed') : null };
         case 'preview_url':
             return { icon: 'browsers', title: readAddress(reference.url).host, fact: t('sessionWork.cameBack.kind.preview'),
                 open: t('sessionWork.cameBack.open.link'), problem: null };

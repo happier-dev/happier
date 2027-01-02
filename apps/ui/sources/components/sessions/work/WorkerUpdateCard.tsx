@@ -232,17 +232,19 @@ export function WorkerReportNotes({ deviations, nextStep, fileLinks }: Pick<Work
     </>;
 }
 
-export function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean; stepFile?: UnkeptStepFile; pictures?: false }>) {
+export function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean; stepFile?: UnkeptStepFile; keptLinks?: ReadonlySet<WorkerDeliverableReferenceV1>; pictures?: false }>) {
     const { navigate, sessionId } = useSessionTranscriptSource();
-    const { deliverables, serverId, enabled, stepFile } = props;
+    const { deliverables, serverId, enabled, stepFile, keptLinks } = props;
     const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
     const itemOf = useReturnedItemOpener(enabled ? serverId : null, deliverables);
     const items = React.useMemo(() => deliverables.map((reference, index): ReturnedResultsItem => {
         const shared = { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference, stepFile };
-        if (isReturnedItemReferenceV1(reference)) return { ...shared, ...itemOf(reference) };
+        if (isReturnedItemReferenceV1(reference)) {
+            return { ...shared, stepFile: keptLinks?.has(reference) ? 'settling' : stepFile, ...itemOf(reference) };
+        }
         const opens = enabled && serverId && ('url' in reference || navigate !== null);
         return { ...shared, ...(opens ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
-    }), [deliverables, enabled, itemOf, navigate, openArtifact, serverId, stepFile]);
+    }), [deliverables, enabled, itemOf, keptLinks, navigate, openArtifact, serverId, stepFile]);
     return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} pictures={props.pictures} />;
 }
 

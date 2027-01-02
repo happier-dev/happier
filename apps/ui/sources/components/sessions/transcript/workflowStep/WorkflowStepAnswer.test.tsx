@@ -4,6 +4,8 @@ import type { AgentTextMessage, Message } from '@happier-dev/session-core/messag
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { act } from 'react-test-renderer';
+import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
+import { t } from '@/text';
 import { createTestSessionTranscriptSource, renderScreen, standardCleanup, wrapWithSessionTranscriptSource } from '@/dev/testkit';
 import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
 import { storage } from '@/sync/domains/state/storage';
@@ -68,6 +70,43 @@ describe('The answer of a Workflow step that returned files', () => {
         expect(says()).toContain('Not kept.');
         expect(says()).not.toContain('worker’s computer');
         expect(opens()).toBe(false);
+    });
+
+    it.each([
+        { kind: 'pull_request', url: 'https://code.example.test/pull/42' },
+        { kind: 'source_item', title: 'Checklist', address: { kind: 'url', url: 'https://work.example.test/checklist?token=[redacted]' } },
+    ] as const)('shows a missing $kind only after the step and its results settle, and leaves it openable', async item => {
+        const text = JSON.stringify({ summary: 'Done.', deliverables: [item] });
+        const report = answer(text, { createdAt: 2 });
+        const screen = await show([asked, report]);
+        const warning = t('sessionWork.cameBack.notKept.notListed');
+        const says = () => screen.getTextContent();
+        const put = async (state: object) => { await act(async () => { storage.setState(state as never); }); };
+        const run = (lifecycle: string) => ({ [workflowRunStoreKey('run')]: { factsById: { step: { id: 'step', lifecycle } } } });
+        const kept = (at: number, sessionId: string, runId = 'run') => {
+            const header = { kind: RETURNED_ITEM_ARTIFACT_KIND_V1, title: 'Saved link', item };
+            return { id: `item-${at}-${sessionId}-${runId}`, title: header.title, header, rawHeader: header, kindHint: header.kind,
+                isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: at, createdAt: at, updatedAt: at,
+                provenance: { returned: { v: 1, at, by: { kind: 'workflow_run', id: runId, sessionId } } } };
+        };
+        await put({ sessions: { s1: { id: 's1', accessLevel: null } }, settingsScope: { serverId: 'home', accountId: 'account' },
+            isDataReady: true, artifactBrowserLoaded: true, workflowRunInvocationsByRunId: run('waiting_for_review') });
+        expect(says()).not.toContain(warning);
+        await act(async () => { storage.getState().applyArtifacts([
+            kept(4, 's1', 'another-run'), kept(4, 'another-session'),
+        ] as never); });
+        await put({ artifactInventoryKindsLoaded: [RETURNED_ITEM_ARTIFACT_KIND_V1], workflowRunInvocationsByRunId: run('running') });
+        expect(says()).not.toContain(warning);
+        await put({ workflowRunInvocationsByRunId: run('waiting_for_review') });
+        expect(says()).toContain(warning);
+        expect(screen.findHostByTestId('worker-deliverable:0')?.props.accessibilityRole).toBe('link');
+        await put({ sessions: { s1: { id: 's1', accessLevel: 'view' } } });
+        expect(says()).not.toContain(warning);
+        await put({ sessions: { s1: { id: 's1', accessLevel: null } } });
+        expect(says()).toContain(warning);
+        // A worker clock behind the answer timestamp still produced a kept link.
+        await act(async () => { storage.getState().applyArtifacts([kept(1, 's1')] as never); });
+        expect(says()).not.toContain(warning);
     });
 
     it('reaches every file of a long report', async () => {
@@ -137,8 +176,10 @@ describe('The files of a step report as the entries they were kept as', () => {
     it('gives each answer of a repeated step the entry kept after it, and leaves a file without one alone', () => {
         const rows = [row('second', 'stock.html', 30), row('first', 'stock.html', 12), row('other', 'other.html', 12, 'another-session')];
         const files = [file('stock.html', 'Stock'), file('other.html'), { kind: 'preview_url' as const, url: 'https://example.test/' }];
-        expect(resolveKeptDeliverables(files, rows, 10)).toMatchObject([{ kind: 'artifact', artifactId: 'first', bodyVersion: 1 }, files[1], files[2]]);
-        expect(resolveKeptDeliverables(files, rows, 20)[0]).toMatchObject({ artifactId: 'second' });
-        expect(resolveKeptDeliverables(files, [], 10)).toEqual(files);
+        expect(resolveKeptDeliverables(files, rows, 10, 'step-session').deliverables).toMatchObject([
+            { kind: 'artifact', artifactId: 'first', bodyVersion: 1 }, files[1], files[2],
+        ]);
+        expect(resolveKeptDeliverables(files, rows, 20, 'step-session').deliverables[0]).toMatchObject({ artifactId: 'second' });
+        expect(resolveKeptDeliverables(files, [], 10, 'step-session').deliverables).toEqual(files);
     });
 });

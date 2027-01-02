@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isReturnedItemReferenceV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import type { AgentTextMessage } from '@happier-dev/session-core/messages';
 import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
@@ -45,11 +46,12 @@ export function WorkflowStepAnswer(props: Readonly<{
     const writing = step !== null && isAgentTextMessageActivelyStreamingForSelection(message)
         && turns?.slice().reverse().find(turn => turn.workflowInvocation?.runId === runId && turn.workflowInvocation?.invocationRecordId === recordId)?.terminalAt === undefined;
     const report = runId !== undefined && !writing ? readWorkflowStepReport(message) : null;
+    const hasLinks = report?.deliverables?.some(isReturnedItemReferenceV1) === true;
     const shown = React.useMemo(() => report === null || runId === undefined ? null : {
         message: { ...message, text: report.summary },
         report: { words: readWorkflowStepReportWords(report), details: <WorkflowStepReportDetails messageId={message.id}
-            answeredAt={message.createdAt} report={report} runId={runId} recordId={recordId} sessionId={source.sessionId} serverId={props.serverId ?? source.serverId} /> },
-    }, [message, props.serverId, recordId, report, runId, source.serverId, source.sessionId]);
+            answeredAt={message.createdAt} hasLinks={hasLinks} report={report} runId={runId} recordId={recordId} sessionId={source.sessionId} serverId={props.serverId ?? source.serverId} /> },
+    }, [hasLinks, message, props.serverId, recordId, report, runId, source.serverId, source.sessionId]);
     if (writing) return null;
     return shown ? props.children(shown.message, shown.report) : props.children(message);
 }
@@ -73,19 +75,21 @@ function useStepSettled(runId: string, recordId: string | undefined, sessionId: 
 function WorkflowStepReportDetails(props: Readonly<{
     messageId: string;
     answeredAt: number;
+    hasLinks: boolean;
     report: SessionUpdatePostInputV1;
     runId: string;
     recordId: string | undefined;
     sessionId: string;
     serverId: string | null;
 }>) {
-    const { answeredAt, report, runId, serverId } = props;
-    const { rows: results, loaded } = useWorkflowRunResults({ serverId: serverId ?? '', runId, enabled: serverId !== null });
-    const deliverables = React.useMemo(() => resolveKeptDeliverables(report.deliverables ?? [], results, answeredAt),
-        [answeredAt, report.deliverables, results]);
+    const { answeredAt, hasLinks, report, runId, serverId, sessionId } = props;
+    const { rows: results, loaded } = useWorkflowRunResults({ serverId: serverId ?? '', runId, enabled: serverId !== null }, hasLinks ? true : undefined);
+    const { deliverables, keptLinks } = React.useMemo(
+        () => resolveKeptDeliverables(report.deliverables ?? [], results, answeredAt, sessionId),
+        [answeredAt, report.deliverables, results, sessionId]);
     const stepFile: UnkeptStepFile = useStepSettled(runId, props.recordId, props.sessionId) && loaded ? 'not_kept' : 'settling';
     return <StructuredFindMessageProvider messageId={props.messageId}>
         <WorkerReportNotes deviations={report.deviations} nextStep={report.nextStep} />
-        {deliverables.length ? <WorkerDeliverables deliverables={deliverables} serverId={serverId} enabled stepFile={stepFile} /> : null}
+        {deliverables.length ? <WorkerDeliverables deliverables={deliverables} serverId={serverId} enabled stepFile={stepFile} keptLinks={keptLinks} /> : null}
     </StructuredFindMessageProvider>;
 }

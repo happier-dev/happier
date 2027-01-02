@@ -21,7 +21,7 @@ describe('returned links in Workflow report text', () => {
       ] }),
     })).toBe([
       'Done',
-      'Pull request: https://code.example.test/pull/42: It couldn’t be added to the results.',
+      'Pull request: https://code.example.test/pull/42 (It couldn’t be added to the results.)',
       'Checklist (https://work.example.test/checklist): It couldn’t be added to the results.',
     ].join('\n'));
   });

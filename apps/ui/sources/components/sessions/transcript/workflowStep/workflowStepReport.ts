@@ -1,3 +1,5 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isReturnedItemReferenceV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import type { AgentTextMessage, Message } from '@happier-dev/session-core/messages';
 import {
     formatWorkerSourceItemV1,
@@ -7,7 +9,7 @@ import {
 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
-import { presentReturnedResult, readReturnedArtifactReference } from '@/components/results/returnedResult';
+import { presentReturnedResult, readReturnedArtifactReference, readReturnedItem } from '@/components/results/returnedResult';
 import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
 
 /**
@@ -75,8 +77,16 @@ export function resolveKeptDeliverables(
     deliverables: readonly WorkerDeliverableReferenceV1[],
     results: readonly ReturnedResultRow[],
     answeredAt: number,
-): readonly WorkerDeliverableReferenceV1[] {
-    return deliverables.map(item => {
+    sessionId: string,
+) {
+    const keptLinks = new Set<WorkerDeliverableReferenceV1>();
+    const resolved = deliverables.map(item => {
+        if (isReturnedItemReferenceV1(item) && results.some(({ artifact, returned }) => {
+            if (returned.by.kind !== 'workflow_run' || returned.by.sessionId !== sessionId) return false;
+            const kept = readReturnedItem(artifact);
+            if (item.kind === 'pull_request') return kept?.kind === 'pull_request' && kept.url === item.url;
+            return kept?.kind === 'source_item' && sameStrictJsonValue(kept.address, item.address);
+        })) keptLinks.add(item);
         if (item.kind !== 'workspace_file') return item;
         const kept = results.filter(({ artifact, returned }) => returned.by.kind === 'workflow_run'
             && returned.by.sessionId === item.sessionId && artifact.provenance?.source?.path === item.path);
@@ -84,4 +94,5 @@ export function resolveKeptDeliverables(
         const row = kept.slice().reverse().find(({ returned }) => returned.at >= answeredAt) ?? kept[0];
         return row ? { ...readReturnedArtifactReference(row.artifact, row.returnedVersion), ...(item.checks ? { checks: item.checks } : {}) } : item;
     });
+    return { deliverables: resolved, keptLinks };
 }
