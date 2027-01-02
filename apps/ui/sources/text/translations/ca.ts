@@ -17105,6 +17105,7 @@ settingsSession: {
         certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Inicia sessió a ${provider} i torna`,
         disconnectCertificateConfirm: "Ja no podràs iniciar la sessió en aquest compte amb aquest certificat, en cap dispositiu. El certificat encara et connecta a aquest Home. Tornar a iniciar la sessió amb el certificat pot crear un compte a part.",
         certificateElsewhereSummary: "Ja està connectat a un altre compte. No s’ha canviat res.",
+        certificateAccountCreated: "El teu compte s’ha creat. Desa la clau de recuperació en un lloc segur i inicia la sessió amb el teu certificat quan el servei torni a estar disponible.",
         certificateWindowClosed: "La finestra del certificat s’ha tancat abans de respondre. No s’ha canviat res. Torna-ho a provar.",
         certificateCheckExpired: "Ha trigat massa i la comprovació del certificat ha caducat. No s’ha canviat res. Torna-ho a provar.",
         certificateReturnRefused: "Aquest Home no et pot tornar a aquesta adreça. Obre Happier a la seva adreça habitual i torna-ho a provar.",

@@ -4,6 +4,7 @@ import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/
 import { preparePasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
 import { recoverPasswordEnvelopeSecret } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
 import type { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
 import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import * as React from 'react';
@@ -640,6 +641,7 @@ describe('Account Service settings continuation composition', () => {
         fixture.state.preferredHomeServerIdentityId = null;
         const homes = ['a', 'b'].map((suffix) => ({
             ...fixture.home,
+            preferred: false,
             homeServerIdentityId: `srv_home_${suffix}`,
             canonicalServerUrl: `https://home-${suffix}.test`,
         })).map((home) => ({
@@ -906,6 +908,7 @@ describe('Account Service settings continuation composition', () => {
         state.homes = [];
         state.preferredHomeServerIdentityId = null;
         state.me = { ...state.me, encryptionMode: 'e2ee', recoveryKey: 'key_only' };
+        const enrollment = createDirectoryEnrollmentFixture(service.serverIdentityId, state.me.accountId, fixture.directoryToken);
         let registeredPublicKey: string | undefined;
         boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
             if (path === '/v1/auth/entry') return Response.json({
@@ -925,8 +928,10 @@ describe('Account Service settings continuation composition', () => {
                     return Response.json({ error: 'Invalid signature' }, { status: 401 });
                 }
                 registeredPublicKey = publicKey;
+                enrollment.created(publicKey);
                 return Response.json({ token: fixture.directoryToken });
             }
+            if (path === '/v1/account/encryption' && init?.method === 'PATCH') return enrollment.request(init);
             return fixture.request(endpoint, path, init);
         });
         const backupModals = () => vi.mocked(Modal.show).mock.calls
@@ -951,6 +956,7 @@ describe('Account Service settings continuation composition', () => {
         await openFromSettings('provision');
         await vi.waitFor(() => expect(backupModals().length === 1 || screen!.findByTestId(connected) !== null).toBe(true));
         expect(backupModals()).toHaveLength(1);
+        expect(enrollment.read()).not.toBeNull();
         expect(screen.findByTestId(connected)).toBeNull();
         expect(state.calls.some(({ path }) => path === '/v1/account-directory/homes')).toBe(false);
 

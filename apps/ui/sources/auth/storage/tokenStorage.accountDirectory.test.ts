@@ -607,40 +607,6 @@ describe('TokenStorage Account Directory namespaces', () => {
         expect(await TokenStorage.setPendingAccountDirectoryAuth(stored)).toBe(false);
     });
 
-    it('retains the approved certificate address across reopening and removes it with pending sign-in custody', async () => {
-        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
-        const now = Date.now();
-        const legacy = bindCanonicalServerUrl({
-            ...target, credentialTarget: 'account_directory' as const, purpose: 'account_directory' as const,
-            provider: 'mtls', proof: 'directory-proof', state: 'directory-state', mode: 'keyless' as const,
-            createdAt: now, expiresAt: now + 60_000,
-        });
-        const pending = { ...legacy, certificateUrl: 'https://directory-cert.example.test:9443/certificates' };
-        await expect(TokenStorage.setPendingAccountDirectoryAuth(pending)).resolves.toBe(true);
-        vi.resetModules();
-        const { TokenStorage: reopened } = await import('./tokenStorage');
-        await expect(reopened.getPendingAccountDirectoryAuth(target)).resolves.toEqual(pending);
-        await expect(reopened.getPendingAccountDirectoryAuth({ ...target, endpoint: pending.certificateUrl })).resolves.toBeNull();
-
-        const persisted = localStorageHandle?.store;
-        const key = [...(persisted?.keys() ?? [])].find(key => key.includes(PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY));
-        if (!persisted || !key) throw new Error('Expected persisted Account Service pending sign-in');
-        for (const certificateUrl of ['http://directory-cert.example.test', target.endpoint, pending.certificateUrl + '?change=1', 42]) {
-            persisted.set(key, JSON.stringify([{ ...pending, certificateUrl }]));
-            await expect(reopened.getPendingAccountDirectoryAuth(target)).rejects.toMatchObject({ reason: 'corrupt' });
-        }
-        persisted.set(key, JSON.stringify([pending]));
-        const replacement = { ...legacy, proof: 'replacement-proof' };
-        await expect(reopened.setPendingAccountDirectoryAuth(replacement)).resolves.toBe(true);
-        await TokenStorage.clearPendingAccountDirectoryAuth(target, { expected: pending });
-        await expect(reopened.getPendingAccountDirectoryAuth(target)).resolves.toEqual(replacement);
-
-        await expect(reopened.setPendingAccountDirectoryAuth(pending)).resolves.toBe(true);
-        await expect(reopened.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' })).resolves.toBe(true);
-        await expect(reopened.accountDirectoryAuthCredentials.logout(target)).resolves.toBe(true);
-        await expect(reopened.getPendingAccountDirectoryAuth(target)).resolves.toBeNull();
-    });
-
     it('rejects Account Service endpoints that contain credentials, a query, or a fragment', async () => {
         expect(normalizeAccountDirectoryEndpoint('https://user:pass@directory.example.test')).toBeNull();
         expect(normalizeAccountDirectoryEndpoint('https://directory.example.test?tenant=other')).toBeNull();

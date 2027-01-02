@@ -18241,6 +18241,7 @@ settingsSession: {
     certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Accedi a ${provider}, poi torna qui`,
     disconnectCertificateConfirm: "Non potrai più accedere a questo account con questo certificato, su nessun dispositivo. Il certificato ti collega ancora a questo Home. Accedere di nuovo con il certificato può creare un account separato.",
     certificateElsewhereSummary: "Già collegato a un altro account. Non è stato modificato nulla.",
+    certificateAccountCreated: "Il tuo account è stato creato. Conserva la chiave di recupero in un luogo sicuro, poi accedi con il tuo certificato quando il servizio sarà di nuovo disponibile.",
     certificateWindowClosed: "La finestra del certificato si è chiusa prima di rispondere. Non è stato modificato nulla. Riprova.",
     certificateCheckExpired: "Ci è voluto troppo tempo e la verifica del certificato è scaduta. Non è stato modificato nulla. Riprova.",
     certificateReturnRefused: "Questo Home non può riportarti a questo indirizzo. Apri Happier al suo indirizzo abituale e riprova.",

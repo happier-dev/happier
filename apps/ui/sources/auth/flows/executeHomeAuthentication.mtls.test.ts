@@ -11,7 +11,7 @@ import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { MtlsDirectSignInInputV1Schema } from '@happier-dev/protocol/auth/accountAdmission';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createMtlsAccountEnrollmentContinuationV1, KeyChallengeV2IssueRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
-import { describeAccountServiceCertificateError, launchAccountServiceCertificateAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { describeAccountServiceCertificateError, describeAccountServiceCertificateOutcomeFailure, launchAccountServiceCertificateAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { t } from '@/text';
 import type { ExecuteHomeAuthenticationOptions } from './executeHomeAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
@@ -26,7 +26,7 @@ import {
 } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY, TokenStorage } from '@/auth/storage/tokenStorage';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { adoptHomeProfile, clearTabActiveServerId, removeServerProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -211,7 +211,7 @@ describe('executeHomeAuthentication native mTLS', () => {
     }
 
     it.each(['declined', 'automatic', 'identity mismatch at start', 'identity mismatch at return',
-        'native certificate', 'desktop', 'cancelled choice', 'browser identity guard', 'locked address'] as const)(
+        'native certificate', 'desktop', 'cancelled choice', 'browser identity guard', 'locked address', 'strict service', 'unreadable gateway'] as const)(
         'honors the Account Service certificate address when %s', async decision => {
             const serverIdentityId = 'srv_directory_' + decision.replaceAll(' ', '_');
             const { service, intent, returnTo } = directoryIntent(serverIdentityId);
@@ -258,8 +258,16 @@ describe('executeHomeAuthentication native mTLS', () => {
                     const url = new URL(String(requestUrl));
                     contacts.push(url.href);
                     if (url.pathname.endsWith('/health')) return Response.json({});
+                    if (decision === 'unreadable gateway' && url.href === gateway + '/v1/features') {
+                        return new Response(null, { status: 404 });
+                    }
                     if (decision === 'browser identity guard' && url.pathname.endsWith('/v1/features')) {
                         return new Response(null, { status: 400 });
+                    }
+                    if (decision === 'strict service' && url.href === serviceEndpoint + '/v1/features') {
+                        return new Response('No required SSL certificate was sent', {
+                            status: 400, headers: { 'content-type': 'text/html' },
+                        });
                     }
                     if (url.pathname.endsWith('/v1/features')) return Response.json({
                         ...features,
@@ -296,6 +304,13 @@ describe('executeHomeAuthentication native mTLS', () => {
                 } else if (decision === 'identity mismatch at start') {
                     await expect(start()).rejects.toMatchObject({ code: 'identity-changed' });
                     expect(contacts).toEqual([gateway + '/v1/features']);
+                } else if (decision === 'unreadable gateway') {
+                    const failure = await start().catch((error: unknown) => error);
+                    expect(failure).toMatchObject({ message: 'Could not verify the Account Service' });
+                    expect(describeAccountServiceCertificateError(failure).body)
+                        .not.toBe(t('settingsAccount.certificateElsewhereSummary'));
+                    expect(contacts).toEqual([gateway + '/v1/features']);
+                    expect(await TokenStorage.getPendingAccountDirectoryAuth(expected)).toBeNull();
                 } else if (decision === 'native certificate') {
                     await expect(start()).resolves.toMatchObject({
                         kind: 'authenticated', destination: { params: { accountServiceEndpoint: serviceEndpoint } },
@@ -335,7 +350,16 @@ describe('executeHomeAuthentication native mTLS', () => {
                         expect(contacts).toEqual([gateway + '/v1/features']);
                     } else if (identityChanged) {
                         await expect(returned).rejects.toMatchObject({ code: 'identity-changed' });
-                        expect(contacts).toEqual([gateway + '/v1/features', gateway + '/v1/features']);
+                        expect(contacts).toEqual([gateway + '/v1/features', serviceEndpoint + '/v1/features']);
+                        expect(choose).not.toHaveBeenCalled();
+                    } else if (decision === 'strict service') {
+                        const failure: unknown = await returned.catch((error: unknown) => error);
+                        expect(failure).toMatchObject({ code: 'client_certificate_required' });
+                        expect(describeAccountServiceCertificateError(failure)).toEqual({
+                            title: t('homesJourneys.certificate.service.requiredTitle'),
+                            body: t('homesJourneys.certificate.service.requiredBody'),
+                        });
+                        expect(contacts).toEqual([gateway + '/v1/features', serviceEndpoint + '/v1/features']);
                         expect(choose).not.toHaveBeenCalled();
                     } else {
                         await expect(returned).resolves.toMatchObject({ kind: 'cancelled' });
@@ -492,34 +516,93 @@ describe('executeHomeAuthentication native mTLS', () => {
     }
 
     it.each([
-        { entry: 'direct', decision: 'saved' },
-        { entry: 'browser', decision: 'later' },
-        { entry: 'browser', decision: 'interrupted' },
-    ] as const)('uses the server enrollment schemas for encrypted Directory sign-up ($entry, disclosure: $decision)', async ({ entry, decision }) => {
-        const serverIdentityId = 'srv_directory_cert_encrypted_' + decision;
+        { entry: 'direct', outage: undefined, decision: 'saved' },
+        { entry: 'browser', outage: undefined, decision: 'later' },
+        { entry: 'browser', outage: undefined, decision: 'interrupted' },
+        { entry: 'browser', outage: 'before creation', decision: 'interrupted' },
+        { entry: 'browser', outage: 'after creation', decision: 'later' },
+        { entry: 'browser', outage: 'lost pending custody', decision: 'later' },
+        { entry: 'browser', outage: 'local storage', decision: 'later' },
+    ] as const)('uses the server enrollment schemas for encrypted Directory sign-up ($entry, failure: $outage, disclosure: $decision)', async ({ entry, outage, decision }) => {
+        if (outage === 'local storage') {
+            const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+            const { invoke } = createDesktopSecureStorageBoundary();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Readonly<Record<string, unknown>>) => {
+                if (command === 'desktop_secure_storage_write'
+                    && String(args?.key).includes(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY)) throw new Error('Storage unavailable');
+                return invoke(command, args);
+            } });
+            const storage = installLocalStorageMock();
+            const locks = installWebLockManagerMock();
+            onTestFinished(() => {
+                locks.restore();
+                storage.restore();
+                vi.unstubAllGlobals();
+                Object.defineProperty(Platform, 'OS', os);
+            });
+        }
+        const serverIdentityId = 'srv_directory_cert_encrypted_' + (outage?.replaceAll(' ', '_') ?? decision);
         const input = directoryIntent(serverIdentityId);
         const schemas = await certificateRouteSchemas();
         const code = 'encrypted-enrollment';
         const accountId = 'new-certificate-account';
         const token = createAccountTokenForTests(accountId);
         const enrollment = createDirectoryEnrollmentFixture(serverIdentityId, accountId, token);
+        const gateway = 'https://directory-create-cert.example.test:9443/certificates';
+        const service: VerifiedAccountServiceAuthority = {
+            ...input.service,
+            snapshot: { status: 'ready', features: {
+                ...input.service.snapshot.features,
+                homeConnectionDescriptor: {
+                    v: 1, revision: 1, homeServerIdentityId: serverIdentityId,
+                    canonicalServerUrl: serviceEndpoint, endpoints: [{ kind: 'https', url: gateway }],
+                },
+            } },
+        };
+        const gatewayListener = 'http://127.0.0.1:49151' + new URL(gateway).pathname;
         const requests: string[] = [];
-        if (entry === 'direct') boundary.approvedCertificateOrigin.current = serviceOrigin;
+        const failedReads: string[] = [];
+        const advisoryAddress = 'https://other-certificate-service.example.test';
+        if (entry === 'direct') {
+            const profile = await adoptHomeProfile({
+                descriptor: { v: 1, revision: 1, homeServerIdentityId: serverIdentityId,
+                    canonicalServerUrl: serviceEndpoint, endpoints: [{ kind: 'https', url: advisoryAddress }] },
+                source: 'qr', descriptorAuthority: 'advisory',
+            });
+            onTestFinished(async () => { await removeServerProfile(profile.id); });
+        }
+        let createdPublicKey = '';
+        if (entry === 'direct') boundary.approvedCertificateOrigin.current = new URL(gateway).origin;
         boundary.request.mockImplementation(async (requestUrl, init) => {
             const url = new URL(String(requestUrl));
-            if (url.pathname === '/accounts/v1/features') {
+            expect(url.origin).not.toBe(advisoryAddress);
+            if ((outage === 'before creation' && url.href === gateway + '/v1/features')
+                || (outage === 'after creation' && createdPublicKey
+                    && (url.href === serviceEndpoint + '/v1/features' || url.href === serviceEndpoint + '/v1/account/encryption'))) {
+                failedReads.push(url.href);
+                return new Response(null, { status: 503 });
+            }
+            if ([serviceEndpoint, gateway, gatewayListener].some(base => url.href === base + '/v1/features')) {
                 return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
             }
             if (url.pathname.endsWith('/health')) return Response.json({});
-            if (url.pathname === '/accounts/v1/account/encryption') return enrollment.request(init);
+            if (url.href === serviceEndpoint + '/v1/account/encryption') {
+                const response = await enrollment.request(init);
+                if (outage === 'lost pending custody') {
+                    await TokenStorage.clearPendingAccountDirectoryAuth({ endpoint: serviceEndpoint, serverIdentityId });
+                }
+                return response;
+            }
             const body = JSON.parse(String(init?.body));
-            if (url.pathname === '/accounts/v1/auth/mtls') {
+            if (url.href === gatewayListener + '/v1/auth/mtls') {
+                expect(new Headers(init?.headers).get(admissionHeader)).toBe('local-certificate-admission');
                 expect(MtlsDirectSignInInputV1Schema.safeParse(body).success).toBe(true);
                 expect(body.provisionE2ee).toBe(true);
                 requests.push('direct start');
                 return Response.json({ success: true, pending: code });
             }
-            if (url.pathname === '/accounts/v1/auth/challenge') {
+            if (url.href === serviceEndpoint + '/v1/auth/challenge') {
                 expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim']);
                 expect(KeyChallengeV2IssueRequestSchema.safeParse(body).success).toBe(true);
                 expect(body.continuation).toEqual(createMtlsAccountEnrollmentContinuationV1(code));
@@ -530,7 +613,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                     audience: { origin: serviceOrigin, serverIdentityId },
                 });
             }
-            expect(url.pathname).toBe('/accounts/v1/auth/mtls/claim');
+            expect(url.href).toBe(serviceEndpoint + '/v1/auth/mtls/claim');
             expect(schemas.claim.safeParse(body).success).toBe(true);
             expect(body.purpose).toBe('account_directory');
             expect(body.provisionE2ee).toBe(true);
@@ -546,7 +629,6 @@ describe('executeHomeAuthentication native mTLS', () => {
             enrollment.created(body.publicKey);
             return Response.json({ success: true, token });
         });
-        let createdPublicKey = '';
         const reminder = { kind: 'account_service' as const, serverIdentityId };
         const shownPublicKeys: string[] = [];
         let pendingAtDisclosure: Promise<boolean> | undefined;
@@ -565,17 +647,52 @@ describe('executeHomeAuthentication native mTLS', () => {
         });
         vi.mocked(Modal.confirm).mockResolvedValue(true);
         onTestFinished(() => { vi.mocked(Modal.show).mockReset(); vi.mocked(Modal.confirm).mockReset(); });
-        const started = await beginAccountDirectoryCertificateSignIn({ ...input, provisioningMode: 'e2ee' });
+        if (outage === 'before creation') {
+            const failure = await beginAccountDirectoryCertificateSignIn({ ...input, service, provisioningMode: 'e2ee' })
+                .catch((error: unknown) => error);
+            expect(failedReads).toContain(gateway + '/v1/features');
+            expect(requests).toEqual([]);
+            expect(shownPublicKeys).toEqual([]);
+            expect(describeAccountServiceCertificateError(failure).body)
+                .toBe(t('settingsAccount.accountServiceOAuth.errors.unavailable.body'));
+            return;
+        }
+        const started = await beginAccountDirectoryCertificateSignIn({ ...input, service, provisioningMode: 'e2ee' });
         if (entry === 'browser') {
             if (started.kind !== 'browser') throw new Error('Expected browser handoff');
-            const startQuery = Object.fromEntries(new URL(started.url).searchParams);
+            const browserStart = new URL(started.url);
+            expect(browserStart.origin + browserStart.pathname).toBe(gateway + '/v1/auth/mtls/start');
+            const startQuery = Object.fromEntries(browserStart.searchParams);
             expect(schemas.start.safeParse(startQuery).success).toBe(true);
             expect(startQuery).not.toHaveProperty('credentialKind');
             expect(startQuery.purpose).toBe('account_directory');
             const callback = Object.fromEntries(new URL(startQuery.returnTo).searchParams);
-            await expect(completeAccountDirectoryCertificateReturn({ ...callback, code })).resolves.toMatchObject({ kind: 'authenticated' });
+            const retry = vi.fn(async () => {});
+            const result = await completeAccountDirectoryCertificateReturn({ ...callback, code }, undefined, retry);
+            if (outage === 'after creation' || outage === 'lost pending custody') {
+                if (outage === 'after creation') expect(failedReads).not.toHaveLength(0);
+                expect(result).toMatchObject({
+                    kind: 'failed', code: 'certificate-account-created', retryable: false, accountCredentialCommitted: false,
+                });
+                if (result.kind !== 'failed') throw new Error('Expected the committed creation to fail local sign-in');
+                expect(describeAccountServiceCertificateOutcomeFailure(result)).toEqual({
+                    title: t('welcome.signInWithCertificate'), body: t('settingsAccount.certificateAccountCreated'), anotherWay: true,
+                });
+                expect(retry).not.toHaveBeenCalled();
+            } else if (outage === 'local storage') {
+                expect(result).toMatchObject({
+                    kind: 'failed', code: 'credential-storage-failed', retryable: false, accountCredentialCommitted: false,
+                });
+                if (result.kind !== 'failed') throw new Error('Expected local storage to fail after creation');
+                expect(describeAccountServiceCertificateOutcomeFailure(result).body)
+                    .toBe(t('settingsAccount.accountServiceOAuth.errors.storage.body'));
+                expect(retry).not.toHaveBeenCalled();
+            } else {
+                expect(result).toMatchObject({ kind: 'authenticated' });
+            }
         } else {
             expect(started.kind).toBe('authenticated');
+            expect(boundary.startEndpoint).toHaveBeenCalledWith(new URL(gateway).origin, 'approved');
         }
         expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim', 'challenge', 'final claim']);
         expect(shownPublicKeys).toEqual([createdPublicKey]);
@@ -592,8 +709,20 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(reloadedStorage === TokenStorage).toBe(false);
             expect(await reloadedStorage.getRecoveryKeyReminderPending(reminder)).toBe(true);
         }
+        if (outage === 'after creation' || outage === 'lost pending custody') {
+            const target = { endpoint: serviceEndpoint, serverIdentityId };
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+            return;
+        }
         expect(enrollment.read()).toMatchObject({ binding: { mlDsa65Pk: expect.any(String), xWingDraft11Pk: expect.any(String) } });
-        expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: serviceEndpoint, serverIdentityId }))).toBe(true);
+        const target = { endpoint: serviceEndpoint, serverIdentityId };
+        if (outage === 'local storage') {
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+        } else {
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toMatchObject({ token });
+        }
     });
 
     it.each(['direct', 'browser'] as const)('uses explicit Cloud terms acceptance for plain Directory sign-up by %s', async entry => {
@@ -2043,22 +2172,110 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
-    it.each([
-        { entry: 'explicitly entered gateway', fromAnnouncement: false },
-        { entry: 'advertised gateway after reopening', fromAnnouncement: true },
-    ])('discovers and redeems the Account Service certificate at the $entry', async ({ fromAnnouncement }) => {
-        const serverIdentityId = fromAnnouncement ? 'srv_directory_announced_cert' : 'srv_directory_entered_cert';
+    it('exchanges the browser certificate code over the permitted Iroh route for the entered Account Service', async () => {
+        const serverIdentityId = 'srv_directory_cert_iroh';
         const { service, intent, returnTo } = directoryIntent(serverIdentityId);
-        const canonicalServerUrl = 'https://directory-canonical.example.test';
+        const gateway = 'https://directory-iroh-cert.example.test:9443/certificates';
+        const loopback = 'http://127.0.0.1:49162';
+        const endpointId = 'a'.repeat(64);
+        const descriptor = {
+            v: 1 as const, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: serviceEndpoint,
+            endpoints: [{ kind: 'https' as const, url: gateway }, { kind: 'iroh' as const, endpointId }],
+        };
+        const profile = await adoptHomeProfile({ descriptor, source: 'url', descriptorAuthority: 'current_connection_observation' });
+        const ensureHomeTunnel = vi.fn(async () => ({
+            leaseId: 'directory-browser-lease', homeServerIdentityId: serverIdentityId, homeEndpointId: endpointId,
+            runtimeOrigin: loopback, carrier: 'iroh' as const, observedPath: 'direct' as const, startedAtMs: 1,
+        }));
+        const releaseHomeTunnel = vi.fn(async () => {});
+        getIrohHomeTunnelRuntime({ native: { ensureHomeTunnel, releaseHomeTunnel } });
+        const confirm = vi.mocked(Modal.confirm);
+        confirm.mockResolvedValueOnce(true);
+        const claims: string[] = [];
+        const token = createAccountTokenForTests('directory-iroh-account');
+        const target = { endpoint: serviceEndpoint, serverIdentityId };
+        boundary.request.mockImplementation(async (requestUrl, init) => {
+            const url = String(requestUrl);
+            if (url.endsWith('/v1/auth/mtls/claim')) {
+                claims.push(url);
+                expect(new Headers(init?.headers).has(admissionHeader)).toBe(false);
+                expect(JSON.parse(String(init?.body))).toMatchObject({ purpose: 'account_directory', code: 'iroh-return-code' });
+                return Response.json({ success: true, token });
+            }
+            if (url === loopback + '/v1/features') return Response.json({
+                features: {}, capabilities: { serverIdentity: { serverIdentityId }, server: { canonicalServerUrl: serviceEndpoint } },
+            });
+            if (url === loopback + '/health' || url === loopback + '/v1/auth/ping') return Response.json({});
+            return new Response('No required SSL certificate was sent', { status: 400, headers: { 'content-type': 'text/html' } });
+        });
+        try {
+            const started = await beginAccountDirectoryCertificateSignIn({
+                service: { ...service, snapshot: { status: 'ready', features: {
+                    ...service.snapshot.features, homeConnectionDescriptor: descriptor,
+                } } },
+                intent, returnTo,
+            });
+            if (started.kind !== 'browser') throw new Error('Expected browser handoff');
+            const start = new URL(started.url);
+            expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+            const callback = Object.fromEntries(new URL(start.searchParams.get('returnTo')!).searchParams);
+            await expect(completeAccountDirectoryCertificateReturn({ ...callback, code: 'iroh-return-code' })).resolves.toMatchObject({
+                kind: 'authenticated', destination: { params: { accountServiceEndpoint: serviceEndpoint } },
+            });
+            expect(ensureHomeTunnel).toHaveBeenCalledOnce();
+            expect(claims).toEqual([loopback + '/v1/auth/mtls/claim']);
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toMatchObject({ token });
+            expect(releaseHomeTunnel).toHaveBeenCalledWith('directory-browser-lease');
+        } finally {
+            await TokenStorage.clearPendingAccountDirectoryAuth(target);
+            await disposeIrohHomeTunnelRuntime();
+            await removeServerProfile(profile.id);
+            confirm.mockReset();
+        }
+    });
+
+    it.each([
+        { entry: 'explicit', fromAnnouncement: false, needsRetry: false, createPlainAfterReturn: false },
+        { entry: 'advertised', fromAnnouncement: true, needsRetry: true, createPlainAfterReturn: false },
+        { entry: 'reopened', fromAnnouncement: true, needsRetry: false, createPlainAfterReturn: true },
+        { entry: 'link-only saved Home', fromAnnouncement: true, needsRetry: false, createPlainAfterReturn: false },
+        { entry: 'advisory automatic address', fromAnnouncement: true, needsRetry: false, createPlainAfterReturn: false },
+        { entry: 'established Home declaring the gateway', fromAnnouncement: true, needsRetry: false, createPlainAfterReturn: true },
+    ])('exchanges the browser certificate code at the entered Account Service ($entry)', async ({
+        entry, fromAnnouncement, needsRetry, createPlainAfterReturn,
+    }) => {
+        const serverIdentityId = 'srv_directory_cert_' + entry.replace(/[^a-z]+/gi, '_');
+        const { service, intent, returnTo } = directoryIntent(serverIdentityId);
+        const canonicalServerUrl = entry === 'advisory automatic address' ? serviceEndpoint : 'https://directory-canonical.example.test';
         const gateway = 'https://directory-cert.example.test:9443/certificates';
         const enteredEndpoint = fromAnnouncement ? serviceEndpoint : gateway;
         const features = buildServerFeaturesResponse();
+        const advisoryAddress = 'https://other-certificate-service.example.test';
+        if (entry === 'link-only saved Home' || entry === 'established Home declaring the gateway') {
+            const advisory = entry === 'link-only saved Home';
+            const { adoptHomeProfile: adopt, removeServerProfile: remove } = await import('@/sync/domains/server/serverProfiles');
+            const profile = await adopt({
+                descriptor: { v: 1, revision: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl,
+                    endpoints: [{ kind: 'https', url: advisory ? advisoryAddress : gateway }] },
+                source: advisory ? 'qr' : 'url',
+                descriptorAuthority: advisory ? 'advisory' : 'current_connection_observation',
+            });
+            onTestFinished(async () => { await remove(profile.id); });
+        }
         const claims: { endpoint: string; sameCode: boolean; createPlain: boolean }[] = [];
+        const token = createAccountTokenForTests('expected-certificate-account');
         let advertisedGateway = gateway;
+        let afterBrowserHandoff = false;
         let offline = false;
         const entryEndpoints: string[] = [];
         boundary.request.mockImplementation(async (requestUrl, init) => {
             const url = new URL(String(requestUrl));
+            // The browser has the certificate. The App can only exchange the code at the entered service.
+            if (fromAnnouncement && afterBrowserHandoff && url.href.startsWith(gateway + '/')) {
+                return new Response('No required SSL certificate was sent', {
+                    status: 400, headers: { 'content-type': 'text/html' },
+                });
+            }
             if (url.pathname.endsWith('/v1/features')) {
                 if (offline) return new Response(null, { status: 503 });
                 return Response.json({
@@ -2093,9 +2310,9 @@ describe('executeHomeAuthentication native mTLS', () => {
                 sameCode: body.code === 'gateway-return-code',
                 createPlain: body.provisionPlain === true,
             });
-            return fromAnnouncement && !body.provisionPlain
+            return createPlainAfterReturn && !body.provisionPlain
                 ? Response.json({ error: 'keyed-authentication-required' }, { status: 403 })
-                : Response.json({ success: true, token: 'directory-gateway-fixture' });
+                : Response.json({ success: true, token });
         });
         const discovered = await accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl: enteredEndpoint });
         if (discovered.kind !== 'supported_account_service') throw new Error(discovered.kind);
@@ -2120,48 +2337,61 @@ describe('executeHomeAuthentication native mTLS', () => {
 
             const callback = new URL(startUrl.searchParams.get('returnTo')!);
             const pendingTarget = { endpoint: enteredEndpoint, serverIdentityId };
-            const stored = await TokenStorage.getPendingAccountDirectoryAuth(pendingTarget);
-            expect(stored?.certificateUrl).toBe(fromAnnouncement ? gateway : undefined);
             expect(callback.searchParams.has('certificateUrl')).toBe(false);
             expect(callback.searchParams.get('accountServiceEndpoint')).toBe(enteredEndpoint);
             advertisedGateway = 'https://changed-cert.example.test';
-            offline = fromAnnouncement;
-            const onRetry = vi.fn(async () => { offline = false; });
+            afterBrowserHandoff = true;
+            if (entry === 'advisory automatic address') {
+                const profile = await adoptHomeProfile({
+                    descriptor: { v: 1, revision: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl,
+                        endpoints: [{ kind: 'https', url: advisoryAddress }] },
+                    source: 'qr', descriptorAuthority: 'advisory',
+                    addressSelection: { serverIdentityId, canonicalServerUrl, enteredUrl: advisoryAddress,
+                        useCanonical: false, selectedBy: 'automatic' },
+                });
+                onTestFinished(async () => { await removeServerProfile(profile.id); });
+            }
+            offline = needsRetry;
+            const onRetry = vi.fn(async () => {
+                expect(claims).toEqual([]);
+                offline = false;
+            });
             // Reopen the app with its storage intact and no live sign-in state.
-            if (fromAnnouncement) vi.resetModules();
+            if (entry === 'reopened') vi.resetModules();
             const { completeAccountDirectoryCertificateReturn: resume } =
                 await import('@/auth/accountDirectory/accountDirectoryCertificateSignIn');
             const { chooseReturningCertificateAccountCreation } =
                 await import('@/components/account/auth/accountServiceAuthenticationActions');
-            if (fromAnnouncement) confirm.mockImplementationOnce(async title => {
+            if (createPlainAfterReturn) confirm.mockImplementationOnce(async title => {
                 expect(title).toBe(t('welcome.certificateNoAccountTitle'));
                 return true;
             });
             const result = await resume({
                 ...Object.fromEntries(callback.searchParams), code: 'gateway-return-code',
             }, undefined, onRetry, chooseReturningCertificateAccountCreation);
+            expect.soft(boundary.request.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(advisoryAddress);
             expect.soft(claims).toEqual([
-                { endpoint: gateway, sameCode: true, createPlain: false },
-                ...(fromAnnouncement ? [{ endpoint: gateway, sameCode: true, createPlain: true }] : []),
+                { endpoint: enteredEndpoint, sameCode: true, createPlain: false },
+                ...(createPlainAfterReturn ? [{ endpoint: enteredEndpoint, sameCode: true, createPlain: true }] : []),
             ]);
-            expect(onRetry).toHaveBeenCalledTimes(fromAnnouncement ? 1 : 0);
-            expect(confirm).toHaveBeenCalledTimes(fromAnnouncement ? 2 : 0);
-            expect(entryEndpoints).toEqual(fromAnnouncement ? [serviceEndpoint, serviceEndpoint] : [gateway]);
+            expect(onRetry).toHaveBeenCalledTimes(needsRetry ? 1 : 0);
+            expect(confirm).toHaveBeenCalledTimes(Number(fromAnnouncement) + Number(createPlainAfterReturn));
+            expect(entryEndpoints).toEqual(createPlainAfterReturn ? [enteredEndpoint, enteredEndpoint] : [enteredEndpoint]);
             expect(await TokenStorage.getPendingAccountDirectoryAuth(pendingTarget)).toBeNull();
             if (fromAnnouncement) {
                 expect(await TokenStorage.accountDirectoryAuthCredentials.get({
                     endpoint: gateway, serverIdentityId,
                 })).toBeNull();
                 const probes = boundary.request.mock.calls.map(([url]) => String(url)).filter(url => url.endsWith('/v1/features'));
-                expect(probes.filter(url => url === gateway + '/v1/features').length).toBeGreaterThanOrEqual(4);
+                expect(probes.filter(url => url === gateway + '/v1/features')).toHaveLength(1);
                 expect(probes.every(url => !url.includes('changed-cert.example.test'))).toBe(true);
             }
             expect(result).toMatchObject({
                 kind: 'authenticated', destination: { params: { accountServiceEndpoint: enteredEndpoint } },
             });
-            expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get({
                 endpoint: enteredEndpoint, serverIdentityId,
-            }))).toBe(true);
+            })).toMatchObject({ token });
         } finally {
             boundary.managed.changed = managedPolicyListener;
             confirm.mockReset();

@@ -18304,6 +18304,7 @@ settingsSession: {
     certificateAnotherWayProvider: ({ provider }: { provider: string }) => `${provider}でサインインして、ここに戻ります`,
     disconnectCertificateConfirm: "どのデバイスでも、この証明書でこのアカウントにサインインできなくなります。証明書でこの Home には引き続き接続できます。もう一度この証明書でサインインすると、別のアカウントが作成されることがあります。",
     certificateElsewhereSummary: "すでに別のアカウントに接続されています。変更は行われていません。",
+    certificateAccountCreated: "アカウントが作成されました。復旧キーを安全な場所に保管し、サービスが再び利用できるようになったら証明書でサインインしてください。",
     certificateWindowClosed: "証明書のウィンドウが応答する前に閉じられました。変更は行われていません。もう一度お試しください。",
     certificateCheckExpired: "時間がかかりすぎたため、証明書の確認の有効期限が切れました。変更は行われていません。もう一度お試しください。",
     certificateReturnRefused: "このHomeはこのアドレスに戻すことができません。Happierをいつものアドレスで開いて、もう一度お試しください。",

@@ -167,7 +167,7 @@ export function createAccountDirectoryClient(
         if (!custody.isCurrent()) throw new Error('Account Service credential custody superseded');
         const headers = new Headers(init?.headers);
         headers.set('Accept', 'application/json');
-        return await withAccountServiceContactTransport(baseUrl, { ...transport, signal: init?.signal ?? undefined }, async resolved => {
+        return await withAccountServiceContactTransport(baseUrl, { ...transport, serverIdentityId, signal: init?.signal ?? undefined }, async resolved => {
             const fetchAtEndpoint = createServerFetchAtEndpoint({
                 endpointUrl: baseUrl,
                 ...homeTransportFields(resolved),

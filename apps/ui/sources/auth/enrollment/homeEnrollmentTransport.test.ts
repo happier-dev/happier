@@ -140,6 +140,58 @@ describe('resolveHomeEnrollmentTransport', () => {
         }
     });
 
+    it('keeps the address chosen for an established Home when opening its Account Service', async () => {
+        const endpoint = 'https://account-service.enrollment.test';
+        const chosen = 'https://chosen.enrollment.test';
+        const serverIdentityId = 'srv_home_b';
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: endpoint, revision: 1,
+                endpoints: [{ kind: 'https', url: 'https://declared.enrollment.test' }, { kind: 'iroh', endpointId: HOME_ENDPOINT_ID }] },
+            source: 'url', descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, canonicalServerUrl: endpoint, enteredUrl: chosen, useCanonical: false, selectedBy: 'person' },
+        });
+        try {
+            const acquired = await acquireHomeAuthenticationTransport({
+                serverIdentityId, canonicalServerUrl: endpoint, endpoint, fallbackAddress: endpoint, certificateScope: 'accountService',
+            });
+            try {
+                expect(acquired.transport.runtimeOrigin).toBe(chosen);
+                expect(ensureHomeTunnel).not.toHaveBeenCalled();
+            } finally {
+                await acquired.close();
+            }
+        } finally {
+            await removeServerProfile(profile.id);
+        }
+    });
+
+    it.each(['Iroh', 'HTTPS only'] as const)('uses %s for an established Account Service with a kept private HTTP address', async (carrier) => {
+        const endpoint = 'https://account-service.enrollment.test';
+        const chosen = 'http://192.168.10.8:4000';
+        const serverIdentityId = 'srv_home_b';
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: endpoint, revision: 1,
+                endpoints: [{ kind: 'https', url: 'https://declared.enrollment.test' },
+                    ...(carrier === 'Iroh' ? [{ kind: 'iroh' as const, endpointId: HOME_ENDPOINT_ID }] : [])] },
+            source: 'url', descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, canonicalServerUrl: endpoint, enteredUrl: chosen, useCanonical: false, selectedBy: 'person' },
+        });
+        try {
+            const acquired = await acquireHomeAuthenticationTransport({
+                serverIdentityId, canonicalServerUrl: endpoint, endpoint, fallbackAddress: endpoint, certificateScope: 'accountService',
+            });
+            try {
+                expect(acquired.transport.runtimeOrigin).toBe(carrier === 'Iroh' ? 'http://127.0.0.1:43123' : endpoint);
+                expect(ensureHomeTunnel).toHaveBeenCalledTimes(carrier === 'Iroh' ? 1 : 0);
+                expect(network.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(chosen);
+            } finally {
+                await acquired.close();
+            }
+        } finally {
+            await removeServerProfile(profile.id);
+        }
+    });
+
     it('acquires the shared browser carrier for credentialless enrollment without inventing a runtime origin', async () => {
         Platform.OS = 'web';
         vi.stubGlobal('location', { origin: 'https://app.test', href: 'https://app.test/enroll' });

@@ -1628,16 +1628,17 @@ describe('Account Service certificate browser return', () => {
     });
 
     it.each<{
-        reason: string; title: string; claims: number;
+        reason: string; title: string; claims: number; body?: string;
         answer?: 'another_service'; refusal?: { status: number; error: string };
     }>([
         { reason: 'another service identity', answer: 'another_service', title: 'settingsAccount.accountServiceOAuth.errors.identityChanged.title', claims: 0 },
-        { reason: 'an unavailable certificate identity from the claim', refusal: { status: 409, error: 'identity-unavailable' }, title: 'errors.permissionDenied', claims: 1 },
+        { reason: 'a certificate belonging to another Account', refusal: { status: 409, error: 'identity-unavailable' }, title: 'errors.permissionDenied', body: 'settingsAccount.certificateElsewhereSummary', claims: 1 },
         { reason: 'a used or expired code', refusal: { status: 401, error: 'invalid-code' }, title: 'welcome.certificateLinkSpentTitle', claims: 1 },
         { reason: 'an unavailable answer after sending the code', refusal: { status: 503, error: 'unavailable' }, title: unavailableTitle, claims: 1 },
-    ])('ends the return for $reason', async ({ title, claims, answer, refusal }) => {
+    ])('ends the return for $reason', async ({ title, body, claims, answer, refusal }) => {
         await beginReturn({ ...(answer && { answer: () => answer }), ...(refusal && { refusal }) });
         await vi.waitFor(() => expect(screen!.getTextContent()).toContain(title));
+        if (body) expect(screen!.getTextContent()).toContain(body);
         expect(screen!.findByTestId(retry)).toBeNull();
         expect(screen!.findByTestId('mtls-account-service-back')).not.toBeNull();
         expect(claimCalls()).toHaveLength(claims);

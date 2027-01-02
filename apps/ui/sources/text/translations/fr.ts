@@ -17870,6 +17870,7 @@ settingsSession: {
     certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Connecte-toi sur ${provider}, puis reviens`,
     disconnectCertificateConfirm: "Tu ne pourras plus te connecter à ce compte avec ce certificat, sur aucun appareil. Le certificat te relie toujours à ce Home. Te reconnecter avec lui peut créer un compte séparé.",
     certificateElsewhereSummary: "Déjà connecté à un autre compte. Rien n’a été modifié.",
+    certificateAccountCreated: "Ton compte a été créé. Conserve ta clé de récupération en lieu sûr, puis connecte-toi avec ton certificat dès que le service est de nouveau disponible.",
     certificateWindowClosed: "La fenêtre du certificat s’est fermée avant de répondre. Rien n’a été modifié. Réessaie.",
     certificateCheckExpired: "Cela a pris trop de temps et la vérification du certificat a expiré. Rien n’a été modifié. Réessaie.",
     certificateReturnRefused: "Ce Home ne peut pas te renvoyer à cette adresse. Ouvre Happier à son adresse habituelle et réessaie.",

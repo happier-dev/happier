@@ -34,7 +34,7 @@ import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
-import { chooseReturningCertificateAccountCreation, describeAccountServiceCertificateError } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { chooseReturningCertificateAccountCreation, describeAccountServiceCertificateError, describeAccountServiceCertificateOutcomeFailure } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
@@ -175,7 +175,10 @@ function AccountServiceCertificateCallback({ params }: Readonly<{ params: Return
         }, signal, waitForRetry, chooseReturningCertificateAccountCreation).then(result => {
             if (signal.aborted) return;
             if (result.kind === 'authenticated') router.replace(admitInternalRouteHref(result.destination));
-            else setProblem(signInNotFinished());
+            else if (result.kind === 'failed') {
+                const { title, body } = describeAccountServiceCertificateOutcomeFailure(result);
+                setProblem({ title, subtitle: body });
+            } else setProblem(signInNotFinished());
         }).catch((failure: unknown) => {
             if (!signal.aborted) {
                 const { title, body } = describeAccountServiceCertificateError(failure);

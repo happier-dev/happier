@@ -19,7 +19,7 @@ import type { ComponentProps } from 'react';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, removeServerProfile } from '@/sync/domains/server/serverProfiles';
 import { IrohError } from '@happier-dev/iroh-native';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 
@@ -113,15 +113,19 @@ describe('Account Directory OAuth exchange custody', () => {
     });
     it('stops after native self transport rejects the exact descriptor instead of offering retry', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => { throw new IrohError('invalid_descriptor', 'Rejected descriptor'); } });
-        await adoptHomeProfile({
+        const profile = await adoptHomeProfile({
             descriptor: { v: 1, homeServerIdentityId: fixture.service.serverIdentityId,
                 canonicalServerUrl: fixture.service.canonicalServerUrl, revision: 1,
                 endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] },
             source: 'account-directory', descriptorAuthority: 'current_connection_observation',
         });
-        await expect(acquireAccountServiceAuthTransport(fixture.service))
-            .rejects.toMatchObject({ canTryAgain: false, code: 'iroh_transport_failed_closed' });
-        expect(boundary.request).not.toHaveBeenCalled();
+        try {
+            await expect(acquireAccountServiceAuthTransport(fixture.service))
+                .rejects.toMatchObject({ canTryAgain: false, code: 'iroh_transport_failed_closed' });
+            expect(boundary.request).not.toHaveBeenCalled();
+        } finally {
+            await removeServerProfile(profile.id);
+        }
     });
     it('uses the invoking self transport for OAuth initiation without persisting its runtime origin', async () => {
         boundary.request.mockImplementation(async () => new Response(JSON.stringify({
@@ -177,10 +181,10 @@ describe('Account Directory OAuth exchange custody', () => {
         const address = new URL(`${result.destination.pathname}?${new URLSearchParams(result.destination.params)}`, 'https://app.example.test');
         expect(parseAuthenticatedAccountEntryRoute(Object.fromEntries(address.searchParams))?.returnTo).toBe(entry);
     });
-    async function storedInput() {
+    async function storedInput(service = fixture.service) {
         const record = {
-            endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId,
-            canonicalServerUrl: fixture.service.canonicalServerUrl,
+            endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl,
             provider: 'github', purpose: 'account_directory' as const, credentialTarget: 'account_directory' as const,
             entryIntent: { kind: 'enter' as const, target: { kind: 'explicit' as const, homeServerIdentityId: fixture.home.homeServerIdentityId } },
             mode: 'keyless' as const, proof: 'bound-proof', createdAt: Date.now(), expiresAt: Date.now() + 60_000,
@@ -205,6 +209,93 @@ describe('Account Directory OAuth exchange custody', () => {
         expect(await accountDirectoryAuthClient.exchangeOAuth(input)).toMatchObject({ kind: 'failed', code: 'invalid-pending' });
         // The replayed callback is refused from local custody alone, without any network request.
         expect(fixture.state.calls).toHaveLength(2);
+    });
+
+    it.each(['HTTPS link', 'automatic address', 'loopback link'] as const)(
+        'finishes the provider return at the entered service despite an advisory Home (%s)', async (saved) => {
+            const service = fixture.service;
+            const loopback = 'http://127.0.0.1:49191';
+            if (saved === 'loopback link') {
+                boundary.request.mockImplementation(async (endpoint, path, init) => {
+                    if (endpoint !== loopback) return Response.json({}, { status: 503 });
+                    if (path === '/v1/features') return Response.json({
+                        ...service.snapshot.features,
+                        capabilities: { ...service.snapshot.features.capabilities, server: { canonicalServerUrl: loopback } },
+                    });
+                    return fixture.request(service.endpointUrl, path, init);
+                });
+            }
+            const input = await storedInput(saved === 'loopback link'
+                ? { ...service, endpointUrl: loopback, canonicalServerUrl: loopback } : service);
+            const advisoryAddress = 'https://other-sign-in.example.test';
+            const profile = await adoptHomeProfile({
+                descriptor: { v: 1, revision: 1, homeServerIdentityId: input.serverIdentityId,
+                    canonicalServerUrl: input.canonicalServerUrl, endpoints: [{ kind: 'https', url: advisoryAddress }] },
+                source: 'qr', descriptorAuthority: 'advisory',
+                ...(saved === 'automatic address' ? {
+                    addressSelection: { serverIdentityId: input.serverIdentityId, canonicalServerUrl: input.canonicalServerUrl,
+                        enteredUrl: advisoryAddress, useCanonical: false, selectedBy: 'automatic' },
+                } : {}),
+            });
+            try {
+                const result = await accountDirectoryAuthClient.exchangeOAuth(input);
+                expect(boundary.request.mock.calls.map(([endpoint, path]) => [endpoint, path])).toEqual([
+                    [input.endpointUrl, '/v1/features'],
+                    [input.endpointUrl, '/v1/auth/external/github/finalize-keyless'],
+                ]);
+                expect(result).toMatchObject({ kind: 'authenticated' });
+            } finally {
+                await removeServerProfile(profile.id);
+            }
+        },
+    );
+
+    it('finishes the provider return through Iroh when the kept private address cannot serve enrollment', async () => {
+        const { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } = await import('@/sync/runtime/nativeIrohTunnels/runtime');
+        await disposeIrohHomeTunnelRuntime();
+        const { createDesktopSecureStorageBoundary } = await import('@/dev/testkit/mocks/desktopSecureStorage');
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        const service = fixture.service;
+        const endpoint = 'http://127.0.0.1:49191';
+        const listener = 'http://127.0.0.1:49192';
+        const homeEndpointId = 'a'.repeat(64);
+        const input = await storedInput({ ...service, endpointUrl: endpoint, canonicalServerUrl: endpoint });
+        const profile = await adoptHomeProfile({
+            source: 'url', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, revision: 1, homeServerIdentityId: service.serverIdentityId, canonicalServerUrl: endpoint,
+                endpoints: [{ kind: 'iroh', endpointId: homeEndpointId }] },
+            addressSelection: { serverIdentityId: service.serverIdentityId, canonicalServerUrl: endpoint,
+                enteredUrl: 'http://192.168.10.8:4000', useCanonical: false, selectedBy: 'person' },
+        });
+        getIrohHomeTunnelRuntime({ native: {
+            ensureHomeTunnel: async () => ({
+                leaseId: 'directory-tunnel', runtimeOrigin: listener, homeServerIdentityId: service.serverIdentityId,
+                homeEndpointId, carrier: 'iroh', observedPath: 'direct', startedAtMs: 1,
+            }),
+            releaseHomeTunnel: async () => {},
+        } });
+        boundary.request.mockImplementation(async (origin, path, init) => {
+            if (origin !== listener) return Response.json({}, { status: 503 });
+            if (path === '/health') return Response.json({});
+            if (path === '/v1/features') return Response.json({
+                ...service.snapshot.features,
+                capabilities: { ...service.snapshot.features.capabilities, server: { canonicalServerUrl: endpoint } },
+            });
+            return fixture.request(service.endpointUrl, path, init);
+        });
+        try {
+            const result = await accountDirectoryAuthClient.exchangeOAuth(input);
+            expect(result.kind, result.kind === 'failed' ? `${result.code}: ${String(result.error)}; requests: ${JSON.stringify(
+                boundary.request.mock.calls.map(([origin, path]) => [origin, path]),
+            )}` : undefined).toBe('authenticated');
+            expect(boundary.request.mock.calls.map(([origin]) => origin)).not.toContain(endpoint);
+            expect(boundary.request.mock.calls.map(([origin, path]) => [origin, path])).toContainEqual(
+                [listener, '/v1/auth/external/github/finalize-keyless'],
+            );
+        } finally {
+            await disposeIrohHomeTunnelRuntime();
+            await removeServerProfile(profile.id);
+        }
     });
 
     it('announces credential commit after the final cancellation check and before persistence', async () => {

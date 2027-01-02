@@ -80,6 +80,8 @@ export type HomeCarrierAcquisitionInput = Readonly<{
     renewRefusedSignIn?: RefusedHomeSignInScope;
     certificateScope?: 'home' | 'accountService';
     directoryEnrollment?: true;
+    /** This operation has already selected the descriptor's application address. */
+    applicationOriginFromDescriptor?: true;
     certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
     acquireNative?: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
     /** Optional consumer-owned handoff for the verified HTTPS origin readiness lease. */
@@ -237,8 +239,9 @@ export async function withApprovedHomeCertificateDispatch<T>(
 export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionInput): Promise<AcquiredHomeCarrier> {
     const { attempt, signal } = input.certificate ?? {};
     throwIfAborted(signal);
-    const selected = getSavedHomeConnectionSnapshot({ serverIdentityId: input.descriptor.homeServerIdentityId,
-        canonicalServerUrl: input.descriptor.canonicalServerUrl });
+    const selected = input.applicationOriginFromDescriptor ? null : getSavedHomeConnectionSnapshot({
+        serverIdentityId: input.descriptor.homeServerIdentityId, canonicalServerUrl: input.descriptor.canonicalServerUrl,
+    });
     const browserHost = resolveBrowserIrohHostDecision();
     const browser = browserHost.eligible || browserHost.reason === 'shared_worker_unsupported';
     const preferredTransport = resolveHomeCarrierPreferredTransport(input.descriptor);

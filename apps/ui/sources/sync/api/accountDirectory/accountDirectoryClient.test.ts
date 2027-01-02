@@ -115,6 +115,7 @@ describe('account directory client', () => {
 
         expect(createServerFetchAtEndpointMock).toHaveBeenCalledWith({
             endpointUrl: 'https://directory.test',
+            runtimeOrigin: 'https://directory.test',
             serverId: 'directory-new',
             credentials: { token: realisticJWT() },
         });
@@ -127,6 +128,7 @@ describe('account directory client', () => {
         await expect(client.listHomes()).resolves.toEqual({ v: 1, homes: [], preferredHomeServerIdentityId: null });
         expect(createServerFetchAtEndpointMock).toHaveBeenCalledWith({
             endpointUrl: 'https://directory.test',
+            runtimeOrigin: 'https://directory.test',
             serverId: 'srv_dir_1',
             credentials: { token: realisticJWT() },
         });

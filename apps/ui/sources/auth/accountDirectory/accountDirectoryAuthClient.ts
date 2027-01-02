@@ -406,7 +406,7 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
     const expectedServerIdentityId = String(input.expectedServerIdentityId ?? '').trim();
     let snapshot: ServerFeaturesSnapshot;
     try {
-        snapshot = await withAccountServiceContactTransport(endpointUrl, input, transport => probeServerFeaturesAtUrl({
+        snapshot = await withAccountServiceContactTransport(endpointUrl, { ...input, serverIdentityId: expectedServerIdentityId }, transport => probeServerFeaturesAtUrl({
             endpointUrl,
             ...(expectedServerIdentityId ? { serverId: expectedServerIdentityId } : {}),
             ...transport,
@@ -607,11 +607,11 @@ export const accountDirectoryAuthClient = {
             };
         }
         if (verified.kind !== 'verified_endpoint') return verified;
-        const { endpointUrl, serverIdentityId, snapshot, capability } = verified;
+        const { endpointUrl, serverIdentityId, canonicalServerUrl, snapshot, capability } = verified;
         if (capability?.homeDirectory !== true) {
             return { kind: 'not_account_service', endpointUrl, serverIdentityId, snapshot };
         }
-        const authEntry = await withAccountServiceContactTransport(endpointUrl, input, transport => fetchHomeAuthEntry({
+        const authEntry = await withAccountServiceContactTransport(endpointUrl, { ...input, serverIdentityId, canonicalServerUrl }, transport => fetchHomeAuthEntry({
             purpose: 'account_service',
             endpointUrl,
             serverId: serverIdentityId,
@@ -684,7 +684,8 @@ export const accountDirectoryAuthClient = {
             throw new Error('Account Service key login requires a 32-byte secret');
         }
 
-        return await withAccountServiceContactTransport(endpointUrl, input, async transport => {
+        const contact = { ...input, canonicalServerUrl, serverIdentityId: endpointServerIdentityId };
+        return await withAccountServiceContactTransport(endpointUrl, contact, async transport => {
             const target = {
                 endpointUrl,
                 canonicalServerUrl,
@@ -813,7 +814,7 @@ export const accountDirectoryAuthClient = {
         if (!endpointUrl || !serverIdentityId || !canonicalServerUrl) {
             throw new Error('Account Service password sign-in requires a known endpoint identity and canonical audience');
         }
-        return await withAccountServiceContactTransport(endpointUrl, input, async transport => {
+        return await withAccountServiceContactTransport(endpointUrl, { ...input, canonicalServerUrl, serverIdentityId }, async transport => {
             const credentials = await loginEmailPassword({
                 target: {
                     endpointUrl,

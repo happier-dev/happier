@@ -1114,6 +1114,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         source={{
                             kind: 'account_service',
                             request: (path, init, options) => withAccountServiceContactTransport(discovery.endpointUrl, {
+                                canonicalServerUrl: discovery.canonicalServerUrl,
+                                serverIdentityId: discovery.serverIdentityId,
                                 runtimeOrigin: entry.transport?.runtimeOrigin,
                                 homeCarrier: entry.transport?.homeCarrier,
                                 signal: init?.signal ?? undefined,

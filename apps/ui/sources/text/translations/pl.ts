@@ -17843,6 +17843,7 @@ settingsSession: {
     certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Zaloguj się w ${provider}, a potem wróć`,
     disconnectCertificateConfirm: "Na żadnym urządzeniu nie zalogujesz się już na to konto tym certyfikatem. Certyfikat nadal łączy Cię z tym Home. Ponowne zalogowanie się nim może utworzyć osobne konto.",
     certificateElsewhereSummary: "Już połączony z innym kontem. Nic nie zostało zmienione.",
+    certificateAccountCreated: "Twoje konto zostało utworzone. Zachowaj klucz odzyskiwania w bezpiecznym miejscu, a gdy usługa będzie znów dostępna, zaloguj się certyfikatem.",
     certificateWindowClosed: "Okno certyfikatu zamknęło się, zanim odpowiedziało. Nic nie zostało zmienione. Spróbuj ponownie.",
     certificateCheckExpired: "Trwało to zbyt długo i sprawdzenie certyfikatu wygasło. Nic nie zostało zmienione. Spróbuj ponownie.",
     certificateReturnRefused: "Ten Home nie może odesłać cię z powrotem pod ten adres. Otwórz Happier pod jego zwykłym adresem i spróbuj ponownie.",

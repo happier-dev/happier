@@ -41,7 +41,13 @@ export function requiresSelectedHomeTransport(profile: ServerProfile | null, run
     })?.runtimeOrigin;
     if ((savedOrigin && isHomeApplicationTransportDowngrade(savedOrigin, runtimeOrigin))
         || resolveHttpsHomeAddressForUnselectedHttp(profile, runtimeOrigin)) return true;
-    if (!profile.serverIdentityId || !isLoopbackServerUrl(runtimeOrigin)) return false;
+    return requiresSelectedIrohLoopbackTransport(profile, runtimeOrigin);
+}
+
+/** An Iroh Home's main loopback address belongs to the machine running that Home. */
+export function requiresSelectedIrohLoopbackTransport(profile: ServerProfile | null, runtimeOrigin: string): boolean {
+    if (!profile?.serverIdentityId || profile.personalHomeBootstrapCompleted
+        || !isHttpHomeApplicationUrl(runtimeOrigin) || !isLoopbackServerUrl(runtimeOrigin)) return false;
     const canonical = profile.canonicalServerUrl ?? profile.serverUrl;
     if (createServerUrlComparableKey(runtimeOrigin) !== createServerUrlComparableKey(canonical)) return false;
     const active = getActiveServerSnapshot();

@@ -2218,6 +2218,31 @@ export function resolveProfileSelectedHomeApplicationOrigin(
     });
 }
 
+/** An Account Service may use a permitted address from an established Home or one the person kept. */
+export function resolveAccountServiceOperationAddress(
+    enteredAddress: string,
+    target?: Readonly<{ serverIdentityId?: string | null }>,
+): Readonly<{ address: string; kept: boolean }> {
+    const canonicalServerUrl = canonicalizeServerUrl(enteredAddress);
+    const profile = canonicalServerUrl
+        ? resolveSavedHomeConnectionProfile({ canonicalServerUrl, serverIdentityId: target?.serverIdentityId })
+        : null;
+    if (profile) {
+        const chosen = readChosenHomeRuntimeOrigin(profile);
+        const kept = isKeptHomeAddress(profile, chosen);
+        if (kept || profile.descriptorProvenance !== 'advisory-only') {
+            const savedAddress = chosen ?? resolveLinkedHomeApplicationOrigin(profile);
+            if (savedAddress && isHttpHomeApplicationUrl(enteredAddress) && isLoopbackServerUrl(enteredAddress)
+                && isPrivateHttpHomeApplicationUrl(savedAddress)) {
+                return { address: savedAddress, kept };
+            }
+            const address = normalizeAccountDirectoryEndpoint(savedAddress ?? '');
+            if (address) return { address, kept };
+        }
+    }
+    return { address: enteredAddress, kept: false };
+}
+
 /** Secondary targets consume the saved descriptor or the focused snapshot's URL-only projection. */
 export function getSavedHomeConnectionSnapshot(target: SavedHomeConnectionTarget): Readonly<{
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;

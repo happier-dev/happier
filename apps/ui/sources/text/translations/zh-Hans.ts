@@ -17538,6 +17538,7 @@ settingsSession: {
     certificateAnotherWayProvider: ({ provider }: { provider: string }) => `在 ${provider} 登录，然后返回`,
     disconnectCertificateConfirm: "你将无法在任何设备上使用此证书登录此帐户。此证书仍可让你连接到此 Home。再次用它登录可能会创建一个单独的帐户。",
     certificateElsewhereSummary: "已连接到另一个账户。未做任何更改。",
+    certificateAccountCreated: "你的账户已创建。请妥善保存恢复密钥，待服务恢复后使用证书登录。",
     certificateWindowClosed: "证书窗口在返回结果前已关闭。未做任何更改。请重试。",
     certificateCheckExpired: "耗时过长，证书检查已过期。未做任何更改。请重试。",
     certificateReturnRefused: "此 Home 无法将你带回这个地址。请在平时使用的地址打开 Happier，然后重试。",

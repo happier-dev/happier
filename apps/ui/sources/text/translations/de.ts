@@ -18109,6 +18109,7 @@ settingsSession: {
         certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Bei ${provider} anmelden und zurückkommen`,
         disconnectCertificateConfirm: "Du kannst dich dann auf keinem Gerät mehr mit diesem Zertifikat bei diesem Konto anmelden. Das Zertifikat verbindet dich weiterhin mit diesem Home. Meldest du dich erneut damit an, kann ein eigenes neues Konto entstehen.",
         certificateElsewhereSummary: "Bereits mit einem anderen Konto verbunden. Es wurde nichts geändert.",
+        certificateAccountCreated: "Dein Konto wurde erstellt. Bewahre deinen Wiederherstellungsschlüssel sicher auf und melde dich mit deinem Zertifikat an, sobald der Dienst wieder erreichbar ist.",
         certificateWindowClosed: "Das Zertifikatsfenster wurde geschlossen, bevor es geantwortet hat. Es wurde nichts geändert. Versuch es noch einmal.",
         certificateCheckExpired: "Das hat zu lange gedauert, daher ist die Zertifikatsprüfung abgelaufen. Es wurde nichts geändert. Versuch es noch einmal.",
         certificateReturnRefused: "Dieses Home kann dich nicht zu dieser Adresse zurückschicken. Öffne Happier unter der üblichen Adresse und versuch es noch einmal.",

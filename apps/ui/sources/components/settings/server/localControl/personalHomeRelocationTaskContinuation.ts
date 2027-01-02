@@ -22,21 +22,22 @@ export async function resolveRelocationDirectoryPublication(
     endpoint: AccountServiceEndpointV1 | null,
 ): Promise<RelocationDirectoryPublication | null> {
     if (!endpoint?.url.trim()) return null;
-    const observed = await withAccountServiceContactTransport(endpoint.url, {}, transport => probeServerFeaturesAtUrl({
+    const observed = await withAccountServiceContactTransport(endpoint.url, { serverIdentityId: endpoint.serverIdentityId }, transport => probeServerFeaturesAtUrl({
         endpointUrl: endpoint.url,
         ...transport,
         force: true,
     })).catch((error: unknown) => {
-        if (error instanceof HomeClientCertificateTransportError) return error;
+        if (error instanceof HomeClientCertificateTransportError || error instanceof ServerScopedTransportUnavailableError) return error;
         throw error;
     });
-    const ready = !(observed instanceof HomeClientCertificateTransportError) && observed.status === 'ready' ? observed : null;
+    const transportRefusal = observed instanceof HomeClientCertificateTransportError || observed instanceof ServerScopedTransportUnavailableError;
+    const ready = !transportRefusal && observed.status === 'ready' ? observed : null;
     const observedIdentity = ready?.serverIdentityId?.trim();
     const serverIdentityId = endpoint.serverIdentityId ?? observedIdentity;
     if (!serverIdentityId) return null;
     const credential = await accountDirectoryCredentialStorage.read({ endpoint: endpoint.url, serverIdentityId });
     if (credential.kind !== 'valid') return null;
-    if (observed instanceof HomeClientCertificateTransportError) throw observed;
+    if (transportRefusal) throw observed;
     if (!ready) throw new ServerScopedTransportUnavailableError();
     if (observedIdentity !== serverIdentityId) throw createHomeIdentityMismatchFailure();
     const capability = parseAccountDirectoryCapability(ready.features.capabilities.accountDirectory);

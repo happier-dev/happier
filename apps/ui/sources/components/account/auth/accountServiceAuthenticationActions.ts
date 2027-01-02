@@ -12,7 +12,7 @@ import { HappyError } from '@/utils/errors/errors';
 
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 
-import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport, type AccountDirectoryAuthenticationAction, type AccountDirectoryOAuthStartResult, type VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport, type AccountDirectoryAuthenticationAction, type AccountDirectoryOAuthExchangeResult, type AccountDirectoryOAuthStartResult, type VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { TokenStorage, type PendingAccountDirectoryAuth } from '@/auth/storage/tokenStorage';
 import { prepareAccountCredentialJourney } from '@/auth/flows/accountCredentialJourney';
@@ -152,6 +152,19 @@ export function describeAccountServiceCertificateError(error: unknown): AccountS
     }
 }
 
+export function describeAccountServiceCertificateOutcomeFailure(
+    outcome: Extract<AccountDirectoryOAuthExchangeResult, { kind: 'failed' }>,
+): AccountServiceFailurePresentation {
+    if (outcome.code === 'certificate-account-created') return {
+        title: t('welcome.signInWithCertificate'),
+        body: t('settingsAccount.certificateAccountCreated'),
+        anotherWay: true,
+    };
+    return describeAccountServiceFailure({
+        source: 'oauth_callback', code: outcome.code === 'credential-storage-failed' ? 'credential_storage_failed' : 'not_finished',
+    });
+}
+
 /** The protections the service offers for a new Account made with a certificate. */
 function certificateAccountCreationModes(actions: readonly AccountDirectoryAuthenticationAction[]): readonly ('plain' | 'e2ee')[] {
     return [...new Set(actions.flatMap(({ execution }) => execution.kind === 'mtls' && execution.action === 'provision'
@@ -165,9 +178,7 @@ async function chooseAfterMissingAccount(actions: readonly AccountDirectoryAuthe
 
 /** A browser return starts without the service's ways in, so it asks the service for them first. */
 export const chooseReturningCertificateAccountCreation: ChooseCertificateAccountCreation = async (pending, signal) => {
-    const { transport, close } = await acquireAccountServiceAuthTransport(
-        { ...pending, signal }, pending.certificateUrl ? { runtimeOrigin: pending.endpoint } : undefined,
-    );
+    const { transport, close } = await acquireAccountServiceAuthTransport({ ...pending, signal });
     let discovery;
     try {
         discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
@@ -234,10 +245,9 @@ export async function launchAccountServiceCertificateAuthentication(input: Reado
             return { kind: 'opened' };
         }
         if (result.kind === 'cancelled' || input.automatic) return { kind: 'cancelled' };
-        return { kind: 'failed', presentation: describeAccountServiceFailure({
-            source: 'oauth_callback', code: result.kind === 'failed' && result.code === 'credential-storage-failed'
-                ? 'credential_storage_failed' : 'not_finished',
-        }) };
+        return { kind: 'failed', presentation: result.kind === 'failed'
+            ? describeAccountServiceCertificateOutcomeFailure(result)
+            : describeAccountServiceFailure({ source: 'oauth_callback', code: 'not_finished' }) };
     } catch (error) {
         if (pending) await cancelAccountServiceOAuth(pending);
         const gateway = error instanceof HappyError ? readHomeCertificateRecoveryGateway(error.details) : undefined;

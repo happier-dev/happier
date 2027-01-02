@@ -145,6 +145,49 @@ describe('Community Index publisher client', () => {
     )).resolves.toEqual({ ok: false, code: 'failed' });
   });
 
+  it.each(['established', 'advisory'] as const)('refuses an unpublished %s Iroh Index at its own machine’s loopback address', async provenance => {
+    const endpoint = 'http://localhost:3005';
+    const serverIdentityId = 'srv_publisher_loopback';
+    const directoryAccountId = 'directory-publisher-loopback';
+    const target = { endpoint, serverIdentityId };
+    const linkPath = buildAccountDirectoryLinkHttpPathV1(serverIdentityId);
+    const indexRequests: string[] = [];
+    const scope = await serve(request => {
+      if (request.path === linkPath) return Response.json({ v: 1, issuerSubjectId: directoryAccountId });
+      return undefined;
+    });
+    const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+    await adoptHomeProfile({
+      ...(provenance === 'advisory'
+        ? { source: 'account-directory' as const, descriptorAuthority: 'advisory' as const }
+        : { source: 'manual' as const }),
+      descriptor: {
+        v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: endpoint, revision: 1,
+        endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }],
+      },
+    });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: createServedHomeAccountToken(directoryAccountId) });
+    const homeBoundary = served!.fetch;
+    setRuntimeFetch(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.origin !== endpoint) return homeBoundary(input, init);
+      indexRequests.push(url.pathname);
+      return Response.json(url.pathname.endsWith('/publisher-credential') ? { token: 'test-publisher' } : { listings: [] });
+    });
+    try {
+      const [destination] = resolveStorePublishDestinations({
+        scope, homeCommunityIndexEnabled: false, cloudCommunityPublishEnabled: true,
+        homeLabel: 'Home', accountServiceLabel: 'Community', accountServiceTarget: target,
+      });
+      const result = await readMyCommunityListings(destination!);
+      expect(indexRequests).toEqual([]);
+      expect(result).toMatchObject({ ok: false });
+    } finally {
+      await TokenStorage.accountDirectoryAuthCredentials.remove(target);
+    }
+  });
+
   it('refuses disabled publication before requesting a connected publisher credential', async () => {
     const cloudEndpoint = 'https://cloud.example.test';
     const cloudIdentityId = 'srv_cloud_community';

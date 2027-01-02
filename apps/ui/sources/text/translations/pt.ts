@@ -18119,6 +18119,7 @@ settingsSession: {
     certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Entre em ${provider} e volte`,
     disconnectCertificateConfirm: "Você não poderá mais entrar nesta conta com este certificado, em nenhum dispositivo. O certificado ainda conecta você a este Home. Entrar com ele de novo pode criar uma conta separada.",
     certificateElsewhereSummary: "Já está conectado a outra conta. Nada foi alterado.",
+    certificateAccountCreated: "Sua conta foi criada. Guarde bem sua chave de recuperação e entre com seu certificado quando o serviço estiver disponível novamente.",
     certificateWindowClosed: "A janela do certificado fechou-se antes de responder. Nada foi alterado. Tenta novamente.",
     certificateCheckExpired: "Demorou demasiado e a verificação do certificado expirou. Nada foi alterado. Tenta novamente.",
     certificateReturnRefused: "Este Home não consegue enviar-te de volta para este endereço. Abre o Happier no endereço habitual e tenta novamente.",

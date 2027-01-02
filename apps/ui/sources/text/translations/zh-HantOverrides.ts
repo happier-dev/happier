@@ -15115,6 +15115,7 @@ settingsSession: {
         certificateAnotherWayProvider: ({ provider }: { provider: string }) => `在 ${provider} 登入，然後返回`,
         disconnectCertificateConfirm: "你將無法在任何裝置上使用此憑證登入此帳戶。此憑證仍可讓你連線到此 Home。再次用它登入可能會建立一個單獨的帳戶。",
         certificateElsewhereSummary: "已連接到另一個帳戶。未做任何變更。",
+        certificateAccountCreated: "你的帳戶已建立。請妥善保存復原金鑰，待服務恢復後使用憑證登入。",
         certificateWindowClosed: "憑證視窗在傳回結果前已關閉。未做任何變更。請重試。",
         certificateCheckExpired: "耗時過長，憑證檢查已過期。未做任何變更。請重試。",
         certificateReturnRefused: "此 Home 無法將你帶回這個位址。請在平常使用的位址開啟 Happier，然後重試。",

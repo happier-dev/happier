@@ -74,7 +74,7 @@ const { accountDirectoryAuthClient, createVerifiedAccountServiceAuthority } = aw
 const { parseAuthenticatedAccountEntryRoute } = await import('@/components/navigation/accountEntry/authenticatedAccountEntryRoute');
 const { checkAccountServiceEndpoint } = await import('@/sync/ops/accountDirectory/selectAccountServiceEndpoint');
 const { Encryption } = await import('@/sync/encryption/encryption');
-const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+const { adoptHomeProfile, removeServerProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { createDirectoryHttpFixture } = await import('@/sync/ops/accountDirectory/accountDirectoryTestFixtures');
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
@@ -908,6 +908,45 @@ describe('accountDirectoryAuthClient', () => {
             endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId,
         });
         await expect(custody.decryptEncryptionKey!(encryptedDataKey)).resolves.toBeNull();
+    });
+
+    it.each(['password', 'key'] as const)('contacts the entered service for %s sign-in despite an advisory automatic address', async (method) => {
+        const { service } = directory;
+        const advisory = 'https://automatic-sign-in.example.test';
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: service.serverIdentityId, canonicalServerUrl: service.canonicalServerUrl,
+                revision: 1, endpoints: [{ kind: 'https', url: advisory }] },
+            source: 'qr', descriptorAuthority: 'advisory',
+            addressSelection: { serverIdentityId: service.serverIdentityId, canonicalServerUrl: service.canonicalServerUrl,
+                enteredUrl: advisory, useCanonical: false, selectedBy: 'automatic' },
+        });
+        try {
+            const target = {
+                endpointUrl: service.endpointUrl,
+                endpointServerIdentityId: service.serverIdentityId,
+                canonicalServerUrl: service.canonicalServerUrl,
+                verifiedServerFeaturesSnapshot: service.snapshot,
+            };
+            if (method === 'password') {
+                network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'password_sign_in',
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' } }));
+                network.routes.set('/v1/auth/email/login', () => json({ token: 'password-directory-token' }));
+                await expect(accountDirectoryAuthClient.loginWithPassword({
+                    ...target, email: 'person@example.test', password: 'local test password',
+                })).resolves.toMatchObject({ credentials: { token: 'password-directory-token' } });
+            } else {
+                serveDirectoryKeyChallenge();
+                await expect(accountDirectoryAuthClient.loginWithKey({
+                    ...target, secret: new Uint8Array(32).fill(11),
+                })).resolves.toEqual({ token: 'restricted-directory-token' });
+            }
+            expect(network.calls.map(({ endpoint }) => endpoint)).not.toContain(advisory);
+            expect(network.calls.map(({ endpoint, path }) => [endpoint, path])).toContainEqual([
+                service.endpointUrl, method === 'password' ? '/v1/auth/email/login' : '/v1/auth/account-directory',
+            ]);
+        } finally {
+            await removeServerProfile(profile.id);
+        }
     });
 
     it.each(['classic', 'rotated'] as const)('opens a %s Directory label after encrypted password login and restart', async (kind) => {

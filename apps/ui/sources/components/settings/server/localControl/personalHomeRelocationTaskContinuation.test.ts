@@ -9,6 +9,7 @@ installTokenStorageWebPlatformMocks();
 
 describe('relocation descriptor publication', () => {
     it.each([
+        { service: 'Iroh loopback', signedIn: false },
         { service: 'unreachable', signedIn: true },
         { service: 'unreachable', signedIn: false },
         { service: 'different identity', signedIn: true },
@@ -32,7 +33,12 @@ describe('relocation descriptor publication', () => {
             const profile = await profiles.adoptHomeProfile({
                 descriptor: fixture.home.connectionDescriptor, source: 'manual',
             });
-            const target = { endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+            const target = { endpoint: service === 'Iroh loopback' ? 'http://localhost:3005' : fixture.service.endpointUrl,
+                serverIdentityId: fixture.service.serverIdentityId };
+            if (service === 'Iroh loopback') await profiles.adoptHomeProfile({
+                source: 'manual', descriptor: { v: 1, revision: 1, homeServerIdentityId: target.serverIdentityId,
+                    canonicalServerUrl: target.endpoint, endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] },
+            });
             await profiles.setAccountServiceEndpoint({ url: target.endpoint, serverIdentityId: target.serverIdentityId, source: 'user' });
             if (signedIn) {
                 expect(await accountDirectoryCredentialStorage.set(target, { token: fixture.directoryToken })).toBe(true);

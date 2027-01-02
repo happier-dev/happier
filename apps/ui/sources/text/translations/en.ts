@@ -20036,6 +20036,7 @@ const enSettingsAccount = {
   certificateAnotherWayProvider: ({ provider }: { provider: string }) => `Sign in on ${provider}, then come back`,
   disconnectCertificateConfirm: "You can no longer sign in to this account with this certificate, on any device. The certificate still connects you to this Home. Signing in with it again may create a separate account.",
   certificateElsewhereSummary: "Already connected to another account. Nothing was changed.",
+  certificateAccountCreated: "Your account was created. Keep your recovery key safe, then sign in with your certificate once the service is available again.",
   certificateWindowClosed: "The certificate window closed before it answered. Nothing was changed. Try again.",
   certificateCheckExpired: "That took too long, so the certificate check expired. Nothing was changed. Try again.",
   certificateReturnRefused: "This Home can’t send you back to this address. Open Happier at its usual address and try again.",

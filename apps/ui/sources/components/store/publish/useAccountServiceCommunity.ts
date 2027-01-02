@@ -31,7 +31,7 @@ export function useAccountServiceCommunity(service: AccountServiceEndpointV1, en
   React.useEffect(() => {
     if (key === null) return;
     const request = new AbortController();
-    void withAccountServiceContactTransport(url, { signal: request.signal }, transport => probeServerFeaturesAtUrl({
+    void withAccountServiceContactTransport(url, { serverIdentityId, signal: request.signal }, transport => probeServerFeaturesAtUrl({
       endpointUrl: url, ...(serverIdentityId ? { serverId: serverIdentityId } : {}), ...transport,
       signal: request.signal, force: retryForEndpoint !== null,
     })).then(snapshot => snapshot.status === 'ready' && readServerEnabledBit(snapshot.features, 'communityIndex') === true
