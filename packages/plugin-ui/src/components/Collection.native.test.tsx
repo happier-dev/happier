@@ -4,15 +4,16 @@ import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { StyleSheet, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
+import { HAPPIER_CATALOG_LIST_ROLE } from '../presentation/capabilities/CapabilityAddBody.js';
 
-const platform = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'web', fontScale: 1 }));
+const platform = vi.hoisted(() => ({ os: 'ios' as 'android' | 'ios' | 'web', fontScale: 1 }));
 
 // The native SDK is the boundary. Keep the real host barrel, Collection row,
 // virtualizer adapter and the author's accessibility callback beneath it.
 vi.mock('react-native', () => ({
   Platform: {
     get OS() { return platform.os; },
-    select: <T,>(values: { ios?: T; web?: T; native?: T; default?: T }) => values[platform.os] ?? values.native ?? values.default,
+    select: <T,>(values: { android?: T; ios?: T; web?: T; native?: T; default?: T }) => values[platform.os] ?? values.native ?? values.default,
   },
   Easing: { bezier: () => (value: number) => value },
   Dimensions: { get: () => ({ width: 402, height: 800, scale: 3, fontScale: platform.fontScale }) },
@@ -26,7 +27,19 @@ vi.mock('react-native', () => ({
   FlatList: function NativeFlatList(props: { data: readonly unknown[]; renderItem: (input: { item: unknown; index: number }) => React.ReactNode }) {
     return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item, index })}</React.Fragment>)}</>;
   },
-  SectionList: 'SectionList',
+  SectionList: function NativeSectionList({ sections, keyExtractor, renderItem, ref }: Readonly<{
+    sections: readonly Readonly<{ key: string; data: readonly unknown[] }>[];
+    keyExtractor: (item: unknown, index: number) => string;
+    renderItem: (input: { item: unknown; index: number; section: unknown }) => React.ReactNode;
+    ref?: React.Ref<{ scrollToLocation(): void; getScrollResponder(): null }>;
+  }>) {
+    React.useImperativeHandle(ref, () => ({ scrollToLocation() {}, getScrollResponder() { return null; } }), []);
+    return <>{sections.map(section => (
+      <React.Fragment key={section.key}>{section.data.map((item, index) => (
+        <React.Fragment key={keyExtractor(item, index)}>{renderItem({ item, index, section })}</React.Fragment>
+      ))}</React.Fragment>
+    ))}</>;
+  },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   Text: 'Text',
@@ -85,6 +98,48 @@ it.each([['public', Collection], ['host', HostCollection]] as const)(
     expect(renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'task').props.accessibilityHint).toBe('task is ready');
   },
 );
+
+it('opens the remote address detail in a two-row Android dialog collection', () => {
+  platform.os = 'android';
+  // Android View refs are HTMLElements without the DOM selector methods.
+  class NativeHTMLElement {}
+  vi.stubGlobal('HTMLElement', NativeHTMLElement);
+  const context = createSurfaceContext({ platform: 'android' });
+
+  function TransportChoices() {
+    const [chosen, setChosen] = React.useState<string | null>(null);
+    const model = useHappierCollection({
+      items: ['command', 'remote'],
+      keyOf: item => item,
+      groups: { axis: [{ key: 'reach', title: 'Ways to reach the server' }], groupOf: () => 'reach' },
+      openKey: chosen ?? 'command',
+      onOpenChange: setChosen,
+    });
+    return <HostCollection model={model} presentation="list" detail="auto"
+      minListWidth={HAPPIER_CATALOG_LIST_ROLE.minListWidthPx}
+      minDetailWidth={HAPPIER_CATALOG_LIST_ROLE.minDetailWidthPx}
+      preferredListRatio={HAPPIER_CATALOG_LIST_ROLE.preferredListRatio}
+      detailOpenIntent={chosen === null ? 'landing' : 'explicit'}
+      renderDetail={key => <View testID={`transport-detail:${key}`} />}
+      testID="transports" accessibilityLabel="MCP servers"
+      anatomy={{ glyph: () => null, title: item => item, accessibilityLabel: item => item,
+        testID: item => item, columnTitles: { title: 'Transport' } }} />;
+  }
+
+  act(() => {
+    renderer = create(
+      <PluginUiProvider context={context} hostApi={createHostApiStub(context)}><TransportChoices /></PluginUiProvider>,
+      { createNodeMock: element => element.type === 'View' ? new NativeHTMLElement() : null },
+    );
+  });
+  const stage = renderer!.root.find(node => String(node.type) === 'View' && node.props.testID === 'transports:stage');
+  act(() => stage.props.onLayout({ nativeEvent: { layout: { width: 402, height: 800 } } }));
+  const detail = (key: string) => renderer!.root.findAll(node => String(node.type) === 'View' && node.props.testID === `transport-detail:${key}`);
+  expect(detail('remote')).toHaveLength(0);
+  const remote = renderer!.root.find(node => String(node.type) === 'Pressable' && node.props.testID === 'remote');
+  act(() => remote.props.onPress({}));
+  expect(detail('remote')).toHaveLength(1);
+});
 
 it('grows a native Collection glyph and its column once with the inherited text size', () => {
   platform.fontScale = 1.5;
