@@ -289,7 +289,7 @@ describe('publishExternalAgentObservationField', () => {
         expect(expoSend.mock.calls[1]?.[0][0]?.body).not.toContain(reply);
         expect(rawSession.metadata).not.toContain(reply);
         expect(axios.get).toHaveBeenCalledWith(
-            `https://external-home.example.test/v2/sessions/${sessionId}?accessProjectionVersion=1`,
+            `https://external-home.example.test/v2/sessions/${sessionId}?accessProjectionVersion=1&finishedPerson=1`,
             expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${externalToken}`,
                 'X-Happier-Request-Purpose': 'session-detail:session-notification' }) }),
         );
