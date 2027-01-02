@@ -52,7 +52,7 @@ function forward(source: Socket, destination: Socket, latencyMs: number): () => 
 }
 
 /** A real network boundary: only clients using this endpoint lose connectivity. */
-export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyMs = 0 } = {}) {
+export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyMs = 0, onUnansweredFeatures }: { latencyMs?: number; onUnansweredFeatures?: () => void } = {}) {
   const upstream = new URL(upstreamUrl);
   if (!Number.isSafeInteger(latencyMs) || latencyMs < 0 || latencyMs > 2 ** 31 - 1) {
     throw new Error('TCP latency must fit a nonnegative Node timer delay');
@@ -82,6 +82,13 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
         if (blackholed || downstream.destroyed || downstream.readableEnded || downstream.writableEnded) return false;
         blackholed = true;
         stopForwarding();
+        if (onUnansweredFeatures) {
+          downstream.once('data', chunk => {
+            if (chunk.toString('ascii', 0, 32).startsWith('GET /v1/features')) {
+              downstream.once('end', onUnansweredFeatures);
+            }
+          });
+        }
         downstream.once('end', close);
         downstream.resume();
         outgoing.destroy();

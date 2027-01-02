@@ -67,7 +67,7 @@ import type {
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
-import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, isDaemonControlConnectionLost, resolveDaemonControlState, type DaemonControlRequestOptions } from './controlHttp';
+import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, isDaemonControlConnectionLost, resolveDaemonControlState, resolveDaemonPingTimeoutMs, type DaemonControlRequestOptions } from './controlHttp';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import {
   createPublishedDaemonOwnerObservation,
@@ -863,6 +863,18 @@ export async function joinDaemonForegroundAgentRuntime(
   });
   await throwIfDaemonAdmissionRefused(result);
   return readForegroundAdmissionAnswer(ForegroundAgentRuntimeJoinResponseV1Schema, result);
+}
+
+/** A local routing hint. A daemon without the projection returns its ordinary ping. */
+export async function readDaemonForegroundSilentHome(signal?: AbortSignal): Promise<string | undefined> {
+  const { FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT } = await import('./agentRuntime/foregroundAdmissionContract');
+  const reply: unknown = await daemonPost('/ping', {}, {
+    accept: FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT,
+    timeoutMs: resolveDaemonPingTimeoutMs(),
+    signal,
+  });
+  return reply && typeof reply === 'object' && 'status' in reply && reply.status === 'ok'
+    && 'silentHome' in reply && typeof reply.silentHome === 'string' ? reply.silentHome : undefined;
 }
 
 export async function admitDaemonForegroundAgentRuntime(

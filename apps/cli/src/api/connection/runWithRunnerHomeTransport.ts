@@ -2,8 +2,8 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createNodeIrohHomeTunnelSession, readIrohRelayConfigFromEnv, type NodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
-import { endSavedHttpHomeComparisons } from '@/api/client/savedHttpHomeAnswer';
-import { recordSilentHome, resolveHomeAnswerTimeoutMs, waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
+import { endSavedHttpHomeComparisons, HOME_STAYED_SILENT } from '@/api/client/savedHttpHomeAnswer';
+import { acceptAdmissionSilentHome, beginSessionStartHomeWaits, recordSilentHome, resolveHomeAnswerTimeoutMs, waitOnceForSilentHomes } from '@/api/client/silentHomeWait';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { matchesServerProfileAddress } from '@/configuration/serverSelection';
@@ -37,6 +37,7 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
 export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, options: Readonly<{
   signal?: AbortSignal;
   namedSavedHome?: boolean;
+  isDaemonForegroundStart?: () => Promise<boolean>;
   onUnavailable?: (error: unknown) => never;
   /** Names the Home in the terminal while the person waits for the connection. */
   waitingLine?: boolean;
@@ -60,28 +61,43 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
 
 const WAITING_LINE_AFTER_MS = 2_000;
 
-async function openTypedCommandHomeConnection({ signal, waitingLine, namedSavedHome }: Readonly<{
-  signal?: AbortSignal; waitingLine?: boolean; namedSavedHome?: boolean;
+async function openTypedCommandHomeConnection({ signal, waitingLine, namedSavedHome, isDaemonForegroundStart }: Readonly<{
+  signal?: AbortSignal;
+  waitingLine?: boolean;
+  namedSavedHome?: boolean;
+  isDaemonForegroundStart?: () => Promise<boolean>;
 }>): Promise<RunnerHomeConnection | null> {
   // An added Session inherits the connection of its Session Host.
   if (!configuration.serverUrl || readHostedSessionScope()?.end) return null;
   const { profile } = await resolveCurrentCliHomeTargetWithProfile();
   const descriptor = profile?.homeConnectionDescriptor;
   if (!descriptor?.endpoints.some(endpoint => endpoint.kind === 'iroh')) return null;
-  const { createLoopbackHomeIdentityProbe } = await import('./createLoopbackReadinessProbe');
+  const serverUrl = resolveServerHttpBaseUrl();
+  let knownSilent = false;
+  if (await isDaemonForegroundStart?.()) {
+    const { readDaemonForegroundSilentHome } = await import('@/daemon/controlClient');
+    knownSilent = await readDaemonForegroundSilentHome(signal) === serverUrl;
+    if (knownSilent) {
+      beginSessionStartHomeWaits();
+      acceptAdmissionSilentHome(serverUrl);
+    }
+  }
   const line = waitingLine && process.stdout.isTTY && process.stderr.isTTY
     ? setTimeout(() => process.stderr.write(`Connecting to ${profile?.name ?? 'your Home'}…\n`), WAITING_LINE_AFTER_MS) : undefined;
   // Something can accept the connection and never answer. The private connection doesn't wait longer than a read would.
-  const serverUrl = resolveServerHttpBaseUrl();
   const selectHttps = readExplicitServerTlsOrigin(serverUrl);
-  const patience = AbortSignal.timeout((selectHttps ? resolveHomeAnswerTimeoutMs() : undefined)
-    ?? ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS);
   try {
-    const nearby = await createLoopbackHomeIdentityProbe({ serverUrl,
-      expectedServerIdentityId: descriptor.homeServerIdentityId, signal: signal ? AbortSignal.any([signal, patience]) : patience })();
+    const patience = knownSilent ? undefined : AbortSignal.timeout((selectHttps ? resolveHomeAnswerTimeoutMs() : undefined)
+      ?? ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS);
+    const nearby = patience
+      ? await (await import('./createLoopbackReadinessProbe')).createLoopbackHomeIdentityProbe({
+        serverUrl, expectedServerIdentityId: descriptor.homeServerIdentityId,
+        signal: signal ? AbortSignal.any([signal, patience]) : patience,
+      })()
+      : HOME_STAYED_SILENT;
     if (nearby.status === 'ready') return null;
     if (!selectHttps) {
-      if (patience.aborted) recordSilentHome(serverUrl);
+      if (patience?.aborted) recordSilentHome(serverUrl);
       return await openRunnerHomeConnection(signal);
     }
     if (nearby.status !== 'server_unreachable') return null;

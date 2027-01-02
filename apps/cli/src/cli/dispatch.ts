@@ -384,8 +384,11 @@ export async function dispatchCli(params: Readonly<{
     // HTTPS leaf selections keep their own route, as before typed HTTPS carrier selection.
     if (http || (configuration.apiServerUrl.startsWith('https://') && !readFlagValue(optionArgs, ACTION_CLI_SERVER_ID_FLAG))) {
       const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
-      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params), {
+      let daemonCommand: ReturnType<typeof resolveDaemonAgentCommand> | undefined;
+      const readDaemonCommand = () => daemonCommand ??= resolveDaemonAgentCommand(params);
+      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params, readDaemonCommand), {
         signal: params.signal,
+        isDaemonForegroundStart: async () => Boolean(await readDaemonCommand()),
         waitingLine: !wantsJson(optionArgs),
         namedSavedHome: params.explicitServerSelection?.homeTarget.authority === 'saved_profile',
       });
@@ -400,7 +403,28 @@ export async function dispatchCli(params: Readonly<{
   return await dispatchSelectedCli(params);
 }
 
-async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): Promise<void> {
+async function resolveDaemonAgentCommand(params: Parameters<typeof dispatchCli>[0]) {
+  const { args, sessionStart } = params;
+  const subcommand = args[0];
+  const invocationEnv = sessionProcessEnvironment();
+  const scopedEnvironment = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(invocationEnv);
+  return subcommand && !findCommandDispatchDescriptor(subcommand)
+    && process.stdin.isTTY && process.stdout.isTTY && !sessionStart && !scopedEnvironment
+    && !params.explicitServerSelection && !invocationEnv.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE
+    && !(await import('@/auth/cliApiToken')).resolveCliApiToken(invocationEnv)
+    && (args.length === 1 || (
+      process.stderr.isTTY && isPlainTerminalCommand(args)
+      && (await import('./providerSessionArgPartition')).areForegroundSessionOptions(args.slice(1))
+      && invocationEnv[(await import('@/session/runtime/control/sessionControlEnvironment')).TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY] === undefined
+    ))
+    ? await findBundledAgentCommandForRunningDaemon(subcommand)
+    : null;
+}
+
+async function dispatchSelectedCli(
+  params: Parameters<typeof dispatchCli>[0],
+  readDaemonCommand = () => resolveDaemonAgentCommand(params),
+): Promise<void> {
   let args = [...params.args];
   const globalOptionArgs = readCliInvocationOptionArgs(args);
   const { terminalRuntime, rawArgv } = params;
@@ -469,17 +493,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     return;
   }
 
-  const daemonAgentCommand = !commandDescriptor && subcommand
-    && process.stdin.isTTY && process.stdout.isTTY && !sessionStart && !scopedEnvironment
-    && !params.explicitServerSelection && !invocationEnv.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE
-    && !(await import('@/auth/cliApiToken')).resolveCliApiToken(invocationEnv)
-    && (args.length === 1 || (
-      process.stderr.isTTY && isPlainTerminalCommand(args)
-      && (await import('./providerSessionArgPartition')).areForegroundSessionOptions(args.slice(1))
-      && invocationEnv[(await import('@/session/runtime/control/sessionControlEnvironment')).TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY] === undefined
-    ))
-    ? await findBundledAgentCommandForRunningDaemon(subcommand)
-    : null;
+  const daemonAgentCommand = !commandDescriptor ? await readDaemonCommand() : null;
   if (daemonAgentCommand) commandDescriptor = daemonAgentCommand;
 
   if (subcommand && (!commandDescriptor || runnerBootstrapFilePath)) {

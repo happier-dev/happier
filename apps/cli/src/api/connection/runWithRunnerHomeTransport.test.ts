@@ -1098,6 +1098,46 @@ describe('runWithRunnerHomeTransport', () => {
       }
     });
 
+    it.each(['same address', 'different address', 'older daemon', 'no daemon', 'other command'] as const)(
+      'uses the running daemon’s Home observation only for an eligible start at the same address: %s', async mode => {
+        const home = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+        const controlToken = 'fixture-daemon-home-observation';
+        const controlPaths: string[] = [];
+        const daemon = createServer((request, response) => {
+          if (request.headers['x-happier-daemon-token'] !== controlToken) {
+            response.writeHead(401).end();
+            return;
+          }
+          controlPaths.push(String(request.url));
+          const silentHome = mode === 'same address' ? home.origin
+            : mode === 'different address' ? `${home.origin}/another-home` : undefined;
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            status: 'ok', ...(silentHome ? { silentHome } : {}),
+          }));
+        });
+        await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
+        try {
+          await saveHomeAt(home.origin);
+          if (mode !== 'no daemon') writeDaemonState({
+            pid: process.pid, httpPort: (daemon.address() as AddressInfo).port, controlToken,
+            startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
+          });
+          const routed = await runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl(), {
+            isDaemonForegroundStart: async () => mode !== 'other command' && mode !== 'no daemon',
+          });
+          expect(controlPaths).toEqual(mode === 'other command' || mode === 'no daemon' ? [] : ['/ping']);
+          expect(home.requests).toEqual(mode === 'same address' ? [] : ['/v1/features']);
+          expect(boundary.openedTunnels()).toBe(mode === 'same address' ? 1 : 0);
+          if (mode === 'same address') expect(routed).not.toBe(home.origin);
+          else expect(routed).toBe(home.origin);
+        } finally {
+          daemon.closeAllConnections();
+          await new Promise<void>(resolve => daemon.close(() => resolve()));
+          await home.close();
+        }
+      },
+    );
+
     it('uses the private connection, and says what it waits for, where the own address accepts and stays silent', async () => {
       const connections = new Set<Socket>();
       const silent = createTcpServer(socket => { connections.add(socket); socket.resume().on('error', () => {}).on('close', () => connections.delete(socket)); });

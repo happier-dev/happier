@@ -1965,18 +1965,28 @@ export function createDaemonControlApp({
         200: z.object({
           status: z.literal('ok'),
           runtimeId: z.optional(z.string().check(z.minLength(1))),
+          silentHome: z.optional(z.string()),
           distClosureFingerprint: z.optional(DaemonDistClosureFingerprintSchema),
         }),
         401: authSchema401,
       }
     },
     preHandler: requireAuth,
-  }, async () => {
+  }, async (request) => {
+    let silentHome: string | undefined;
+    if (request.headers.accept === FOREGROUND_ADMISSION_HOME_OBSERVATION_ACCEPT) {
+      const [{ readObservedSilentHome }, { resolveServerHttpHomeIdentityBaseUrl }] = await Promise.all([
+        import('@/api/client/savedHttpHomeAnswer'),
+        import('@/api/client/serverHttpBaseUrl'),
+      ]);
+      silentHome = readObservedSilentHome(resolveServerHttpHomeIdentityBaseUrl());
+    }
     const distClosureFingerprint = String(
       process.env.HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT ?? '',
     ).trim();
     return {
       status: 'ok' as const,
+      ...(silentHome ? { silentHome } : {}),
       ...(normalizedRuntimeId ? { runtimeId: normalizedRuntimeId } : {}),
       ...(DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN.test(distClosureFingerprint)
         ? { distClosureFingerprint }

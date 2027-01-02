@@ -44,6 +44,12 @@ export function captureSavedHomeProbe(serverUrl: string): (() => void) | undefin
   return () => { if (answered.get(address) === entry) entry.silent = true; };
 }
 
+/** Last completed observation of this address by the service's existing probe. */
+export function readObservedSilentHome(serverUrl: string): string | undefined {
+  const address = readAddress(serverUrl);
+  return answered.get(address)?.silent === true ? address : undefined;
+}
+
 export async function runWithAdmissionHomeWait<T>(serverUrl: string, run: () => Promise<T>) {
   const address = readAddress(serverUrl);
   getOrCreateHomeAnswer(address);
@@ -56,7 +62,7 @@ export async function runWithAdmissionHomeWait<T>(serverUrl: string, run: () => 
 const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
 type Comparison = Readonly<{ result: Promise<ReadinessProbeResult>; startedAt: number; controller: AbortController }>;
 const comparing = new Map<string, Comparison>();
-const HOME_STAYED_SILENT = { status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' } as const satisfies ReadinessProbeResult;
+export const HOME_STAYED_SILENT = { status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' } as const satisfies ReadinessProbeResult;
 type RetryLater = Extract<ReadinessProbeResult, { status: 'retry_later' }>;
 /** Until when a Home asked not to be asked again. A lost connection does not end this wait. */
 const announcedWaits = new Map<string, Readonly<{ readiness: RetryLater; until: number }>>();

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { V2SessionRecordSchema } from '@happier-dev/protocol';
+import { HomeConnectionDescriptorV1Schema, V2SessionRecordSchema } from '@happier-dev/protocol';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ import {
   fakeClaudeFixturePath,
   waitForFakeClaudeInvocation,
 } from '../../src/testkit/fakeClaude';
-import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, readTestHomeServerIdentityId, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import {
@@ -143,6 +143,9 @@ describe('core e2e: foreground Claude attachment', () => {
     { mode: 'e2ee', recovery: 'end' },
     { mode: 'e2ee', recovery: 'first-start-online' },
     { mode: 'e2ee', recovery: 'acp' },
+    { mode: 'e2ee', recovery: 'private-known' },
+    { mode: 'e2ee', recovery: 'private-refused' },
+    { mode: 'e2ee', recovery: 'private-online' },
   ] as const)('starts a Session from the terminal ($mode, $recovery)', async ({ mode, recovery }) => {
     const testDir = run.testDir(`claude-offline-before-first-connection-${mode}-${recovery}`);
     const workspaceDir = join(testDir, 'workspace');
@@ -201,7 +204,10 @@ describe('core e2e: foreground Claude attachment', () => {
       },
     });
     onTestFinished(() => recorder.stop());
-    const proxy = await startInterruptibleTcpProxy(recorder.baseUrl);
+    const privateTiming = recovery.startsWith('private-');
+    let completeUnansweredFeatures!: () => void;
+    const unansweredFeatures = new Promise<void>(resolve => { completeUnansweredFeatures = resolve; });
+    const proxy = await startInterruptibleTcpProxy(recorder.baseUrl, { onUnansweredFeatures: completeUnansweredFeatures });
     onTestFinished(() => proxy.close());
     interrupt = () => {
       proxy.interrupt();
@@ -211,7 +217,20 @@ describe('core e2e: foreground Claude attachment', () => {
       ? { auth: await createTestAuth(home, { allowPlain: true }), mode: 'tokenOnly' as const }
       : { auth: await createTestAuth(home), mode: 'dataKey' as const };
     const { auth } = account;
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: proxy.baseUrl, ...account });
+    const { serverId } = await seedCliAuthForTestAccount({ cliHome, serverUrl: proxy.baseUrl, ...account });
+    if (privateTiming) {
+      const settingsPath = join(cliHome, 'settings.json');
+      const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
+      settings.servers[serverId].homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.parse({
+        v: 1,
+        homeServerIdentityId: await readTestHomeServerIdentityId(home),
+        canonicalServerUrl: proxy.baseUrl,
+        revision: 1,
+        endpoints: [{ kind: 'https', url: proxy.baseUrl }, { kind: 'iroh', endpointId: 'a'.repeat(64) }],
+      });
+      settings.servers[serverId].homeConnectionDescriptorAuthority = 'exact';
+      await writeFile(settingsPath, JSON.stringify(settings));
+    }
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CI: '1',
@@ -221,6 +240,7 @@ describe('core e2e: foreground Claude attachment', () => {
       HAPPIER_WEBAPP_URL: proxy.baseUrl,
       HAPPIER_CLAUDE_PATH: agent.executablePath,
       CLAUDE_CONFIG_DIR: agent.configDir,
+      ...(privateTiming ? { HAPPIER_HOME_CARRIER_POLICY: 'standard_only' } : {}),
       ...(acp ? { HAPPIER_GEMINI_PATH: gemini, GEMINI_CLI_HOME: join(testDir, 'gemini-home'),
         GEMINI_API_KEY: 'test-acp-agent-key' } : {}),
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
@@ -231,10 +251,10 @@ describe('core e2e: foreground Claude attachment', () => {
       { snapshotDir: join(testDir, 'cli-dist'), preferSourceEntrypoint: true },
     );
     onTestFinished(() => cli.cleanup?.());
-    const firstStartOnline = recovery === 'first-start-online';
+    const firstStartOnline = recovery === 'first-start-online' || recovery === 'private-online';
     daemon = await startTestDaemon({
       testDir, happyHomeDir: cliHome, env, cliLaunchSpec: cli,
-      requireMachineControlReady: !firstStartOnline,
+      requireMachineControlReady: privateTiming || !firstStartOnline,
     });
     if (!firstStartOnline && !unreadInventory) {
       const readFromHome = (path: string) => recorder.entries().some(request => request.method === 'GET'
@@ -245,10 +265,18 @@ describe('core e2e: foreground Claude attachment', () => {
         context: 'Home has answered the daemon’s Account prompt inventory and Claude settings reads before transport is cut',
       });
     }
-    if (recovery === 'silent-unread-inventory') proxy.silence();
+    if (recovery === 'private-known') {
+      proxy.silence();
+      await unansweredFeatures;
+      // The daemon records the completed probe as it unwinds after closing its socket.
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    else if (recovery === 'private-refused') await proxy.refuse();
+    else if (recovery === 'silent-unread-inventory') proxy.silence();
     else if (recovery === 'refused-unread-inventory') await proxy.refuse();
     else if (!firstStartOnline) proxy.interrupt();
     const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
+    const started = performance.now();
     const terminal = spawn(cli.command, [...cli.args, acp ? 'gemini' : 'claude', ...(firstStartOnline ? [] : ['--auth', 'native'])], {
       cwd: workspaceDir,
       name: 'xterm-256color',
@@ -297,6 +325,15 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`, { cause: error });
       const diagnostics = await readDaemonDiagnostics(daemon);
       throw new Error(`The terminal exited before local input (exit ${exitCode}): ${screen}
 ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
+    }
+    if (privateTiming) {
+      console.info('PRIVATE_HOME_TIMING ' + JSON.stringify({
+        recovery,
+        seconds: (performance.now() - started) / 1000,
+        waitedForHome: screen.includes('Connecting to '),
+      }));
+      if (recovery === 'private-known') expect(screen).not.toContain('Connecting to ');
+      return;
     }
     const first = `offline one ${randomUUID()}`;
     const second = `offline two ${randomUUID()}`;
