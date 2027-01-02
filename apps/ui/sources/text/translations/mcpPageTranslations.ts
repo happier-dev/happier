@@ -159,6 +159,8 @@ export type McpConfigTranslation = Readonly<{
   folderPath: string;
   environment: string;
   environmentDescription: string;
+  /** For an Account without end-to-end encryption, or one whose mode isn't known yet. */
+  environmentDescriptionPlain: string;
   addVariable: string;
   address: string;
   addressDescription: string;
@@ -201,6 +203,7 @@ const configEn: McpConfigTranslation = {
   folderPath: 'Folder',
   environment: 'Environment',
   environmentDescription: 'Values the program reads. Secrets stay end-to-end encrypted and are only written into the session on the machine.',
+  environmentDescriptionPlain: 'Values the program reads. Secrets are only written into the session on the machine.',
   addVariable: 'Add a variable',
   address: 'Address',
   addressDescription: 'Where Happier connects; every machine uses the same one.',

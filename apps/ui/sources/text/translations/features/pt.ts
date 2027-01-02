@@ -2622,6 +2622,7 @@ const configPt: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Pasta',
   environment: 'Ambiente',
   environmentDescription: 'Valores que o programa lê. Os segredos continuam com criptografia de ponta a ponta e só são gravados na sessão, na máquina.',
+  environmentDescriptionPlain: 'Valores que o programa lê. Os segredos só são gravados na sessão, na máquina.',
   addVariable: 'Adicionar uma variável',
   address: 'Endereço',
   addressDescription: 'Onde o Happier se conecta; todas as máquinas usam o mesmo.',

@@ -2624,6 +2624,7 @@ const configCa: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Carpeta',
   environment: 'Entorn',
   environmentDescription: 'Valors que llegeix el programa. Els secrets continuen xifrats d’extrem a extrem i només s’escriuen a la sessió, a la màquina.',
+  environmentDescriptionPlain: 'Valors que llegeix el programa. Els secrets només s’escriuen a la sessió, a la màquina.',
   addVariable: 'Afegeix una variable',
   address: 'Adreça',
   addressDescription: 'On es connecta Happier; totes les màquines fan servir la mateixa.',

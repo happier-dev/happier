@@ -2522,6 +2522,7 @@ const configEs: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Carpeta',
   environment: 'Entorno',
   environmentDescription: 'Valores que lee el programa. Los secretos siguen cifrados de extremo a extremo y solo se escriben en la sesión, en la máquina.',
+  environmentDescriptionPlain: 'Valores que lee el programa. Los secretos solo se escriben en la sesión, en la máquina.',
   addVariable: 'Añadir una variable',
   address: 'Dirección',
   addressDescription: 'A dónde se conecta Happier; todas las máquinas usan la misma.',

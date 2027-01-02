@@ -2617,6 +2617,7 @@ const configIt: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Cartella',
   environment: 'Ambiente',
   environmentDescription: 'Valori letti dal programma. I segreti restano cifrati end-to-end e vengono scritti nella sessione solo sulla macchina.',
+  environmentDescriptionPlain: 'Valori letti dal programma. I segreti vengono scritti nella sessione solo sulla macchina.',
   addVariable: 'Aggiungi una variabile',
   address: 'Indirizzo',
   addressDescription: 'Dove si connette Happier; ogni macchina usa lo stesso.',

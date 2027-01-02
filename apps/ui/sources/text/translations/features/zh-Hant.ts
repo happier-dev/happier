@@ -2574,6 +2574,7 @@ const configZhHant: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: '資料夾',
   environment: '環境',
   environmentDescription: '程式讀取的值。密鑰維持端對端加密，只會在機器上寫入工作階段。',
+  environmentDescriptionPlain: '程式讀取的值。密鑰只會在機器上寫入工作階段。',
   addVariable: '新增變數',
   address: '位址',
   addressDescription: 'Happier 連線的位置；每台機器都使用同一個。',

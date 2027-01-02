@@ -41,6 +41,9 @@ export type McpAddTranslation = Readonly<{
     nextTitle: string;
     nextSaved: string;
     nextSavedKey: string;
+    /** The same two lines for an Account without end-to-end encryption, or one whose mode isn't known yet. */
+    nextSavedPlain: string;
+    nextSavedKeyPlain: string;
     nextSignIn: string;
     nextSessions: string;
     nextUntouched: string;
@@ -133,6 +136,8 @@ const en: McpAddTranslation = {
     nextSaved: 'It’s saved to your Account, end-to-end encrypted.',
     nextSavedKey:
       'It’s saved to your Account, end-to-end encrypted, with its key as a Saved Secret.',
+    nextSavedPlain: 'It’s saved to your Account.',
+    nextSavedKeyPlain: 'It’s saved to your Account, with its key as a Saved Secret.',
     nextSignIn:
       'You sign in to it once, on this device; every machine then uses that sign-in.',
     nextSessions:
@@ -240,6 +245,8 @@ export const mcpAddTranslations = {
         nextTitle: "Què passa després",
         nextSaved: "Es desa al teu compte, xifrat d’extrem a extrem.",
         nextSavedKey: "Es desa al teu compte, xifrat d’extrem a extrem, amb la clau com a secret desat.",
+        nextSavedPlain: 'Es desa al teu compte.',
+        nextSavedKeyPlain: 'Es desa al teu compte, amb la clau com a secret desat.',
         nextSignIn: "Hi inicies sessió una vegada, en aquest dispositiu; després cada màquina fa servir aquest inici de sessió.",
         nextSessions: "Cada màquina el tindrà a la pròxima sessió. Les sessions en curs no canvien.",
         nextUntouched: "Els fitxers de configuració dels teus agents no es toquen.",
@@ -302,6 +309,8 @@ export const mcpAddTranslations = {
         nextTitle: "Wie es weitergeht",
         nextSaved: "Er wird Ende-zu-Ende-verschlüsselt in deinem Konto gespeichert.",
         nextSavedKey: "Er wird Ende-zu-Ende-verschlüsselt in deinem Konto gespeichert, sein Schlüssel als gespeichertes Secret.",
+        nextSavedPlain: 'Er wird in deinem Konto gespeichert.',
+        nextSavedKeyPlain: 'Er wird in deinem Konto gespeichert, sein Schlüssel als gespeichertes Secret.',
         nextSignIn: "Du meldest dich einmal auf diesem Gerät an; danach nutzt jeder Rechner diese Anmeldung.",
         nextSessions: "Die nächste Session auf jedem Rechner bekommt ihn. Laufende Sessions ändern sich nicht.",
         nextUntouched: "Die eigenen Konfigurationsdateien deiner Agenten bleiben unberührt.",
@@ -364,6 +373,8 @@ export const mcpAddTranslations = {
         nextTitle: "Qué pasa después",
         nextSaved: "Se guarda en tu cuenta, cifrado de extremo a extremo.",
         nextSavedKey: "Se guarda en tu cuenta, cifrado de extremo a extremo, con su clave como secreto guardado.",
+        nextSavedPlain: 'Se guarda en tu cuenta.',
+        nextSavedKeyPlain: 'Se guarda en tu cuenta, con su clave como secreto guardado.',
         nextSignIn: "Inicias sesión una vez, en este dispositivo; después, todas las máquinas usan ese inicio de sesión.",
         nextSessions: "Estará disponible en la próxima sesión de cada máquina. Las sesiones en curso no cambian.",
         nextUntouched: "Los archivos de configuración de tus agentes no se tocan.",
@@ -426,6 +437,8 @@ export const mcpAddTranslations = {
         nextTitle: "Et ensuite",
         nextSaved: "Il est enregistré dans ton compte, chiffré de bout en bout.",
         nextSavedKey: "Il est enregistré dans ton compte, chiffré de bout en bout, et sa clé devient un secret enregistré.",
+        nextSavedPlain: 'Il est enregistré dans ton compte.',
+        nextSavedKeyPlain: 'Il est enregistré dans ton compte, et sa clé devient un secret enregistré.',
         nextSignIn: "Tu t’y connectes une seule fois, sur cet appareil ; chaque machine utilise ensuite cette connexion.",
         nextSessions: "Chaque machine l’aura dès sa prochaine session. Les sessions en cours ne changent pas.",
         nextUntouched: "Les fichiers de configuration de tes agents ne sont pas modifiés.",
@@ -488,6 +501,8 @@ export const mcpAddTranslations = {
         nextTitle: "Cosa succede dopo",
         nextSaved: "Viene salvato nel tuo account, con crittografia end-to-end.",
         nextSavedKey: "Viene salvato nel tuo account, con crittografia end-to-end, e la chiave diventa un segreto salvato.",
+        nextSavedPlain: 'Viene salvato nel tuo account.',
+        nextSavedKeyPlain: 'Viene salvato nel tuo account, e la chiave diventa un segreto salvato.',
         nextSignIn: "Accedi una volta sola, su questo dispositivo; poi tutte le macchine usano quell’accesso.",
         nextSessions: "Sarà disponibile dalla prossima sessione su ogni macchina. Le sessioni in corso non cambiano.",
         nextUntouched: "I file di configurazione dei tuoi agenti non vengono toccati.",
@@ -550,6 +565,8 @@ export const mcpAddTranslations = {
         nextTitle: "この後の流れ",
         nextSaved: "エンドツーエンドで暗号化され、アカウントに保存されます。",
         nextSavedKey: "エンドツーエンドで暗号化され、アカウントに保存されます。キーは保存済みシークレットになります。",
+        nextSavedPlain: 'アカウントに保存されます。',
+        nextSavedKeyPlain: 'アカウントに保存されます。キーは保存済みシークレットになります。',
         nextSignIn: "このデバイスで一度サインインすると、以降はすべてのマシンがそのサインインを使います。",
         nextSessions: "各マシンの次のセッションから使えます。実行中のセッションは変わりません。",
         nextUntouched: "エージェント自体の設定ファイルには触れません。",
@@ -612,6 +629,8 @@ export const mcpAddTranslations = {
         nextTitle: "Co będzie dalej",
         nextSaved: "Zapisze się na Twoim koncie z szyfrowaniem end-to-end.",
         nextSavedKey: "Zapisze się na Twoim koncie z szyfrowaniem end-to-end, a jego klucz trafi do zapisanych sekretów.",
+        nextSavedPlain: 'Zapisze się na Twoim koncie.',
+        nextSavedKeyPlain: 'Zapisze się na Twoim koncie, a jego klucz trafi do zapisanych sekretów.',
         nextSignIn: "Logujesz się raz, na tym urządzeniu; potem każda maszyna korzysta z tego logowania.",
         nextSessions: "Dostanie go następna sesja na każdej maszynie. Trwające sesje się nie zmienią.",
         nextUntouched: "Własne pliki konfiguracyjne agentów pozostają nietknięte.",
@@ -674,6 +693,8 @@ export const mcpAddTranslations = {
         nextTitle: "O que acontece depois",
         nextSaved: "Fica salvo na sua conta, com criptografia de ponta a ponta.",
         nextSavedKey: "Fica salvo na sua conta, com criptografia de ponta a ponta, e a chave vira um segredo salvo.",
+        nextSavedPlain: 'Fica salvo na sua conta.',
+        nextSavedKeyPlain: 'Fica salvo na sua conta, e a chave vira um segredo salvo.',
         nextSignIn: "Você entra uma vez, neste dispositivo; depois, todas as máquinas usam esse login.",
         nextSessions: "Fica disponível na próxima sessão de cada máquina. As sessões em andamento não mudam.",
         nextUntouched: "Os arquivos de configuração dos seus agentes não são alterados.",
@@ -736,6 +757,8 @@ export const mcpAddTranslations = {
         nextTitle: "Что будет дальше",
         nextSaved: "Сохранится в вашем аккаунте со сквозным шифрованием.",
         nextSavedKey: "Сохранится в вашем аккаунте со сквозным шифрованием, а ключ — как сохранённый секрет.",
+        nextSavedPlain: 'Сохранится в вашем аккаунте.',
+        nextSavedKeyPlain: 'Сохранится в вашем аккаунте, а ключ — как сохранённый секрет.',
         nextSignIn: "Вы входите один раз, на этом устройстве; дальше каждая машина использует этот вход.",
         nextSessions: "Он появится в следующей сессии на каждой машине. Идущие сессии не изменятся.",
         nextUntouched: "Собственные файлы конфигурации агентов не затрагиваются.",
@@ -798,6 +821,8 @@ export const mcpAddTranslations = {
         nextTitle: "接下来会怎样",
         nextSaved: "它会端到端加密后保存到你的账户。",
         nextSavedKey: "它会端到端加密后保存到你的账户，密钥则存为已保存的密钥。",
+        nextSavedPlain: '它会保存到你的账户。',
+        nextSavedKeyPlain: '它会保存到你的账户，密钥则存为已保存的密钥。',
         nextSignIn: "在此设备上登录一次，之后每台机器都使用该登录。",
         nextSessions: "每台机器的下一个会话会获得它。正在运行的会话不受影响。",
         nextUntouched: "不会改动智能体自己的配置文件。",
@@ -860,6 +885,8 @@ export const mcpAddTranslations = {
         nextTitle: "接下來會怎樣",
         nextSaved: "它會端對端加密後儲存到你的帳戶。",
         nextSavedKey: "它會端對端加密後儲存到你的帳戶，金鑰則存為已儲存的密鑰。",
+        nextSavedPlain: '它會儲存到你的帳戶。',
+        nextSavedKeyPlain: '它會儲存到你的帳戶，金鑰則存為已儲存的密鑰。',
         nextSignIn: "在此裝置上登入一次，之後每台機器都使用該登入。",
         nextSessions: "每台機器的下一個工作階段會取得它。執行中的工作階段不受影響。",
         nextUntouched: "不會更動代理自己的設定檔。",

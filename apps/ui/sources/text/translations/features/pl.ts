@@ -2604,6 +2604,7 @@ const configPl: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Folder',
   environment: 'Środowisko',
   environmentDescription: 'Wartości odczytywane przez program. Sekrety pozostają szyfrowane end-to-end i są zapisywane do sesji tylko na maszynie.',
+  environmentDescriptionPlain: 'Wartości odczytywane przez program. Sekrety są zapisywane do sesji tylko na maszynie.',
   addVariable: 'Dodaj zmienną',
   address: 'Adres',
   addressDescription: 'Adres, z którym łączy się Happier; każda maszyna używa tego samego.',

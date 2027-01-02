@@ -2643,6 +2643,7 @@ const configFr: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Dossier',
   environment: 'Environnement',
   environmentDescription: 'Valeurs lues par le programme. Les secrets restent chiffrés de bout en bout et ne sont écrits dans la session que sur la machine.',
+  environmentDescriptionPlain: 'Valeurs lues par le programme. Les secrets ne sont écrits dans la session que sur la machine.',
   addVariable: 'Ajouter une variable',
   address: 'Adresse',
   addressDescription: 'Là où Happier se connecte ; chaque machine utilise la même.',

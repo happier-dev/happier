@@ -2623,6 +2623,7 @@ const configDe: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Ordner',
   environment: 'Umgebung',
   environmentDescription: 'Werte, die das Programm liest. Secrets bleiben Ende-zu-Ende-verschlüsselt und werden nur auf dem Rechner in die Session geschrieben.',
+  environmentDescriptionPlain: 'Werte, die das Programm liest. Secrets werden nur auf dem Rechner in die Session geschrieben.',
   addVariable: 'Variable hinzufügen',
   address: 'Adresse',
   addressDescription: 'Wohin sich Happier verbindet; jeder Rechner verwendet dieselbe.',

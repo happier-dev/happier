@@ -2603,6 +2603,7 @@ const configRu: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'Папка',
   environment: 'Окружение',
   environmentDescription: 'Значения, которые читает программа. Секреты остаются сквозно зашифрованными и записываются в сессию только на машине.',
+  environmentDescriptionPlain: 'Значения, которые читает программа. Секреты записываются в сессию только на машине.',
   addVariable: 'Добавить переменную',
   address: 'Адрес',
   addressDescription: 'Куда подключается Happier; на всех машинах используется один и тот же.',

@@ -15,6 +15,7 @@ import {
 } from '@/components/capabilities/where/WhereItsOnControl';
 import { whereItsOnReach } from '@/components/capabilities/where/whereItsOnPresentation';
 import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -447,14 +448,15 @@ export function McpAddSignInItem(props: Readonly<{ name: string }>) {
 /** What happens once a server is added: one numbered section, shared by the catalog's and a paste's details. */
 export function McpAddNextSteps(props: Readonly<{ savedKey: boolean; signIn: boolean }>) {
   const { theme } = useUnistyles();
+  const encrypted = useAccountEncryptionMode() === 'e2ee';
   return (
     <ItemGroup title={t('capabilities.mcpAdd.detail.nextTitle')}>
       <SectionContentRow>
         <View style={styles.steps}>
           {[
             props.savedKey
-              ? t('capabilities.mcpAdd.detail.nextSavedKey')
-              : t('capabilities.mcpAdd.detail.nextSaved'),
+              ? t(encrypted ? 'capabilities.mcpAdd.detail.nextSavedKey' : 'capabilities.mcpAdd.detail.nextSavedKeyPlain')
+              : t(encrypted ? 'capabilities.mcpAdd.detail.nextSaved' : 'capabilities.mcpAdd.detail.nextSavedPlain'),
             props.signIn
               ? t('capabilities.mcpAdd.detail.nextSignIn')
               : t('capabilities.mcpAdd.detail.nextSessions'),

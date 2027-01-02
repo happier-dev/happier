@@ -2553,6 +2553,7 @@ const configZhHans: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: '文件夹',
   environment: '环境',
   environmentDescription: '程序读取的值。密钥始终保持端到端加密，仅在机器上写入会话。',
+  environmentDescriptionPlain: '程序读取的值。密钥仅在机器上写入会话。',
   addVariable: '添加变量',
   address: '地址',
   addressDescription: 'Happier 连接的位置；每台机器都使用同一个。',

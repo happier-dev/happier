@@ -7,6 +7,7 @@ import {
     type McpServerCatalogEntryV1,
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueItem, type FieldValueItemProps } from '@/components/ui/forms/FieldValueItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -71,6 +72,7 @@ export const McpServerConfigurationSection = React.memo(function McpServerConfig
     const server = props.draftServer;
     const committed = props.committedServer;
     const local = server.transport === 'stdio';
+    const encrypted = useAccountEncryptionMode({ enabled: local }) === 'e2ee';
     const [folderMenuOpen, setFolderMenuOpen] = React.useState(false);
     const [folderChoice, setFolderChoice] = React.useState<'session' | 'path'>(server.stdio?.cwd?.t === 'path' ? 'path' : 'session');
     React.useEffect(() => { setFolderChoice(server.stdio?.cwd?.t === 'path' ? 'path' : 'session'); }, [server.stdio?.cwd?.t]);
@@ -257,7 +259,7 @@ export const McpServerConfigurationSection = React.memo(function McpServerConfig
             <Item
                 testID={local ? 'mcp.server.config.env' : 'mcp.server.config.headers'}
                 title={local ? t('capabilities.mcp.config.environment') : t('capabilities.mcp.config.headers')}
-                subtitle={local ? t('capabilities.mcp.config.environmentDescription') : t('capabilities.mcp.config.headersDescription')}
+                subtitle={local ? t(encrypted ? 'capabilities.mcp.config.environmentDescription' : 'capabilities.mcp.config.environmentDescriptionPlain') : t('capabilities.mcp.config.headersDescription')}
                 accessoryLayout="stacked"
                 showChevron={false}
                 disabled={readOnly}

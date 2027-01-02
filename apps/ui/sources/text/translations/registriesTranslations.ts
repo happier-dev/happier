@@ -326,6 +326,8 @@ export type SkillAddTranslation = Readonly<{
     sourceBody: (params: Readonly<{ source: string; ref: string }>) => string;
     nextTitle: string;
     next1: string;
+    /** The first line for an Account without end-to-end encryption, or one whose mode isn't known yet. */
+    next1Plain: string;
     next2: string;
     next3: string;
     filesTitle: (params: Count) => string;
@@ -423,6 +425,7 @@ const enSkillAdd: SkillAddTranslation = {
       `Found on ${source} · pinned to ${ref} · changes wait for your review`,
     nextTitle: 'What happens next',
     next1: 'It’s saved to your library, end-to-end encrypted.',
+    next1Plain: 'It’s saved to your library.',
     next2:
       'The next session on each machine gets it. Running sessions don’t change.',
     next3: 'Your own skill folders aren’t touched.',
@@ -746,6 +749,7 @@ const caSkillAdd: SkillAddTranslation = {
       `Trobada a ${source} · fixada a ${ref} · els canvis esperen la teva revisió`,
     nextTitle: 'Què passa després',
     next1: 'Es desa a la teva biblioteca, amb xifratge d’extrem a extrem.',
+    next1Plain: 'Es desa a la teva biblioteca.',
     next2:
       'La propera sessió de cada màquina la rebrà. Les sessions en curs no canvien.',
     next3: 'Les teves pròpies carpetes d’habilitats no es toquen.',
@@ -1013,6 +1017,7 @@ const deSkillAdd: SkillAddTranslation = {
       `Gefunden auf ${source} · angeheftet an ${ref} · Änderungen warten auf deine Prüfung`,
     nextTitle: 'Was dann passiert',
     next1: 'Er wird Ende-zu-Ende-verschlüsselt in deiner Bibliothek gespeichert.',
+    next1Plain: 'Er wird in deiner Bibliothek gespeichert.',
     next2:
       'Die nächste Session auf jedem Rechner bekommt ihn. Laufende Sessions ändern sich nicht.',
     next3: 'Deine eigenen Skill-Ordner bleiben unberührt.',
@@ -1274,6 +1279,7 @@ const esSkillAdd: SkillAddTranslation = {
       `Encontrada en ${source} · fijada a ${ref} · los cambios esperan tu revisión`,
     nextTitle: 'Qué pasa después',
     next1: 'Se guarda en tu biblioteca, con cifrado de extremo a extremo.',
+    next1Plain: 'Se guarda en tu biblioteca.',
     next2:
       'La próxima sesión de cada máquina la recibe. Las sesiones en curso no cambian.',
     next3: 'Tus propias carpetas de habilidades no se tocan.',
@@ -1539,6 +1545,7 @@ const frSkillAdd: SkillAddTranslation = {
       `Trouvé sur ${source} · épinglé sur ${ref} · les changements attendent votre validation`,
     nextTitle: 'Ensuite',
     next1: 'Il est enregistré dans votre bibliothèque, chiffré de bout en bout.',
+    next1Plain: 'Il est enregistré dans votre bibliothèque.',
     next2:
       'La prochaine session de chaque machine l’aura. Les sessions en cours ne changent pas.',
     next3: 'Vos propres dossiers de skills ne sont pas touchés.',
@@ -1797,6 +1804,7 @@ const itSkillAdd: SkillAddTranslation = {
       `Trovata su ${source} · bloccata su ${ref} · le modifiche aspettano la tua revisione`,
     nextTitle: 'Cosa succede dopo',
     next1: 'Viene salvata nella tua libreria, con crittografia end-to-end.',
+    next1Plain: 'Viene salvata nella tua libreria.',
     next2:
       'La prossima sessione su ogni macchina la riceve. Le sessioni in corso non cambiano.',
     next3: 'Le tue cartelle di skill non vengono toccate.',
@@ -2058,6 +2066,7 @@ const jaSkillAdd: SkillAddTranslation = {
       `${source} で見つかりました · ${ref} に固定 · 変更は確認するまで保留されます`,
     nextTitle: 'このあとの流れ',
     next1: 'エンドツーエンド暗号化で、ライブラリに保存されます。',
+    next1Plain: 'ライブラリに保存されます。',
     next2:
       '各マシンの次のセッションから使えます。実行中のセッションは変わりません。',
     next3: 'ご自身のスキルフォルダーには触れません。',
@@ -2358,6 +2367,7 @@ const plSkillAdd: SkillAddTranslation = {
       `Znaleziona na ${source} · przypięta do ${ref} · zmiany czekają na Twoją weryfikację`,
     nextTitle: 'Co dalej',
     next1: 'Zapisuje się w Twojej bibliotece z szyfrowaniem end-to-end.',
+    next1Plain: 'Zapisuje się w Twojej bibliotece.',
     next2:
       'Najbliższa sesja na każdej maszynie ją dostanie. Trwające sesje się nie zmieniają.',
     next3: 'Twoje własne foldery z umiejętnościami pozostają nietknięte.',
@@ -2623,6 +2633,7 @@ const ptSkillAdd: SkillAddTranslation = {
       `Encontrada em ${source} · fixada em ${ref} · as alterações aguardam sua revisão`,
     nextTitle: 'O que acontece depois',
     next1: 'Ela é salva na sua biblioteca, com criptografia de ponta a ponta.',
+    next1Plain: 'Ela é salva na sua biblioteca.',
     next2:
       'A próxima sessão em cada máquina a recebe. As sessões em andamento não mudam.',
     next3: 'Suas próprias pastas de habilidades não são alteradas.',
@@ -2930,6 +2941,7 @@ const ruSkillAdd: SkillAddTranslation = {
       `Найден на ${source} · закреплён на ${ref} · изменения ждут вашей проверки`,
     nextTitle: 'Что будет дальше',
     next1: 'Он сохранится в вашей библиотеке со сквозным шифрованием.',
+    next1Plain: 'Он сохранится в вашей библиотеке.',
     next2:
       'Следующая сессия на каждой машине его получит. Запущенные сессии не изменятся.',
     next3: 'Ваши собственные папки со скиллами не затрагиваются.',
@@ -3206,6 +3218,7 @@ const zhHansSkillAdd: SkillAddTranslation = {
       `在 ${source} 上找到 · 固定到 ${ref} · 更改会等待你审核`,
     nextTitle: '接下来会怎样',
     next1: '它会保存到你的资料库，并经过端到端加密。',
+    next1Plain: '它会保存到你的资料库。',
     next2: '每台机器的下一个会话会获得它。正在运行的会话不受影响。',
     next3: '你自己的技能文件夹不会被改动。',
     filesTitle: ({ count }) => `${count} 个文件`,
@@ -3454,6 +3467,7 @@ const zhHantSkillAdd: SkillAddTranslation = {
       `在 ${source} 上找到 · 固定在 ${ref} · 變更會等待你審核`,
     nextTitle: '接下來會怎樣',
     next1: '它會儲存到你的資料庫，並經過端對端加密。',
+    next1Plain: '它會儲存到你的資料庫。',
     next2: '每台機器的下一個工作階段會取得它。執行中的工作階段不受影響。',
     next3: '你自己的技能資料夾不會被更動。',
     filesTitle: ({ count }) => `${count} 個檔案`,

@@ -2589,6 +2589,7 @@ const configJa: Shared_mcpPageTranslations.McpConfigTranslation = {
   folderPath: 'フォルダ',
   environment: '環境',
   environmentDescription: 'プログラムが読み取る値です。シークレットはエンドツーエンドで暗号化されたままで、マシン上でのみセッションに書き込まれます。',
+  environmentDescriptionPlain: 'プログラムが読み取る値です。シークレットはマシン上でのみセッションに書き込まれます。',
   addVariable: '変数を追加',
   address: 'アドレス',
   addressDescription: 'Happier の接続先です。すべてのマシンで同じものを使います。',

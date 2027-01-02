@@ -18,6 +18,7 @@ import {
   useDraftReachRules,
   WhereItsOnControl,
 } from '@/components/capabilities/where/WhereItsOnControl';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
@@ -93,6 +94,7 @@ export function SkillAddDetailBody(props: SkillAddDetailProps) {
 /** The skill detail's presentation over the admitted places supplied by its read owner. */
 export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ places: SkillAddDetailPlaces }>) {
   const { theme } = useUnistyles();
+  const encrypted = useAccountEncryptionMode() === 'e2ee';
   const { places } = props;
   const draftReach = useDraftReachRules('skill', props.initialWhere);
   const rules = props.savedRules ?? draftReach.rules;
@@ -252,7 +254,7 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
         <SectionContentRow>
           <View style={styles.steps}>
             {[
-              t('capabilities.skillAdd.detail.next1'),
+              t(encrypted ? 'capabilities.skillAdd.detail.next1' : 'capabilities.skillAdd.detail.next1Plain'),
               t('capabilities.skillAdd.detail.next2'),
               t('capabilities.skillAdd.detail.next3'),
             ].map((line, index) => (
