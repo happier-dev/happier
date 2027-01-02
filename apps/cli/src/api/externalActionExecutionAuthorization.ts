@@ -2516,11 +2516,20 @@ async function prepareOriginalAccountAction(
   const scopedDetachedMachineAction = directMachineRunOrReview && !scopedController && detachedMachine?.access?.sessionStart === 'scoped'
     && (!foreign || detachedMachine.accessClass !== 'full' || input.startsWithoutSignIn === true);
   const scopedDetachedRun = scopedDetachedMachineAction && isScopedDetachedRunActionIdV1(input.actionId);
+  const requestedParent = readRecord(input.input).sessionId;
+  // Reuse the installed publication this foreign delivery would read before mint.
+  const attachedReview = input.actionId === REVIEW_START_ACTION_ID_V1 && typeof requestedParent === 'string'
+    && foreign && !workflow && !scopedController && !input.startsWithoutSignIn && !automationCeiling
+    && !input.executeOnRequester && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token';
+  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview
+    || input.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && !workflow)
+    && input.serverIdentityId && foreign && machine?.access
+    ? await readInstalledMachine(machine) : undefined;
   const requestedRestrictedAttachedReview = foreign && !workflow && !scopedController && input.target.kind === 'machine'
-    && detachedMachine?.access?.sessionStart === 'scoped'
+    && discoveryInstallation?.access?.sessionStart === 'scoped'
     && input.credentials.credentialProvenance !== 'api_token' && !input.invocation?.reviewedParent
     && requestsRestrictedAttachedReviewStartV1({ actionId: input.actionId, input: input.input,
-      accessClass: detachedMachine.accessClass, accountEncryptionMode: mode.mode, credential: authentication.data.kind,
+      accessClass: discoveryInstallation.accessClass, accountEncryptionMode: mode.mode, credential: authentication.data.kind,
       authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority,
       caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
   const scopedReview = requestedRestrictedAttachedReview || scopedDetachedMachineAction && input.actionId === REVIEW_START_ACTION_ID_V1;
@@ -2536,7 +2545,6 @@ async function prepareOriginalAccountAction(
   const namedFollowUp = reviewRequest?.kind === 'follow_up' && Boolean(continuedDiscussionId);
   const reviewRun = mode.mode === 'e2ee' && (reviewRequest?.kind !== 'follow_up' || namedFollowUp) ? reviewRequest : null;
   const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : continuedDiscussionId;
-  const requestedParent = readRecord(input.input).sessionId;
   const requesterRunTeamCredential = foreign && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1
       && !workflow && !automationCeiling && !input.startsWithoutSignIn
     ? readRequesterRunTeamCredentialSelectionV1(input.input, input.target.kind === 'session'
@@ -2716,14 +2724,6 @@ async function prepareOriginalAccountAction(
     ? { ...runActionOrigin, reviewedChild: { actionId, role: actionId,
       inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
-  // Reuse the installed publication this foreign delivery would read before mint.
-  const attachedReview = input.actionId === REVIEW_START_ACTION_ID_V1 && typeof requestedParent === 'string'
-    && foreign && !workflow && !scopedController && !input.startsWithoutSignIn && !automationCeiling
-    && !input.executeOnRequester && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token';
-  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview
-    || actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && !workflow)
-    && input.serverIdentityId && foreign && machine?.access
-    ? await readInstalledMachine(machine) : undefined;
   const fullAttachedReview = attachedReview && bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
     accessClass: discoveryInstallation?.accessClass, credential: authentication.data.kind,
     authority: input.authority ?? input.invocation?.authority, caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
@@ -3004,7 +3004,8 @@ async function prepareOriginalAccountAction(
   }
   let plainDetachedNeedsRecipient = false;
   let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
-  if (mode.mode === 'plain' && receiverMachineId && detachedMachine
+  const scopedStartInstallation = requestedRestrictedAttachedReview ? discoveryInstallation : detachedMachine;
+  if (mode.mode === 'plain' && receiverMachineId && scopedStartInstallation
     && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
     try {
       const { readPlainDetachedStartProviderSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
@@ -3013,7 +3014,7 @@ async function prepareOriginalAccountAction(
       plainDetachedNeedsRecipient = foreign && selected.needsConnectedAccount;
       if (!plainDetachedNeedsRecipient) {
         plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
-          accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: detachedMachine.access?.custodian.accountId,
+          accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: scopedStartInstallation.access?.custodian.accountId,
           isCurrent, signal: input.signal }, selected, receiverMachineId);
       }
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
@@ -3340,7 +3341,10 @@ async function prepareOriginalAccountAction(
     const admittedPlainScopedDetachedRun = root.accountEncryptionMode === 'plain' && admittedScopedDetachedRun;
     if (resumesRun && root.restrictedTarget && !scopedDetachedRun && !admittedPlainScopedDetachedRun) return refuseActionOnSessionWithoutRequesterSignInV1();
     const { installationRecipient, ...signedAuthorization } = minted.authorization;
-    if ((scopedDetachedRun && !admittedScopedDetachedRun) || (scopedReview && !isScopedReviewStartBindingV1(root))
+    const admittedScopedReview = isScopedReviewStartBindingV1(root)
+      && (!requestedRestrictedAttachedReview || root.restrictedTarget === true);
+    if (requestedRestrictedAttachedReview && !admittedScopedReview) return refuseActionOnSessionWithoutRequesterSignInV1();
+    if ((scopedDetachedRun && !admittedScopedDetachedRun) || (scopedReview && !admittedScopedReview)
       || (encryptedScopedRun || scopedReview && encryptedReview) && !installationRecipient
       || (scopedDetachedMachineAction || admittedPlainScopedDetachedRun) && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
@@ -3490,8 +3494,7 @@ async function prepareOriginalAccountAction(
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
         const documentEdition = await readRestrictedReviewDocumentEdition(root, input.credentials, homeUrl, input.signal);
         restrictedReviewBirth = documentEdition ? { ...birth, documentEdition } : birth;
-        const admittedRestrictedAttachedReview = requestedRestrictedAttachedReview && root.restrictedTarget === true
-          && isScopedReviewStartBindingV1(root);
+        const admittedRestrictedAttachedReview = requestedRestrictedAttachedReview && admittedScopedReview;
         if (fullGuestReview || scopedReview || admittedRestrictedAttachedReview) {
           const { readInitialReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
           const choice = readInitialReviewEngineRunSelectionV1(startInput, { allowAttached: admittedRestrictedAttachedReview });

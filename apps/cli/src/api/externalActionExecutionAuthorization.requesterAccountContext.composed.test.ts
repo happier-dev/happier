@@ -831,6 +831,7 @@ it.each([
   { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'bob' },
   { surface: 'cli', enabled: true, accessClass: 'full', custodian: 'alice', attachedBeforeAccountWriteSwitch: true },
   { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'alice', attachedBeforeAccountWriteSwitch: true },
+  { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'alice', attachedBeforeAccountWriteSwitch: false },
 ] as const)('delivers $accessClass Review requester choices for $surface on $custodian’s Machine (enabled: $enabled, shared Pool: $sharedPool, engine only: $engineOnly, attached before write switch: $attachedBeforeAccountWriteSwitch, attached: $attached)', async ({ surface, enabled, accessClass, custodian, sharedPool, engineOnly, attachedBeforeAccountWriteSwitch, attached }) => {
   const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
   const { default: nacl } = await import('tweetnacl');
@@ -861,7 +862,7 @@ it.each([
     expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'lender-model', deliveryMode: 'brokered' } as const;
   const sessionId = 'c4cacf50-7d20-451b-b1b6-5d1a1539a924';
   const input = { ...(attached ? { sessionId, changeType: 'uncommitted', base: { kind: 'none' } }
-      : attachedBeforeAccountWriteSwitch ? { sessionId: 'shared-session' } : { target: { kind: 'detached' } }), scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex',
+      : attachedBeforeAccountWriteSwitch !== undefined ? { sessionId: 'shared-session' } : { target: { kind: 'detached' } }), scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex',
       ...(surface === 'cli' && !attached ? {
         ...(!engineOnly ? { runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } : {}),
         connectedServices: { v: 2, bindingsByServiceId: sharedPool ? {
@@ -5251,7 +5252,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const restrictedReview = await dispatch('review.start', { ...reviewInput, sessionId }, true, 'restricted');
     expect(restrictedReview.result).toMatchObject({ ok: false, effectAttempted: false,
       failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
-    expect(restrictedReview.events).toEqual([]);
+    // The device asks Home for scoped admission. An ordinary grant sends nothing to the computer.
+    expect(restrictedReview.events).toEqual(['home-authorized']);
     const restrictedRun = await dispatch('execution.run.start', { ...detachedRunInput, sessionId }, true, 'restricted');
     expect(restrictedRun.result).toMatchObject({ ok: false, effectAttempted: false,
       failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
