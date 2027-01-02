@@ -6,7 +6,7 @@ import {
   type SkillInstallPreviewV1,
   type SkillLibraryActionInputByIdV1,
 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionCapabilitiesSetOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { DEFAULT_CREATE_REACH_CHANGE_V1, type ReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import type { RegistrySkillContentRefV1 } from '@happier-dev/protocol/registries';
@@ -14,6 +14,7 @@ import { skillSourceIdentityV1 } from '@happier-dev/protocol/prompts/library/ski
 
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import { describeRegistrySourceStatus, readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readReachRulesAcknowledgment } from '@/sync/domains/capabilities/reach/reachRulesAcknowledgment';
 import { t } from '@/text';
 import { readSkillActionFailure, readSkillActionRefusal } from '../skillActionResult';
@@ -54,6 +55,7 @@ export type SkillInstallOutcome = SkillInstallEffects & (
       ok: false;
       error: string;
       errorMessage?: string;
+      failureCause?: ActionExecuteFailure['failureCause'];
       status?: RegistryFailureStatus;
       request: SkillInstallRequest;
       /** Re-read through the canonical held identity owner; used by the existing checklist and recovery notice. */
@@ -75,15 +77,18 @@ async function executeSkillInstall(
 }
 
 /** A failure keeps the registry's typed status when it has one ("Try again at 14:05"). */
-function failure(result: Readonly<{ errorCode?: string; error: string; details?: unknown }>) {
+function failure(result: Readonly<{ errorCode?: string; error: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }>) {
   const status = readRegistryFailureStatus(result.details);
   return { ok: false as const, error: result.errorCode ?? result.error,
-    ...(result.errorCode && result.errorCode !== result.error ? { errorMessage: result.error } : {}), ...(status ? { status } : {}) };
+    ...(result.errorCode && result.errorCode !== result.error ? { errorMessage: result.error } : {}),
+    ...(result.failureCause ? { failureCause: result.failureCause } : {}), ...(status ? { status } : {}) };
 }
 
+/** A person reads the App's sentence for a refusal, never its code. */
 export function describeSkillActionFailure(error: unknown): string {
-  const cause = readSkillActionFailure(error);
-  return cause.message === cause.code ? cause.code : `${cause.code}: ${cause.message}`;
+  const { code, message } = readSkillActionFailure(error);
+  const failureCause = error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined;
+  return resolveActionExecutionErrorMessage({ errorCode: code, error: message, failureCause }, t('common.requestFailed'));
 }
 
 /**
@@ -290,7 +295,7 @@ export async function retrySkillInstall(
 export function describeSkillInstallIncomplete(outcome: SkillInstallAcknowledgment): string {
   if (!outcome.ok && outcome.skillIds.length === 0) {
     return outcome.status ? describeRegistrySourceStatus(outcome.status)
-      : describeSkillActionFailure({ code: outcome.error, error: outcome.errorMessage ?? outcome.error });
+      : describeSkillActionFailure({ code: outcome.error, error: outcome.errorMessage ?? outcome.error, failureCause: outcome.failureCause });
   }
   const names = !outcome.ok ? outcome.previews?.filter(item => item.inLibrary === undefined
     && (!outcome.request.selectPaths || outcome.request.selectPaths.includes(item.path))).map(item => item.name) ?? []
@@ -299,6 +304,6 @@ export function describeSkillInstallIncomplete(outcome: SkillInstallAcknowledgme
     ? outcome.rulesMissing.length ? t('capabilities.skillAdd.partial.rules') : t('common.error')
     : names.length || !outcome.rulesMissing.length ? t('capabilities.skillAdd.partial.content', { names: names.join(', ') }) : t('capabilities.skillAdd.partial.rules');
   const causes = [...outcome.failures?.map(cause => describeSkillActionFailure({ code: cause.code, error: cause.message })) ?? [],
-    ...(!outcome.ok ? [describeSkillActionFailure({ code: outcome.error, error: outcome.errorMessage ?? outcome.error })] : [])];
+    ...(!outcome.ok ? [describeSkillActionFailure({ code: outcome.error, error: outcome.errorMessage ?? outcome.error, failureCause: outcome.failureCause })] : [])];
   return [label, ...new Set(causes)].join(' · ');
 }

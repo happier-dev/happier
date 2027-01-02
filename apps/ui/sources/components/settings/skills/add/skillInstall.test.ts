@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SkillsRulesSetOutputV1Schema } from '@happier-dev/protocol/actions/specs/capabilityRules';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { t } from '@/text';
 import type { ReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 
 import { createSkill, acknowledgeSkillActionResult, acknowledgeSkillCreation, installSkills, previewSkillInstall, retrySkillRules, retrySkillInstallRules, retrySkillInstall, describeSkillInstallIncomplete } from './skillInstall';
@@ -45,15 +47,23 @@ describe('installSkills (Add to library)', () => {
             incomplete: [{ skillId: 'skill-1', step: 'rules' }] });
         expect(outcome).toMatchObject({ skillIds: ['skill-1'], rulesMissing: ['skill-1'],
             failures: [{ skillId: 'skill-1', step: 'rules', code: 'forbidden', message: 'Rules request was refused' }] });
-        expect(describeSkillInstallIncomplete(outcome)).toContain('forbidden');
-        expect(describeSkillInstallIncomplete(outcome)).toContain('Rules request was refused');
+        expect(describeSkillInstallIncomplete(outcome)).toContain(t('errors.permissionDenied'));
+        expect(describeSkillInstallIncomplete(outcome)).not.toContain('forbidden');
         expect(calls.map(call => call.actionId)).toEqual(['skills.rules.set']);
         const sessionReceipt = { skillId: 'session-skill', incomplete: 'session_include' as const,
             inclusion: { ok: false as const, code: 'session_unavailable' as const } };
         const session = acknowledgeSkillCreation(sessionReceipt);
         expect(session).toMatchObject({ failures: [{ skillId: 'session-skill', step: 'session_include',
             code: 'session_unavailable', message: 'session_unavailable' }] });
-        expect(describeSkillInstallIncomplete(session)).toContain('session_unavailable');
+        expect(describeSkillInstallIncomplete(session)).toContain(t('common.requestFailed'));
+        expect(describeSkillInstallIncomplete(session)).not.toContain('session_unavailable');
+    });
+    it('says a lost connection in words and keeps a refusal\'s own sentence, without their codes', async () => {
+        const lost = home(() => ({ ok: false, ...normalizeActionExecutorThrownError(new TypeError('network error')) }));
+        const request = { source: POINTER, selectPaths: ['skills/grill-me'] };
+        expect(describeSkillInstallIncomplete(await installSkills(lost.execute, request))).toBe(t('errors.networkError'));
+        const refused = home(() => ({ ok: false, errorCode: 'skill_too_large', error: 'This skill is larger than the Home accepts.' }));
+        expect(describeSkillInstallIncomplete(await installSkills(refused.execute, request))).toBe('This skill is larger than the Home accepts.');
     });
     for (const missingRules of [false, true]) it(`retains and recovers the real batch owner's content failure without duplicating held content (missing rules: ${missingRules})`, async () => {
         const { createSkillInstallActionHarness } = await import('@/dev/testkit/harness/skillInstallActionHarness');

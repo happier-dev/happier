@@ -971,8 +971,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
                 : null
         : null;
     // A failure can arrive without its cause; a browser's "Failed to fetch" is still told by its text.
-    const fetchTransportFailed = fetchMessage !== null
-        && isFetchTransportFailure(fetchMessage, record instanceof TypeError || cause?.errorClass === 'TypeError');
+    const fetchTypeError = record instanceof TypeError || cause?.errorClass === 'TypeError';
+    // "network error" is Chrome's text for an answer cut off midway. The request was sent, so only its wording is shared
+    // with a failed fetch; the retry owner must not read it as never sent.
+    const fetchTransportFailed = fetchMessage !== null && (isFetchTransportFailure(fetchMessage, fetchTypeError)
+        || (fetchTypeError && fetchMessage.trim().toLowerCase() === 'network error'));
     if (isHomeUnreachableFailureCode(code)
         || (options?.transportTarget === 'home' && (fetchTransportFailed || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE))) {
         if (options?.retryIntent === 'send-question-answer') {

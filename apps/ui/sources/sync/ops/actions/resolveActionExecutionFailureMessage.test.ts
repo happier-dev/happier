@@ -940,7 +940,7 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.networkError'));
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
     });
-    it.each(['Failed to fetch', 'Load failed'])('uses shared network copy for %s and keeps typed refusals', error => {
+    it.each(['Failed to fetch', 'Load failed', 'network error'])('uses shared network copy for %s and keeps typed refusals', error => {
         const rejection = new TypeError(error);
         const failure = { ok: false as const, ...normalizeActionExecutorThrownError(rejection) };
         expect(resolveActionExecutionErrorMessage(rejection, 'fallback')).toBe(t('errors.networkError'));

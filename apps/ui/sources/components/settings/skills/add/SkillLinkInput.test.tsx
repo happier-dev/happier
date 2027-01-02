@@ -647,7 +647,8 @@ describe('controlled well-known Link preview', () => {
       return { ok: true, result: { items: [PREVIEW] } };
     };
     const { screen } = await renderLink(answer);
-    expect(screen.getTextContent()).toContain('registry_transport_disconnected');
+    expect(screen.getTextContent()).toContain(t('capabilities.skillAdd.link.failed'));
+    expect(screen.getTextContent()).not.toContain('registry_transport_disconnected');
     expect(screen.findByTestId('skills.add:primary')).toBeNull();
     unavailable = false;
     await screen.pressByTestIdAsync('link.find');

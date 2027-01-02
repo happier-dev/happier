@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { t } from '@/text';
 import { act, createMachineFixture, pressTestInstance, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
@@ -280,7 +281,7 @@ it.each(['refused', 'scan failed'] as const)('settles Found Add when %s', async 
         await vi.waitFor(() => expect(addButton()?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync(testId);
         if (scenario === 'refused') {
-            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), `forbidden: ${refusal}`));
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), t('errors.permissionDenied')));
             expect(addButton().props.disabled).toBe(false);
             expect(owner.artifacts.size).toBe(0);
             expect(scan).not.toHaveBeenCalled();
