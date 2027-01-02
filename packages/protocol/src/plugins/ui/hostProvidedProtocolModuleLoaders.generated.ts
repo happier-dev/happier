@@ -549,6 +549,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/specs/catalog': () => require('@happier-dev/protocol/actions/specs/catalog'),
     '@happier-dev/protocol/actions/specs/common': () => require('@happier-dev/protocol/actions/specs/common'),
     '@happier-dev/protocol/actions/specs/communityIndex': () => require('@happier-dev/protocol/actions/specs/communityIndex'),
+    '@happier-dev/protocol/actions/specs/computeProviderFields': () => require('@happier-dev/protocol/actions/specs/computeProviderFields'),
     '@happier-dev/protocol/actions/specs/computer': () => require('@happier-dev/protocol/actions/specs/computer'),
     '@happier-dev/protocol/actions/specs/connectedServices': () => require('@happier-dev/protocol/actions/specs/connectedServices'),
     '@happier-dev/protocol/actions/specs/context': () => require('@happier-dev/protocol/actions/specs/context'),
