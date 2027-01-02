@@ -7,6 +7,7 @@ import { Linking, Platform } from 'react-native';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -1517,11 +1518,13 @@ describe('Account Service certificate browser return', () => {
         answer = () => 'verified',
         refusal,
         refusalEndsWithPlain = false,
+        enrollment,
         entry,
     }: {
         answer?: () => 'verified' | 'offline' | 'another_service';
         refusal?: { status: number; error: string };
         refusalEndsWithPlain?: boolean;
+        enrollment?: ReturnType<typeof createDirectoryEnrollmentFixture>;
         entry?: object;
     } = {}) {
         const previousRequest = request.getMockImplementation()!;
@@ -1538,8 +1541,20 @@ describe('Account Service certificate browser return', () => {
                 } }));
             }
             if (url.pathname === '/v1/auth/entry' && entry) return json(entry);
+            if (enrollment && url.pathname === '/v1/account/encryption') return enrollment.request(init);
+            if (enrollment && url.pathname === '/v1/auth/challenge') return json({
+                challengeId: 'account-service-challenge', nonce: 'account-service-nonce',
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: target.endpoint, serverIdentityId: target.serverIdentityId },
+            });
             if (url.pathname === '/v1/auth/mtls/claim') {
-                const created = refusalEndsWithPlain && JSON.parse(String(init?.body)).provisionPlain === true;
+                const body = JSON.parse(String(init?.body));
+                if (enrollment && body.provisionE2ee === true) {
+                    if (!body.challengeId) return json({ success: true, pending: body.code });
+                    enrollment.created(body.publicKey);
+                    return json({ success: true, token });
+                }
+                const created = refusalEndsWithPlain && body.provisionPlain === true;
                 return refusal && !created ? json({ error: refusal.error }, refusal.status) : json({ success: true, token });
             }
             return json({}, 404);
@@ -1622,14 +1637,15 @@ describe('Account Service certificate browser return', () => {
         expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
     });
 
+    const certificate = (action: string, mode: string) => ({
+        kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
+    });
+
     it.each(['offers', 'refuses'] as const)('answers a certificate without an Account when the service %s creating one', async (creation) => {
         const choose = vi.mocked(Modal.alertAsync).mockImplementation(async (_title, _message, buttons) => {
             buttons?.find(({ text }) => text === 'welcome.chooseEncryptionPlain')?.onPress?.();
         });
         onTestFinished(() => { choose.mockReset(); });
-        const certificate = (action: string, mode: string) => ({
-            kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
-        });
         await beginReturn({
             refusal: { status: 403, error: 'keyed-authentication-required' }, refusalEndsWithPlain: true,
             entry: { v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions: [
@@ -1651,6 +1667,50 @@ describe('Account Service certificate browser return', () => {
             expect(choose).not.toHaveBeenCalled();
             expect(claimCalls()).toHaveLength(1);
         }
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+    });
+
+    it('creates an encrypted Account from the same browser sign-in and hands its recovery key to the next step', async () => {
+        const choose = vi.mocked(Modal.alertAsync).mockImplementation(async (_title, _message, buttons) => {
+            buttons?.find(({ text }) => text === 'welcome.chooseEncryptionEncrypted')?.onPress?.();
+        });
+        onTestFinished(() => { choose.mockReset(); });
+        const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+        vi.mocked(Modal.show).mockReset().mockImplementation(({ component, props }) => {
+            if (component === SecretKeyBackupModal) {
+                const { onSaved } = props as React.ComponentProps<typeof SecretKeyBackupModal>;
+                queueMicrotask(() => { void onSaved?.(); });
+            }
+            return 'recovery-key';
+        });
+        onTestFinished(() => { vi.mocked(Modal.show).mockReset(); });
+        token = createAccountTokenForTests('new-certificate-account');
+        const enrollment = createDirectoryEnrollmentFixture(target.serverIdentityId, 'new-certificate-account', token);
+        const pending = await beginReturn({
+            refusal: { status: 403, error: 'keyed-authentication-required' }, enrollment,
+            entry: { v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions: [
+                certificate('login', 'keyless'), certificate('provision', 'keyed'), certificate('provision', 'keyless'),
+            ] },
+        });
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard' })), { timeout: 5_000 });
+        expect(choose).toHaveBeenCalledOnce();
+
+        const claim = { purpose: 'account_directory', code: boundary.params.code, proof: pending.proof };
+        const bodies = claimCalls().map(([, init]) => JSON.parse(String(init?.body)));
+        expect(bodies).toEqual([
+            claim,
+            { ...claim, provisionE2ee: true },
+            expect.objectContaining({ ...claim, provisionE2ee: true, challengeId: 'account-service-challenge' }),
+        ]);
+        expect(bodies[2]).not.toHaveProperty('provisionPlain');
+        expect(enrollment.read()).not.toBeNull();
+
+        // The next page receives the key of exactly the Account that was created.
+        const recoveryKey = TokenStorage.readAccountDirectoryOAuthReturn({
+            ...target, intent: { kind: 'enter', target: { kind: 'automatic' } }, invokingSurface: '/setup/wizard',
+        })?.keyAuthSecret;
+        expect(recoveryKey && encodeBase64(deriveAccountSigningPublicKey(recoveryKey))).toBe(bodies[2].publicKey);
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toMatchObject({ token });
         expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
     });
 
