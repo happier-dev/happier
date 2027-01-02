@@ -1,5 +1,5 @@
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
-import { COMPUTE_PROVIDER_KEY_FIELD } from './computeProviderFields.js';
+import { COMPUTE_PROVIDER_KEY_FIELD, projectComputeProviderObservationInput } from './computeProviderFields.js';
 import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, TeamComputeProviderConnectInputV1Schema,
   TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema,
   TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
@@ -930,7 +930,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   homeDomainActionRow({
     id: TEAM_COMPUTE_ACTION_IDS_V1.connect, approval: { result: 'required' },
     title: 'Connect a Team compute provider', description: 'Check the key at the provider and add the provider to the Team.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    approvalInputCustody: 'live_only', projectObservationInput: projectComputeProviderObservationInput,
     safety: 'danger', changesAccount: true, sideEffectClass: 'danger',
     cliPath: ['teams', 'compute', 'providers', 'connect'], path: '/v1/teams/compute/providers/connect',
     inputSchema: TeamComputeProviderConnectInputV1Schema, outputSchema: TeamComputeReadV1Schema,
@@ -946,7 +946,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   homeDomainActionRow({
     id: TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, approval: { result: 'required' },
     title: 'Replace a Team compute provider key', description: 'Check the key at the provider and keep access to computers already there.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    approvalInputCustody: 'live_only', projectObservationInput: projectComputeProviderObservationInput,
     safety: 'danger', changesAccount: true, sideEffectClass: 'danger',
     cliPath: ['teams', 'compute', 'providers', 'key', 'replace'], path: '/v1/teams/compute/providers/key/replace',
     inputSchema: TeamComputeProviderKeyReplaceInputV1Schema, outputSchema: TeamComputeReadV1Schema,

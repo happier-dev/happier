@@ -1,7 +1,7 @@
 import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { projectAccountErasureHistory } from '../accountErasureHistory.js';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
-import { COMPUTE_PROVIDER_KEY_FIELD } from './computeProviderFields.js';
+import { COMPUTE_PROVIDER_KEY_FIELD, projectComputeProviderObservationInput } from './computeProviderFields.js';
 import { lazyActionSpecArray, type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import {
   HomeAccountDeleteResultV1Schema,
@@ -418,7 +418,7 @@ function createHomeComputeActionSpecs() {
   homeDomainActionRow({
     id: 'home.compute.providers.connect', approval: { result: 'required' },
     title: 'Connect a compute provider', description: 'Check a key at its provider and add the provider at the end of the start order.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key', 'configuration', 'brokerJob'),
+    approvalInputCustody: 'live_only', projectObservationInput: projectComputeProviderObservationInput,
     inputHints: { description: 'Check the key at the provider and let this Home make computers there.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('provider.pluginId', 'Provider plugin', { required: true }),
@@ -433,7 +433,7 @@ function createHomeComputeActionSpecs() {
   homeDomainActionRow({
     id: 'home.compute.providers.key.replace', approval: { result: 'required' },
     title: 'Replace a compute provider key', description: 'Check a new key at the provider, make sure it knows the computers already there, and use it from now on.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key', 'configuration', 'brokerJob'),
+    approvalInputCustody: 'live_only', projectObservationInput: projectComputeProviderObservationInput,
     inputHints: { description: 'Use a new key for this provider. It must belong to the same provider account.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('providerId', 'Provider ID', { required: true }),

@@ -396,6 +396,15 @@ describe('Home runtime Action parity', () => {
     expect(observation).not.toContain('private-bearer');
     expect(observation).not.toContain('private-continuation');
   });
+  it.each([
+    'home.compute.providers.connect', 'home.compute.providers.key.replace',
+    'teams.compute.providers.connect', 'teams.compute.providers.key.replace',
+  ] as const)('keeps the key, the provider settings and the signed job of %s out of what observers see', (actionId) => {
+    expect(getActionSpec(actionId).projectObservationInput?.({
+      expectedRevision: 1, providerId: 'e2b', key: 'private-key',
+      configuration: { endpoint: 'https://private.example.test' }, brokerJob: { sealed: 'private-job' },
+    })).toEqual({ expectedRevision: 1, providerId: 'e2b' });
+  });
   it('admits the canonical reference-only relay selection without a second provider identity', () => {
     const spec = getActionSpec('relay.access.configure');
     const config = { provider: { kind: 'builtin', id: 'lan' }, config: { url: 'https://relay.example.test' }, credentialRefs: [] };
