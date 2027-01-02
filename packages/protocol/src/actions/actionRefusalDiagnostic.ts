@@ -47,7 +47,7 @@ const EXECUTION_RUN_SEND_REFUSALS = {
 
 /** Why execution.run.send takes no message for this Session's Run, and what works instead. */
 export function refuseExecutionRunSendV1(reason: keyof typeof EXECUTION_RUN_SEND_REFUSALS) {
-  return { ok: false, errorCode: 'execution_run_invalid_action_input', error: describeExecutionRunSendRefusal(reason) } as const satisfies ActionExecuteResult;
+  return { ok: false, errorCode: 'execution_run_invalid_action_input', error: describeExecutionRunSendRefusal(reason), effectAttempted: false } as const satisfies ActionExecuteResult;
 }
 
 function describeExecutionRunSendRefusal(reason: keyof typeof EXECUTION_RUN_SEND_REFUSALS): string {

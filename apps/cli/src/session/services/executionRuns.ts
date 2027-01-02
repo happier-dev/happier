@@ -908,7 +908,7 @@ export async function sendExecutionRunMessage(
         });
     }
     const refusal = refuseExecutionRunSendV1('not_continuing');
-    return { ok: false, code: refusal.errorCode, message: refusal.error };
+    return { ok: false, code: refusal.errorCode, message: refusal.error, effectAttempted: refusal.effectAttempted };
 }
 
 export async function stopExecutionRun(

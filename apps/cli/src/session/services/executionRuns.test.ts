@@ -1966,6 +1966,7 @@ describe('execution run control fallback', () => {
             ok: false,
             code: 'execution_run_invalid_action_input',
             message: expect.stringContaining('session.message.send'),
+            effectAttempted: false,
         });
         expect(callSessionRpc).not.toHaveBeenCalled();
         expect(listExecutionRunMarkers).not.toHaveBeenCalled();

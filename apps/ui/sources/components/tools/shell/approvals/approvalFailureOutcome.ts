@@ -1,4 +1,5 @@
 import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1 } from '@happier-dev/deployments/contracts/v1';
+import { isExecutionRunSendRefusalMessageV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentConnectionPermissionRemedy, readDeploymentRefusalRecovery } from '@/components/projects/deployments/deploymentPresentation';
@@ -484,7 +485,10 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
                 : machineShareReason ?? readSecondOpinionRecovery(approval, failure, machineName)
-                    ?? readSessionStartCopyRefusal(approval, failure) ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
+                    ?? readSessionStartCopyRefusal(approval, failure)
+                    // The sentence is the Agent's instruction; the person reads what its tool row says, too.
+                    ?? (isExecutionRunSendRefusalMessageV1(failure.error) ? t('toolView.actionOutcome.cause.agentToldWhatInstead') : null)
+                    ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,
         code: presented.code,
         technicalDetails,

@@ -11,6 +11,7 @@ import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happie
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { projectDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -191,6 +192,43 @@ it('says cancelled approved work stopped before it finished, wherever its record
     const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));
     expect(outcome).toMatchObject({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
+});
+
+describe('approved message to a Run', () => {
+    const settled = (answer: Parameters<typeof projectApprovalExecutionFailureV2>[0]['failure']) => {
+        const open = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: 'source' },
+            requestedSurface: 'agent', actionId: 'execution.run.send',
+            actionArgs: { sessionId: 'source', runId: 'run-1', message: 'Go on', resume: true }, summary: 'Message a Run',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+                serverId: 'home', sessionId: 'source', actionId: 'execution.run.send', requestId: 'send' },
+        });
+        const request = ApprovalRequestV2Schema.parse({ ...open, status: 'failed', updatedAtMs: 3, decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: projectApprovalExecutionFailureV2({ request: open, failure: answer, executedAtMs: 3 }) });
+        const failure = readApprovalExecutionFailure(request);
+        if (!failure) throw new Error('Missing refused send');
+        return { status: resolveApprovalDisplayStatus(request), outcome: presentApprovalFailureOutcome(request, failure) };
+    };
+
+    it.each(['finished', 'working', 'waiting', 'closed', 'not_continuing'] as const)('says it did not run and that nothing was sent when the Run takes none (%s)', (reason) => {
+        const refusal = refuseExecutionRunSendV1(reason);
+        const { status, outcome } = settled(refusal);
+        expect(status).toBe('not_run');
+        expect(outcome.headline).toMatch(/^Not run: /);
+        expect(outcome.reason).toBe(t('toolView.actionOutcome.cause.agentToldWhatInstead'));
+        // What the Agent was told stays in Technical details.
+        expect(outcome.technicalDetails.map(line => line.value)).toContain(refusal.error);
+    });
+
+    it('keeps another refused input and a real abort as they are', () => {
+        for (const code of ['execution_run_invalid_action_input', 'cancelled']) {
+            const { status, outcome } = settled({ ok: false, errorCode: code, error: code });
+            expect(status).toBe('failed');
+            expect(outcome.headline).not.toMatch(/^Not run: /);
+            expect(outcome.reason).not.toBe(t('toolView.actionOutcome.cause.agentToldWhatInstead'));
+        }
+        expect(settled({ ok: false, errorCode: 'cancelled', error: 'cancelled' }).outcome.reason).toBe(t('approvals.failureUnworded'));
+    });
 });
 
 it.each([
