@@ -490,6 +490,7 @@ function createTriagePlugin(): TriagePlugin {
         // The UI press supplies intent; explicit Ask remains with the shared gate.
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
+        sessionTarget: { field: 'destination.sessionId', cardinality: 'one' },
         // Selected review-workspace preparation remains in this invocation
         // while its native child waits for approval.
         operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,

@@ -1,11 +1,12 @@
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, settleSessionInputRequest, SessionInputAdmissionReceiptV1Schema, SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { deliverSessionInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageComposerEntryIdentityValueV1Schema } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageComposerEntryIdentityValueV1Schema } from '@happier-dev/triage-protocol/v1';
 import { UserMessageSchema } from '@/api/types';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
@@ -89,6 +90,7 @@ import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActi
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -242,12 +244,12 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from 
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/registries/formats/fixtures/acpRegistryV1Fixture';
 
-// Design's edits run from its plugin's Account runtime, which a plain source copy has not built. The first test that reads
-// the bundled plugins keeps what it found for the whole process, so it is built before any of them.
+// Designs and Triage run their Actions in the bundled Account runtime. Prepare those artifacts
+// before the first read caches the bundled declarations for this process.
 beforeAll(async () => {
   const { prepareSourceCliPluginUiArtifacts } = await import('../../../scripts/prepareSourcePluginUiArtifacts.mjs');
   expect(await prepareSourceCliPluginUiArtifacts({ repoRoot: resolve(import.meta.dirname, '../../../../..'),
-    workspaceNames: ['plugins-design'] })).toMatchObject({ pluginFailures: [] });
+    workspaceNames: ['plugins-design', 'plugins-triage'] })).toMatchObject({ pluginFailures: [] });
 }, 180_000);
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
@@ -3824,7 +3826,315 @@ it("keeps the Home and computer for an encrypted guest's database catalogue Ask"
   });
 }, 180_000);
 
-async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof openHome>[4]) {
+it("reaches somebody else's Bot with the same right as a plain message", async () => {
+  const fixture = await openHome(undefined, false, false, true);
+  const botOwner = await addGuest(fixture, 'plain', 'admin');
+  const { home, serverId } = fixture;
+  const headers = (token: string) => ({
+    Authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+  });
+  const a = headers(home.token);
+  const b = headers(botOwner.credentials.token);
+  const metadata = { ...createTestMetadata({ machineId: botOwner.machineId, path: home.baseDir,
+    homeDir: home.baseDir, permissionMode: 'default' }), summary: { text: 'Market Bot', updatedAt: 1 }, bot: { kind: 'bot' as const } };
+  const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+  if (!ownerMetadata.ok) throw new Error(JSON.stringify(ownerMetadata));
+  const bot = await axios.post<{ session: { id: string } }>(`${home.baseUrl}/v1/sessions`, {
+    tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+    sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata })) },
+    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
+  }, { headers: headers(botOwner.machineToken) });
+  const sessionId = bot.data.session.id;
+  await connectComputer(fixture, { ...botOwner, token: botOwner.machineToken });
+  await runSession(fixture, { token: botOwner.machineToken, sessionId, machineId: botOwner.machineId });
+  await makeShareEligibleForTest(botOwner.accountId, home.accountId);
+
+  const share = (accessLevel: 'view' | 'edit') => axios.post(`${home.baseUrl}/v2/sessions/access-grants/set`, {
+    sessionId, subject: { kind: 'account', accountId: home.accountId }, accessLevel, canApprovePermissions: false,
+  }, { headers: b });
+  const plainSend = () => axios.post(`${home.baseUrl}/v2/sessions/${sessionId}/pending`, {
+    localId: randomUUID(), messageRole: 'user', usageTimingV1: null, requestedAction: { v: 1, kind: 'enqueue' },
+    content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+      text: 'Good morning', admission: buildTrustedHostSessionInputAdmissionV1('ui'),
+    }) },
+  }, { headers: a, validateStatus: () => true });
+
+  await share('edit');
+  const visible = await axios.get(`${home.baseUrl}/v2/sessions/${sessionId}`, { headers: a });
+  expect(visible.data.session).not.toHaveProperty('computerMachineBinding');
+  expect((await plainSend()).data).toMatchObject({ didWrite: true });
+  const { sendSessionMessage } = await import('../../session/services/sendSessionMessage');
+  const { buildPluginSessionInputAdmissionV1 } = await import('../../session/services/sessionInputAdmissionIdentity');
+  const person: StoredCredentials = { token: home.token, encryption: null, credentialProvenance: 'stored_session' };
+  const installed = openInstalledMachine(fixture);
+  const send = (confirmed: boolean) => {
+    const claimSend = createConfirmedSessionSendClaimV1({ serverId, sessionId }, (a, b) => a === b);
+    const presentUserSessionSend = confirmed ? claimSend('session.message.send', { sessionId }, serverId) : undefined;
+    return runWithServerHttpBaseUrl(home.baseUrl, () => sendSessionMessage({
+      credentials: person, idOrPrefix: sessionId, serverId, expectedSessionAddress: { sessionId, serverId },
+      message: 'Please check the olive prices', wait: false, timeoutMs: 10_000, executionAuthority: 'present_user',
+      ...(presentUserSessionSend ? { presentUserSessionSend } : {}),
+      machineAdmissionTransport: (request, options) => installed.machine.enqueueSessionPendingByMachine(request, options),
+      inputAdmission: buildPluginSessionInputAdmissionV1({
+        caller: { kind: 'plugin', pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+          contributionLocalId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 }, surface: 'ui',
+      }),
+    }));
+  };
+  expect(await send(false)).toMatchObject({ ok: false, admissionResult: { status: 'rejected',
+    code: 'session_input_target_unavailable', failureCause: { phase: 'session.message.machine_target' } } });
+  const result = await send(true);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, sessionId, admissionResult: { status: 'accepted' } });
+  const pending = () => db.sessionPendingMessage.count({ where: { sessionId } });
+  expect(await pending()).toBe(2);
+
+  await share('view');
+  expect((await plainSend()).status).toBe(403);
+  expect(await send(true)).toMatchObject({ ok: false, admissionResult: { status: 'rejected', code: 'session_access_forbidden' } });
+  expect(await pending()).toBe(2);
+}, 180_000);
+
+it.each(['shared', 'own'] as const)('starts and retries a saved Plan Task in the %s Bot', async ownership => {
+  const { fixture, guest, triage, runtime } = await openOutsideIssueTriage(undefined, { connectSendingComputer: true });
+  const { home, serverId, features } = fixture;
+  const headers = (token: string) => ({
+    Authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+  });
+  const a = headers(home.token);
+  const own = ownership === 'own';
+  const botOwner = own ? { accountId: home.accountId, machineId: home.machineId, machineToken: home.daemonToken } : guest;
+  const b = headers(own ? home.token : guest.credentials.token);
+  const metadata = { ...createTestMetadata({ machineId: botOwner.machineId, path: home.baseDir,
+    homeDir: home.baseDir, permissionMode: 'default' }), summary: { text: 'Market Bot', updatedAt: 1 }, bot: { kind: 'bot' as const } };
+  const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+  if (!ownerMetadata.ok) throw new Error(JSON.stringify(ownerMetadata));
+  const bot = await axios.post<{ session: { id: string } }>(`${home.baseUrl}/v1/sessions`, {
+    tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+    sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata })) },
+    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
+  }, { headers: headers(botOwner.machineToken) });
+  const sessionId = bot.data.session.id;
+  if (!own) await connectComputer(fixture, { ...guest, token: guest.machineToken });
+  await runSession(fixture, { token: botOwner.machineToken, sessionId, machineId: botOwner.machineId });
+  if (!own) await makeShareEligibleForTest(botOwner.accountId, home.accountId);
+
+  const settings = normalizeActionsSettingsV1({
+    v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {},
+    approvalWaivedSurfaces: {
+      [ACTION_INVOKE_ACTION_ID_V1]: ['ui'],
+      [formatQualifiedPluginActionId(triage)]: ['ui', 'plugin'],
+      'session.message.send': ['plugin'],
+    },
+  });
+  const person: StoredCredentials = { token: home.token, encryption: null, credentialProvenance: 'stored_session' };
+  const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: person }));
+  await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version,
+    content: sealAccountSettingsV2RawContent({ writePolicy, credentials: person, envelopeKind: 'plain', randomBytes,
+      raw: { actionsSettingsV1: settings } }),
+  }, { headers: a });
+  const { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const cli = createCliActionExecutorFromCredentials({ credentials: person, serverId, readCredentials: async () => person,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
+  const { createCliActionExecutorHarness } = await import('@/session/actions/createCliActionExecutorHarness');
+  const { mintExternalActionExecutionAuthorization } = await import('@/api/externalActionExecutionAuthorization');
+  const { signExternalActionApprovalInputV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const invoke = createCommittedContributedActionInvoker({
+    acquireRuntimeRegistryLease: () => runtime.controller.acquireRuntimeRegistry(),
+    daemonHoldsApprovalWaiter: true,
+    requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
+  });
+  const root = createCliActionExecutorHarness({
+    token: person.token, credentials: person, admittedAccountEncryptionMode: 'plain', ctx: null, sessionId: 'cli-global',
+    externalActionMachineRequestPrivateKey: home.keys.secretKey, externalActionMachineInstallationId: home.installationId,
+    serverId, serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId,
+    resolveServerFeaturesSnapshot: () => features,
+  }, {
+    listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(runtime.registry, selection),
+    invokeContributedAction: request => {
+      expect(request.context.actionRequestAttributionV1).toMatchObject({
+        requestRef: request.context.actionRequestId, requester: { accountId: home.accountId, serverId: home.serverId },
+        persona: { sessionId, serverId: home.serverId }, origin: null,
+      });
+      return invoke(request);
+    },
+  }).executor;
+  const createTask = async () => {
+    const created = await runWithServerHttpBaseUrl(home.baseUrl, () => cli.execute('tasks.internal.create',
+      { fields: { title: 'Check the olive prices' } }, {
+        surface: 'cli', authority: 'present_user', serverId, runtimeAccountId: home.accountId, actionCaller: { kind: 'host' },
+      }));
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const task = InternalTaskMutationOutputSchema.parse(created.result);
+    if (task.status !== 'applied') throw new Error(JSON.stringify(task));
+    expect(task.scope.accountId).toBe(home.accountId);
+    return { ownerAccountId: home.accountId, taskId: task.todo.id };
+  };
+  const readTask = async (taskAddress: Awaited<ReturnType<typeof createTask>>) => {
+    const path = bindTaskResourcePathV1(taskAddress);
+    const resource = TaskResourceV1Schema.parse((await axios.get(`${home.baseUrl}${path}`, { headers: a })).data);
+    expect(resource).toMatchObject(taskAddress);
+    if (resource.content.t !== 'plain') throw new Error('Expected a plain Task');
+    return { ...TodoItemV1StoredSchema.parse(resource.content.v), version: resource.version };
+  };
+  const preparePress = async (taskAddress: Awaited<ReturnType<typeof createTask>>, deliveryKey: string) => {
+    const { version, title, id } = await readTask(taskAddress);
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, home.accountId) };
+    const sourceInstanceId = INTERNAL_TASK_SOURCE_INSTANCE_ID_V1;
+    const display = { locator: { v: 1 as const, displayPath: title, routingToken: id }, scopeLabel: 'Happier tasks', title };
+    const parsed = TriageStartEntrySessionInputV1Schema.safeParse({
+      v: 1, workspaceMode: 'reference_only', entryRef, sourceInstanceId, display,
+      destination: { kind: 'existing', serverId, sessionId },
+      take: { expectedVersion: version }, takeKey: deliveryKey,
+      delivery: { kind: 'send', configuredText: true, idempotencyKey: deliveryKey, returnResult: true,
+        attachments: own ? [] : [{ entryRef, sourceInstanceId, display, title }] },
+      finalOpen: 'suppressed',
+    });
+    if (!parsed.success) throw new Error(JSON.stringify(parsed.error.issues));
+    return parsed.data;
+  };
+  const press = async (taskAddress: Awaited<ReturnType<typeof createTask>>, deliveryKey: string) => {
+    const input = { action: triage, input: await preparePress(taskAddress, deliveryKey) };
+    const requestId = randomUUID();
+    const actionId = ACTION_INVOKE_ACTION_ID_V1;
+    const target = { kind: 'machine' as const, machineId: home.machineId };
+    const authorization = await mintExternalActionExecutionAuthorization({ actionId,
+      envelope: { v: 1, requestId, target, input }, machineId: home.machineId,
+      serverHttpBaseUrl: home.baseUrl, pat: person.token, authorityCeiling: null });
+    if (!authorization.ok) throw new Error(JSON.stringify(authorization));
+    const requester = await opensOwnRequests({ ...fixture, ownerCredentials: person }, home.machineId)({
+      authorization: authorization.authorization,
+    });
+    if (!requester) throw new Error('Requester custody was refused');
+    try {
+      const context = bindPresentUserActionConfirmationV1(actionId, input, {
+        surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
+        runtimeAccountId: home.accountId, serverId, serverIdentityId: home.serverId,
+        executionRunTargetMachineId: home.machineId, actionRequestId: requestId, externalActionTarget: target, actionsSettings: settings,
+        signExternalActionApprovalInput: signingInput => signExternalActionApprovalInputV1({
+          ...signingInput, authorizationToken: requester.authorization.token, privateKey: home.keys.secretKey,
+        }),
+        externalActionExecutionAuthorization: requester.authorization,
+      });
+      return await runWithServerHttpBaseUrl(home.baseUrl, () => root.execute(actionId, input, context));
+    } finally {
+      await requester.dispose();
+    }
+  };
+  const share = (accessLevel: 'view' | 'edit') => axios.post(`${home.baseUrl}/v2/sessions/access-grants/set`, {
+    sessionId, subject: { kind: 'account', accountId: home.accountId }, accessLevel, canApprovePermissions: false,
+  }, { headers: b });
+  const plainSend = () => axios.post(`${home.baseUrl}/v2/sessions/${sessionId}/pending`, {
+    localId: randomUUID(), messageRole: 'user', usageTimingV1: null, requestedAction: { v: 1, kind: 'enqueue' },
+    content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+      text: 'Good morning', admission: buildTrustedHostSessionInputAdmissionV1('ui'),
+    }) },
+  }, { headers: a, validateStatus: () => true });
+
+  if (own) {
+    const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+    const task = await createTask();
+    const existing = await preparePress(task, randomUUID());
+    const input = TriageStartEntrySessionInputV1Schema.parse({ ...existing, destination: {
+      kind: 'new', creationKey: randomUUID(),
+      spawn: { executionTarget: { serverId, machineId: home.machineId },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      materialization: { kind: 'referenceOnly', directory: home.baseDir },
+    } });
+    const sessionCount = await db.session.count({ where: { accountId: home.accountId } });
+    const credentialId = randomUUID();
+    const scoped = await runWithServerHttpBaseUrl(home.baseUrl, () => root.execute(ACTION_INVOKE_ACTION_ID_V1,
+      { action: triage, input }, {
+        surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+        serverId, serverIdentityId: home.serverId, runtimeAccountId: home.accountId, defaultSessionId: sessionId,
+        externalActionTarget: { kind: 'session', sessionId },
+        externalActionCredential: { accountId: home.accountId, principalId: credentialId, credentialId, grant: {
+          ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [formatQualifiedPluginActionId(triage)] },
+          targets: { sessions: [sessionId], machines: [] },
+        } },
+      }));
+    expect(scoped, JSON.stringify(scoped)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      details: { reason: 'target_required' } });
+    expect(await db.session.count({ where: { accountId: home.accountId } })).toBe(sessionCount);
+    expect(await readTask(task)).toMatchObject({ state: 'unstarted' });
+  } else {
+    await share('edit');
+    const visible = await axios.get(`${home.baseUrl}/v2/sessions/${sessionId}`, { headers: a });
+    expect(visible.data.session).not.toHaveProperty('computerMachineBinding');
+  }
+  const taskAddress = await createTask();
+  const key = randomUUID();
+  const started = await press(taskAddress, key);
+  expect(started, JSON.stringify({ started, refused: fixture.refused })).toMatchObject({ ok: true, result: {
+    sessionId, delivery: 'accepted',
+  } });
+  expect(await readTask(taskAddress)).toMatchObject({ state: 'started', attemptBinding: { sessionId } });
+  const pending = await db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId } });
+  if (!own) expect(pending.authorAccountId).toBe(home.accountId);
+  await deliver(pending);
+
+  const repeated = await press(taskAddress, key);
+  expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, result: {
+    sessionId, delivery: 'alreadyAccepted',
+  } });
+  const sent = () => db.sessionMessage.findMany({ where: { sessionId, localId: pending.localId } });
+  expect(await sent()).toHaveLength(1);
+  if (!own) expect(await sent()).toMatchObject([{ authorAccountId: home.accountId }]);
+  expect(await db.sessionPendingMessage.count({ where: { sessionId, status: 'queued' } })).toBe(0);
+
+  if (!own) {
+    await share('view');
+    expect((await plainSend()).status).toBe(403);
+    const viewTaskAddress = await createTask();
+    const refused = await press(viewTaskAddress, randomUUID());
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: true, result: { delivery: 'rejected',
+      deliveryResult: { status: 'rejected', code: 'session_access_forbidden' },
+    } });
+    const { describeTriageEntrySessionPhaseV1 } = await import('../../../../../packages/plugins/triage/src/ui/header/sessionStartOutcome');
+    expect(describeTriageEntrySessionPhaseV1({ kind: 'settled',
+      result: TriageStartEntrySessionResultV1Schema.parse(refused.ok ? refused.result : null),
+    })).toMatchObject({ labelKey: 'plugins.triage.surface.session.refusedNoAccess', failureCode: 'session_access_forbidden' });
+    const rolledBack = await readTask(viewTaskAddress);
+    expect(rolledBack).toMatchObject({ state: 'unstarted' });
+    expect(rolledBack).not.toHaveProperty('attemptBinding');
+    expect(await db.sessionPendingMessage.count({ where: { sessionId, status: 'queued' } })).toBe(0);
+  }
+
+  async function deliver(pending: { localId: string; content: unknown; inputAdmissionReceipt: unknown }) {
+    const { localId } = pending;
+    const context = { sessionId, localId, actorUserId: botOwner.accountId,
+      publisherAuthority: { sessionId, accountId: botOwner.accountId, machineId: botOwner.machineId,
+        committedFence: (await readRow(sessionId)).lastActiveAt } };
+    expect(await materializeNextPendingMessage({ ...context, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+      .toMatchObject({ ok: true, didMaterialize: true });
+    const content = SessionStoredMessageContentSchema.parse(pending.content);
+    if (content.t !== 'plain') throw new Error('Expected plain Bot input');
+    const record = z.record(z.string(), z.unknown());
+    const payload = record.parse(content.v);
+    const meta = record.parse(payload.meta);
+    const request = readSessionInputRequest(meta, 'stored');
+    if (!request) throw new Error('The Bot input has no admission request');
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse(pending.inputAdmissionReceipt);
+    const authority = settleSessionInputRequest({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    const finalContent = { t: 'plain' as const, v: {
+      ...payload, meta: projectSettledSessionInputMeta({ meta, request, authority, inputAdmissionReceipt }),
+    } };
+    const admitted = await settlePendingInputAdmission({ ...context, decision: { kind: 'admit', finalContent } });
+    expect(admitted).toMatchObject({ ok: true, result: { status: expect.stringMatching(/^(accepted|alreadyAccepted)$/) } });
+    const { seq } = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+    const turnId = randomUUID();
+    const authentication = createPresentUserSessionAccessAuthentication();
+    const turn = (mutation: Record<string, unknown>) => applySessionTurnMutation({ actorUserId: botOwner.accountId, authentication,
+      mutation: SessionTurnMutationV1Schema.parse({ v: 1, sessionId, turnId, mutationId: randomUUID(), observedAt: Date.now(), ...mutation }) });
+    expect(await turn({ action: 'begin', startingInputId: localId, transcriptAnchors: { userMessageSeqs: [seq] } })).toMatchObject({ ok: true });
+    const acceptedTurn = { kind: 'newTurn' as const, turnId };
+    expect(await resolveAcceptedPendingDelivery({ ...context, acceptedTurn,
+      acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: Date.now(), delivery: acceptedTurn } },
+    })).toMatchObject({ ok: true, didResolve: true });
+  }
+}, 180_000);
+
+async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof openHome>[4], options?: { connectSendingComputer: true }) {
   const fixture = await openHome(undefined, false, false, true, observeWorkflowStorage, true);
   const guest = await addGuest(fixture, 'plain', 'admin', observeWorkflowStorage ? 'full' : undefined);
   const { home } = fixture;
@@ -3879,6 +4189,14 @@ async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof
         get: operations.get.bind('get') }, surfaces: { detail: { renderer: 'detail' } },
     }) } } },
   });
+  const machineAdmissionTransport = options?.connectSendingComputer ? await (async () => {
+    const installed = openInstalledMachine(fixture);
+    const socket = await connectComputer(fixture, { token: home.daemonToken, machineId: home.machineId,
+      accountId: home.accountId, installationId: home.installationId, installation: home.keys });
+    installed.machine['socket'] = socket;
+    await publishMachineOperationProtocolCapabilitiesOnSocket({ socket, machineId: home.machineId, capabilities: computerRuns });
+    return installed.machine.enqueueSessionPendingByMachine.bind(installed.machine);
+  })() : undefined;
   const triageFiles: Record<string, string | Uint8Array> = {
     [requireDaemonEntrypoint(TRIAGE_PLUGIN.manifest)]: 'export function activate() {}',
   };
@@ -3897,6 +4215,8 @@ async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof
       }));
     },
     runtimeOptions: { resolveCurrentMachineId: () => home.machineId,
+      ...(machineAdmissionTransport ? { machineAdmissionTransport,
+        externalActionHomeBinding: { serverId: fixture.serverId, serverIdentityId: home.serverId } } : {}),
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }),
       accountStorageDependencies: { readCredentials: async () => fixture.ownerCredentials, resolveBaseUrl: () => home.baseUrl },
     }, plugins: [
@@ -3914,7 +4234,7 @@ async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof
   const claimWriters = (body: PluginAvailabilityCollectionWritersClaimActionInputV1) =>
     fetch(new URL(claimPath, home.baseUrl), {
       method: 'POST',
-      headers: { Authorization: `Bearer ${guest.credentials.token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${options?.connectSendingComputer ? home.token : guest.credentials.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
   let claim = await claimWriters({ pluginId: triageManifest.id, manifestDigestSha256: computePluginManifestDigestV2(triageManifest) });
@@ -3929,7 +4249,7 @@ async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof
     pluginId: triageManifest.id,
   });
 
-  return { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads };
+  return { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads, runtime };
 }
 
 it("takes an outside issue for a guest Agent and gives it back when attachment preparation is refused", async () => {

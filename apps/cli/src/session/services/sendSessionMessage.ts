@@ -384,6 +384,8 @@ type SendSessionMessageParams = Readonly<{
   callerSessionId?: string;
   /** Captured Action authority; automatic callers cannot clear a person's Stop. */
   executionAuthority?: import('@happier-dev/protocol').ActionExecutorContext['authority'];
+  /** The exact Session named by a confirmed UI press, supplied only by the host. */
+  presentUserSessionSend?: string;
   /** The authenticated requester of a mounted UI Action, supplied only by the host. */
   mountedUiInputRequester?: ActionRequestRequesterV1;
   /** The Session's computer runs it without this sign-in, so the input waits at the Home, where that computer takes it. */
@@ -2103,15 +2105,27 @@ export async function sendSessionMessage(
   }
   const waitsAtHome = params.waitsAtHome || (sessionRole === 'recipient' && executionRunRecipient === undefined
     && isOwnHomeMcpSessionSendV1(params.callerInputAuthorization?.binding));
-  const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
+  // Home can admit the person's Send to a shared Session without exposing its computer.
+  const confirmedSharedAdmission = sessionRole === 'recipient' && params.presentUserSessionSend === sessionId
+    && !params.callerInputAuthorization && executionRunRecipient === undefined
+    && sourceRequest?.v === 1 && sourceRequest.producer === 'pluginSession'
+    ? buildTrustedHostSessionInputAdmissionV1('ui') : null;
+  const accountPendingRequest = confirmedSharedAdmission && sourceRequest?.v === 1
+    ? { ...sourceRequest, producer: confirmedSharedAdmission.request.producer, caller: confirmedSharedAdmission.request.caller }
+    : protectedAdmission?.request;
+  const usesAccountPending = accountPendingRequest?.v === 1 && accountPendingRequest.caller?.kind === 'host'
     && (waitsAtHome || !params.targetMachineId
       && (agentRequest !== null || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization))
     && supportsAccountPendingForCliSessionInput({
-      request: protectedAdmission.request, wait: params.wait, recipient: executionRunRecipient,
+      request: accountPendingRequest, wait: params.wait, recipient: executionRunRecipient,
+      ...(confirmedSharedAdmission ? { preparesComposerAttachments: true as const } : {}),
       ...(waitsAtHome ? {}
         : { cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) } }),
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
+  if (usesAccountPending && confirmedSharedAdmission && accountPendingRequest) {
+    protectedAdmission = { provenance: confirmedSharedAdmission.provenance, request: accountPendingRequest };
+  }
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
   if (peerReturnSource && (!usesSharedAccountPending || !params.resolveAuthorizationHeaders)) {
     return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_unauthorized' } };

@@ -281,12 +281,23 @@ export function createCliMessageActionDeps(
           })
         : undefined;
       const [{ readAgentRequestToSharedSession, buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2, isOwnHomeMcpSessionSendV1 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody, isOriginalSessionInputAccountActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@happier-dev/protocol/actions/externalActionBindingAuthority"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
+      // A child Send may spend its own Account's consent after a confirmed press.
+      const callerRoot = context?.externalActionExecutionAuthorization;
+      const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
+        && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
+      const confirmedPluginSend = pluginCaller && context?.presentUserSessionSend === sessionId && !inputRoot
+        && context.expectedSessionAddress?.sessionId === sessionId;
+      const pressAttribution = context?.actionRequestAttributionV1;
+      // The sending Account's confirmed press has a stable input identity of its own.
+      const ownConfirmedPress = confirmedPluginSend && pressAttribution?.origin === null
+        && pressAttribution.requester?.accountId === readAccountIdFromToken(credentials.token)
+        && pressAttribution.requester?.serverId === (context?.serverIdentityId ?? params.serverIdentityId);
       const pluginInputAdmission = pluginCaller
         ? buildPluginSessionInputAdmissionV1({
             caller: pluginCaller,
             surface: callerSurface,
             ...(source ? { source } : {}),
-            ...(context?.actionRequestAttributionV1 ? { actionRequestAttributionV1: context.actionRequestAttributionV1 } : {}),
+            ...(pressAttribution && !ownConfirmedPress ? { actionRequestAttributionV1: pressAttribution } : {}),
           })
         : undefined;
       const admittedCaller = sessionInputSource && actionCaller?.kind === 'session'
@@ -386,6 +397,8 @@ export function createCliMessageActionDeps(
         });
       };
 
+      const isConfirmedSharedSend = (transport: ResolvedSessionTransport) =>
+        confirmedPluginSend && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient';
       const requesterAccountId = context?.externalActionExecutionAuthorization?.binding.accountId
         ?? context?.runtimeAccountId ?? readAccountIdFromToken(credentials.token) ?? '';
       const hasTriageEntryAttachment = pluginCaller !== null && attachments?.some((attachment) => (
@@ -410,16 +423,16 @@ export function createCliMessageActionDeps(
           ...(signal ? { signal } : {}),
         }));
       };
-      let lentAttachmentDestination: boolean | undefined;
-      if (hasTriageEntryAttachment && canRouteOriginalAccountInput && !params.machineAdmissionTransport) {
+      let requesterSideDestination: boolean | undefined;
+      if ((hasTriageEntryAttachment || confirmedPluginSend) && canRouteOriginalAccountInput && !params.machineAdmissionTransport) {
         const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
-        if (transport.ok) lentAttachmentDestination = await isLentAttachmentDestination(transport);
+        if (transport.ok) requesterSideDestination = isConfirmedSharedSend(transport) || await isLentAttachmentDestination(transport);
       }
 
       const needsMcpInputRelay = callerSurface === 'mcp' && actionCaller?.kind === 'host'
         && messageMeta !== undefined;
       if ((pluginLocalId || needsMcpInputRelay) && authoredInput && !params.machineAdmissionTransport
-        && canRouteOriginalAccountInput && lentAttachmentDestination !== true) {
+        && canRouteOriginalAccountInput && requesterSideDestination !== true) {
         // The selected daemon admits the original Action input and prepares its
         // metadata. The MCP schema accepts authored context, not prepared metadata.
         const execution = await dispatchOriginalInput(authoredInput);
@@ -468,13 +481,7 @@ export function createCliMessageActionDeps(
         return rejectUnavailableSessionInputV1('session.message.attachment_target_lookup', { code: transport.code });
       };
       const composerAttachmentRegistry = params.resolveComposerAttachmentSendPreparation?.() ?? null;
-      const prepareAttachmentsOnSession = params.composerAttachmentPreparationTarget === 'session';
-      // A person's approval of a plugin Action grants no Session input. When the
-      // root's requester is the installed Account, its input is ordinary Session
-      // input; another requester keeps the root and Home refuses it, typed.
-      const callerRoot = context?.externalActionExecutionAuthorization;
-      const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
-        && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
+      let prepareAttachmentsOnSession = params.composerAttachmentPreparationTarget === 'session';
       // Keep the mounted Action's requester when the new Session send spends its own authority.
       const mountedUiAccountId = context?.mountedHostedUiEffect && callerRoot && !inputRoot
         ? readAuthenticatedActionRequesterAccountIdV1(callerRoot.binding) : null;
@@ -533,7 +540,9 @@ export function createCliMessageActionDeps(
             code: 'session_input_rejoin_unavailable',
           };
         }
-        const requesterSide = !persisted && (lentAttachmentDestination ?? await isLentAttachmentDestination(transport));
+        const sharedSend = isConfirmedSharedSend(transport);
+        prepareAttachmentsOnSession &&= !sharedSend;
+        const requesterSide = !persisted && (sharedSend || (requesterSideDestination ?? await isLentAttachmentDestination(transport)));
         if (persisted) {
           try {
             const { validateComposerAttachmentRejoinCorrespondenceV1 } = await import("@/session/services/admitSessionStructuredInputV1");
@@ -993,6 +1002,7 @@ export function createCliMessageActionDeps(
           ...(source?.recovery ? { recovery: source.recovery } : {}),
           ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
+          ...(confirmedPluginSend ? { presentUserSessionSend: sessionId } : {}),
           ...(inputRoot ? { callerInputAuthorization: inputRoot } : {}),
           ...(mountedUiInputRequester ? { mountedUiInputRequester } : {}),
           credentials,
