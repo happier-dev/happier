@@ -61,6 +61,7 @@ import { readOptionSourceEmptyState } from '@/components/widgets/add/optionSourc
 import { inputTypeOptionsSourceId } from '@happier-dev/protocol/inputs/inputTypes';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { ActionInputOptionsNotice } from '@/components/sessions/actions/ActionInputOptionsNotice';
+import { WithInputPickerValueLabel } from '@/components/sessions/actions/InputPickerValueLabel';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useExecutableParticipantLabel, useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { ExecutableParticipantPickerBody } from '@/components/sessions/authoring/ExecutableParticipantPickerBody';
@@ -2097,12 +2098,15 @@ export function WorkflowRunInputs(
                     value={field.value}
                     serverId={props.serverId}
                   >
-                    {(valueLabel) => (
+                    {(participantLabel) => (
+                      <WithInputPickerValueLabel inputType={participantLabel === undefined ? hint.inputType : undefined} value={fieldValue}
+                        optionCount={options.length} optionsStatus={optionState.status} scope={participantLifetime?.scope}>
+                        {(pickedLabel) => (
                       <HappierInputField<ActionInputOptionValue>
                         frame="none"
                         field={hint}
                         value={fieldValue}
-                        {...(valueLabel === undefined ? {} : { valueLabel })}
+                        valueLabel={participantLabel ?? pickedLabel}
                         selection={selected}
                         options={options}
                         optionsStatus={optionState.status}
@@ -2126,6 +2130,8 @@ export function WorkflowRunInputs(
                           )
                         }
                       />
+                        )}
+                      </WithInputPickerValueLabel>
                     )}
                   </WithParticipantLabel>
                 </FieldItem>

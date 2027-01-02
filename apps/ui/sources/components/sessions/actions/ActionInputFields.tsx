@@ -45,6 +45,7 @@ import { ActionInputOptionsNotice } from './ActionInputOptionsNotice';
 import { t } from '@/text';
 import type { ResolveSessionActionFieldOptions } from './sessionActionFieldOptions';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { WithInputPickerValueLabel } from './InputPickerValueLabel';
 import { InputTypePickerHostProvider } from './InputTypePickerHostProvider';
 
 export type ActionFieldOption = ActionInputOption;
@@ -296,8 +297,10 @@ export function ActionInputFields(props: Readonly<{
                     })
                     : undefined;
                 return (
+                    <WithInputPickerValueLabel key={path} inputType={valueReading === undefined ? field.inputType : undefined} value={value}
+                        optionCount={options.length} optionsStatus={optionState?.status}
+                        scope={props.resolveFieldOptions.pickerContext?.accountLifetime?.scope}>{pickedLabel => (
                     <HappierInputField<ActionInputOptionValue>
-                        key={path}
                         // A waiting field of any kind is the same closed box that says what comes first.
                         field={{
                             ...field,
@@ -314,7 +317,7 @@ export function ActionInputFields(props: Readonly<{
                         // It makes a choice rather than being one, so it is the step after the choices, never one of them.
                         {...(choiceAction && waitingReading === undefined ? { choiceFooterAction: { label: choiceAction.label, onPress: choiceAction.run } } : {})}
                         {...(optionState === undefined || waitingReading !== undefined ? {} : { optionsStatus: optionState.status })}
-                        valueLabel={valueReading}
+                        valueLabel={valueReading ?? pickedLabel}
                         optionsNotice={optionState?.status === 'failed' && waitingReading === undefined
                             ? <ActionInputOptionsNotice state={optionState} retry={props.resolveFieldOptions.retry} /> : null}
                         optionsEmptyAction={optionState?.emptyAction && inputTypePluginId && !props.busy
@@ -338,6 +341,7 @@ export function ActionInputFields(props: Readonly<{
                         theme={presentationTheme}
                         onChange={onChange}
                     />
+                    )}</WithInputPickerValueLabel>
                 );
             })}
         </HappierForm>

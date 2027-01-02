@@ -43,7 +43,7 @@ const TYPED_LOCATION = /^(?:[\\/~]|[A-Za-z]:[\\/])/;
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 /** A value as people read it: text and numbers as they are, an object by its own name. */
-function describeWidgetBindingValue(value: JsonValue): string | null {
+export function describeWidgetBindingValue(value: JsonValue): string | null {
   if (typeof value === 'string') return value.length > 0 ? value : null;
   if (typeof value === 'number') return String(value);
   if (value && typeof value === 'object' && !Array.isArray(value)) {

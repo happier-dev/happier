@@ -62,9 +62,10 @@ export function createHostInputTypePickerForm(params: Readonly<{
 
 /** A typed pin reads as a period or selection, never as serialized query JSON. */
 export function describeHostInputTypePickerValue(reference: HostPickerRequest['reference'], value: unknown): string | null {
-    if (reference.hostType !== 'usageQuery' || !reference.field) return null;
+    if (reference.hostType !== 'usageQuery') return null;
     const admitted = validateHostInputTypeValue(reference, value);
     if (admitted.status !== 'valid') return null;
+    if (!reference.field) return formatUsageCalendarPeriod(normalizeUsageQuery(admitted.value).period);
     if (reference.field === 'session') {
         return admitted.value === null ? t('usage.board.page.filterAll')
             : Array.isArray(admitted.value) ? t('usage.board.page.filterCount', { count: admitted.value.length }) : String(admitted.value);

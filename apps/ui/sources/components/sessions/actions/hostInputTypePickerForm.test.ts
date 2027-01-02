@@ -17,6 +17,10 @@ describe('host input type picker forms', () => {
         expect(describeHostInputTypePickerValue(request('period', undefined).reference, { startMs: 100, endMs: 200 })).not.toBe('usage.last7Days');
     });
 
+    it('reads a whole usage choice by its period', () => {
+        expect(describeHostInputTypePickerValue({ hostType: 'usageQuery' }, { period: { relative: '7days' } })).toBe('usage.last7Days');
+    });
+
     it('uses the incumbent qualified Session inventory and projects only ids from the captured Home', async () => {
         const picker = createHostInputTypePickerForm({ request: request('session', ['saved']), serverId: 'home', nowMs });
         expect(picker.form.getInput()).toEqual({ value: [{ serverId: 'home', sessionId: 'saved' }] });

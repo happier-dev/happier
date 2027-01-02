@@ -11,6 +11,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolveAppLocalDateTimePicker } from '@/components/ui/dateTime/LocalDateTimeEditor';
+import { WithInputPickerValueLabel } from '@/components/sessions/actions/InputPickerValueLabel';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
@@ -370,6 +371,8 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
             contentAlign="start"
             rightElement={(
                 <View style={[stacked || presentation.kind === 'toggle' ? null : styles.besideLabel, textPlaceholderStyle]}>
+                <WithInputPickerValueLabel inputType={valueLabel ? undefined : field.inputType} value={value}
+                    optionCount={options.length} optionsStatus={props.optionsStatus}>{pickedLabel => (
                 <HappierInputField<JsonValue>
                     frame="none"
                     leading={bindingMenu}
@@ -381,7 +384,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                     renderChoiceControls={control => <WidgetChoiceControls control={control} label={field.prompt ?? field.title} />}
                     renderPicker={control => <WidgetPickerControl control={control} label={field.prompt ?? field.title} />}
                     localDateTimePicker={field.widget === 'date_range' ? resolveAppLocalDateTimePicker() : undefined}
-                    {...(valueLabel === undefined ? {} : { valueLabel })}
+                    valueLabel={valueLabel || pickedLabel}
                     // A repair, or ↵ with this input still needed, opens its choices where the request lands.
                     openRequest={openRequest}
                     controlRef={registerControl}
@@ -396,6 +399,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                     onChange={(next) => { const value = readInputOptionValue(next);
                         props.onChange(value === undefined ? { kind: 'clear' } : { kind: 'pin', value }); }}
                 />
+                )}</WithInputPickerValueLabel>
                 </View>
             )}
         />

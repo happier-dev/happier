@@ -608,6 +608,22 @@ describe('widget setup fields share the typed-field owners', () => {
         expect(onChange).toHaveBeenLastCalledWith({ kind: 'pin', value: custom });
         await screen.unmount();
     });
+    it.each([
+        { value: { ...review, label: 'Review assistant' }, shown: 'Review assistant' },
+        { value: review, shown: 'usage.board.page.filterCount' },
+    ])('says what a plugin picker without choices returned ($shown), never its raw id', async ({ value, shown }) => {
+        const port = createInputTypePickerPort({ resolveType: () => declared, canOpenPicker: () => true,
+            openPicker: async () => { throw new Error('not opened'); } });
+        const screen = await renderScreen(<HappierInputPickerProvider port={port}>
+            <WidgetSetupFieldRow entry={{ field: { path: 'repository', title: 'Repository', widget: 'select', inputType: repositoryInputTypeRef } }}
+                row={{ kind: 'pinned', value: null, label: '' }} options={[]} optionsStatus="ready" plainValue={value} phone={false}
+                onChange={() => {}} testID="plugin.pick" />
+        </HappierInputPickerProvider>);
+        expect(screen.getTextContent()).toContain(shown);
+        expect(screen.getTextContent()).not.toContain('inputPicker.browse');
+        expect(screen.getTextContent()).not.toContain('example/review-assistant');
+        await screen.unmount();
+    });
     it('chooses the Usage Session in place from the real Usage declaration in both Add and Edit, with no picker dialog', async () => {
         const candidate = selectBuiltinWidgetCandidates().find(candidate => candidate.definition?.kind === 'builtin'
             && candidate.definition.id === 'usage_daily')!;

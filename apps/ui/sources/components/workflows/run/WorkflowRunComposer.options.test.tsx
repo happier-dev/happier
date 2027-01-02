@@ -968,6 +968,62 @@ describe('Workflow inputs through real Action option resolution', () => {
             optionsSourceId: `plugin-input:${repositoryInputTypeRef.pluginId}/repository`, draftInput: { sessionId: null } });
     });
 
+    it.each(['workflow', 'action', 'widget'] as const)('names the saved secret chosen in a %s field and never shows its reference', async consumer => {
+        const { SavedSecretCatalogEntryV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
+        const { projectWorkflowRunInputFields } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const ref = 'happier:shared-secret:v1:release-token';
+        const entry = SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'Release token',
+            kind: 'token', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } });
+        const { serverId } = await connectHome(undefined, async target => target.pathname === '/v1/account/saved-secrets/resources'
+            ? Response.json({ resources: [entry] }) : null);
+        // An Action form and a widget read the signed-in Account's saved secrets.
+        storage.setState({ settingsScope: { serverId, accountId: 'account-a' } });
+        const inputType = { hostType: 'savedSecretReference' as const };
+        const typed: WorkflowInputDefinition[] = [{ name: 'token', valueType: 'json', required: true, inputType }];
+        rpc.action.mockResolvedValue({ actionId: 'workflow.run.start', fieldPath: 'token',
+            optionsSourceId: 'host-input:savedSecretReference', options: [] });
+        const { HappierInputPickerProvider } = await import('@happier-dev/plugin-ui/presentation');
+        const { createInputTypePickerPort } = await import('@/components/sessions/actions/inputTypePickerPort');
+        const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+        const { WidgetSetupFieldRow } = await import('@/components/widgets/add/WidgetSetupFieldRow');
+        const unopened = async () => { throw new Error('This case opens no picker'); };
+        const port = createInputTypePickerPort({ resolveType: () => null, canOpenPicker: () => true, canOpenHostPicker: () => true,
+            openPicker: unopened, openHostPicker: unopened });
+        const render = (value: JsonValue | undefined) => consumer === 'workflow'
+            ? <WorkflowRunInputs fields={projectWorkflowRunInputFields({
+                definition: { defaults: {}, blocks: [] }, inputs: typed, values: value === undefined ? {} : { token: value } })}
+                values={value === undefined ? {} : { token: value }} rawTextValues={{}} onChangeText={() => {}} onChangeValue={() => {}}
+                pending={false} machineId={null} serverId={serverId} prefix="secret" />
+            : <HappierInputPickerProvider port={port}>{consumer === 'action'
+                ? <ActionInputFields fields={[{ path: 'token', title: 'Token', widget: 'select', inputType, visible: true, required: true, disabled: false }]}
+                    input={value === undefined ? {} : { token: value }} editable resolveFieldOptions={() => []} onPatch={() => {}} />
+                : <WidgetSetupFieldRow entry={{ field: { path: 'token', title: 'Token', widget: 'select', inputType } }}
+                    row={value === undefined ? { kind: 'needed' } : { kind: 'pinned', value: null, label: '' }} options={[]} optionsStatus="ready"
+                    plainValue={value} phone={false} onChange={() => {}} testID="secret" />}</HappierInputPickerProvider>;
+        const screen = await renderScreen(render(undefined));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('inputPicker.browse'));
+        await screen.update(render({ ref, resourceRevision: 1 }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Release token'));
+        expect(screen.getTextContent()).not.toContain('inputPicker.browse');
+        expect(screen.getTextContent()).not.toContain('release-token');
+        await screen.unmount();
+    });
+
+    it('says the chosen usage period in words', async () => {
+        const { projectWorkflowRunInputFields } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { serverId } = await connectHome();
+        const typed: WorkflowInputDefinition[] = [{ name: 'usage', valueType: 'json', required: true, inputType: { hostType: 'usageQuery' } }];
+        rpc.action.mockResolvedValue({ actionId: 'workflow.run.start', fieldPath: 'usage', optionsSourceId: 'host-input:usageQuery', options: [] });
+        const values = { usage: { period: { relative: '7days' } } };
+        const screen = await renderScreen(<WorkflowRunInputs values={values} rawTextValues={{}} prefix="period"
+            fields={projectWorkflowRunInputFields({ definition: { defaults: {}, blocks: [] }, inputs: typed, values })}
+            onChangeText={() => {}} onChangeValue={() => {}} pending={false} machineId={null} serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('usage.last7Days'));
+        expect(screen.getTextContent()).not.toContain('inputPicker.browse');
+        await screen.unmount();
+    });
+
     it('reads Workflow Action block options once on open and again only when a declared operand changes', async () => {
         const { serverId } = await mount();
         const inputType = { pluginId: 'happier.deploy.fixture', localId: 'environment' };
