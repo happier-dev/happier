@@ -821,7 +821,14 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
                 }
               },
             });
-            return { checkedAt: Date.now(), results: items.map(item => ({ kind: 'theme' as const, key: item.key, upstream: observations.get(item.key)! })) };
+            return { checkedAt: Date.now(), results: items.map(item => {
+              const upstream = observations.get(item.key)!;
+              if (upstream.state !== 'unchecked') return { kind: 'theme' as const, key: item.key, upstream };
+              // Name the source that was not read, as every other kind does, so one failed source stays one message.
+              const sourceId = resolveLegacyRegistrySourceRefV1(item.provenance.sourceId);
+              const title = sources.find(source => source.id === sourceId)?.title;
+              return { kind: 'theme' as const, key: item.key, upstream, sourceId, ...(title ? { sourceTitle: title } : {}) };
+            }) };
           };
           if (args.kind === 'theme') output = await checkThemes();
           else {

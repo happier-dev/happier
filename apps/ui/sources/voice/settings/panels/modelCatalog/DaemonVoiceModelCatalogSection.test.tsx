@@ -224,6 +224,17 @@ describe('DaemonVoiceModelCatalogSection', () => {
         expect(requests.filter(request => isVoiceModelCatalogDiscoveryRequest(request)).length).toBeGreaterThan(before);
     });
 
+    it('leaves the machine’s internal code out of the line that says why the catalog is unavailable', async () => {
+        respond = request => isVoiceModelCatalogDiscoveryRequest(request)
+            ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'voice_inference_internal_error', errorCode: 'internal_error' })
+            : DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
+        const tree = await renderSection();
+        await waitForTestEvent(tree.subscribe, () => tree.root.findAllByProps({ testID: 'voice-model-catalog-status' })[0]?.props.kind, kind => kind === 'error');
+        const line = tree.root.findByProps({ testID: 'voice-model-catalog-status' });
+        expect(line.props.title).toBe('Speech models couldn’t be loaded.');
+        expect(line.props.detail).toBeUndefined();
+    });
+
     it('can render from an already-created catalog controller without opening a second status request', async () => {
         const packId = getDefaultModelPackId('stt_sherpa')!;
         catalogReply([status(packId, { runtimeState: 'ready' })]);

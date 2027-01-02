@@ -46,6 +46,14 @@ export function workflowParallelBranchLabel(name: string | undefined, position: 
   return name?.trim() || t('workflows.page.inspector.lane', { position });
 }
 
+/** The workflows a definition calls without naming the step itself: each takes the called workflow's own name. */
+export function listUnnamedWorkflowCalls(
+  definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0],
+): readonly Readonly<{ blockId: string; ref: string }>[] {
+  return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+    .flatMap(block => block.kind === 'workflow' && !block.name?.trim() ? [{ blockId: block.id, ref: block.workflowRef }] : []);
+}
+
 function* workflowProducerLabelReaders(blocks: readonly WorkflowBlock[]): Iterable<readonly [string, () => string]> {
   for (const block of blocks) {
     yield [block.id, () => workflowBlockReferenceLabel(block)];

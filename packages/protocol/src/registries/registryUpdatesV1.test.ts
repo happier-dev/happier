@@ -70,7 +70,8 @@ it.each([false, true])('checks both installed faces of a custom catalog listing 
   expect(daemonReads).toEqual([url]);
 
   await expect(createRegistryHostV1(deps).execute('registries.updates.check', demand)).resolves.toMatchObject({
-    results: keys.map(key => ({ kind: 'theme', key, upstream: { state: 'unchecked', reason: { state: 'needs_machine' } } })),
+    results: keys.map(key => ({ kind: 'theme', key, upstream: { state: 'unchecked', reason: { state: 'needs_machine' } },
+      sourceId: id, sourceTitle: source.title })),
   });
 });
 

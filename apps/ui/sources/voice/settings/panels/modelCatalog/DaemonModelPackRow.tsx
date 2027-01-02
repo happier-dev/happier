@@ -14,7 +14,7 @@ import type { ModelPackKind } from '@happier-dev/protocol/modelPacks/manifest';
 
 import type { ModelCatalogRow } from './buildModelCatalogRows';
 import { buildModelCatalogRows, isUnfinishedInstall } from './buildModelCatalogRows';
-import { formatModelCatalogRowDetail, formatModelCatalogRowFacts, formatModelCatalogRowValue } from './formatModelCatalogRowDetail';
+import { describeModelCatalogRowError, formatModelCatalogRowDetail, formatModelCatalogRowFacts, formatModelCatalogRowValue } from './formatModelCatalogRowDetail';
 import { useDaemonVoiceModelCatalogController } from './DaemonVoiceModelCatalogContext';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
@@ -102,8 +102,8 @@ export function DaemonModelPackRow(props: Readonly<{
     };
 
     // Line 1: what the model covers and costs to fetch. Line 2: the one thing to know about it now.
-    const consequence = row.state === 'error' && row.lastError
-        ? row.lastError
+    const consequence = row.state === 'error'
+        ? describeModelCatalogRowError(row)
         : row.isDefault
             ? t('settingsVoice.local.models.defaultSubtitle')
             : canPromoteToDefault
@@ -116,7 +116,7 @@ export function DaemonModelPackRow(props: Readonly<{
         ? `${formatModelCatalogRowValue(row)} ${Math.round(row.progress * 100)}%`
         : row.state === 'not_installed' && installButton
             ? undefined
-            : formatModelCatalogRowValue(row);
+            : formatModelCatalogRowValue(row) ?? undefined;
 
     return (
         <Item

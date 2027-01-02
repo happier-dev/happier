@@ -50,8 +50,9 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
     if (input.operation === 'remove') {
         if (!row.removal) return { status: 'unavailable', reason: 'model_not_installed' };
         const confirmed = await Modal.confirm(
-            input.confirmation ? t('localModels.removeConfirmTitle', { name: input.confirmation.displayName })
-                : t('settingsVoice.local.models.removeConfirmTitle'),
+            row.removal === 'common.discard' ? t('settingsVoice.local.modelPackDownload.discardConfirmTitle')
+                : input.confirmation ? t('localModels.removeConfirmTitle', { name: input.confirmation.displayName })
+                    : t('settingsVoice.local.models.removeConfirmTitle'),
             input.confirmation ? t('localModels.removeConfirmBody')
                 : t('settingsVoice.local.models.removeConfirmBody', { name: row.displayName }),
             { confirmText: t(row.removal), destructive: true,

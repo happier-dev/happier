@@ -29,6 +29,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { ModalProvider } from '@/modal';
+import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 
 // The test renderer supplies no native viewport for the windowed Machine roster.
@@ -704,6 +705,7 @@ describe('LocalModelsSettingsView', () => {
             : read(request, context);
         const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
         await settle();
+        const rowName = formatModelPackDisplayName(getModelPackCatalogEntry(packId)!);
 
         const download = byTestId(screen.tree, `local-model-${packId}-download`);
         if (name === 'evicted') {
@@ -718,6 +720,9 @@ describe('LocalModelsSettingsView', () => {
             await screen.pressByTestIdAsync('remove');
             await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
             expect(dialogText(screen.tree)).toContain(t(action));
+            expect(dialogText(screen.tree)).toContain(action === 'common.discard'
+                ? t('settingsVoice.local.modelPackDownload.discardConfirmTitle')
+                : t('localModels.removeConfirmTitle', { name: rowName }));
         };
         await openConfirmation();
         expect(removals()).toEqual([]);
@@ -762,6 +767,32 @@ describe('LocalModelsSettingsView', () => {
         expect(screen.findHostByTestId(actions)).not.toBeNull();
         await discard();
         await vi.waitFor(() => expect(attempts).toBe(2));
+        await screen.unmount();
+    });
+
+    it.each([
+        { refusal: 'inference_install_failed', failed: 'localModels.downloadFailed', after: null },
+        { refusal: 'voice_inference_internal_error', failed: 'localModels.downloadFailed', after: 'localModels.removeFailed' },
+    ] as const)('says a failure in words where the Machine only reports $refusal', async ({ refusal, failed, after }) => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        reply([status(packId, { installState: 'error', lastError: refusal })]);
+        const read = respond;
+        respond = async (request, context) => request.method.endsWith('.models.remove')
+            ? { ok: false, errorCode: 'internal_error', error: refusal } : read(request, context);
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        expect(screen.getTextContent()).toContain(t(failed));
+        expect(screen.getTextContent()).not.toContain(refusal);
+        if (after !== null) {
+            await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+            await screen.pressByTestIdAsync('remove');
+            await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+            await screen.pressByTestIdAsync('web-modal-confirm');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(after)));
+            expect(screen.getTextContent()).not.toContain(refusal);
+        }
         await screen.unmount();
     });
 

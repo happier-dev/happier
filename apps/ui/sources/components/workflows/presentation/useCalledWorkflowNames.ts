@@ -1,8 +1,9 @@
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import * as React from 'react';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { listUnnamedWorkflowCalls } from '@/sync/domains/workflows/workflowBlockLabel';
 
 import { useWorkflowReferenceTitles } from './workflowReferenceOptions';
 
@@ -17,8 +18,7 @@ export function useCalledWorkflowNames(
     accountLifetime?: ServerAccountScopeLifetime | null,
 ): Readonly<Record<string, string>> {
     const calls = React.useMemo(() => {
-        const unnamed = definition === null ? [] : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
-            .flatMap((block) => block.kind === 'workflow' && !block.name?.trim() ? [{ blockId: block.id, ref: block.workflowRef }] : []);
+        const unnamed = definition === null ? [] : listUnnamedWorkflowCalls(definition);
         return unnamed.length === 0 ? NO_CALLS : unnamed;
     }, [definition]);
     const refs = React.useMemo(() => [...new Set(calls.map((call) => call.ref))], [calls]);

@@ -7,7 +7,7 @@ import type { WorkflowStoreVersionResultV1 } from '@happier-dev/protocol/workflo
 import { t } from '@/text';
 
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from './workflowAuthoring';
-import { workflowBlockReferenceLabel } from './workflowBlockLabel';
+import { listUnnamedWorkflowCalls, workflowBlockReferenceLabel } from './workflowBlockLabel';
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 
 export type WorkflowDraftBlockDifference = Readonly<{
@@ -33,6 +33,8 @@ export type WorkflowDraftContentDifference = Readonly<{
 }>;
 type StoreComparison = NonNullable<WorkflowStoreVersionResultV1['comparison']>;
 type AutomationRecipe = StoreComparison['automations']['local'][number];
+/** The workflows a Store copy carries beside its root, on each side of the comparison. */
+export type WorkflowStoreComparisonMembers = StoreComparison['members'];
 export type WorkflowDraftAutomationDifference = Readonly<{
   name: string;
   kind: WorkflowDraftBlockDifference['kind'];
@@ -136,10 +138,27 @@ function unnamedFields(block: WorkflowBlock): unknown {
     ? { ...rest, branches: rest.branches.map(({ name: _lane, ...branch }) => branch) } : rest) as WorkflowBlock);
 }
 
-function nameDifferences(local: WorkflowBlock, current: WorkflowBlock): readonly WorkflowDraftNameDifference[] {
+/**
+ * The names a Store comparison already carries for the workflows one side calls without naming the step, by block:
+ * that side's own title, or the other's when it has none. Nothing is read for them.
+ */
+export function readComparedWorkflowNames(
+  definition: Parameters<typeof listUnnamedWorkflowCalls>[0], members: WorkflowStoreComparisonMembers, side: 'local' | 'current',
+): Readonly<Record<string, string>> {
+  if (members.length === 0) return {};
+  const byId = new Map(members.map(member => [member.definitionId, member]));
+  return Object.fromEntries(listUnnamedWorkflowCalls(definition).flatMap(({ blockId, ref }) => {
+    const member = byId.get(ref);
+    const title = (member?.[side] ?? member?.[side === 'local' ? 'current' : 'local'])?.title;
+    return title ? [[blockId, title] as const] : [];
+  }));
+}
+
+function nameDifferences(local: WorkflowBlock, current: WorkflowBlock,
+  labelOf: Readonly<Record<'local' | 'current', (block: WorkflowBlock) => string>>): readonly WorkflowDraftNameDifference[] {
   const differences: WorkflowDraftNameDifference[] = [];
   if (local.name !== current.name) {
-    differences.push({ target: { kind: 'name' }, local: workflowBlockReferenceLabel(local), current: workflowBlockReferenceLabel(current) });
+    differences.push({ target: { kind: 'name' }, local: labelOf.local(local), current: labelOf.current(current) });
   }
   if (local.kind === 'parallel' && current.kind === 'parallel') {
     const currentLanes = new Map(current.branches.map((branch, index) => [branch.id, { branch, position: index + 1 }]));
@@ -170,7 +189,15 @@ export function listWorkflowDraftDifferences(
   current: WorkflowEditorDraft,
   descriptions?: Readonly<{ local: string | undefined; current: string | undefined }>,
   bundle?: StoreComparison,
+  /** The workflows either side may call; a member is compared without a bundle of its own. */
+  members: WorkflowStoreComparisonMembers = bundle?.members ?? [],
 ): WorkflowDraftDifferences {
+  const localNames = readComparedWorkflowNames(local, members, 'local');
+  const currentNames = readComparedWorkflowNames(current, members, 'current');
+  const labelOf = {
+    local: (block: WorkflowBlock) => workflowBlockReferenceLabel(block, localNames[block.id]),
+    current: (block: WorkflowBlock) => workflowBlockReferenceLabel(block, currentNames[block.id]),
+  };
   const localIndex = getWorkflowDraftBlockIndex(local);
   const currentIndex = getWorkflowDraftBlockIndex(current);
   const movedIds = new Set<string>();
@@ -221,7 +248,7 @@ export function listWorkflowDraftDifferences(
     if (other === undefined)
       blocks.push({
         blockId: block.id,
-        label: workflowBlockReferenceLabel(block),
+        label: labelOf.local(block),
         kind: 'onlyLocal',
       });
     else {
@@ -230,7 +257,7 @@ export function listWorkflowDraftDifferences(
       const resultOrderChanged = () => ('result' in block || block.kind === 'code')
         && !sameWorkflowResultFieldOrderV1([withoutFailureHandler(block)], [withoutFailureHandler(other)]);
       if (!moved && ownFieldsEqual && !resultOrderChanged()) continue;
-      const names = nameDifferences(block, other);
+      const names = nameDifferences(block, other, labelOf);
       const content = compareContent(block, other);
       const hasDetails = names.length > 0 || content.fields.length > 0;
       const otherChanges = hasDetails && (moved
@@ -238,7 +265,7 @@ export function listWorkflowDraftDifferences(
         || resultOrderChanged());
       blocks.push({
         blockId: block.id,
-        label: workflowBlockReferenceLabel(block),
+        label: labelOf.local(block),
         kind: 'changed',
         ...(names.length ? { names } : {}),
         ...(content.fields.length ? { fields: content.fields } : {}),
@@ -250,7 +277,7 @@ export function listWorkflowDraftDifferences(
     if (!localIndex.blocksById.has(block.id))
       blocks.push({
         blockId: block.id,
-        label: workflowBlockReferenceLabel(block),
+        label: labelOf.current(block),
         kind: 'onlyCurrent',
       });
   }
@@ -270,7 +297,7 @@ export function listWorkflowDraftDifferences(
         const differences = listWorkflowDraftDifferences(
           buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.local.title, definition: member.local.definition }),
           buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.current.title, definition: member.current.definition }),
-          { local: member.local.description ?? '', current: member.current.description ?? '' });
+          { local: member.local.description ?? '', current: member.current.description ?? '' }, undefined, members);
         const automations = automationDifferences(member.local.automations, member.current.automations);
         return differences.name || differences.description || differences.settings || differences.blocks.length || automations.length
           ? [{ key: member.key, definitionId: member.definitionId, label, kind: 'changed' as const, differences: { ...differences, automations } }] : [];

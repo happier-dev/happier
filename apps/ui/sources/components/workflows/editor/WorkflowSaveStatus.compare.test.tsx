@@ -90,6 +90,37 @@ async function renderConflict() {
 }
 
 describe('WorkflowSaveStatus Compare width', () => {
+  it('titles each card of a Store comparison with the workflow it runs', async () => {
+    const { useWorkflowDraftComparison } = await import('./WorkflowSaveStatus');
+    const { buildWorkflowDefinitionCandidate } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const ids = { review: '11111111-1111-4111-8111-000000000001', ship: '11111111-1111-4111-8111-000000000002' };
+    const call = (id: string, workflowRef: string) => ({ kind: 'workflow' as const, id, workflowRef, input: {} });
+    const content = (title: string, blocks: readonly ReturnType<typeof call>[] = []) => ({ title, automations: [],
+      definition: { ...buildWorkflowDefinitionCandidate(draft), blocks: [...draft.blocks, ...blocks] } });
+    const comparison: NonNullable<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']> = {
+      basis: 'storeCopy', currentRevision: null,
+      localDraft: { ...draft, blocks: [call('first', ids.review)] },
+      currentDraft: { ...draft, blocks: [call('first', ids.review), call('second', ids.ship)] },
+      bundle: { automations: { local: [], current: [] }, members: [
+        { key: '21111111-1111-4111-8111-000000000001', definitionId: ids.review,
+          local: content('Review'), current: content('Review', [call('inner', ids.ship)]) },
+        { key: '21111111-1111-4111-8111-000000000002', definitionId: ids.ship, current: content('Ship it') },
+      ] },
+    };
+    function StoreCompare() {
+      useWorkflowDraftComparison({ title: 'Compare', testIDPrefix: 'bundle', onRequestClose: () => {}, comparison });
+      return null;
+    }
+    const screen = await renderScreen(<ModalProvider><StoreCompare /></ModalProvider>);
+    const text = screen.getTextContent();
+    expect(text).not.toContain('workflows.page.blocks.menuRun');
+    const cards = (map: string) => screen.tree.root.findAll(node => typeof node.type === 'string'
+      && String(node.props.testID ?? '').startsWith(`${map}-map`) && typeof node.props.accessibilityLabel === 'string')
+      .map(node => String(node.props.accessibilityLabel).split(',')[0]);
+    expect(cards('bundle-comparison-sheet')).toEqual(expect.arrayContaining(['Review', 'Ship it']));
+    expect(cards(`bundle-comparison-sheet-member:${ids.review}`)).toContain('Ship it');
+  });
+
   it('links named member prompt and trigger differences to the shared comparison map', async () => {
     const { useWorkflowDraftComparison } = await import('./WorkflowSaveStatus');
     const { buildWorkflowDefinitionCandidate } = await import('@/sync/domains/workflows/workflowAuthoring');

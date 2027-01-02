@@ -28239,6 +28239,8 @@ const enLocalModels = {
   showAllModels: 'Show all',
   removeConfirmTitle: ({ name }: { name: string }) => `Remove ${name}?`,
   removeConfirmBody: 'You can download it again later from Local models.',
+  downloadFailed: 'Couldn’t download this model. Try again.',
+  removeFailed: 'Couldn’t remove this model. Try again.',
   destination: 'Location',
   modelFiles: 'Model files (estimate)',
   sizeUnknown: 'Size unknown',

@@ -32,7 +32,8 @@ import type { CustomModalInjectedProps } from '@/modal';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import {
-    listWorkflowDraftDifferences, type WorkflowDraftAutomationDifference, type WorkflowDraftContentDifference, type WorkflowDraftDifferences,
+    listWorkflowDraftDifferences, readComparedWorkflowNames, type WorkflowDraftAutomationDifference, type WorkflowDraftContentDifference,
+    type WorkflowDraftDifferences, type WorkflowStoreComparisonMembers,
 } from '@/sync/domains/workflows/workflowDraftDifferences';
 import { WorkMapView } from '@/components/work/map/WorkMapView';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
@@ -401,7 +402,7 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
             {lead === null ? null : <Text style={styles.comparisonLead}>{lead}</Text>}
             <WorkflowComparisonSection localDraft={localDraft} currentDraft={currentDraft} rows={rows}
                 differences={differences} testID={props.testID} leftLabel={leftLabel} savedRevisions={savedRevisions}
-                proposalLabels={proposalLabels}
+                proposalLabels={proposalLabels} members={props.bundle?.members}
                 storeCopy={props.basis === 'storeCopy'} />
             {differences.members?.map(member => {
                 const content = props.bundle?.members.find(candidate => candidate.key === member.key);
@@ -411,7 +412,8 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
                 return <View key={member.key}>
                     <Text accessibilityRole="header" style={styles.differenceLabel}>{member.label}</Text>
                     <WorkflowMemberComparison member={member} local={local} current={current}
-                        testID={`${props.testID}-member:${member.definitionId}`} leftLabel={leftLabel} savedRevisions={savedRevisions} />
+                        testID={`${props.testID}-member:${member.definitionId}`} leftLabel={leftLabel} savedRevisions={savedRevisions}
+                        members={props.bundle?.members} />
                 </View>;
             })}
             <TechnicalDetailsDisclosure testID={`${props.testID}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
@@ -424,7 +426,7 @@ type ComparisonContent = NonNullable<WorkflowStoreVersionResultV1['comparison']>
 function WorkflowMemberComparison(props: Readonly<{
     member: NonNullable<WorkflowDraftDifferences['members']>[number];
     local: NonNullable<ComparisonContent>; current: NonNullable<ComparisonContent>;
-    testID: string; leftLabel: string; savedRevisions: boolean;
+    testID: string; leftLabel: string; savedRevisions: boolean; members?: WorkflowStoreComparisonMembers;
 }>): React.ReactElement {
     const localDraft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({ draftId: props.member.key,
         name: props.local.title, definition: props.local.definition }), [props.local, props.member.key]);
@@ -440,6 +442,8 @@ function WorkflowMemberComparison(props: Readonly<{
     </>;
 }
 
+const NO_MEMBERS: WorkflowStoreComparisonMembers = [];
+
 /** Projects the owner's differences onto the shared map; it never compares definitions itself. */
 function WorkflowComparisonSection(props: Readonly<{
     localDraft: WorkflowEditorDraft; currentDraft: WorkflowEditorDraft; rows: readonly ComparisonRow[];
@@ -448,16 +452,21 @@ function WorkflowComparisonSection(props: Readonly<{
     storeCopy: boolean;
     proposalLabels?: Readonly<{ yours: string; saved: string }>;
     wholeKind?: 'changed' | 'onlyLocal' | 'onlyCurrent';
+    /** The Store copy's other workflows: an unnamed step that runs one is titled with its name. */
+    members?: WorkflowStoreComparisonMembers;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const members = props.members ?? NO_MEMBERS;
     const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
     const projection = React.useMemo(() => {
         if (!props.storeCopy) return null;
-        const local = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.localDraft));
-        const current = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.currentDraft));
+        const local = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.localDraft), {},
+            readComparedWorkflowNames(props.localDraft, members, 'local'));
+        const current = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.currentDraft), {},
+            readComparedWorkflowNames(props.currentDraft, members, 'current'));
         return buildHappierWorkMap({ relationships: 'authored', nodes: [...current.nodes,
             ...local.nodes.filter(node => !current.nodesById.has(node.nodeId))] });
-    }, [props.localDraft, props.currentDraft, props.storeCopy]);
+    }, [props.localDraft, props.currentDraft, props.storeCopy, members]);
     const status = React.useMemo(() => new Map(props.differences.blocks.map(block => [block.blockId,
         { label: t(DIFFERENCE_WORD[block.kind]) }])), [props.differences.blocks]);
     const automations = props.differences.automations ?? [];

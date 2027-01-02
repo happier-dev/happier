@@ -60,3 +60,16 @@ describe('Usage merged-PR plurals', () => {
         expect(outcomesCaption({ count: 1 })).not.toBe(outcomesCaption({ count: 2 }).replace('2', '1'));
     });
 });
+
+// "adds 1 themes" (Store theme preview): installing one theme adds one theme.
+describe('Theme install consequence plurals', () => {
+    it.each([['en', en], ['de', de], ['fr', fr], ['es', es], ['it', itLocale], ['pt', pt], ['ca', ca], ['pl', pl]] as const)('inflects the theme count in %s', (_name, locale) => {
+        const line = (count: number) => locale.themeStore.installConsequence({ face: 'F', here: 'H', count });
+        expect(line(1)).not.toBe(line(2).replace('2', '1'));
+        expect(line(1)).toContain('1');
+    });
+    it('uses the few and many forms of Polish', () => {
+        expect([1, 2, 5, 12, 22].map((count) => pl.themeStore.installConsequence({ face: 'F', here: 'H', count }).match(/doda (\d+ \S+)/)?.[1]))
+            .toEqual(['1 motyw', '2 motywy', '5 motywów', '12 motywów', '22 motywy']);
+    });
+});

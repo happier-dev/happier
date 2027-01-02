@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionFieldBindingV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { t } from '@/text';
+
 import { listWorkflowDraftDifferences } from './workflowDraftDifferences';
 import { createWorkflowEditorDraft } from './workflowEditorDraft';
 
@@ -76,6 +78,27 @@ describe('listWorkflowDraftDifferences', () => {
         expect(listWorkflowDraftDifferences(local, local, undefined, { members: [], automations: {
             local: [recipe(1800000000000), recipe(1800100000000)], current: [recipe(1800100000000)],
         } }).automations).toEqual([{ name: 'Daily review', kind: 'onlyLocal', local: recipe(1800000000000) }]);
+    });
+
+    it('names a called workflow by the title its Store copy already carries, on each side, in members too', () => {
+        const ids = { review: '11111111-1111-4111-8111-000000000001', ship: '11111111-1111-4111-8111-000000000002' };
+        const call = (id: string, workflowRef: string, name?: string): WorkflowBlock => ({ kind: 'workflow', id, workflowRef, input: {},
+            ...(name === undefined ? {} : { name }) });
+        const definition = (blocks: WorkflowBlock[]) => ({ version: 1 as const, defaults: {}, inputs: [], blocks });
+        const mine = { ...local, blocks: [call('first', ids.review), call('named', ids.review, 'My own name')] };
+        const newer = { ...local, blocks: [call('named', ids.review, 'My own name'), call('last', ids.ship), call('unknown', '11111111-1111-4111-8111-000000000009')] };
+        const differences = listWorkflowDraftDifferences(mine, newer, undefined, { automations: { local: [], current: [] }, members: [
+            { key: '21111111-1111-4111-8111-000000000001', definitionId: ids.review,
+                local: { title: 'My review', definition: definition([review]), automations: [] },
+                current: { title: 'Review', definition: definition([review, call('inner', ids.ship)]), automations: [] } },
+            { key: '21111111-1111-4111-8111-000000000002', definitionId: ids.ship,
+                current: { title: 'Ship it', definition: definition([review]), automations: [] } },
+        ] });
+        expect(differences.blocks.map(({ blockId, label, kind }) => [blockId, label, kind])).toEqual([
+            ['first', 'My review', 'onlyLocal'], ['last', 'Ship it', 'onlyCurrent'],
+            ['unknown', t('workflows.page.blocks.menuRun'), 'onlyCurrent'],
+        ]);
+        expect(differences.members?.[0]?.differences?.blocks).toEqual([{ blockId: 'inner', label: 'Ship it', kind: 'onlyCurrent' }]);
     });
 
     it('shows steps whose relative order changed', () => {

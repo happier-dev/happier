@@ -133,7 +133,7 @@ export const themeSurfaces = {
     install: "Instalar",
     installed: "Em Seus temas",
     tryOn: ({ here }: { here: string }) => `Experimentar em ${here}`,
-    installConsequence: ({ face, here, count }: { face: string, here: string, count: number }) => `Instalar mantém ${face} em ${here} e adiciona ${count} temas a Seus temas.`,
+    installConsequence: ({ face, here, count }: { face: string, here: string, count: number }) => `Instalar mantém ${face} em ${here} e adiciona ${count === 1 ? '1 tema' : `${count} temas`} a Seus temas.`,
     installedHelp: "Escolha-o para qualquer modo em Aparência › Temas.",
     faceFailed: ({ face }: { face: string }) => `Não foi possível adicionar ${face}.`,
     retryFaces: "Tentar novamente",

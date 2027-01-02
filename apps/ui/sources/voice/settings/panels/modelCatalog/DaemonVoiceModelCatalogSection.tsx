@@ -9,6 +9,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 
 import type { ModelCatalogRow } from './buildModelCatalogRows';
+import { readableModelError } from './formatModelCatalogRowDetail';
 import { buildModelCatalogRows } from './buildModelCatalogRows';
 import { DaemonModelPackRow } from './DaemonModelPackRow';
 import type { DaemonVoiceModelCatalogErrorCode } from './useDaemonVoiceModelCatalogState';
@@ -144,7 +145,7 @@ export function DaemonVoiceModelCatalogSection(props: Readonly<{
                     size="line"
                     kind={stateLine.kind}
                     title={stateLine.title}
-                    detail={state.message}
+                    detail={readableModelError(state.message) ?? undefined}
                     action={stateLine.retryable
                         ? { label: t('common.retry'), onPress: handleRetryStatus, testID: 'voice-model-catalog-retry' }
                         : undefined}

@@ -51,6 +51,17 @@ describe('formatModelCatalogRowDetail', () => {
         const detail = formatModelCatalogRowDetail(row({ state: 'error', lastError: 'boom' }));
         expect(detail).toContain('boom');
     });
+
+    it.each(['voice_inference_internal_error', 'inference_install_failed', 'model_pack_sha256_mismatch'])(
+        'says what failed in words instead of %s', code => {
+            const download = formatModelCatalogRowDetail(row({ state: 'error', lastError: code, canInstall: true, removal: 'common.discard' }));
+            expect(download).not.toContain(code);
+            expect(download).toContain('Couldn’t download this model. Try again.');
+            // A failed Remove or Discard leaves the row without Retry: it never claims that a download failed.
+            const removal = formatModelCatalogRowDetail(row({ state: 'error', lastError: code, canInstall: false, removal: 'common.discard' }));
+            expect(removal).not.toContain(code);
+            expect(removal).toBe('Couldn’t remove this model. Try again.');
+        });
 });
 
 describe('formatModelCatalogRowFacts', () => {

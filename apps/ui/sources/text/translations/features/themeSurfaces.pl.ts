@@ -1,3 +1,5 @@
+import { pluralPl } from '../workflowTranslations.shared';
+
 // Themes surfaces: the agent theme card, the connected-device picker and Store → Themes (THEMES-1116 UI-B).
 export const themeSurfaces = {
   themeSurfaceLabels: {
@@ -133,7 +135,7 @@ export const themeSurfaces = {
     install: "Zainstaluj",
     installed: "W Twoich motywach",
     tryOn: ({ here }: { here: string }) => `Przymierz na ${here}`,
-    installConsequence: ({ face, here, count }: { face: string, here: string, count: number }) => `Instalacja zachowa ${face} na ${here} i doda ${count} motywy do Twoich motywów.`,
+    installConsequence: ({ face, here, count }: { face: string, here: string, count: number }) => `Instalacja zachowa ${face} na ${here} i doda ${count} ${pluralPl(count, 'motyw', 'motywy', 'motywów')} do Twoich motywów.`,
     installedHelp: "Wybierz go dla dowolnego trybu w Wygląd › Motywy.",
     faceFailed: ({ face }: { face: string }) => `Nie udało się dodać ${face}.`,
     retryFaces: "Spróbuj ponownie",
