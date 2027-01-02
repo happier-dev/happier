@@ -47,6 +47,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
     cloudCode?: Parameters<typeof useSessionPathChoicePopover>[0]['cloudCode'];
     selectedMachine: Machine | null;
     selectedMachineId: string | null;
+    machineHomeDir?: string | null;
+    requesterIsolation?: Parameters<typeof useSessionPathChoicePopover>[0]['requesterIsolation'];
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
     setDraftSelectedPath: (path: string) => void;
@@ -145,6 +147,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
         cloudCode: params.cloudCode,
         selectedMachine: params.selectedMachine,
         targetServerId: params.targetServerId,
+        machineHomeDir: params.machineHomeDir,
+        requesterIsolation: params.requesterIsolation,
         selectedPath: params.selectedPath,
         setSelectedPath: params.setSelectedPath,
         setDraftSelectedPath: params.setDraftSelectedPath,

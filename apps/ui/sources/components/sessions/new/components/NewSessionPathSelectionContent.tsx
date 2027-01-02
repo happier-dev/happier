@@ -7,6 +7,9 @@ import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountR
 import { buildProjectGroupDisplayIndex, createProjectGroupIdentityKeyResolver } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList/resolvePopoverSelectionListHeightBehavior';
+import type { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
+import { t } from '@/text';
+import { readStartableRequesterDirectories } from '@/utils/sessions/machineDefaultDirectory';
 import { machineMetadataPlatformToTarget } from '@/utils/path/machinePlatform';
 import {
     normalizeDirectoryFavoritePaths,
@@ -42,6 +45,7 @@ export type NewSessionPathSelectionContentProps = Readonly<{
         serverId?: string | null;
         title?: string;
     }>;
+    requesterIsolation?: Pick<ReturnType<typeof useMachineOwnIsolationStatus>, 'status' | 'loading' | 'launchPreparable'>;
     machinePlatform?: string | null;
     maxHeight?: number;
     /** Offers "No folder" first (the composer's picker); see `PathSelectionList`. */
@@ -52,7 +56,10 @@ export type NewSessionPathSelectionContentProps = Readonly<{
 
 export function NewSessionPathSelectionContent(props: NewSessionPathSelectionContentProps) {
     const maxWidthStyle = useLayoutMaxWidthStyle();
-    const machineId = props.machineBrowse?.enabled === true ? props.machineBrowse.machineId : null;
+    const machineId = props.machineBrowse?.enabled ? props.machineBrowse.machineId : null;
+    const directories = readStartableRequesterDirectories(props.requesterIsolation?.status);
+    const machineHomeDir = directories?.home ?? props.machineHomeDir;
+    const canBrowse = !props.requesterIsolation?.loading && !props.requesterIsolation?.launchPreparable;
     const [optimisticFavoriteDirectories, setOptimisticFavoriteDirectories] = React.useState<ReadonlyArray<string>>(
         props.favoriteDirectories,
     );
@@ -67,27 +74,27 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
     }, [props.favoriteDirectories]);
 
     const visibleFavoriteDirectories = React.useMemo(
-        () => normalizeDirectoryFavoritePaths(optimisticFavoriteDirectories, props.machineHomeDir),
-        [optimisticFavoriteDirectories, props.machineHomeDir],
+        () => normalizeDirectoryFavoritePaths(optimisticFavoriteDirectories, machineHomeDir),
+        [optimisticFavoriteDirectories, machineHomeDir],
     );
     const favoriteKeys = React.useMemo(() => new Set(
         visibleFavoriteDirectories.map((path) =>
-            resolveDirectoryFavoriteComparisonKey(path, props.machineHomeDir)
+            resolveDirectoryFavoriteComparisonKey(path, machineHomeDir)
         ),
-    ), [visibleFavoriteDirectories, props.machineHomeDir]);
+    ), [visibleFavoriteDirectories, machineHomeDir]);
     const recentEntries = React.useMemo(() => {
         const seenRecentKeys = new Set<string>();
         return props.recentPaths
             .filter((path) => typeof path === 'string' && path.trim().length > 0)
             .filter((path) => {
-                const key = resolveDirectoryFavoriteComparisonKey(path, props.machineHomeDir);
+                const key = resolveDirectoryFavoriteComparisonKey(path, machineHomeDir);
                 if (favoriteKeys.has(key)) return false;
                 if (seenRecentKeys.has(key)) return false;
                 seenRecentKeys.add(key);
                 return true;
             })
             .map((path, index) => ({ path, lastUsedAt: index }));
-    }, [favoriteKeys, props.machineHomeDir, props.recentPaths]);
+    }, [favoriteKeys, machineHomeDir, props.recentPaths]);
 
     const machineServerId = props.machineBrowse?.serverId;
     const projectRows = useProjectAccountRows();
@@ -111,37 +118,50 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
         const next = toggleHomeAwareDirectoryFavorite(
             optimisticFavoriteDirectories,
             path,
-            props.machineHomeDir,
+            machineHomeDir,
         );
         setOptimisticFavoriteDirectories(next);
         props.onChangeFavoriteDirectories([...next]);
-    }, [optimisticFavoriteDirectories, props.machineHomeDir, props.onChangeFavoriteDirectories]);
+    }, [optimisticFavoriteDirectories, machineHomeDir, props.onChangeFavoriteDirectories]);
+
+    const commitPath = (path: string) => {
+        props.onChangeDraftSelectedPath?.(path);
+        props.onChangeSelectedPath(path);
+        props.onSubmitSelectedPath?.(path);
+    };
+    const leadingSections: NewSessionPathSelectionContentProps['leadingSections'] = directories
+        ? [{
+            kind: 'static',
+            id: 'startable-member-folders',
+            title: t('newSession.pathPicker.suggestedTitle'),
+            options: [
+                { id: 'member-folder:home', label: t('workspacePresentation.homeFolder'), onSelect: () => commitPath(directories.home) },
+                { id: 'member-folder:workspace', label: t('workspacePresentation.memberWorkspace'), onSelect: () => commitPath(directories.workspace) },
+            ],
+        }, ...(props.leadingSections ?? [])]
+        : props.leadingSections;
 
     return (
         <View style={[styles.contentWrapper, maxWidthStyle]}>
             <PathSelectionList
                 initialValue={props.selectedPath}
                 initialSuggestionMode={props.initialSuggestionMode}
-                machineHomeDir={props.machineHomeDir}
+                machineHomeDir={machineHomeDir}
                 favorites={visibleFavoriteDirectories.map((path) => ({ path }))}
                 recents={recentEntries}
                 projects={projects}
-                machineId={machineId}
+                machineId={canBrowse ? machineId : null}
                 serverId={props.machineBrowse?.serverId ?? null}
                 machinePlatform={machineMetadataPlatformToTarget(props.machinePlatform)}
-                onCommit={(path) => {
-                    props.onChangeDraftSelectedPath?.(path);
-                    props.onChangeSelectedPath(path);
-                    props.onSubmitSelectedPath?.(path);
-                }}
+                onCommit={commitPath}
                 onChangeDraftPath={props.onChangeDraftSelectedPath}
                 onRequestClose={() => {}}
                 onBeforeBrowseMachinePath={props.onBeforeBrowseMachinePath}
-                isFavorite={(path) => favoriteKeys.has(resolveDirectoryFavoriteComparisonKey(path, props.machineHomeDir))}
+                isFavorite={(path) => favoriteKeys.has(resolveDirectoryFavoriteComparisonKey(path, machineHomeDir))}
                 onToggleFavorite={handleToggleFavorite}
                 maxHeight={props.maxHeight}
                 noFolderOption={props.noFolderOption}
-                leadingSections={props.leadingSections}
+                leadingSections={leadingSections}
                 heightBehavior={
                     props.maxHeight === undefined
                         ? undefined

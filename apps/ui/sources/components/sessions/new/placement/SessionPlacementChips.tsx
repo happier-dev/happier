@@ -92,6 +92,7 @@ export type SessionPlacementChoiceProps = Readonly<{
     machineName?: string | null;
     /** The folder base when it is not the Machine's own home (a shared Machine's requester folder). */
     machineHomeDir?: string | null;
+    requesterIsolation?: Parameters<typeof useSessionPathChoicePopover>[0]['requesterIsolation'];
     /** This Machine's recent folders, offered first by the folder picker. */
     recentPaths?: readonly string[];
     /** Machine picker rows read `${testIDPrefix}-machine-option:<id>`. */
@@ -225,6 +226,7 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     selectedMachine: props.machine,
     targetServerId: props.serverId,
     machineHomeDir: props.machineHomeDir,
+    requesterIsolation: props.requesterIsolation,
     recentPaths: props.recentPaths,
     selectedPath: props.path,
     setSelectedPath: selectPath,

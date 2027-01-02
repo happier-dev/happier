@@ -23,6 +23,10 @@ vi.mock('@legendapp/list/react-native', async () => {
   return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
 });
 
+vi.mock('socket.io-client', async (importOriginal) =>
+  (await import('@/dev/testkit/harness/sessionOpsNetworkBoundary')).createSessionOpsSocketIoClientBoundary(importOriginal),
+);
+
 const { SessionMachineField, SessionPlacementChips } = await import('./SessionPlacementChips');
 const network = await installSessionOpsNetworkBoundary();
 afterAll(() => network.dispose());
@@ -134,6 +138,45 @@ describe('SessionPlacementChips', () => {
       screen.findAllByType(NewSessionMachineSelectionContent),
     ).toHaveLength(0);
     await screen.unmount();
+  });
+
+  it('offers the unprepared requester’s home and workspace when opening the folder chip', async () => {
+    network.resetRequests();
+    const home = await network.addHome('https://folder-chip-home', 'folder-member', { serverIdentityId: 'folder-chip-home' });
+    const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const serverId = resolveServerProfileScopeId(home);
+    const target = createMachineFixture({
+      id: 'folder-chip-machine',
+      isShared: true,
+      active: true,
+      activeAt: Date.now(),
+      metadata: {
+        ...machine('folder-chip-machine', 'Shared machine').metadata!,
+        platform: 'linux',
+        homeDir: '/home/owner',
+        agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' },
+      },
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'folder-member' }, [target]);
+    const directories = { home: '/home/hpm-folder-member', workspace: '/srv/happier/folder-member' };
+    network.respond('machines.agentIsolation.status', {
+      protection: 'setup_pending', status: { kind: 'member_not_prepared' }, directories,
+    });
+    const selectPath = vi.fn();
+    const screen = await renderScreen(<SessionPlacementChips serverId={serverId} machine={target} path="~" onSelectPath={selectPath} />);
+    try {
+      await screen.pressByTestIdAsync('agent-input-path-chip');
+      const homeOption = 'path-selection-list:path-root:option:member-folder:home';
+      const workspaceOption = 'path-selection-list:path-root:option:member-folder:workspace';
+      await vi.waitFor(() => expect(screen.findByTestId(homeOption)).not.toBeNull());
+      expect(screen.findByTestId(workspaceOption)).not.toBeNull();
+      expect(network.requests.some(request => request.method === 'machines.agentIsolation.status')).toBe(true);
+      await screen.pressByTestIdAsync(workspaceOption);
+      expect(selectPath).toHaveBeenLastCalledWith(directories.workspace);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('keeps the folder chip in place, disabled, until a Machine is chosen (ruling 3)', async () => {

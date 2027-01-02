@@ -79,6 +79,7 @@ import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/d
 import { registerDaemonCommittedServiceHealthDeliveryRpcHandler } from '@/notifications/activity/committedServiceHealthDelivery';
 import type { AgentIsolationEffectDependencies } from '@/daemon/agentIsolation/agentIsolationProvisioner';
 import { readAgentIsolationMemberLaunchIdentity } from '@/daemon/agentIsolation/memberBindings';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { canObserveAgentIsolationNativeReadiness, observeAgentIsolationMemberLaunchReadiness, observeUnqualifiedAgentIsolationNativeReadiness, readAgentIsolationTailscaleReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
 import { readMachineAgentIsolationPolicyV1, type MachineAgentIsolationOwnStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { createAgentIsolationMemberOperations, type AgentIsolationMemberOperations } from '@/daemon/agentIsolation/createAgentIsolationMemberOperations';
@@ -1028,14 +1029,15 @@ export class ApiMachineClient {
             const preparation = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
                 ? SessionCreationTargetPreparationRequestV1Schema.parse(input) : undefined;
             // The capability service already expanded the effective request.
-            // Agent inventory consumes an existing member binding; other native
-            // capabilities retain their established preparation behavior.
+            // Agent inventory and folder listing consume existing member bindings.
             const agentInventoryRead = isAgentInventoryRead(method, input);
+            const folderRead = method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS
+                || method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY;
             const channel = await this.openNativeFilesystemChannel({ releaseRequester: takeRequesterRelease(), identity,
                 operationKey: context.localActionContext?.operationAcceptance?.operationId
                     ?? context.localActionContext?.actionRequestId ?? context.transportRequestId ?? '',
                 signal: context.signal, ingress: context,
-                ...(agentInventoryRead || preparation && preparation.prepareAgentIsolationMember !== true
+                ...(folderRead || agentInventoryRead || preparation && preparation.prepareAgentIsolationMember !== true
                     ? { allowMemberPreparation: false as const } : {}) });
             try { return await channel.request({ kind: 'filesystem.rpc', method, input }); }
             finally { await closeFilesystemEffectAfterResult(channel.dispose, context.transportRequestId); }
@@ -4286,6 +4288,9 @@ export class ApiMachineClient {
             runWithWorkspaceSourceDemand(await this.filesystemEffectAdmission.selectWorkspaceSource(request.context, request.input), async () => {
             const requester = await this.filesystemEffectAdmission.resolveActionRequester?.(request.context);
             const source = currentWorkspaceSource();
+            const isFileBrowserRead = request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots
+                || request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory
+                || request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles;
             // Anybody can seal a request to this computer and the Home alone names who asks,
             // so the image step of a deployment opens only that image, also for the owner.
             const { workspaceSyncSourceExecution }: RpcActionExecutorContext = request.context;
@@ -4320,6 +4325,7 @@ export class ApiMachineClient {
                             operationKey: request.context.operationAcceptance?.operationId ?? request.context.actionRequestId ?? '', signal,
                             ingress: { ...request.context, signal, transportRequestId: request.context.actionRequestId ?? undefined,
                                 callerAuthority: request.context.authority, callerInputAuthorization: request.context.externalActionExecutionAuthorization },
+                            ...(isFileBrowserRead ? { allowMemberPreparation: false as const } : {}),
                         });
                     }
                     if (request.actionId === 'daemon.filesystem.upload' || request.actionId === 'daemon.filesystem.download'
@@ -4389,8 +4395,7 @@ export class ApiMachineClient {
             }
             // The file browser family (folder picker, Code tree, filename search) has one effect owner; this
             // admitted daemon path reaches it with the same configuration the native channel carries (RU2 19:25Z).
-            if (request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots || request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory
-                || request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles) {
+            if (isFileBrowserRead) {
                 await assertCurrentAuthority();
                 const { executeConfiguredFilesystemEffect } = await import('@/rpc/handlers/fileSystem/filesystemEffectOperation');
                 return await executeConfiguredFilesystemEffect(this.filesystemEffectConfiguration(),
@@ -5005,7 +5010,9 @@ export class ApiMachineClient {
                 } catch (error) {
                     signal?.throwIfAborted();
                     if (error instanceof PluginError && error.code === 'member_not_prepared') {
-                        return { protection: 'setup_pending', status: { kind: 'member_not_prepared' } };
+                        const { home, workspaceRoot } = deriveAgentIsolationMemberIdentity({ ...requesterIdentity, homeServerIdentityId });
+                        return { protection: 'setup_pending', status: { kind: 'member_not_prepared' },
+                            directories: { home, workspace: workspaceRoot } };
                     }
                     return unavailable('agent_user_missing');
                 }

@@ -4340,6 +4340,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         noFolderSelected: launchDirectoryKind === 'managed' && !broughtFolder,
         onSelectNoFolder: offersNoFolder && !cloudSelected ? selectNoFolder : undefined,
         placementCandidates: cloudSelected ? undefined : seededPlacementChoices,
+        machineHomeDir: selectedMachineHomeDir,
+        requesterIsolation: ownIsolation,
         recentPaths,
         readRecentPaths,
         favoriteDirectories,

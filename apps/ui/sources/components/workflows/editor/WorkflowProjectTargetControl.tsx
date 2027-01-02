@@ -632,6 +632,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         if (latest.current.target) moveToDirectory(latest.current.target, directory);
     }, [moveToDirectory]);
     const choice: SessionPlacementChoiceProps = {
+        requesterIsolation: ownIsolation,
         serverId: serverId ?? '',
         machine: machine ?? null,
         machineName: props.machineName,

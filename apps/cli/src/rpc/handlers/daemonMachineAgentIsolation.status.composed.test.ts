@@ -33,6 +33,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
@@ -104,9 +105,15 @@ describe('installed own Machine isolation status admission', () => {
       publishStatus: async () => {} });
     Reflect.set(f.machine, 'socket', createApiSessionSocketStub({ connected: true }));
     f.machine.registerMachineAgentIsolationRoutes(native.effects);
-    const read = () => f.invoke(actionId, { machineId: f.machineId }, { actorAccountId: 'member-use', role: 'use' });
-    for (const result of [await read(), await read()]) {
-      expect(result).toEqual({ protection: 'setup_pending', status: { kind: 'member_not_prepared' } });
+    for (const actorAccountId of ['member-use', 'other-use', 'member-use']) {
+      const expected = deriveAgentIsolationMemberIdentity({
+        homeServerIdentityId: f.homeServerIdentityId,
+        requester: { serverId: f.homeServerIdentityId, accountId: actorAccountId, machineId: f.machineId,
+          installationId: f.installation.installationId },
+      });
+      const result = await f.invoke(actionId, { machineId: f.machineId }, { actorAccountId, role: 'use' });
+      expect(result).toEqual({ protection: 'setup_pending', status: { kind: 'member_not_prepared' },
+        directories: { home: expected.home, workspace: expected.workspaceRoot } });
     }
     expect(native.mutations).toEqual([]);
   });

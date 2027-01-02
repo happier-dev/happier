@@ -3,6 +3,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/resolution';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
@@ -172,6 +175,83 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
       } });
     expect(f.preparation.mutations).toEqual([]);
   }, 120_000);
+
+  it('browses as a cold shared member without setting up a user or listing as the owner', async () => {
+    const f = await fixture({ coldPolicy: 'managed' });
+    f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
+      stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody, currentServerId: f.serverId, executor: createActionExecutor({}),
+      resolveTarget: async () => ({ kind: 'machine', machineId: f.machineId }),
+    } });
+    const execute = f.machine.createFilesystemActionExecutor(f.serverId);
+    const browse = (accountId: string, role: 'manage' | 'use') => execute({
+      actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory,
+      input: { path: f.foreign, includeFiles: true },
+      context: { surface: 'rpc', authority: 'present_user', serverId: f.serverId,
+        serverIdentityId: f.homeServerIdentityId, runtimeAccountId: accountId, actionRequestId: 'folder-picker',
+        externalActionTarget: { kind: 'machine', machineId: f.machineId },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'requester', machineId: f.machineId,
+          installationId: f.installation.installationId, role, encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: () => f.bootstrap.isCurrent(),
+      },
+    });
+    const scope = { activeServerDir: configuration.activeServerDir, homeServerIdentityId: f.homeServerIdentityId,
+      machineId: f.machineId, installationId: f.installation.installationId };
+    expect(JSON.stringify(await browse('requester', 'manage'))).toContain('private.dat');
+    expect(await readAgentIsolationMemberBindingForAccount(scope, 'member-a')).toBeNull();
+
+    const result = await browse('member-a', 'use').catch((error: unknown) => error);
+    expect({ result, mutations: f.preparation?.mutations, runAsUsers: f.runAsUsers,
+      binding: await readAgentIsolationMemberBindingForAccount(scope, 'member-a') }).toMatchObject({
+      result: { code: 'member_not_prepared' }, mutations: [], runAsUsers: [], binding: null,
+    });
+    expect(JSON.stringify(result)).not.toContain('private.dat');
+  }, 120_000);
+
+  it('refuses Home folder listings for an unprepared Use member before native setup', async () => {
+    const f = await fixture({ coldPolicy: 'managed' });
+    const input = { path: f.foreign, includeFiles: true };
+    const scope = { activeServerDir: configuration.activeServerDir, homeServerIdentityId: f.homeServerIdentityId,
+      machineId: f.machineId, installationId: f.installation.installationId };
+    expect(await f.invokeFromHome(RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, input, 'requester', 'manage'))
+      .toMatchObject({ ok: true, entries: [expect.objectContaining({ name: 'private.dat' })] });
+
+    for (const [method, request] of [
+      [RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, input],
+      [RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS, {}],
+    ] as const) {
+      const result = await f.invokeFromHome(method, request);
+      expect(result).toMatchObject({ name: 'PluginError', code: 'member_not_prepared' });
+      expect(JSON.stringify(result)).not.toContain('private.dat');
+    }
+    expect(f.preparation?.mutations).toEqual([]);
+    expect(f.runAsUsers).toEqual([]);
+    expect(await readAgentIsolationMemberBindingForAccount(scope, 'member-a')).toBeNull();
+  }, 120_000);
+
+  it('lists the prepared Use member’s folder under that member’s OS user from Home', async () => {
+    const f = await fixture();
+    await expect(f.invokeFromHome(RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, {
+      path: f.identity.home, includeFiles: true,
+    })).resolves.toMatchObject({
+      ok: true, entries: expect.arrayContaining([expect.objectContaining({ name: 'owned.dat', type: 'file' })]),
+    });
+    assertNativeInvocation(f);
+  }, 120_000);
+
+  it('keeps Home folder listings on the daemon filesystem when isolation is off', async () => {
+    const f = await createInstalledFilesystemMachineFixture({ agentIsolation: {
+      read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+    } });
+    await writeFile(join(f.directory, 'daemon-folder.dat'), 'allowed file');
+    const spawn = vi.fn(() => undefined);
+    nativeOs.spawn = spawn;
+    await expect(f.invoke(RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, { path: f.directory, includeFiles: true },
+      { actorAccountId: 'member-a', role: 'use' })).resolves.toMatchObject({
+      ok: true, entries: expect.arrayContaining([expect.objectContaining({ name: 'daemon-folder.dat', type: 'file' })]),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it('reads models in the member home after a deliberate Use grantee start', async () => {
     const f = await fixture({ coldPolicy: 'managed' });

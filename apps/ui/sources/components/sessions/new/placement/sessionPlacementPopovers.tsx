@@ -5,6 +5,8 @@ import { startMachinePickerOpenTelemetry } from './machinePickerOpenTelemetry';
 import { useConfiguredSandboxMachineChoices, type ConfiguredSandboxMachineChoice } from './configuredSandboxMachineChoices';
 
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
+import { hasUnresolvedRequesterDirectories, resolveMachineHomeDirectory } from '@/utils/sessions/machineDefaultDirectory';
 import { NewSessionPathSelectionContent } from '@/components/sessions/new/components/NewSessionPathSelectionContent';
 import { CloudCodeSelectionContent, type CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
 import {
@@ -101,14 +103,31 @@ function NewSessionPopoverPathSelectionContent(
   params: React.ComponentProps<typeof NewSessionPathSelectionContent> &
     Readonly<{
       readRecentPaths?: () => ReadonlyArray<string>;
+      machine: Machine | null;
     }>,
 ) {
-  const { readRecentPaths, ...content } = params;
+  const { readRecentPaths, machine, ...content } = params;
   useNewSessionPlacementSessions(Boolean(readRecentPaths));
+  const recentPaths = readRecentPaths?.() ?? content.recentPaths;
+  if (machine && !content.requesterIsolation && (machine.isShared || hasUnresolvedRequesterDirectories({ machine }))) {
+    return <RequesterPathSelectionContent {...content} machine={machine} recentPaths={recentPaths} />;
+  }
+  return <NewSessionPathSelectionContent {...content} recentPaths={recentPaths} />;
+}
+
+function RequesterPathSelectionContent(
+  params: React.ComponentProps<typeof NewSessionPathSelectionContent> & Readonly<{ machine: Machine }>,
+) {
+  const { machine, ...content } = params;
+  const requesterIsolation = useMachineOwnIsolationStatus({
+    machineId: machine.id, machine, serverId: content.machineBrowse?.serverId, enabled: true,
+  });
+  const machineHomeDir = resolveMachineHomeDirectory({ machine, ownStatus: requesterIsolation.status });
   return (
     <NewSessionPathSelectionContent
       {...content}
-      recentPaths={readRecentPaths?.() ?? content.recentPaths}
+      requesterIsolation={requesterIsolation}
+      machineHomeDir={machineHomeDir || content.machineHomeDir}
     />
   );
 }
@@ -614,6 +633,7 @@ export type SessionPathChoiceParams = Readonly<{
   selectedMachine: Machine | null;
   /** The folder base when it is not the Machine's own home (a shared Machine's requester folder). */
   machineHomeDir?: string | null;
+  requesterIsolation?: React.ComponentProps<typeof NewSessionPathSelectionContent>['requesterIsolation'];
   targetServerId: string | null;
   selectedPath: string;
   setSelectedPath: (path: string) => void;
@@ -649,7 +669,11 @@ export function useSessionPathChoicePopover(
         const title = t('newSession.pathPicker.suggestedTitle');
         return (
           <NewSessionPopoverPathSelectionContent
-            machineHomeDir={params.machineHomeDir || params.selectedMachine?.metadata?.homeDir || '/home'}
+            machine={params.selectedMachine}
+            requesterIsolation={params.requesterIsolation}
+            machineHomeDir={params.machineHomeDir || resolveMachineHomeDirectory({
+              machine: params.selectedMachine, ownStatus: params.requesterIsolation?.status,
+            }) || '/home'}
             machinePlatform={params.selectedMachine?.metadata?.platform ?? null}
             selectedPath={params.selectedPath}
             initialSuggestionMode="history"
@@ -709,10 +733,9 @@ export function useSessionPathChoicePopover(
       params.placementCandidates,
       params.recentPaths,
       params.readRecentPaths,
-      params.selectedMachine?.id,
-      params.selectedMachine?.metadata?.homeDir,
-      params.selectedMachine?.metadata?.platform,
+      params.selectedMachine,
       params.machineHomeDir,
+      params.requesterIsolation,
       params.selectedPath,
       params.setDraftSelectedPath,
       params.setFavoriteDirectories,

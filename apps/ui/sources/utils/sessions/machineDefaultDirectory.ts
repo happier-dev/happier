@@ -17,6 +17,12 @@ export function isRequesterDirectoryLaunchPreparable(ownStatus: MachineDirectory
     return ownStatus?.protection === 'setup_pending' && ownStatus.status.kind === 'member_not_prepared';
 }
 
+/** The host can report where first use will prepare the requester's folders. */
+export function readStartableRequesterDirectories(ownStatus: MachineDirectoryInput['ownStatus']) {
+    return ownStatus && isRequesterDirectoryLaunchPreparable(ownStatus) && 'directories' in ownStatus
+        ? ownStatus.directories : undefined;
+}
+
 export function isRequesterDirectorySetupApplying(ownStatus: MachineDirectoryInput['ownStatus']): boolean {
     return ownStatus?.protection === 'setup_pending' && ownStatus.status.kind === 'applying';
 }

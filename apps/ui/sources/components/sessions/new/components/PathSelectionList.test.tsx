@@ -424,6 +424,38 @@ describe('PathSelectionList', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('offers the unprepared member’s folders and keeps manual folder entry', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const machine = createMachineFixture({ id: 'm-1', metadata: createMachineMetadataFixture({
+            platform: 'linux', homeDir: '/home/owner',
+        }) });
+        const directories = { home: '/home/hpm-member', workspace: '/srv/happier/members/member' };
+        const setSelectedPath = vi.fn();
+        const setDraftSelectedPath = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: machine, targetServerId: 'srv_1', selectedPath: '~',
+                requesterIsolation: {
+                    status: { protection: 'setup_pending', status: { kind: 'member_not_prepared' }, directories },
+                    loading: false, launchPreparable: true,
+                },
+                setSelectedPath, setDraftSelectedPath,
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose: () => {} }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            expect(screen.findByTestId('path-selection-list:path-root:option:member-folder:home')).not.toBeNull();
+            expect(screen.findByTestId('path-selection-list:path-root:option:member-folder:workspace')).not.toBeNull();
+            await screen.pressByTestIdAsync('path-selection-list:path-root:option:member-folder:workspace');
+            expect(setSelectedPath).toHaveBeenLastCalledWith(directories.workspace);
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', '/custom/work'); });
+            expect(setDraftSelectedPath).toHaveBeenLastCalledWith('/custom/work');
+        } finally { await screen.unmount(); }
+    });
+
     it('browses and selects a rooted Windows folder from the New Session popover', async () => {
         const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
         const parent = '\\work\\';
@@ -452,9 +484,8 @@ describe('PathSelectionList', () => {
         const screen = await renderScreen(<Picker />);
         try {
             await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', `${parent}re`); });
-            await flushPathSelectionDynamicResolver();
             const rowId = `path-selection-list:path-root:option:in-folder:${folder}`;
-            expect(screen.findByTestId(rowId)).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId(rowId)).not.toBeNull());
             await screen.pressByTestIdAsync(rowId);
             expect(setDraftSelectedPath).toHaveBeenLastCalledWith(folder);
             expect(setSelectedPath).toHaveBeenCalledWith(folder);

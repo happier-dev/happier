@@ -259,6 +259,7 @@ export default React.memo(function PathPickerScreen() {
                 <NewSessionPathSelectionContent
                     noFolderOption={{ selected: params.directoryKind === 'managed', onSelect: () => handleSelectDirectory({ kind: 'managed' }) }}
                     machineHomeDir={machineHomeDir}
+                    requesterIsolation={ownIsolation}
                     selectedPath={customPath}
                     onChangeSelectedPath={setCustomPath}
                     submitBehavior="confirm"
@@ -269,6 +270,7 @@ export default React.memo(function PathPickerScreen() {
                     machineBrowse={{
                         enabled: true,
                         machineId: machine.id,
+                        serverId: spawnServerId,
                     }}
                 />
             </NewSessionPickerRouteScreen>

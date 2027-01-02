@@ -3943,8 +3943,8 @@ Deliberate Session launch sets `prepareAgentIsolationMember: true` on that
 preflight request. The host validates the request before effects and lets the
 existing native preparation owner establish the requesting person's member
 binding, including the Machine owner, before the folder worker starts.
-Background folder and isolation-status reads omit this intent and consume only
-an existing binding; they never provision a member.
+Background directory preflight, folder-browser listing, and own isolation-status
+reads consume only an existing binding. They never provision a member.
 
 In unreleased 0.3, Agent inventory and native model discovery remain read-only.
 A requester without a member binding receives declared Agent inventory with
