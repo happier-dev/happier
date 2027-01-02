@@ -443,7 +443,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         postCreateAction: live?.postCreateAction,
         workSuggestion: live?.workSuggestion,
         reviewHandover: live?.reviewHandover,
-        recordAssociation: live?.recordAssociation,
+        recordAssociation: live?.recordAssociation ?? input.draft.recordAssociation,
         // Removing the automation clears the saved one; a draft that never had one writes no automation field.
         automationDraft: input.draft.automationDraft?.enabled || live?.automationDraft ? input.draft.automationDraft : null,
         ...(input.preserveLiveSessionName && live ? {

@@ -210,6 +210,7 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
                     seed: prompt ? { prompt: { text: prompt, mode: 'replace' } } : {},
                     scope: owner.lifetime.scope,
                     createDraftId: () => draftId,
+                    ...('record' in parsed ? { recordAssociation: parsed.record } : {}),
                     ...(browserAttachment ? { hostAttachments: [browserAttachment] } : {}),
                 });
             }

@@ -10,6 +10,7 @@ import {
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import { resolveNewSessionCompatAgentType } from '@/components/sessions/new/modules/resolveNewSessionCompatAgentType';
+import { useNewSessionEmbeddedHost } from '@/components/sessions/new/navigation/newSessionHost';
 import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { resolveTerminalSpawnOptions, type TerminalSpawnSettings } from '@/sync/domains/settings/terminalSettings';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -318,6 +319,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     const effectiveAutomationDraft = authoringContext.effectiveAutomationDraft;
     const canCreate = authoringContext.canSubmit;
 
+    // A Side Chat opened for a record keeps it with the draft, so the draft still belongs there when it is opened later.
+    const recordPin = useNewSessionEmbeddedHost()?.sideChatUiRouteV1?.recordPin;
     const buildCurrentPersistedDraft = React.useCallback(() => {
         // Rebuild from the live composer text rather than the last-rendered draft: the model
         // no longer re-renders per keystroke, so `currentAuthoringDraft` can lag the input.
@@ -396,6 +399,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
                 placementExplicit: params.placementForPersistence.placementExplicit } : {}),
             ...(params.spaceMembership === undefined ? {} : { spaceMembership: params.spaceMembership }),
             ...(params.authoringOrigin === undefined ? {} : { authoringOrigin: params.authoringOrigin }),
+            ...(recordPin ? { recordAssociation: recordPin } : {}),
             ...(launchUserAttemptId ? { launchUserAttemptId } : {}),
             agentType: resolveNewSessionCompatAgentType({
                 backendTarget: persistedDraft.backendTarget ?? null,
@@ -434,6 +438,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.getSessionOnlySecretValueEncByProfileIdByEnvVarName,
         params.launchUserAttemptId,
         params.authoringOrigin,
+        recordPin,
         params.spaceMembership,
         params.selectedMachineId,
         params.selectedPath,

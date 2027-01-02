@@ -3340,6 +3340,78 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each(['New for a record', 'Action with a prompt', 'New without a record'] as const)(
+        'keeps the record of an unsent Side Chat draft for a later Send (%s)', async opening => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('reopen-shell-draft', { applyConnectionManager: true }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const record = { kind: 'artifact', id: 'release-notes' };
+        const active = { ...record, id: 'another-artifact' };
+        const pinned = opening === 'New without a record' ? undefined : record;
+        const draftId = pinned ? '00000000-0000-4000-8000-000000000952' : '00000000-0000-4000-8000-000000000953';
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { createAppShellAction } = await import('@/sync/ops/actions/appShellAction');
+        const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftProjectionFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeAScopeId });
+        const address = { kind: 'newSession' as const, draftId };
+        const listed = (id = draftId) => readNewSessionDraftProjectionFromRepository({ scope, draftId: id, listedOnly: true })?.draft;
+        let openedId = draftId;
+        if (opening === 'Action with a prompt') {
+            const { invokeSideChatAction, registerSideChatActionOwner } = await import('../../sideChat/sideChatActionOwner');
+            const { createSideChatPresentation } = await import('../../sideChat/sideChatPresentation');
+            const release = registerSideChatActionOwner({
+                lifetime: captureActiveServerAccountScopeLifetime()!, isWindowPresented: () => true, close() {},
+                presentation: createSideChatPresentation(scope.serverId, true),
+                open: async () => ({ status: 'applied' }),
+                openDraft: options => { openedId = options.draftId; return true; },
+            });
+            try {
+                expect(await invokeSideChatAction('ui.side_chat.open', { fresh: true, serverId: scope.serverId, record, prompt: 'Check the release' },
+                    { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId })).toEqual({ status: 'applied' });
+            } finally { release(); }
+        } else {
+            const { SideChatDraft } = await import('../../sideChat/SideChatDraft');
+            const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
+            await act(async () => { storage.setState({ isSessionDraftsReady: true }); });
+            const mount = () => renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+                <SideChatDraft scope={scope} recordPin={pinned} withdrawn={false} onCreated={() => {}} onComposerAgentChange={() => {}}
+                    params={{ draftId, machineId: 'machine-b', path: '/release/worktree' }} />
+            </InjectedAuthProvider>);
+            const untouched = await mount();
+            await vi.waitFor(() => expect(untouched.root.findAllByType(MultiTextInput)).toHaveLength(1));
+            await untouched.unmount();
+            expect(listed(), 'an untouched draft is not listed').toBeUndefined();
+            const screen = await mount();
+            await vi.waitFor(() => expect(screen.root.findAllByType(MultiTextInput)).toHaveLength(1));
+            await act(async () => { screen.root.findByType(MultiTextInput).props.onChangeText('Check the release'); });
+            await flushHookEffects({ frames: 2, cycles: 2 });
+            await screen.unmount();
+        }
+        await drafts.flushSessionDraftLocally({ scope, address: { ...address, draftId: openedId } });
+        drafts.resetSessionDraftRepositoryForTests();
+        expect(listed(openedId)?.input).toBe('Check the release');
+
+        const action = createAppShellAction();
+        await expect(action({ actionId: 'session.draft.open', input: { draftId: openedId }, context: { surface: 'ui', serverId: scope.serverId } }))
+            .resolves.toEqual({ status: 'opened', draftId: openedId });
+        const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+        routeBoundary.params = { ...route.params, machineId: 'machine-b', path: '/release/worktree' };
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId,
+            draftId: openedId, currentRecord: { recordRef: active, recordScope: scope } });
+        try {
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            const input = sessionSpawnCalls()[0]?.input as { initialInput?: { text: string }; recordAssociationKey?: string };
+            expect(input.initialInput?.text).toBe('Check the release');
+            expect(input.recordAssociationKey).toBe(pinned
+                ? deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record: pinned }) : undefined);
+        } finally { await hook.unmount(); }
+    });
+
     it('opens a stored draft after reload with its text in the first editor and appends a typed key once', async () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
