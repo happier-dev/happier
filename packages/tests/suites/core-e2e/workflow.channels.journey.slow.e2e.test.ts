@@ -34,8 +34,16 @@ const run = createRunDirs({ runLabel: 'fin-channels' });
 const prompt = `Return the Channels journey result ${randomUUID()}.`;
 // Discord's Gateway MESSAGE_CONTENT wire bit, as observed by the simulated peer.
 const discordMessageContentIntent = 1 << 15;
+const discordSessionId = 'fin-channel-session';
 const slackSockets = new Set<WebSocket>();
 const discordContentSockets = new Set<WebSocket>();
+let discordRecovery: {
+  incumbent: WebSocket;
+  sequence: number;
+  replay: string;
+  marker: string;
+  attempts: Array<{ op: 2 } | { op: 6; sessionId: unknown; sequence: unknown }>;
+} | undefined;
 const slackEnvelopeAcks = new Set<string>();
 const telegramBotId = 123;
 const telegramChatId = 4000;
@@ -69,11 +77,24 @@ beforeAll(async () => {
           const frame = JSON.parse(String(bytes));
           if (frame.op === 1) socket.send(JSON.stringify({ op: 11, d: null }));
           if (frame.op === 2) {
+            if (discordRecovery && socket !== discordRecovery.incumbent && (frame.d.intents & discordMessageContentIntent) !== 0) {
+              discordRecovery.attempts.push({ op: 2 });
+              return;
+            }
             socket.send(JSON.stringify({ op: 0, t: 'READY', s: 1, d: {
               v: 10, user: { id: '9000', bot: true, username: 'journey-bot' }, guilds: [{ id: '2000', unavailable: false }],
-              session_id: 'fin-channel-session', resume_gateway_url: 'wss://gateway.discord.gg', application: { id: '8000', flags: 262144 },
+              session_id: discordSessionId, resume_gateway_url: 'wss://gateway.discord.gg', application: { id: '8000', flags: 262144 },
             } }));
             if ((frame.d.intents & discordMessageContentIntent) !== 0) discordContentSockets.add(socket);
+          }
+          if (frame.op === 6 && discordRecovery && socket !== discordRecovery.incumbent) {
+            const { session_id: sessionId, seq: sequence } = frame.d;
+            discordRecovery.attempts.push({ op: 6, sessionId, sequence });
+            if (sessionId !== discordSessionId || sequence !== discordRecovery.sequence) return;
+            discordContentSockets.add(socket);
+            socket.send(discordRecovery.replay);
+            socket.send(JSON.stringify({ op: 0, t: 'RESUMED', s: sequence + 1, d: {} }));
+            socket.send(discordRecovery.marker);
           }
         });
       }
@@ -299,11 +320,14 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   const saved = WorkflowTriggerWriteResultV1Schema.parse(workflow.result);
   const slack = provider.serviceId === 'slack-bot';
   const telegram = provider.serviceId === 'telegram-bot';
+  const discord = provider.serviceId === 'discord-bot';
   const target = { kind: 'automation', automationId: saved.set.automationId, policy: { resultDelivery: 'finalResult' } };
   const connectionId = connection.connectionId;
   const endpointSelection = { query: provider.query, selected: { kind: endpoint.kind, audience: endpoint.audience, id: endpoint.id } };
   const triggerText = 'Run the saved Workflow';
   let sourceMessageId: string;
+  let recoverDiscord: (() => Promise<void>) | undefined;
+  const discordSendAttempts = () => transport.requests().filter(request => request.host === 'discord.com' && request.method === 'POST');
   if (telegram) {
     await waitFor(() => telegramOffsets.includes(telegramBaseline + 1), { context: 'Telegram takes the initial baseline without delivering old history' });
     const challenge = ConversationPairingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
@@ -333,7 +357,46 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
         principalSelection: { query: provider.principal, selected: [{ id: provider.principalId, kind: 'human' }] },
         target, inputMode: 'allAllowedMessages', enabled: true }));
     expect(binding.kind).toBe('created');
-    sourceMessageId = await emitProviderText(provider, await openedProviderSocket(), triggerText);
+    const socket = await openedProviderSocket();
+    if (discord) {
+      sourceMessageId = '3001';
+      const { replay, frame } = discordSourceDispatch(sourceMessageId, triggerText);
+      const attemptStart = discordSendAttempts().length;
+      socket.send(replay);
+      recoverDiscord = async () => {
+        const requestStart = transport.requests().length;
+        const recovery: NonNullable<typeof discordRecovery> = {
+          incumbent: socket, sequence: frame.s, replay, attempts: [],
+          // A self-authored role mention cannot trigger the Workflow. Its bot-member lookup
+          // runs in the same ingress lane, after the replay's admission has settled.
+          marker: JSON.stringify({ ...frame, s: frame.s + 2, d: { ...frame.d, id: '3002',
+            author: { id: '9000', bot: true, username: 'journey-bot' }, content: '<@&2001>', mention_roles: ['2001'] } }),
+        };
+        const expectedResume = [{ op: 6, sessionId: discordSessionId, sequence: frame.s }];
+        discordRecovery = recovery;
+        try {
+          socket.send(JSON.stringify({ op: 7, d: null }));
+          await waitFor(() => recovery.attempts.length > 0, { context: 'Discord opens a replacement Gateway with retained resume state' });
+          expect(recovery.attempts).toEqual(expectedResume);
+          const channelRead = '/api/v10/channels/1001';
+          const markerRead = '/api/v10/guilds/2000/members/9000';
+          const ingressReads = () => transport.requests().slice(requestStart).filter(request => request.host === 'discord.com'
+            && request.method === 'GET' && (request.path === channelRead || request.path === markerRead)).map(request => request.path);
+          await waitFor(() => ingressReads().includes(markerRead), { context: 'Discord drains the replay before the same-channel marker' });
+          expect(ingressReads()).toEqual([channelRead, channelRead, markerRead]);
+          const listed = await ui.executeConfirmed('workflow.run.list', { automationId: saved.set.automationId }, context());
+          if (!listed.ok) throw new Error(listed.errorCode);
+          expect(WorkflowRunListResultV1Schema.parse(listed.result).runs.map(run => run.id)).toEqual([runId]);
+          expect(recovery.attempts).toEqual(expectedResume);
+          expect(discordSendAttempts().slice(attemptStart)).toEqual(exactReplies());
+          expect(exactReplies()).toHaveLength(1);
+        } finally {
+          discordRecovery = undefined;
+        }
+      };
+    } else {
+      sourceMessageId = await emitSlackText(socket, triggerText);
+    }
   }
   let runId: string | undefined;
   await waitFor(async () => {
@@ -369,6 +432,7 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   });
   await waitFor(() => exactReplies().length > 0,
     { context: `${provider.pluginId} receives the actual Workflow text result in the originating conversation over HTTPS` });
+  await recoverDiscord?.();
   if (telegram) {
     const failed = telegramFailedPollIndex;
     if (failed === undefined) throw new Error('Telegram did not encounter the scripted poll conflict');
@@ -433,7 +497,7 @@ async function exerciseOwnerSession(provider: typeof providers[number], prepared
   const text = `Inspect the owner’s queue ${randomUUID()}`;
   const threadTs = ((Date.now() - 1000) / 1000).toFixed(3);
   const requestStart = transport.requests().length;
-  const sourceMessageId = await emitProviderText(provider, await openedProviderSocket(), text, threadTs);
+  const sourceMessageId = await emitSlackText(await openedProviderSocket(), text, threadTs);
   const { bindings } = ConversationBindingListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList, {
     connectionId: connection.connectionId, parentBindingId: router.binding.id,
   }));
@@ -472,7 +536,7 @@ async function exerciseOwnerSession(provider: typeof providers[number], prepared
   expect(await borrower.execute('session.transcript.get', { sessionId })).toMatchObject({ ok: false });
 
   const followup = `Continue the owner’s queue ${randomUUID()}`;
-  await emitProviderText(provider, await openedProviderSocket(), followup, threadTs);
+  await emitSlackText(await openedProviderSocket(), followup, threadTs);
   await waitFor(async () => {
     const next = await actor.execute('session.transcript.get', { sessionId });
     if (!next.ok) throw new Error(`The owner could not read the Session: ${next.errorCode}`);
@@ -486,23 +550,26 @@ async function exerciseOwnerSession(provider: typeof providers[number], prepared
     .toEqual([{ bindingId: binding.bindingId, target }]);
 }
 
-async function emitProviderText(provider: typeof providers[number], socket: WebSocket, text: string, threadTs?: string): Promise<string> {
-  const slack = provider.serviceId === 'slack-bot';
-  const sockets = slack ? slackSockets : discordContentSockets;
-  expect(sockets.has(socket)).toBe(true);
+async function emitSlackText(socket: WebSocket, text: string, threadTs?: string): Promise<string> {
+  expect(slackSockets.has(socket)).toBe(true);
   await waitFor(() => socket.readyState === 1,
-    { context: slack ? 'this Slack connection socket is open' : 'this Discord Gateway is ready with Message Content intent' });
+    { context: 'this Slack connection socket is open' });
   const envelopeId = randomUUID();
-  const sourceMessageId = slack ? (Date.now() / 1000).toFixed(3) : '3001';
-  socket.send(JSON.stringify(slack ? { type: 'events_api', envelope_id: envelopeId, payload: {
+  const sourceMessageId = (Date.now() / 1000).toFixed(3);
+  socket.send(JSON.stringify({ type: 'events_api', envelope_id: envelopeId, payload: {
     type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: randomUUID(), event: {
       type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', text, ts: sourceMessageId,
       ...(threadTs === undefined ? {} : { thread_ts: threadTs }),
     },
-  } } : { op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: sourceMessageId, channel_id: '1001', guild_id: '2000',
-    author: { id: '4000', bot: false, username: 'journey-sender' }, content: text,
-    timestamp: new Date().toISOString(), attachments: [], mentions: [] } }));
-  if (slack) await waitFor(() => slackEnvelopeAcks.has(envelopeId),
+  } }));
+  await waitFor(() => slackEnvelopeAcks.has(envelopeId),
     { timeoutMs: 60_000, context: 'Slack acknowledges the real Events API envelope after ingress admission' });
   return sourceMessageId;
+}
+
+function discordSourceDispatch(sourceMessageId: string, text: string) {
+  const frame = { op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: sourceMessageId, channel_id: '1001', guild_id: '2000',
+    author: { id: '4000', bot: false, username: 'journey-sender' }, content: text,
+    timestamp: new Date().toISOString(), attachments: [], mentions: [] } };
+  return { frame, replay: JSON.stringify(frame) };
 }
