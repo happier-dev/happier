@@ -839,9 +839,18 @@ export function createCodexAppServerTurnFailure(
     && runtimeAuthClassification?.kind === 'usage_limit'
     && (upstreamDiagnosticCode === 'insufficient_quota'
       || isCodexNativeBillingQuotaFailure(payload?.codexErrorInfo ?? null, payload?.message ?? null));
+  // A direct API key cannot refresh in Codex. Its exact native 401 still
+  // goes to Home so the Session can recover when the person replaces the key.
+  const refusedDirectApiKey = payload?.httpStatus === 401
+    && runtimeAuthClassification?.kind === 'auth_expired'
+    && params.sourceAccountIdentity?.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID
+    && params.sourceAccountIdentity.profileId !== null && params.sourceAccountIdentity.groupId === null
+    && params.sourceAccountIdentity.credentialRevision !== null;
   const sanitizedClassification = sanitizeCodexAppServerRuntimeAuthClassification(creditExhausted
     ? { ...runtimeAuthClassification, quotaScope: 'account', resetsAtMs: null, retryAfterMs: null }
-    : runtimeAuthClassification);
+    : refusedDirectApiKey
+      ? { ...runtimeAuthClassification, connectedServiceRecovery: 'available' }
+      : runtimeAuthClassification);
   const refusedModelId = readCodexAppServerRefusedModelId({ runtimeAuthClassification });
   const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =

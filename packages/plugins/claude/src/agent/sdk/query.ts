@@ -691,9 +691,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     }
 
     /** Retire prompt transport while the process may still report background work. */
-    closePromptSubmissions(error: Error, quotaStreamDrained = false): void {
+    closePromptSubmissions(error: Error, receiptStreamDrained = false): void {
         this.promptSubmissionClosed ??= error;
-        this.promptSettlement.settlePending(error, quotaStreamDrained);
+        this.promptSettlement.settlePending(error, receiptStreamDrained);
         this.settlePromptTransport({
             kind: this.promptTransportAttempted && !isClaudeResumeStateMissing(error)
                 ? 'effect_may_have_occurred' : 'rejected_before_effect',
@@ -754,10 +754,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
     }
 
-    dispose(reason?: 'usage-limit', readSaved?: ReadSavedPrompts): Promise<void> {
+    dispose(reason?: 'provider-refusal', readSaved?: ReadSavedPrompts): Promise<void> {
         if (this.promptSubmissionClosed instanceof Promise) return this.promptSubmissionClosed;
         const error = new Error('Claude SDK query disposed before prompt acknowledgment.');
-        if (reason === 'usage-limit' && this.promptSubmissionClosed === null) {
+        if (reason === 'provider-refusal' && this.promptSubmissionClosed === null) {
             // Seal writes immediately. Keep receiving receipts until the existing host disposal finishes.
             this.promptSubmissionClosed = Promise.resolve().then(() => this.disposeQuery(error, true, readSaved));
             return this.promptSubmissionClosed;
@@ -772,8 +772,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.config.onObservationLost?.('query_disposed');
     }
 
-    private async disposeQuery(error: Error, drainQuotaReceipts: boolean, readSaved?: ReadSavedPrompts): Promise<void> {
-        if (!drainQuotaReceipts) {
+    private async disposeQuery(error: Error, drainPromptReceipts: boolean, readSaved?: ReadSavedPrompts): Promise<void> {
+        if (!drainPromptReceipts) {
             this.closePromptSubmissions(error);
             this.unsubscribeFromRecords();
         }
@@ -783,27 +783,27 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.controlControllers.clear();
         this.rejectPendingControlResponses(new Error('Claude SDK query disposed before control response.'));
         const handle = await this.handlePromise.catch(() => this.handle);
-        let quotaStreamDrained = false;
+        let receiptStreamDrained = false;
         try {
             await handle?.dispose({ code: 'CLAUDE_SDK_QUERY_DISPOSED' });
-            if (drainQuotaReceipts && handle) {
+            if (drainPromptReceipts && handle) {
                 // Both promises must have settled at the cutoff owned by host disposal.
                 const exit = await Promise.race([handle.process.exit, null]).catch(() => null);
                 const stream = await Promise.race([handle.client.closed, false]).catch(() => false);
-                quotaStreamDrained = exit?.providerStopped === true && stream === undefined
+                receiptStreamDrained = exit?.providerStopped === true && stream === undefined
                     && !this.config.options?.abort?.aborted;
             }
         } catch (failure) {
             this.config.onObservationLost?.('dispose_failed');
             throw failure;
         } finally {
-            if (drainQuotaReceipts) {
+            if (drainPromptReceipts) {
                 if (readSaved) {
                     await this.promptSettlement.acceptSavedPrompts(readSaved).catch(() => {
-                        this.ctx.logger?.debug('Claude saved prompt evidence unavailable at usage limit');
+                        this.ctx.logger?.debug('Claude saved prompt evidence unavailable after provider refusal');
                     });
                 }
-                this.closePromptSubmissions(error, quotaStreamDrained);
+                this.closePromptSubmissions(error, receiptStreamDrained);
                 this.unsubscribeFromRecords();
             }
             await this.cleanupSpawnArtifacts?.().catch(() => undefined);

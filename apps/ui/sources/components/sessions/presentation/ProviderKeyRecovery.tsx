@@ -20,7 +20,7 @@ export const RunProviderKeyRecoveryContext = React.createContext<Readonly<{
 }> | null | undefined>(undefined);
 
 export function ProviderKeyRecovery({ error, connectionId, connectedService, machine, serverId, navigate }: Readonly<{
-    error: ProviderErrorV1;
+    error?: ProviderErrorV1;
     connectionId: ProviderErrorV1['connectionId'] | null;
     connectedService?: NonNullable<SessionRuntimeIssueV1['usageLimit']>['connectedService'];
     machine?: MachineAdministrationTargetV1;
@@ -42,7 +42,7 @@ export function ProviderKeyRecovery({ error, connectionId, connectedService, mac
             navigate(`${route.pathname}?${new URLSearchParams(Object.entries(route.params))}`);
         });
     } else {
-        if (!connectionId) return null;
+        if (!connectionId || !error) return null;
         const recoveryError = { ...error, connectionId };
         const action = presentProviderRecoveryAction(recoveryError, {});
         if (!action) return null;

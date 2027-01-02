@@ -142,6 +142,7 @@ export function createConnectedServiceContinuationHandler(
     runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
     signInRepair?: Readonly<{
       resumeInactiveSession?: boolean;
+      queueWhileStopped?: boolean;
       refusedAt: number;
       rejectedInput?: ConnectedServiceRuntimeFailureClassification['rejectedInput'];
       signal: AbortSignal;
@@ -218,13 +219,20 @@ export function createConnectedServiceContinuationHandler(
       }
       return;
     }
-    const stoppedTurnId = afterSignIn && !repair && interruptedSession?.active !== true
+    const stoppedTurnId = afterSignIn && (!repair || repair.queueWhileStopped) && interruptedSession?.active !== true
       && interruptedSession?.latestTurnStatus === 'cancelled' ? interruptedSession.latestTurnId : null;
     const stoppedTurn = stoppedTurnId
-      ? (await fetchSessionTurnsProjection({ token, sessionId, turnIds: [stoppedTurnId] }))
+      ? (await fetchSessionTurnsProjection({ token, sessionId, turnIds: [stoppedTurnId], signal: repair?.signal }))
         ?.turns.find(turn => turn.turnId === stoppedTurnId)
       : undefined;
-    const signInTurnId = afterSignIn && interruptedSession && !isAfterRefusal(interruptedSession)
+    const stillRefusedTurn = (session: NonNullable<typeof interruptedSession>) => {
+      if (repair?.queueWhileStopped && stoppedTurn && stoppedTurn.turnId === session.latestTurnId) {
+        const issue = SessionRuntimeIssueV1Schema.safeParse(stoppedTurn.lastRuntimeIssue).data;
+        return issue !== undefined && issue.occurredAt <= repair.refusedAt;
+      }
+      return !isAfterRefusal(session);
+    };
+    const signInTurnId = afterSignIn && interruptedSession && stillRefusedTurn(interruptedSession)
       ? readTurnEndedBySignIn(interruptedSession, afterSignIn, stoppedTurn) : null;
     // After a Stop the choice only puts this Turn at the front of Pending. A Turn that failed by itself goes on.
     const isHeldByStop = async () => {
@@ -307,6 +315,7 @@ export function createConnectedServiceContinuationHandler(
         if (params.isCurrent && !(await params.isCurrent())) throw new Error('requester_session_not_current');
         const sent = await sendSessionContinuationMessage(repair ? {
           ...message, resumeInactiveSession: repair.resumeInactiveSession ?? true, signal: repair.signal,
+          ...(repair.queueWhileStopped ? { resumeWhenAvailable: false } : {}),
         } : await isHeldByStop() ? { ...message, resumeWhenAvailable: false } : message);
         // A reset or automatic switch can already have admitted different prompt text for this Turn.
         if ((endedWait || signInTurnId) && !sent.ok && sent.admissionResult?.status === 'rejected'
@@ -355,8 +364,9 @@ export function createConnectedServiceContinuationHandler(
       ...(afterSignIn && signInTurnId ? {
         continueBeforeQueuedInput: true,
         isCurrent: ({ rawSession, metadata }) => {
-          if (isAfterRefusal(rawSession) || readTurnEndedBySignIn(rawSession, afterSignIn, stoppedTurn) !== signInTurnId) return false;
+          if (!stillRefusedTurn(rawSession) || readTurnEndedBySignIn(rawSession, afterSignIn, stoppedTurn) !== signInTurnId) return false;
           const admission = resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true });
+          if (repair?.queueWhileStopped) return admission === 'held_by_person' && rawSession.active !== true;
           // A manual choice can put this Turn at the front of Pending while stopped.
           // The dispatcher does not wake the machine. A later person message can do so.
           return admission === 'eligible' || (admission === 'held_by_person'

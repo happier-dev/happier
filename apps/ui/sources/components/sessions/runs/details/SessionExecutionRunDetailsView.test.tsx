@@ -2098,6 +2098,66 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
     });
     it.each([
+        { starter: 'account-1', accessMode: 'apiKey', guest: false, replaces: true },
+        { starter: 'account-1', accessMode: 'apiKey', guest: true, replaces: true },
+        { starter: 'account-2', accessMode: 'apiKey', guest: true, replaces: false },
+        { starter: 'account-1', accessMode: 'subscription', guest: false, replaces: false },
+        { starter: undefined, accessMode: 'apiKey', guest: false, replaces: false },
+        { starter: 'account-1', accessMode: 'apiKey', guest: false, replaces: false, binding: 'resolving' },
+    ] as const)('offers exact account repair for a refused connected Run ($starter, $accessMode, shared=$guest, binding=$binding)', async row => {
+        if (row.guest) shareWithGuest(null, 'view');
+        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+        const { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } =
+            await import('@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const service = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.openai.service;
+        const accountId = 'refused-run-account';
+        const store = getStorage();
+        store.setState({ profile: AccountProfileSchema.parse({ ...store.getState().profile, id: 'account-1',
+            connectedAccountsV4: [{
+                ref: { service, accountId }, revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+                configurationReady: true, configurationRevision: null, status: 'needs_reauth', authenticationModeId: row.accessMode === 'apiKey' ? 'api-key' : 'oauth',
+                accessMode: row.accessMode, kind: row.accessMode === 'apiKey' ? 'token' : 'oauth', scopes: [],
+            }],
+        }) });
+        const issue = {
+            v: 1, scope: 'primary_session', status: 'failed', occurredAt: 3,
+            code: 'connected_service_credential_reconnect_required', source: 'auth_error',
+            failureCause: { phase: 'turn', failureReason: 'auth_expired', httpStatus: 401 },
+            usageLimit: {
+                v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs: null, retryAfterMs: null,
+                limitCategory: 'auth_invalid',
+                connectedService: { serviceId: buildQualifiedPluginContributionKey(service), profileId: accountId, groupId: null },
+            },
+        } as const;
+        runState = createRun({ status: 'failed', startedByAccountId: row.starter,
+            error: { code: issue.code, runtimeIssueV1: issue } });
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        if ('binding' in row) {
+            const { ServerCredentialAccountScopeBindingProvider } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+            screen = await renderScreen(<ServerCredentialAccountScopeBindingProvider
+                serverId={serverId} state={{ resolution: { kind: 'resolving' }, binding: null }}>
+                <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+            </ServerCredentialAccountScopeBindingProvider>);
+        } else {
+            await mount();
+        }
+        await loaded();
+        const button = () => screen.findByTestId('provider-key-recovery');
+        if (row.replaces) {
+            await vi.waitFor(() => expect(button()).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('settingsProviders.errors.actions.replaceSecret'));
+            await screen.pressByTestIdAsync('provider-key-recovery');
+            expect(router.push).toHaveBeenCalledWith(expect.stringContaining('accountId=refused-run-account&configure=1'));
+        } else {
+            expect(button()).toBeNull();
+            expect(screen.getTextContent().includes(t('session.usageLimitRecovery.actions.switchAccountNow')))
+                .toBe(row.starter !== 'account-2');
+        }
+    });
+
+    it.each([
         { presentation: 'panel', marker: true },
         { presentation: 'screen', marker: false },
     ] as const)('offers key replacement in the current Run notice on the $presentation', async ({ presentation, marker }) => {

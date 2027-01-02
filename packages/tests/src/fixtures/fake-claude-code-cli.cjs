@@ -363,16 +363,18 @@ function readSubmittedPromptText(msg) {
 
 // Process live mode changes, queued interrupts, and hook replies while a turn is waiting.
 // Keep the remaining stdin lines in arrival order.
-function createSdkStdinReader(consumeControlRequest) {
+function createSdkStdinReader(consumeControlRequest, observeQueuedInput) {
   const rl = readline.createInterface({ input: process.stdin });
   const pendingControlResponses = new Map();
   const queuedLines = [];
   let closed = false;
   let wake = null;
+  const untilClosed = new Promise(resolve => rl.once('close', resolve));
   rl.on('line', (line) => {
     try {
       const parsed = JSON.parse(String(line || '').trim());
       if (parsed?.type === 'control_request' && consumeControlRequest(parsed)) return;
+      if (parsed?.type === 'user') observeQueuedInput(parsed);
       const requestId = parsed?.type === 'control_response' ? parsed.response?.request_id : null;
       const pending = typeof requestId === 'string' ? pendingControlResponses.get(requestId) : undefined;
       if (pending) {
@@ -395,6 +397,7 @@ function createSdkStdinReader(consumeControlRequest) {
     wake?.();
   });
   return {
+    untilClosed,
     awaitControlResponse(requestId) {
       return new Promise((resolveResponse) => {
         if (closed) resolveResponse(null);
@@ -417,6 +420,7 @@ function createSdkStdinReader(consumeControlRequest) {
 
 async function runSdkStreamUntilEof() {
   let interruptPoolContinuation;
+  let awaitingKeyInference = false;
   const stdinReader = createSdkStdinReader(msg => {
     if (msg.request?.subtype === 'set_permission_mode') {
       handleSdkControlRequest(msg);
@@ -426,6 +430,10 @@ async function runSdkStreamUntilEof() {
     if (!interruptPoolContinuation || request?.subtype !== 'interrupt' || request.cancel_queued !== true) return false;
     interruptPoolContinuation();
     return true;
+  }, msg => {
+    if (!awaitingKeyInference || !replayUserMessages || typeof msg.uuid !== 'string') return;
+    emitSdk({ type: 'command_lifecycle', command_uuid: msg.uuid, state: 'queued', uuid: randomUUID(), session_id: sessionId });
+    safeAppendJsonl(logPath, { type: 'sdk_command_queued', userText: readSubmittedPromptText(msg), invocationId, sessionId });
   });
   // Callback ids the host registered for UserPromptSubmit in initialize.hooks.
   let userPromptSubmitCallbackIds = [];
@@ -1206,17 +1214,30 @@ async function runSdkStreamUntilEof() {
         }
         const infer = () => fetch(inferenceUrl, { method: 'POST', body: JSON.stringify({ apiKey, userText }) });
         // The native CLI retries a refused API key once before returning the turn error.
-        let response = await infer();
-        if (response.status === 401) response = await infer();
-        if (!response.ok && response.status !== 401) throw new Error(`Unexpected stand-in inference status ${response.status}`);
-        refused = response.status === 401;
+        awaitingKeyInference = true;
+        try {
+          let response = await infer();
+          if (response.status === 401) response = await infer();
+          if (response.status === 403) {
+            emitSdk({ ...createAssistantMessage([{ type: 'text', text: 'API Error: 403 status code (no body)' }]),
+              error: 'authentication_failed', api_error_status: 403 });
+            emitSdk({ type: 'result', subtype: 'success', is_error: true, session_id: sessionId,
+              result: 'API Error: 403 status code (no body)' });
+            continue;
+          }
+          if (!response.ok && response.status !== 401) throw new Error(`Unexpected stand-in inference status ${response.status}`);
+          refused = response.status === 401;
+        } finally {
+          awaitingKeyInference = false;
+        }
       }
       safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText, ts: now });
       if (refused) {
         if (inferenceUrl) {
           emitSdk({ type: 'system', subtype: 'api_retry', error: 'authentication_failed', error_status: 401,
             attempt: 1, max_retries: 10, retry_delay_ms: 502, uuid: randomUUID(), session_id: sessionId });
-          continue;
+          // Claude is still retrying this turn. It has not started the next queued command.
+          return await stdinReader.untilClosed;
         }
         const text = 'API Error: 401 Invalid API key.';
         emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), error: 'authentication_failed',

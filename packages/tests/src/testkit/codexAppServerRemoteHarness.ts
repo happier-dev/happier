@@ -680,7 +680,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      const response = await fetch(responsesFixtureUrl ?? selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
     '        headers: { "content-type": "application/json", authorization: "Bearer " + process.env[selectedProvider.env_key] },',
     '        body: JSON.stringify({ model: selectedModel, input: promptText, stream: false }) });',
-    '      if (responsesFixtureUrl && (response.status === 429 || response.status === 401)) {',
+    '      if (responsesFixtureUrl && (response.status === 429 || response.status === 401 || response.status === 403)) {',
     '        const error = await response.json();',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',

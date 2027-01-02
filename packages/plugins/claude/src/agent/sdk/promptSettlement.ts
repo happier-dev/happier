@@ -70,8 +70,8 @@ export function createClaudePromptSettlementTracker() {
         pending.resolve(outcome);
     }
 
-    function settleReceipt(uuid: string, outcome: ClaudeSdkPromptTransportOutcome, quotaRetiring: boolean): void {
-        if (quotaRetiring) {
+    function settleReceipt(uuid: string, outcome: ClaudeSdkPromptTransportOutcome, retiringAfterRefusal: boolean): void {
+        if (retiringAfterRefusal) {
             const pending = pendingAcknowledgements.get(uuid);
             if (pending) pending.queued = false;
             return;
@@ -109,20 +109,20 @@ export function createClaudePromptSettlementTracker() {
                 settleSubmission(latestSubmittedUuid, { kind: 'rejected_before_effect', error, retryable: false });
             }
         },
-        settlePending(error: Error, quotaStreamDrained = false): void {
+        settlePending(error: Error, receiptStreamDrained = false): void {
             for (const [uuid, pending] of pendingAcknowledgements) {
-                settleSubmission(uuid, quotaStreamDrained && pending.queued
+                settleSubmission(uuid, receiptStreamDrained && pending.queued
                     ? { kind: 'rejected_before_effect', code: STEER_REQUIRES_OWN_TURN, error }
                     : { kind: 'effect_may_have_occurred', error });
             }
         },
-        observeMessage(message: SDKMessage, quotaRetiring: boolean): void {
+        observeMessage(message: SDKMessage, retiringAfterRefusal: boolean): void {
             if (message.isSynthetic === true || message.parent_tool_use_id != null) return;
             // Native replayed user rows can arrive only after generation. The exact
             // started receipt admits the command before UserPromptSubmit and HTTP.
             if (message.type === 'command_lifecycle' && message.state === 'started'
                 && typeof message.command_uuid === 'string') {
-                settleReceipt(message.command_uuid, { kind: 'accepted' }, quotaRetiring);
+                settleReceipt(message.command_uuid, { kind: 'accepted' }, retiringAfterRefusal);
             } else if (message.type === 'command_lifecycle' && message.state === 'queued'
                 && typeof message.command_uuid === 'string') {
                 const pending = pendingAcknowledgements.get(message.command_uuid);
@@ -136,12 +136,12 @@ export function createClaudePromptSettlementTracker() {
                     code: 'input_stopped_before_read',
                     // The person stopped it, so only the person sends it again.
                     retryable: false,
-                }, quotaRetiring);
+                }, retiringAfterRefusal);
             } else if (message.type === 'user' && typeof message.uuid === 'string') {
-                settleReceipt(message.uuid, { kind: 'accepted' }, quotaRetiring);
+                settleReceipt(message.uuid, { kind: 'accepted' }, retiringAfterRefusal);
             } else {
                 for (const uuid of readResultUserMessageUuids(message)) {
-                    settleReceipt(uuid, { kind: 'accepted' }, quotaRetiring);
+                    settleReceipt(uuid, { kind: 'accepted' }, retiringAfterRefusal);
                 }
             }
         },

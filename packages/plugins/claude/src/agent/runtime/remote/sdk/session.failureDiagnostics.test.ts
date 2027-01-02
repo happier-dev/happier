@@ -421,10 +421,13 @@ describe('Claude SDK turn failure diagnostics', () => {
     });
 
     it.each([
-        ['queued', { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' }],
-        ['saved', { kind: 'accepted' }],
-        ['other uuid', { kind: 'effect_may_have_occurred' }],
-    ] as const)('settles a steer on account quota retirement with a %s receipt', async (receipt, expected) => {
+        ['quota result', 'queued', { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' }],
+        ['quota assistant', 'saved', { kind: 'accepted' }],
+        ['quota result', 'other uuid', { kind: 'effect_may_have_occurred' }],
+        ['sign-in assistant', 'queued', { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' }],
+        ['sign-in result', 'queued', { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' }],
+        ['sign-in assistant', 'other uuid', { kind: 'effect_may_have_occurred' }],
+    ] as const)('settles a steer after a %s refusal with a %s receipt', async (refusal, receipt, expected) => {
         const directory = await mkdtemp(join(tmpdir(), 'claude-allowance-'));
         const sessionId = 'claude-allowance-session';
         const path = join(directory, sessionId + '.jsonl');
@@ -472,17 +475,20 @@ describe('Claude SDK turn failure diagnostics', () => {
             const steer = operations.steerProviderTurn('queued steer');
             await vi.waitFor(() => expect(userRecord('queued steer')).toBeDefined());
             await exec.emit({ type: 'command_lifecycle', state: 'queued', command_uuid: userRecord('queued steer')!.uuid });
-            await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+            const quota = refusal.startsWith('quota');
+            if (quota) await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
                 status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600,
             } });
             let failure: unknown;
             const completion = operations.waitForProviderTurnCompletion().catch(error => { failure = error; });
-            if (receipt === 'saved') {
-                await exec.emit({ type: 'assistant', error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429,
-                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }] } });
+            const text = quota ? "You've hit your 5-hour limit" : 'Failed to authenticate. API Error: 401 OAuth token has expired.';
+            if (refusal.endsWith('assistant')) {
+                await exec.emit({ type: 'assistant', error: quota ? 'rate_limit' : 'authentication_failed',
+                    isApiErrorMessage: true, apiErrorStatus: quota ? 429 : 401,
+                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }] } });
             } else {
-                await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: 429,
-                    errors: ["You've hit your 5-hour limit"], user_message_uuids: [first], queued_turn_count: 1 });
+                await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: quota ? 429 : 401,
+                    errors: [text], user_message_uuids: [first], queued_turn_count: 1 });
             }
             // The person sees the failure even while Claude is still draining the steer receipts.
             await vi.waitFor(() => expect(failure).toBeInstanceOf(Error));
@@ -660,6 +666,28 @@ describe('Claude SDK turn failure diagnostics', () => {
             } finally { await operations.disposeProviderSession(); }
         },
     );
+
+    it('keeps the lead process running after a helper reaches its own quota', async () => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-quota', launchEnv: {}, happierSessionId: 'quota-session', permissionMode: 'default',
+        });
+        try {
+            operations.beginProviderTurn('lead-first-turn');
+            await expect(operations.sendProviderTurnPrompt('first prompt')).resolves.toMatchObject({ kind: 'accepted' });
+            await exec.emit({ type: 'assistant', error: 'rate_limit_error', apiErrorStatus: 429, isApiErrorMessage: true,
+                parent_tool_use_id: 'helper-tool', session_id: 'native-lead',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Usage limit reached' }] } });
+            await exec.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-lead', result: 'lead finished the first turn' });
+            await operations.waitForProviderTurnCompletion();
+            operations.beginProviderTurn('lead-next-turn');
+            await expect(operations.sendProviderTurnPrompt('next prompt')).resolves.toMatchObject({ kind: 'accepted' });
+            await exec.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-lead', result: 'lead finished the next turn' });
+            await operations.waitForProviderTurnCompletion();
+            expect(exec.spawnClient).toHaveBeenCalledOnce();
+        } finally { await operations.disposeProviderSession(); }
+    });
 
     it('runs finite and consecutive retained turns through Claude stream-json', async () => {
         const signal = new AbortController().signal;

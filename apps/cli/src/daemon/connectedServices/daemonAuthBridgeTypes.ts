@@ -4,6 +4,7 @@ import type { ConnectedServiceRuntimeTarget } from './runtimeRegistry/target';
 /** What a runtime knows about the credential its provider refused. */
 export type RefusedRuntimeCredential = Readonly<{
   credentialRevision?: string | null;
+  httpStatus?: number;
   accessTokenFingerprint?: string | null;
   refusedAtMs?: number;
   poolGroupId?: string;

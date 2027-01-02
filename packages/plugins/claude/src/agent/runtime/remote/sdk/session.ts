@@ -622,6 +622,11 @@ function readProviderFailureEvidence(
     };
 }
 
+function shouldRetireAfterProviderRefusal(failure: ClaudeProviderFailureEvidence | null): boolean {
+    return failure?.usageLimit?.limitCategory === 'usage_limit'
+        || (failure?.failureCause?.phase === 'authentication' && failure.failureCause.httpStatus === 401);
+}
+
 function buildResultFailureEvidence(
     message: SDKResultMessage,
     rejectedAllowance: NormalizedClaudeUsageLimitDetails | null,
@@ -2863,8 +2868,9 @@ export function createClaudeAgentSdkTurnOperations(
                         : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 const isUsageLimitFailure = Boolean(nextProviderFailure?.usageLimit);
                 // Seal writes immediately. finishReading awaits receipt settlement after the turn fails.
-                const quotaRetirement = nextProviderFailure?.usageLimit?.limitCategory === 'usage_limit' && !cancelledQueries.has(turnQuery);
-                if (quotaRetirement) void turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
+                const retireAfterRefusal = !cancelledQueries.has(turnQuery)
+                    && isClaudePrimaryNativeActivity(message) && shouldRetireAfterProviderRefusal(nextProviderFailure);
+                if (retireAfterRefusal) void turnQuery.dispose('provider-refusal', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
                 observeSessionWorkStateMessage(message);
                 if (isSdkSystemMessage(message) && message.subtype === 'model_refusal_fallback'
                     && isClaudePrimaryNativeActivity(message)) {
@@ -3106,7 +3112,7 @@ export function createClaudeAgentSdkTurnOperations(
                     const providerError = hookRefusal ? new Error(hookRefusal) : createProviderFailureError(nextProviderFailure);
                     lastTurnCompletionFailure = providerError;
                     completion.reject(providerError);
-                    if (quotaRetirement) return;
+                    if (retireAfterRefusal) return;
                     if (waitingTurn?.query !== turnQuery) return;
                     foregroundCompleted = true;
                     runFailed = message.type !== 'result';
@@ -3153,8 +3159,8 @@ export function createClaudeAgentSdkTurnOperations(
                 // Query owns native prompt attribution; this ordered consumer owns turn lifecycle.
                 const settlement = turnQuery.settleForegroundResult(message);
                 const resultFailure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
-                const retireForQuota = resultFailure?.usageLimit?.limitCategory === 'usage_limit'
-                    && isLiveMainMessage && settlement !== 'foreign' && !cancelledQueries.has(turnQuery);
+                const retireForResultRefusal = isLiveMainMessage && settlement !== 'foreign'
+                    && !cancelledQueries.has(turnQuery) && shouldRetireAfterProviderRefusal(resultFailure);
                 const contextEvidence = isLiveMainMessage ? contextUsage.finish() : null;
                 const resultTurn = {
                     completion,
@@ -3172,7 +3178,7 @@ export function createClaudeAgentSdkTurnOperations(
                     !foregroundCompleted
                     && !cancelledQueries.has(turnQuery)
                     && settlement !== 'complete'
-                    && !retireForQuota
+                    && !retireForResultRefusal
                 ) {
                     awaitedAgents = null;
                     publishResultEvidence(resultTurn, resultFailure?.preview !== null
@@ -3285,7 +3291,7 @@ export function createClaudeAgentSdkTurnOperations(
                         return;
                     }
                     providerActivityLedger.completeQueryObservation(turnQuery);
-                    if (retireForQuota) void turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
+                    if (retireForResultRefusal) void turnQuery.dispose('provider-refusal', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
                     if (activeQuery === turnQuery) activeQuery = null;
                     releaseActiveTurn(completion);
                     publishSteerAvailability();
@@ -3294,7 +3300,7 @@ export function createClaudeAgentSdkTurnOperations(
                     const resultError = createResultError(message, resultFailure);
                     lastTurnCompletionFailure = resultError;
                     completion.reject(resultError);
-                    if (retireForQuota) return;
+                    if (retireForResultRefusal) return;
                     if (waitingTurn?.query === turnQuery) {
                         // Claude still reaches the message that was sent meanwhile.
                         foregroundCompleted = true;

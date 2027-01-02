@@ -20783,17 +20783,21 @@ export async function startDaemonSessionControlRuntime(
       } else if (!accounts || (!groupId && (!profileId || !accounts.has(profileId)))) return;
       if (!canReconcileSessionAccountProjection(sessionId) || await readKeptScopedSessionRequester(sessionId)) return;
       const mayResume = sessionRunnerRespawnManager.prepareAutomaticResumeAdmission(sessionId);
-      const isCurrent = () => !signal.aborted && wake.isCurrent()
-        && mayResume() && !connectedServiceTurnDeferralQueue.hasForegroundStop(sessionId)
+      const isRefusalCurrent = () => !signal.aborted && wake.isCurrent()
         && runtimeAuthRecoveryScheduler.isCurrentTerminalSignInRefusal(intent);
+      const mayWake = () => mayResume() && !connectedServiceTurnDeferralQueue.hasForegroundStop(sessionId);
       await withSessionAccountContext(sessionId, async accountContext => {
-        if (accountContext || !isCurrent()) return;
+        if (accountContext || !isRefusalCurrent()) return;
         const session = await resolveInactiveConnectedServiceSessionContext({
           token: params.credentials.token, credentials: params.credentials, sessionId, currentMachineId: params.machineId, signal,
         });
-        if (!isCurrent() || !session?.continuesHere || resolveSessionAutoResumeAdmissionV1({
+        if (!isRefusalCurrent() || !session?.continuesHere) return;
+        const admission = resolveSessionAutoResumeAdmissionV1({
           metadata: session.metadata, machineAvailable: true, authorityAvailable: true,
-        }) !== 'eligible') return;
+        });
+        const queueWhileStopped = groupId === null && admission === 'held_by_person';
+        if (!queueWhileStopped && (admission !== 'eligible' || !mayWake())) return;
+        const isCurrent = () => isRefusalCurrent() && (queueWhileStopped || mayWake());
         const binding = session.connectedServices.bindingsByServiceId[serviceId];
         if (binding?.source !== 'connected' || (binding.selection === 'group'
           ? binding.groupId !== groupId : groupId !== null || binding.profileId !== profileId)) return;
@@ -20832,12 +20836,13 @@ export async function startDaemonSessionControlRuntime(
           customResumePrompt: readContinuationCustomResumePrompt(getActiveAccountSettingsSnapshot()?.settings),
           pendingQueueDeliveryTiming: getActiveAccountSettingsSnapshot()?.settings.sessionPendingQueueDeliveryTiming,
           signInRepair: {
-            resumeInactiveSession: action === 'hot_applied',
+            resumeInactiveSession: action === 'hot_applied' && !queueWhileStopped,
+            queueWhileStopped,
             refusedAt: classification.rejectedInput?.occurredAt ?? classification.replayedFailureObservedAtMs ?? intent.armedAtMs,
             rejectedInput: classification.rejectedInput, signal,
           },
           onSignInContinuation: async (turnId, outcome) => {
-            if (groupId === null && (outcome.status === 'enqueued' || outcome.status === 'disabled')) {
+            if (groupId === null && !queueWhileStopped && (outcome.status === 'enqueued' || outcome.status === 'disabled')) {
               await clearSignInInputHold(sessionId, turnId);
             }
           },
@@ -20847,7 +20852,7 @@ export async function startDaemonSessionControlRuntime(
           previousBindings: session.connectedServices, action,
           ...(manual ? { switchReason: 'manual' } : {}),
         });
-        if (groupId === null && profileId
+        if (groupId === null && profileId && !queueWhileStopped
           && findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId)) {
           const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(serviceId);
           const credential = service && await readQualifiedConnectedAccountCredentialV4({

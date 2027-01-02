@@ -74,14 +74,17 @@ describe('ApiSessionClient Pending custody before a claim', () => {
         { name: 'old message with runner 60 seconds behind', offset: -60_000, duringReport: false, resend: false },
         { name: 'new Send during the refusal report', offset: 0, duringReport: true, resend: false },
         { name: 'Send again on a waiting row', offset: 0, duringReport: false, resend: true },
-    ])('holds old input and lifts for $name', async ({ offset, duringReport, resend }) => {
+        { name: 'an unread steer returning to Pending', offset: 0, duringReport: false, resend: false, returningSteer: true },
+    ])('holds old input and lifts for $name', async ({ offset, duringReport, resend, returningSteer }) => {
         vi.resetModules();
         const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
         sessionSocketStub = socket;
         userSocketStub = createApiSessionSocketStub();
         const axios = (await import('axios')).default;
         const queued = { localId: 'already-waiting', personMessageAt: 115_000, deliveryStatus: { status: 'queued' } };
-        let pending: Array<{ localId: string; personMessageAt?: number; deliveryStatus: { status: string } }> = [queued];
+        let pending: Array<{ localId: string; personMessageAt?: number; deliveryStatus: { status: string } }> = [
+            returningSteer ? { ...queued, deliveryStatus: { status: 'delivering' } } : queued,
+        ];
         let pendingVersion = 1;
         const read = vi.fn();
         vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
@@ -118,6 +121,49 @@ describe('ApiSessionClient Pending custody before a claim', () => {
                 await vi.waitFor(() => expect(read).toHaveBeenCalledWith(2));
                 expect(released).not.toHaveBeenCalled();
                 acceptPersonMessage();
+            }
+            await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(1));
+        } finally {
+            cancel.abort();
+            await client.close();
+            await wait;
+        }
+    });
+
+    it.each([
+        { name: 'was already blocked', statuses: ['blocked', 'queued'] },
+        { name: 'is blocked after delivery', statuses: ['delivering', 'blocked', 'queued'] },
+    ])('lifts for Send again on a refused message that $name', async ({ statuses }) => {
+        vi.resetModules();
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        sessionSocketStub = socket;
+        userSocketStub = createApiSessionSocketStub();
+        const axios = (await import('axios')).default;
+        let pendingVersion = 1;
+        const read = vi.fn();
+        vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (new URL(url).pathname !== '/v2/sessions/session-1/pending') return { status: 404, data: {} };
+            read(pendingVersion);
+            // Home keeps the row and its original time when the person presses Send again.
+            const row = { localId: 'refused', personMessageAt: 115_000, deliveryStatus: { status: statuses[pendingVersion - 1] } };
+            return { status: 200, data: { pending: [row], pendingVersion } };
+        });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'token', createPlainSessionFixture({ id: 'session-1' }));
+        const cancel = new AbortController();
+        const released = vi.fn();
+        const wait = client.observeNewPendingPersonMessage(cancel.signal)(() => true).then(released);
+        try {
+            for (let version = 1; version <= statuses.length; version += 1) {
+                if (version > 1) {
+                    expect(released).not.toHaveBeenCalled();
+                    pendingVersion = version;
+                    socket.trigger('update', {
+                        id: 'pending-' + version, seq: version, createdAt: version,
+                        body: { t: 'pending-changed', sid: 'session-1', pendingCount: 1, pendingBlockedCount: 0, pendingVersion },
+                    });
+                }
+                await vi.waitFor(() => expect(read).toHaveBeenCalledWith(version));
             }
             await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(1));
         } finally {

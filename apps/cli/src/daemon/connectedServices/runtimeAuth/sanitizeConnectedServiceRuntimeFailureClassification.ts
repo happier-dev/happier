@@ -170,6 +170,7 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
   const quotaScope = readQuotaScope(quotaScopeSource);
   const providerLimitIdSource = value.providerLimitId === undefined ? rateLimits?.providerLimitId : value.providerLimitId;
   const providerLimitId = readNullableSafeProviderString(providerLimitIdSource);
+  const httpStatus = value.httpStatus;
   const sourceProviderAccountId = readNullableSafeProviderString(value.sourceProviderAccountId);
   const sourceProviderOrganizationId = readNullableSafeProviderString(value.sourceProviderOrganizationId);
   const providerReportedOrganizationId = readNullableSafeProviderString(value.providerReportedOrganizationId);
@@ -199,6 +200,8 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
     ...(usageLimitRecoveryPreference?.success ? { usageLimitRecoveryPreference: usageLimitRecoveryPreference.data } : {}),
     ...(rejectedLocalId && typeof refusalTime === 'number'
       ? { rejectedInput: { localId: rejectedLocalId, occurredAt: refusalTime } } : {}),
+    ...(kind === 'auth_expired' && typeof httpStatus === 'number' && Number.isInteger(httpStatus)
+      && httpStatus >= 100 && httpStatus <= 599 ? { httpStatus } : {}),
     ...(kind === 'auth_expired' && source === 'structured_provider_error' && value.providerAccessWithdrawn === true
       ? { providerAccessWithdrawn: true as const } : {}),
     ...(readBoundedString(value.runtimeIssueFingerprint) ? { runtimeIssueFingerprint: readBoundedString(value.runtimeIssueFingerprint) } : {}),
@@ -241,7 +244,10 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
   const classification = diagnostic.runtimeAuthClassification ?? details?.runtimeAuthClassification;
   if (!isRecord(classification)) return null;
   const { rejectedInput: _hostOnly, ...providerFailure } = classification;
-  return sanitizeConnectedServiceRuntimeFailureClassification(providerFailure);
+  return sanitizeConnectedServiceRuntimeFailureClassification({
+    ...providerFailure,
+    httpStatus: readSessionRuntimeFailureCause(diagnostic)?.httpStatus,
+  });
 }
 
 export type ConnectedServiceFailureSelection =
@@ -278,6 +284,7 @@ export function classifySelectedConnectedServiceRuntimeFailure(
       return sanitizeConnectedServiceRuntimeFailureClassification({
         ...declared,
         kind: 'auth_expired',
+        httpStatus: cause.httpStatus,
         limitCategory: 'auth_invalid',
         serviceId: selection.serviceId,
         profileId,

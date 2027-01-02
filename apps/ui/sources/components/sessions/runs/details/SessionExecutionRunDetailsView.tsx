@@ -1,4 +1,9 @@
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
+import { useQualifiedConnectedAccountProfileSource } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountProfileSource';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1423,7 +1428,22 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         : Boolean(session) && transcriptToolId !== null && !structuredCard
             && !renderMarker && (!failedBeforeReply || launchTaskMessage !== null || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
     const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
-    const accountRecovery = turnFailure?.recovery ? <RoundButton
+    const refusedService = turnIssue?.usageLimit?.limitCategory === 'auth_invalid' ? turnIssue.usageLimit.connectedService : null;
+    const directServiceKey = refusedService?.groupId === null ? resolveQualifiedConnectedAccountServiceKey(refusedService.serviceId) : null;
+    const directService = directServiceKey ? parseQualifiedPluginContributionKey(directServiceKey) : null;
+    const directAccount = directService && refusedService?.profileId
+        ? { service: directService, accountId: refusedService.profileId } : null;
+    const { binding: credentialBinding, resolution: credentialScope } = useServerCredentialAccountScopeBinding(directAccount ? runActivityServerId : null);
+    const starterBinding = credentialBinding && state.status === 'loaded' && credentialBinding.accountId === state.run.startedByAccountId
+        ? credentialBinding : null;
+    const { source: accountProfile } = useQualifiedConnectedAccountProfileSource(starterBinding, Boolean(starterBinding), true);
+    const refusedKey = directAccount
+        ? accountProfile?.connectedAccountsV4?.find(account => sameQualifiedConnectedAccountRef(account.ref, directAccount))
+        : undefined;
+    const replaceDirectKey = resolveConnectedAccountAccessMode(refusedKey)?.kind === 'apiKey';
+    const canSwitchAccount = !directAccount || starterBinding !== null || credentialScope.kind === 'resolving'
+        || (state.status === 'loaded' && !state.run.startedByAccountId);
+    const accountRecovery = turnFailure?.recovery && canSwitchAccount ? <RoundButton
         testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
         style={{ alignSelf: 'flex-start' }}
         onPress={() => {
@@ -1440,13 +1460,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const connectedService = refusedAccount
         ? { serviceId: buildQualifiedPluginContributionKey(refusedAccount.service), profileId: refusedAccount.accountId, groupId: null }
         : undefined;
-    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && (connectedService || runConnectionId) ? <ProviderKeyRecovery
-        error={turnFailure.providerKeyError} connectionId={runConnectionId} connectedService={connectedService}
+    const recoverProviderKey = turnFailure?.providerKeyError && ownerCanRecoverKey
+        && (!directAccount || starterBinding) && (connectedService || runConnectionId);
+    const keyRecovery = replaceDirectKey || recoverProviderKey ? <ProviderKeyRecovery
+        error={turnFailure?.providerKeyError} connectionId={runConnectionId}
+        connectedService={replaceDirectKey && directAccount && directServiceKey
+            ? { serviceId: directServiceKey, profileId: directAccount.accountId, groupId: null } : connectedService}
         serverId={runActivityServerId ?? null}
         machine={providerConnectionRouteTargetForAddress({
             serverId: runActivityServerId ?? null, machineId: runActivityMachineId ?? session?.metadata?.machineId ?? null,
         }).machine}
         navigate={href => {
+            if (directAccount && !starterBinding?.isCurrent()) return;
             props.onRequestClose?.();
             router.push(href as never);
         }}

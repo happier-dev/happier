@@ -2414,10 +2414,14 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       intent.classification.kind === 'usage_limit' && isPendingRuntimeAuthRecoveryStatus(intent.status);
     const terminalReason = input.usageLimitOnly && input.reason === 'session_stopped'
       ? FOREGROUND_STOP_REQUESTED_RECOVERY_REASON : input.reason;
+    // Stop cancels work. A terminal direct-account refusal still identifies the input to queue after Replace.
+    const preserveTerminalSignIn = (current: RuntimeAuthRecoveryIntent) => input.reason === 'session_stopped'
+      && readTerminalSignInRefusal([current])?.groupId === null;
     const cancelKey = (sessionId: string, matches?: (intent: RuntimeAuthRecoveryIntent) => boolean) => this.#scheduler.cancel({
       sessionId,
-      matches,
-      selectIntent: current => current && terminalReason ? { ...current, terminalReason } : current,
+      matches: current => (matches?.(current) ?? true) && !preserveTerminalSignIn(current),
+      selectIntent: current => current && terminalReason && !preserveTerminalSignIn(current)
+        ? { ...current, terminalReason } : current,
     });
     let firstCancelled: RuntimeAuthRecoveryIntent | null = null;
     const intents = input.usageLimitOnly

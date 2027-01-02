@@ -24,6 +24,7 @@ import {
   createConnectedServiceProfile,
   createQualifiedConnectedAccountGroup,
   fetchQualifiedConnectedAccountGroup,
+  readQualifiedConnectedServiceCredential,
 } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -111,6 +112,59 @@ afterAll(async () => {
     }
   }
 });
+
+it.each([
+  { status: 403, pooled: false },
+  { status: 401, pooled: false },
+  { status: 403, pooled: true },
+  { status: 401, pooled: true },
+] as const)('handles Codex HTTP $status with pool=$pooled', async ({ status, pooled }) => {
+  const accountId = `key-http-${status}-${pooled ? 'pool' : 'direct'}`;
+  const account = { fixture, serviceId, profileId: accountId, providerEmail: `${accountId}@example.test` };
+  await createConnectedServiceProfile({ ...account, apiKey: `fixture-${accountId}` });
+  const before = await readQualifiedConnectedServiceCredential(account);
+  if (pooled) await createQualifiedConnectedAccountGroup({
+    serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token, legacyServiceId: serviceId,
+    groupId: accountId, activeConnectedAccountId: accountId, memberConnectedAccountIds: [accountId], preTurnProbeMode: 'never',
+  });
+  const spawn = await daemonControlPostJson<{ sessionId?: string }>({
+    port: fixture.daemonPort, path: '/spawn-session', controlToken: fixture.controlToken, timeoutMs: 150_000,
+    body: {
+      directory: fixture.workspaceDir, agent: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      terminal: { mode: 'plain' }, codexBackendMode: 'appServer', modelId: 'gpt-5.4',
+      connectedServices: { v: 2, bindingsByServiceId: { [service]: {
+        source: 'connected', ...(pooled ? { selection: 'group', groupId: accountId } : { selection: 'profile', profileId: accountId }),
+      } } },
+    },
+  });
+  expect(spawn.status, JSON.stringify(spawn.data)).toBe(200);
+  const sessionId = spawn.data?.sessionId;
+  if (!sessionId) throw new Error('The Codex Session did not start');
+  const baseUrl = fixture.serverBaseUrl;
+  const token = fixture.auth.token;
+  await waitForSessionActive({ baseUrl, token, sessionId, timeoutMs: 60_000 });
+  refusals.set(accountId, {
+    status, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } },
+    message: status === 401 ? 'unexpected status 401 Unauthorized' : 'unexpected status 403 Forbidden',
+  });
+  await sendUserMessage({ fixture, sessionId, text: 'Send a request with the selected key.' });
+  await waitForApi(async () => {
+    const issue = (await fetchSessionV2(baseUrl, token, sessionId)).lastRuntimeIssue;
+    return issue?.failureCause?.httpStatus === status;
+  }, { timeoutMs: 65_000, context: 'the native failure reaches Home' });
+  expect(attemptedKeys).toContain(accountId);
+  if (status === 401) {
+    await waitForApi(async () => (await readQualifiedConnectedServiceCredential(account)).health?.status === 'needs_reauth',
+      { timeoutMs: 65_000, context: 'Home marks the exact refused revision' });
+  } else {
+    refusals.delete(accountId);
+    await sendUserMessage({ fixture, sessionId, text: 'Send another request after the proxy allows access.' });
+    await waitForApi(async () => (await fetchSessionV2(baseUrl, token, sessionId)).latestTurnStatus === 'completed',
+      { timeoutMs: 65_000, context: 'the same Session continues after a 403' });
+    expect((await readQualifiedConnectedServiceCredential(account)).health?.status ?? 'connected').toBe('connected');
+  }
+  expect((await readQualifiedConnectedServiceCredential(account)).credentialRevision).toBe(before.credentialRevision);
+}, 420_000);
 
 it.each(limits)('continues a Codex turn refused with %s on the backup API key', async (codexErrorInfo, message) => {
   const members = [`${codexErrorInfo}-first`, `${codexErrorInfo}-backup`] as const;

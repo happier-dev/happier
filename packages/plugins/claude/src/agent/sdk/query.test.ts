@@ -171,7 +171,7 @@ describe('Claude plugin SDK query', () => {
             void steer.then(() => { steerSettled = true; });
             await vi.waitFor(() => expect(stream.written).toContainEqual(expect.objectContaining({ uuid })));
             await stream.emit({ ...receipt, state: 'queued' });
-            const retirement = running.dispose('usage-limit');
+            const retirement = running.dispose('provider-refusal');
             await expect(running.sendUserMessage('after retirement began', 'after-quota')).resolves.toMatchObject({
                 kind: 'rejected_before_effect',
                 code: 'native_steer_requires_turn_admission',

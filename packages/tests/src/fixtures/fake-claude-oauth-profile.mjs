@@ -11,6 +11,7 @@ function resolveTestUrl(input) {
   const usageUrl = process.env.HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL;
   if (tokenUrl && url === CLAUDE_OAUTH_PROFILE_URL) return new URL('/api/oauth/profile', tokenUrl).href;
   if (tokenUrl && url === CLAUDE_OAUTH_TOKEN_URL) return tokenUrl;
+  if (tokenUrl && url === 'https://api.anthropic.com/v1/models') return new URL('/v1/models', tokenUrl).href;
   if (usageUrl && url.startsWith('https://api.anthropic.com/api/oauth/usage')) return usageUrl;
   return null;
 }

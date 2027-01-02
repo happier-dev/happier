@@ -4104,17 +4104,16 @@ export class ApiSessionClient extends EventEmitter {
     observeNewPendingPersonMessage(signal: AbortSignal): (stillHeld: () => boolean) => Promise<void> {
         let readOnConnection: number;
         let readAtPendingVersion: number | undefined;
-        const readQueued = async () => {
+        const readPending = async () => {
             const state = this.getPendingQueueState();
             readOnConnection = this.sessionConnectionEpoch;
             readAtPendingVersion = state.known ? state.pendingVersion : undefined;
             try {
-                const rows = await this.runSessionRequest(() => listPendingQueueV2DeliveryStatusesFromServer({
+                return await this.runSessionRequest(() => listPendingQueueV2DeliveryStatusesFromServer({
                     token: this.token,
                     sessionId: this.sessionId,
                     signal,
                 }));
-                return new Map(rows.filter(row => row.status === 'queued').map(row => [row.localId, row.personMessageAt]));
             } catch (error) {
                 if (!signal.aborted) {
                     logger.debug('[pendingQueue] Could not read Pending after a sign-in refusal', {
@@ -4124,9 +4123,13 @@ export class ApiSessionClient extends EventEmitter {
                 return undefined;
             }
         };
-        const initialRead = readQueued();
+        // An unread steer returns from delivering to queued without another Send. A blocked row
+        // is queued again only by a Send, which keeps the row's original time.
+        const readPersonSends = (rows: Awaited<ReturnType<typeof readPending>>) =>
+            rows && new Map(rows.filter(row => row.status !== 'blocked').map(row => [row.localId, row.personMessageAt]));
+        const initialRead = readPending();
         return async stillHeld => {
-            let baseline = await initialRead;
+            let baseline = readPersonSends(await initialRead);
             while (!signal.aborted && stillHeld()) {
                 const state = this.getPendingQueueState();
                 const pendingVersion = state.known ? state.pendingVersion : undefined;
@@ -4135,14 +4138,15 @@ export class ApiSessionClient extends EventEmitter {
                     continue;
                 }
 
-                const queued = await readQueued();
-                if (!queued) continue;
+                const rows = await readPending();
+                if (!rows) continue;
                 if (!baseline) {
-                    baseline = queued;
+                    baseline = readPersonSends(rows);
                     continue;
                 }
-                for (const [id, personMessageAt] of queued) {
-                    if (personMessageAt !== undefined && baseline.get(id) !== personMessageAt) return;
+                for (const { localId, personMessageAt, status } of rows) {
+                    if (status === 'blocked') baseline.delete(localId);
+                    if (status === 'queued' && personMessageAt !== undefined && baseline.get(localId) !== personMessageAt) return;
                 }
             }
         };

@@ -38,6 +38,8 @@ export type ConnectedServiceRuntimeLimitCategory = ConnectedServiceLimitCategory
 export type ConnectedServiceRuntimeQuotaScope = ProviderAccountUsageQuotaScopeV1;
 export type ConnectedServiceRuntimeFailureClassification =
   AgentConnectedAccountRuntimeFailureClassificationV1 & Readonly<{
+    /** HTTP status from the request owner’s failure cause. */
+    httpStatus?: number;
     /** Host association with the exact accepted public runtime issue. */
     runtimeIssueFingerprint?: string | null;
     /** Original observation time carried by the durable retry, including manual wakes. */

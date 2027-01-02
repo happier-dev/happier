@@ -1313,6 +1313,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       sessionId: input.sessionId,
       refusedCredential: {
         credentialRevision: classification.expectedCredentialRevision ?? null,
+        ...(classification.httpStatus === undefined ? {} : { httpStatus: classification.httpStatus }),
         accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
         ...(refusedAtMs !== undefined ? { refusedAtMs } : {}),
         // An undated exact refusal identifies the admitted revision. The pool's

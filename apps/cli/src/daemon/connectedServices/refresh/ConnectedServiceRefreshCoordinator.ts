@@ -1630,9 +1630,20 @@ export class ConnectedServiceRefreshCoordinator {
     }
     // Another Session's failed home does not decide for this one; its own is checked below.
     const result = input.sessionId ? this.renewalByFailedDistribution.get(settled) ?? settled : settled;
+    const refused = input.refusedCredential;
+    if (result.status === 'not_oauth' && refused?.httpStatus === 401 && refused.credentialRevision
+      && result.credentialRevision === refused.credentialRevision) {
+      // A static key cannot refresh, but Home needs the exact refused revision to
+      // recognize the next verified replacement as a sign-in.
+      await this.persistCredentialHealth(result, {
+        v: 1,
+        status: 'needs_reauth',
+        reconnectRequired: true,
+        lastRuntimeAuthFailureAt: this.params.now(),
+      });
+    }
     if (result.status !== 'refreshed') return result;
 
-    const refused = input.refusedCredential;
     const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(input.serviceId);
     if (result.adoptedCurrent && result.credentialRevision && input.sessionId && serviceId && refused?.poolGroupId) {
       const appliedAtMs = this.runtimeRegistry.readAppliedPoolCredentialAt({
@@ -3295,15 +3306,6 @@ export class ConnectedServiceRefreshCoordinator {
     signal?.throwIfAborted();
     if (result.status !== 'refreshed' && result.status !== 'refresh_failed') return false;
     if (result.diagnostic.statusProbeFailure) return false;
-    const runtime = this.params.qualifiedConnectedAccountRuntime;
-    if (!runtime) return false;
-    if (!this.isOperationAvailable({
-      serviceId: result.diagnostic.serviceId,
-      profileId: result.diagnostic.profileId,
-    }, 'credential_health')) {
-      return false;
-    }
-    const diagnostic = result.diagnostic;
     const now = result.status === 'refreshed' ? settledAt : this.params.now();
     const health = result.status === 'refreshed'
       ? {
@@ -3313,15 +3315,26 @@ export class ConnectedServiceRefreshCoordinator {
         lastRefreshAttemptAt: now,
         lastRefreshSuccessAt: now,
       } satisfies ConnectedServiceCredentialHealthV1
-      : this.buildFailureCredentialHealth(diagnostic, now);
+      : this.buildFailureCredentialHealth(result.diagnostic, now);
+
+    return await this.persistCredentialHealth(result, health, signal);
+  }
+
+  private async persistCredentialHealth(
+    result: ConnectedServiceCredentialRefreshResult,
+    health: ConnectedServiceCredentialHealthV1,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const runtime = this.params.qualifiedConnectedAccountRuntime;
+    const diagnostic = result.diagnostic;
+    const binding = { serviceId: diagnostic.serviceId, profileId: diagnostic.profileId };
+    if (!runtime || !this.isOperationAvailable(binding, 'credential_health')) return false;
 
     try {
-      const basis = await this.readQualifiedCredentialHealthBasis({
-        serviceId: diagnostic.serviceId, profileId: diagnostic.profileId,
-      }, result.credentialRevision, signal);
-      if (!basis) return false;
+      const basis = await this.readQualifiedCredentialHealthBasis(binding, result.credentialRevision, signal);
+      if (!basis || (result.status === 'not_oauth' && basis.previousHealth?.status === 'needs_reauth')) return false;
       const { previousHealth, ...patchBasis } = basis;
-      recordCredentialHealthWrite({ path: 'legacy-refresh-result', account: basis.ref,
+      recordCredentialHealthWrite({ path: result.status === 'not_oauth' ? 'result' : 'legacy-refresh-result', account: basis.ref,
         credentialRevision: basis.expectedCredentialRevision, configurationRevision: basis.expectedConfigurationRevision,
         before: previousHealth, after: health });
       const settled = await runtime.mutateCredentialHealth({ ...(signal ? { signal } : {}),
@@ -3336,7 +3349,7 @@ export class ConnectedServiceRefreshCoordinator {
       return shouldTellCredentialHealthFailure({ previousHealth, health });
     } catch (error) {
       signal?.throwIfAborted();
-      logger.warn('[DAEMON RUN] Failed to update connected-service credential health after refresh', {
+      logger.warn('[DAEMON RUN] Failed to update connected-service credential health', {
         serviceId: diagnostic.serviceId,
         status: diagnostic.status,
         category: diagnostic.category ?? null,
