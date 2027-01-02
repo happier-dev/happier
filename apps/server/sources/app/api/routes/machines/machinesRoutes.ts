@@ -29,7 +29,7 @@ import { refuseOtherComputerSignIn, requireNonMachinePresentUserSignIn, PresentU
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { parseBooleanEnv } from "@/config/env";
-import { admitAccountContentKey } from "@/app/encryption/accountContentKeyAdmission";
+import { admitAccountContentKey, readInstallationCustodianProofInTx } from "@/app/encryption/accountContentKeyAdmission";
 import {
     applyVerifiedMachineRegistrationReplacement,
     MachineRegistrationReplacementError,
@@ -42,6 +42,7 @@ import {
     matchesMachineInstallationIdentity,
     projectMachineInstallationRecipient,
     projectOwnMachineInstallationKeySelfBinding,
+    readStoredMachineInstallationBinding,
     verifyMachineInstallationBindingForRegistration,
     canDiscardStaleMachineRegistrationBinding,
 } from "@/app/machines/installationProof";
@@ -1642,8 +1643,16 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             if (!opening) return null;
             const enrollment = wantsCaretaking && opening.owned && classifyMachineAvailabilityState(opening.machine) === 'available'
                 ? await readMachineCaretakingEnrollment(tx, opening.machine) : null;
+            const recipient = !opening.owned && opening.access.accessState === 'ready'
+                && 'accessClass' in opening.projection && opening.projection.accessClass === 'full'
+                && 'installationXWingPublicKey' in opening.projection && opening.projection.installationXWingPublicKey
+                && 'installationBinding' in opening.machine
+                ? readStoredMachineInstallationBinding(opening.machine.installationBinding) : {};
+            const proof = recipient.installationBinding
+                ? await readInstallationCustodianProofInTx(tx, opening.machine.accountId) : {};
             return {
                 ...opening,
+                projection: { ...opening.projection, ...recipient, ...proof },
                 ...(enrollment ? { caretakingObservation: readMachineCaretakingObservation(opening.machine, enrollment.value) } : {}),
             };
         });

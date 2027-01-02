@@ -1,3 +1,4 @@
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -246,7 +247,8 @@ it.each([
       const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
       const routed: Array<{ method: unknown; hostUp: boolean }> = [];
       const openedRunStartHandoffs: boolean[] = [];
-      let fullInstallation = true;
+      let lentProjectReads = 0;
+      let machinePublicationUnavailable = false;
       const answerStart = (requestId: string) => {
         homeCut = ownerComputer === 'startsDuringCut';
         if (ownerComputer === 'waitingForSignIn') heldForSignIn = requestId;
@@ -258,7 +260,7 @@ it.each([
         if (homeCut) setTimeout(() => { homeCut = false; for (const socket of [...sockets]) socket.trigger('disconnect', 'transport close'); }, 50);
       };
       const notFound = (message: string) => Object.assign(new AxiosError(message), { response: { status: 404, data: { error: message } } });
-      vi.spyOn(axios, 'get').mockImplementation(async url => {
+      vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         const { pathname } = new URL(String(url), home);
         if (homeCut) throw new AxiosError('socket hang up', 'ECONNRESET');
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
@@ -278,11 +280,14 @@ it.each([
         if (forkMode && (pathname === '/v1/account/entity-rows/connected-accounts/purposes'
           || pathname === '/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-        if (pathname === `/v1/sessions/${sessionId}/machine-secret-grants/lent`) return { status: 200, data: {
-          lent: null, projectSelection: { homeId: serverIdentityId, machineId, installationId, custodianAccountId: 'owner',
-            installation: { ...installationRecipientAnswerFixture(key, installationId), accessClass: fullInstallation ? 'full' : 'restricted' },
-            hasProject: false, workspaceRef: null },
-        } };
+        if (pathname === `/v1/sessions/${sessionId}/machine-secret-grants/lent`) {
+          lentProjectReads++;
+          return { status: 403, data: { ok: false, error: 'machine_unavailable' } };
+        }
+        if (pathname === `/v1/machines/${machineId}` && machinePublicationUnavailable
+          && config?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1') {
+          throw new AxiosError('socket hang up', 'ECONNRESET');
+        }
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
           storageMode: mode, metadata: machineMetadata(),
           dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null,
@@ -610,22 +615,18 @@ it.each([
         }
       }
       if (mode === 'e2ee') {
-        fullInstallation = false;
-        for (const active of [true, false]) {
-          stopSession('starts');
-          Object.assign(session, { active });
-          const refused = await executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
-            sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
-            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-          }, { ...person, actionRequestId: randomUUID() });
-          expect.soft(refused).toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable',
-            details: { reason: 'local_account_admission_unavailable' } });
-          expect.soft(routed.filter(call => call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)).toEqual([]);
-          expect.soft(openedRunStartHandoffs).toEqual([]);
-          expect.soft(waiting).toHaveLength(0);
-          expect.soft(session.active).toBe(active);
-        }
-        fullInstallation = true;
+        stopSession('starts');
+        expect.soft(lentProjectReads).toBe(0);
+        machinePublicationUnavailable = true;
+        const unavailable = await executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+          sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        }, { ...person, actionRequestId: randomUUID() });
+        expect.soft(unavailable).toMatchObject({ ok: false, errorCode: 'server_unreachable',
+          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        expect.soft(waiting).toHaveLength(0);
+        expect.soft(openedRunStartHandoffs).toEqual([]);
+        machinePublicationUnavailable = false;
         for (const pin of ['missing', 'stale'] as const) {
           stopSession('starts');
           publishedPin = pin;

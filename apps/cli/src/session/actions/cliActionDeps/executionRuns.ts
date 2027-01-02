@@ -1,5 +1,4 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
-import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1, EXECUTION_RUN_STREAM_READ_ACTION_ID_V1, EXECUTION_RUN_STREAM_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -20,8 +19,6 @@ import { checkGuestSessionInstallationRecipientV1, loadInstallationRecipientV1, 
 import { prepareSessionRunStartWorkKeySealerV1, type sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import credentialAxios from '@/api/client/credentialAxios';
-import { SessionLentAccountsResponseV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1191,7 +1188,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           signal: opts.signal,
         }).catch(() => null);
         opts.signal?.throwIfAborted();
-        if (!installed) return unreachable();
+        if (!installed || (!installed.ok && installed.details.status >= 500)) return unreachable();
         if (installed.ok && installed.machine.accessClass === 'full') {
           const { machine } = installed;
           const custodianAccountId = machine.access?.custodian.accountId;
@@ -1201,33 +1198,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             const homeId = transport.homeServerIdentityId;
             if (!own || own.accountId !== accountId || !homeId) return unavailable('local_account_admission_unavailable');
             const scope = { homeId, accountId, sessionId: transport.sessionId, machineId, installationId: machine.installationId };
-            const response = await credentialAxios.get<unknown>(
-              `${serverHttpBaseUrl}/v1/sessions/${encodeURIComponent(scope.sessionId)}/machine-secret-grants/lent?project=1`,
-              { headers: { Authorization: `Bearer ${params.token}` }, maxRedirects: 0, signal: opts.signal, validateStatus: () => true },
-            ).catch(() => null);
-            opts.signal?.throwIfAborted();
-            if (!response) return unreachable();
-            const typedRefusal = (failure: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure) => ({
-              ok: false as const, code: failure.errorCode ?? 'execution_run_target_unavailable', message: failure.error,
-              failureCause: failure.failureCause,
-              details: withExecutionRunStartFailureDetails(failure.details, 'noRunCreated'),
-            });
-            if (response.status !== 200) {
-              const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
-              if (refusal.success) return typedRefusal(projectExternalActionHttpFailureV1(refusal.data));
-              return unavailable('local_account_admission_unavailable');
-            }
-            const projection = SessionLentAccountsResponseV1Schema.safeParse(response.data);
-            const placement = projection.success ? projection.data.projectSelection : null;
-            if (!placement) return unavailable('local_account_admission_unavailable');
-            if (placement.homeId !== homeId || placement.machineId !== machineId
-              || placement.installationId !== scope.installationId || placement.custodianAccountId !== custodianAccountId)
-              return unavailable('admitted_machine_mismatch');
+            const { installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } = machine;
+            if (!installationMlDsa65PublicKey || !installationXWingPublicKey) return unavailable('local_account_admission_unavailable');
             const checked = await checkGuestSessionInstallationRecipientV1({
-              binding: { ...scope, serverIdentityId: homeId, custodianAccountId }, installation: placement.installation,
+              binding: { ...scope, serverIdentityId: homeId, custodianAccountId },
+              installation: { installationId: machine.installationId, accessClass: 'full', installationMlDsa65PublicKey,
+                installationXWingPublicKey, installationBinding, custodianRecipient },
             });
-            if (!checked.ok) return checked.reason === 'admission_unavailable' ? unavailable('local_account_admission_unavailable')
-              : typedRefusal(projectGuestInstallationRefusalV1(checked.reason));
+            if (!checked.ok) {
+              if (checked.reason === 'admission_unavailable') return unavailable('local_account_admission_unavailable');
+              const refusal = projectGuestInstallationRefusalV1(checked.reason);
+              return { ok: false, code: refusal.errorCode ?? 'execution_run_target_unavailable', message: refusal.error,
+                failureCause: refusal.failureCause, details: withExecutionRunStartFailureDetails(refusal.details, 'noRunCreated') };
+            }
             const recipient = await loadInstallationRecipientV1(checked.verified);
             const executorKeyPin = await readOwnInstalledExecutorKeyPin(machine, params.credentials, 'e2ee');
             opts.signal?.throwIfAborted();

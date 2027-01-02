@@ -175,7 +175,7 @@ import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSo
   type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, readForeignSessionCollectorRelaySourceV1, isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, ExternalActionInstallationRecipientV1Schema, readForeignSessionCollectorRelaySourceV1, isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -987,6 +987,7 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
     'installation_missing', 'installation_revoked', 'installation_replaced']),
 });
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
+  & Pick<NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>, 'installationBinding' | 'custodianRecipient'>
   & Readonly<{ installationId: string; installationMlDsa65PublicKey?: string; accessClass?: MachineAccessClassV1;
     installationXWingPublicKey?: string;
     metadata?: unknown; operationProtocolCapabilities?: unknown }>;
@@ -1018,6 +1019,8 @@ function projectExternalActionInstalledMachineResult(machineId: string,
     accessClass: z.optional(MachineAccessClassV1Schema),
     installationMlDsa65PublicKey: z.catch(z.optional(MachineInstallationMlDsa65PublicKeySchema), undefined),
     installationXWingPublicKey: z.catch(z.optional(MachineInstallationXWingPublicKeySchema), undefined),
+    installationBinding: ExternalActionInstallationRecipientV1Schema.shape.installationBinding,
+    custodianRecipient: ExternalActionInstallationRecipientV1Schema.shape.custodianRecipient,
   }).safeParse(raw);
   if (publication.status < 200 || publication.status >= 300)
     return { ok: false, details: { machineId, status: publication.status, reason: 'http_refused' } };

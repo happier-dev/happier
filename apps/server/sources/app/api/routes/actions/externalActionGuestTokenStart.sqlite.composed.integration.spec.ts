@@ -1,3 +1,6 @@
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { checkGuestSessionInstallationRecipientV1, verifyGuestSessionInstallationRecipientV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -1399,6 +1402,7 @@ it.each(['grant changes', 'older work sign-in', 'new publisher generation', 'rep
 it.each(['plain', 'e2ee'] as const)('starts, lends and Follows on a Full computer with a %s owner and no current binding', async ownerMode => {
     const j = await createUnsignedRestrictedJourney('guest', 'full');
     registerSessionFollowSourceRoutes(j.app);
+    machinesRoutes(j.app);
     try {
         const ownerSeed = ownerMode === 'plain' ? 66 : 67;
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id,
@@ -1514,6 +1518,31 @@ it.each(['plain', 'e2ee'] as const)('starts, lends and Follows on a Full compute
         expect(placement).toMatchObject({ custodianAccountId: j.owner.id, installation: { installationId, accessClass: 'full' } });
         if (formerBinding) expect(placement.installation.installationBinding).toEqual(formerBinding);
         else expect(placement.installation).not.toHaveProperty('installationBinding');
+
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id,
+            machineId: j.machineId, principal: { kind: 'account', accountId: j.guest.id }, level: 'view', accessClass: 'full',
+        }))).toMatchObject({ kind: 'saved', grant: { accessClass: 'full' } });
+        const terminal = await auth.createToken(j.guest.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+        const terminalLoan = await j.app.inject({
+            method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${terminal}` },
+        });
+        expect(terminalLoan.statusCode, terminalLoan.body).toBe(403);
+        const readInstallation = () => j.app.inject({
+            method: 'GET', url: `/v1/machines/${j.machineId}`,
+            headers: { authorization: `Bearer ${terminal}`, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1',
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+        });
+        const machineRead = await readInstallation();
+        expect(machineRead.statusCode, machineRead.body).toBe(200);
+        const installed = machineRead.json().machine;
+        expect(installed).toMatchObject({ installationId, accessClass: 'full',
+            installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
+            installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') });
+        if (formerBinding) expect(installed.installationBinding).toEqual(formerBinding);
+        else expect(installed).not.toHaveProperty('installationBinding');
+        await expect(checkGuestSessionInstallationRecipientV1({ binding: start.binding, installation: installed }))
+            .resolves.toMatchObject({ ok: true });
         await expect(verifyGuestSessionInstallationRecipientV1({ binding: start.binding, installation: placement.installation })).resolves.not.toBeNull();
 
         const read = await j.readGrants(start, sessionId);
@@ -1558,9 +1587,24 @@ it.each(['plain', 'e2ee'] as const)('starts, lends and Follows on a Full compute
             await expect(checkGuestSessionInstallationRecipientV1({
                 binding: start.binding, installation: refusedLoan.json().projectSelection.installation,
             })).resolves.toEqual({ ok: false, reason: 'machine_key_changed' });
+            const mismatched = await readInstallation();
+            expect(mismatched.statusCode, mismatched.body).toBe(200);
+            expect(mismatched.json().machine).toHaveProperty('custodianRecipient');
+            await expect(checkGuestSessionInstallationRecipientV1({
+                binding: start.binding, installation: mismatched.json().machine,
+            })).resolves.toEqual({ ok: false, reason: 'machine_key_changed' });
             expect(await prepareFollow()).toMatchObject({ kind: 'waiting', cause: 'machine_key_changed' });
             expect(followWrites).toBe(1);
         }
+
+        await db.machine.update({ where: { id: j.machineId }, data: { accessClass: 'restricted' } });
+        const restricted = await readInstallation();
+        expect(restricted.statusCode, restricted.body).toBe(200);
+        expect(restricted.json().machine).toMatchObject({ accessClass: 'restricted' });
+        expect(restricted.json().machine).not.toHaveProperty('custodianRecipient');
+        expect(restricted.json().machine).not.toHaveProperty('installationBinding');
+        await expect(checkGuestSessionInstallationRecipientV1({ binding: start.binding, installation: restricted.json().machine }))
+            .resolves.toEqual({ ok: false, reason: 'admission_unavailable' });
     } finally { await j.app.close(); }
 });
 

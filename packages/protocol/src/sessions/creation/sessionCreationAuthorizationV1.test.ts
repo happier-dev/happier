@@ -15,7 +15,7 @@ import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBa
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { checkActionDeliveryInstallationRecipientV1, checkManagedFiniteWakeInstallationRecipientV1, projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1, readBackgroundStartRecipientV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { checkActionDeliveryInstallationRecipientV1, checkManagedFiniteWakeInstallationRecipientV1, checkRestrictedSpawnSessionRecipientV1, projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1, readBackgroundStartRecipientV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1, verifyRestrictedSpawnSessionRecipientV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -89,8 +89,9 @@ describe('Session start sealed to another person\'s installation', () => {
     await expect(verify({ ...installation, installationBinding }), 'a former binding survives an identical republish').resolves.not.toBeNull();
     const signed = { ...installation, custodianRecipient, installationBinding };
     await expect(verify(signed)).resolves.toMatchObject({ expected: { accountId } });
-    await expect(verify({ ...signed, installationMlDsa65PublicKey: encodeCanonicalBase64Url(
-      installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey) })).resolves.toBeNull();
+    await expect(checkRestrictedSpawnSessionRecipientV1({ binding, installation: { ...signed,
+      installationMlDsa65PublicKey: encodeCanonicalBase64Url(installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey) },
+    })).resolves.toEqual({ ok: false, reason: 'machine_key_changed' });
     if (action.actionId === 'workflow.run.start') {
       const wake = (proof: typeof installation & Partial<Pick<typeof signed, 'custodianRecipient' | 'installationBinding'>>): ExternalActionExecutionAuthorizationV1 => ({
         v: 1, token: 'home', binding: { v: 1, authentication: { kind: 'account', tokenEpoch: 0 },
