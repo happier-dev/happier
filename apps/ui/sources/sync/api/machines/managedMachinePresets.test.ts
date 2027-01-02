@@ -22,11 +22,14 @@ describe('managed preset Action transport', () => {
             .resolves.toEqual({ kind: 'refused', code: 'preset_not_found' });
     });
 
-    it('rejects executable extra fields before transport and malformed response payloads', async () => {
+    it('rejects executable request fields and malformed replies while reading additive list fields', async () => {
         const request = vi.fn<ServerFetch>(async () => Response.json({ kind: 'listed', presets: [], secret: 'untrusted' }));
         const client = createMachinePresetActionClient({ request });
         await expect(client.execute('machines.presets.list', { homeId: 'srv_preset', ...{ native: true } })).rejects.toThrow();
         expect(request).not.toHaveBeenCalled();
+        await expect(client.execute('machines.presets.list', { homeId: 'srv_preset' }))
+            .resolves.toEqual({ kind: 'listed', presets: [] });
+        request.mockResolvedValueOnce(Response.json({ kind: 'listed', presets: 'not a list' }));
         await expect(client.execute('machines.presets.list', { homeId: 'srv_preset' })).rejects.toThrow();
         request.mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
         await expect(client.execute('machines.presets.list', { homeId: 'srv_preset' })).rejects.toMatchObject({
