@@ -1,12 +1,14 @@
 import { createElement, useLayoutEffect, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { PptxAsyncEditorApi, PptxAsyncEditorProps, PptxPluginContext, PptxPluginGeometry } from '@betteroffice/pptx-react';
+import { canRenderFont } from '@betteroffice/docx/utils';
 import type { ShapeSnapshot } from '@betteroffice/pptx';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { OfficePlace } from '../address.js';
 import { isInheritedPptxShape, pptxTyping } from '../typing/pptx.js';
 import type { CreateOfficeAdapter, OfficeMark, OfficeParts, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
+import { wordStandIns } from './wordFonts.js';
 
 type Place = Extract<OfficePlace, { format: 'pptx' }>;
 type Editor = Awaited<ReturnType<PptxAsyncEditorApi['handleAsync']>>;
@@ -255,8 +257,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             if (disposed) throw new DOMException('Office viewer closed', 'AbortError');
             edition?.abort();
             const opening = (edition = new AbortController()).signal;
-            const [{ PptxEditor, definePptxPlugin }, fonts, { canRenderFont }, { wordStandIns }] = await Promise.all([
-                import('@betteroffice/pptx-react'), import('@betteroffice/fonts'), import('@betteroffice/docx/utils'), import('./wordFonts.js'),
+            const [{ PptxEditor, definePptxPlugin }, fonts] = await Promise.all([
+                import('@betteroffice/pptx-react'), import('@betteroffice/fonts'),
             ]);
             opening.throwIfAborted();
             fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
