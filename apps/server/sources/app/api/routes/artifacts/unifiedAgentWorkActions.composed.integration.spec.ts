@@ -10,6 +10,7 @@ import {
     createActionExecutor,
     decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
+import { deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     COMMUNITY_INDEX_HTTP_PATH_V1,
@@ -450,44 +451,65 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         expect(await db.artifact.findUnique({ where: { id: invalidId } })).toBeNull();
     });
 
-    it('publishes a Board through the real public-link Action, opens its HTTP output in the viewer, and observes revocation', async () => {
+    it('publishes frozen Board copies and revokes their links by original or copy ID', async () => {
         const boardId = randomUUID();
         expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id: boardId, name: 'Shared release' } } }, context))
             .toMatchObject({ ok: true });
-        const result = await executor.execute('artifact.public_link.create', { artifactId: boardId }, context);
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-        if (!result.ok) throw new Error('Expected a created public link');
-        const publication = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(result.result);
-        expect(publication.url).toBeUndefined();
-        const issuedUrl = issuedLinks.at(-1);
-        if (!issuedUrl) throw new Error('Explicit anonymous creation did not issue a URL');
-        const link = new URL(issuedUrl);
-        const lookupId = link.pathname.split('/').at(-1)!;
-        const secret = link.hash.slice('#k='.length);
-        expect(lookupId).not.toBe(secret);
-        expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: publication.publicShare.id } })).artifactId).toBe(boardId);
-        // Map the isolated hostname to the in-process listener at the network
-        // boundary. All replies, admission, storage and viewer decoding stay real.
-        const viewerFetch: typeof fetch = async (input, init) => {
-            const requested = new URL(input instanceof Request ? input.url : String(input));
-            expect(requested.origin).toBe(link.origin);
-            // fetch sends no Host of the caller's choice, so the request enters the same app below the socket.
-            const served = await app.inject({ method: 'GET', url: `${requested.pathname}${requested.search}`,
-                headers: { ...Object.fromEntries(new Headers(init?.headers)), host: requested.host } });
-            const response = new Response(served.body, { status: served.statusCode });
-            if (response.ok) {
-                const wire = StoredContentPublicShareReadResponseV1Schema.parse(await response.clone().json());
-                expect(wire).toMatchObject({ subject: { kind: 'artifact', id: boardId }, encryptionMode: 'plain',
-                    content: { kind: 'artifact' } });
-                expect(JSON.stringify(wire)).not.toContain(secret);
-            }
-            return response;
+        const { artifactId: publicPageId } = deriveArtifactPublicPageIdentityV1(accountId, boardId);
+        expect(publicPageId).not.toBe(boardId);
+        const publish = async () => {
+            const issuedCount = issuedLinks.length;
+            const result = await executor.execute('artifact.public_link.create', { artifactId: boardId }, context);
+            expect(result).toMatchObject({ ok: true });
+            if (!result.ok) throw new Error('Expected a created public link');
+            const publication = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(result.result);
+            expect(publication.url).toBeUndefined();
+            const issuedUrl = issuedLinks[issuedCount];
+            if (!issuedUrl) throw new Error('Explicit anonymous creation did not issue a URL');
+            const link = new URL(issuedUrl);
+            const secret = link.hash.slice('#k='.length);
+            expect(link.pathname.split('/').at(-1) !== secret).toBe(true);
+            expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: publication.publicShare.id } })).artifactId).toBe(publicPageId);
+            expect(await executor.execute('artifact.public_link.list', { artifactId: boardId }, context))
+                .toMatchObject({ ok: true, result: { publicShares: [
+                    { id: publication.publicShare.id, subject: { kind: 'artifact', id: publicPageId } },
+                ] } });
+            // The network boundary maps the isolated hostname to the real listener and viewer.
+            const viewerFetch: typeof fetch = async (input, init) => {
+                const requested = new URL(input instanceof Request ? input.url : String(input));
+                expect(requested.origin).toBe(link.origin);
+                const served = await app.inject({ method: 'GET', url: `${requested.pathname}${requested.search}`,
+                    headers: { ...Object.fromEntries(new Headers(init?.headers)), host: requested.host } });
+                const response = new Response(served.body, { status: served.statusCode });
+                if (response.ok) {
+                    const wire = StoredContentPublicShareReadResponseV1Schema.parse(await response.clone().json());
+                    expect(wire).toMatchObject({ subject: { kind: 'artifact', id: publicPageId }, encryptionMode: 'plain',
+                        content: { kind: 'artifact' } });
+                    expect(JSON.stringify(wire).includes(secret)).toBe(false);
+                }
+                return response;
+            };
+            const location = { origin: link.origin, pathname: link.pathname, hash: link.hash };
+            return { shareId: publication.publicShare.id, open: () => loadPublicShareViewerContent({ location, fetch: viewerFetch }) };
         };
-        const location = { origin: link.origin, pathname: link.pathname, hash: link.hash };
-        expect(await loadPublicShareViewerContent({ location, fetch: viewerFetch }))
-            .toMatchObject({ status: 'ready', title: 'Shared release' });
-        expect(await executor.execute('artifact.public_link.revoke', { artifactId: boardId, shareId: publication.publicShare.id }, context))
-            .toMatchObject({ ok: true, result: { revoked: true } });
-        expect(await loadPublicShareViewerContent({ location, fetch: viewerFetch })).toEqual({ status: 'unavailable' });
+
+        const first = await publish();
+        expect(await executor.execute('boards.apply', {
+            intent: { kind: 'update', boardId, patch: { name: 'Private release edit' } },
+        }, context)).toMatchObject({
+            ok: true,
+            result: { boardId, board: { id: boardId, name: 'Private release edit' } },
+        });
+        expect(await first.open()).toMatchObject({ status: 'ready', title: 'Shared release' });
+        expect(await executor.execute('artifact.public_link.revoke', { artifactId: boardId, shareId: first.shareId }, context))
+            .toMatchObject({ ok: true, result: { artifactId: boardId, shareId: first.shareId, revoked: true } });
+        expect(await first.open()).toEqual({ status: 'unavailable' });
+
+        const second = await publish();
+        expect(await first.open()).toEqual({ status: 'unavailable' });
+        expect(await second.open()).toMatchObject({ status: 'ready', title: 'Private release edit' });
+        expect(await executor.execute('artifact.public_link.revoke', { artifactId: publicPageId, shareId: second.shareId }, context))
+            .toMatchObject({ ok: true, result: { artifactId: publicPageId, shareId: second.shareId, revoked: true } });
+        expect(await second.open()).toEqual({ status: 'unavailable' });
     });
 });
