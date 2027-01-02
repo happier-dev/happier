@@ -123,6 +123,25 @@ async function serveAcceptedReview(scope: ServerAccountScope, reviewers: ReturnT
   return { ...review, rounds: [{ ...review.rounds[0]!, runs: [{ kind: 'workflow' as const, runId: workflow.id }] }] };
 }
 
+it('requires the current Document version before offering a new round or retries', async () => {
+  const scope = await restoreRoundAccount();
+  const review = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
+  const subject = { kind: 'document' as const, artifactId: 'letter', bodyVersion: 2 };
+  const record = { ...review, rounds: [{ ...review.rounds[0]!, subject }] };
+  const hook = await renderHook<ReturnType<typeof useReviewNewRound>, { version?: number }>(({ version }) => useReviewNewRound({
+    scope, record, canEdit: true, people,
+    subject: version === undefined ? undefined : { ...subject, bodyVersion: version },
+  }), { initialProps: { version: 3 } });
+  try {
+    await vi.waitFor(() => expect(hook.getCurrent().available).toBe(true));
+    expect(hook.getCurrent().retry).toBeTypeOf('function');
+    expect(hook.getCurrent().tryAgain).toBeTypeOf('function');
+
+    await hook.rerender({});
+    expect(hook.getCurrent()).toMatchObject({ available: false, retry: null, tryAgain: null });
+  } finally { await hook.unmount(); }
+});
+
 it('previews the current required person alongside the accepted executable reviewer', async () => {
   const scope = await restoreRoundAccount();
   const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' },

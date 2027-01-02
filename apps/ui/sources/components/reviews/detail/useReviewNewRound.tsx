@@ -114,7 +114,8 @@ export function useReviewNewRound(input: Readonly<{
     const foreignReviewMachine = useStorage(state => signedRoundScope !== null
         && targetsForeignReviewMachine(signedRoundScope, sessionId, { serverId: signedRoundScope.serverId }, state), signedRoundStorageScope);
     const mode = useAccountEncryptionMode({ enabled: foreignReviewMachine, binding: foreignReviewMachine ? execution.binding : null });
-    const available = input.canEdit && execution.ready && previous?.state !== 'running' && (personOnly || Boolean(workflow)
+    const available = input.canEdit && execution.ready && previous?.state !== 'running'
+        && (!previous?.subject || input.subject !== undefined) && (personOnly || Boolean(workflow)
         || Boolean(native && (sessionId === null || ownsNativeSession || (foreignReviewMachine && mode === 'e2ee'))));
     // A started round appears only once it is prepared: until then its Run is followed here, so the page can say it is
     // starting or why it could not start.

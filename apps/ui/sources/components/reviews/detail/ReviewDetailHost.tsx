@@ -890,7 +890,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const newestVersion = documentHead.result?.artifact.bodyVersion;
   const nextSubject = React.useMemo(() => documentSubject && newestVersion !== undefined
     ? { ...documentSubject, bodyVersion: newestVersion } : undefined, [documentSubject, newestVersion]);
-  const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit: canEdit && (!documentSubject || nextSubject !== undefined),
+  const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit,
     people: newRoundPeople, observedHead: props.observedHead, subject: nextSubject });
   // A Review that fixes and reviews again works between its rounds too: its Workflow says so, or why it stopped.
   const latestRound = round?.ordinal === lastOrdinal ? round : undefined;
