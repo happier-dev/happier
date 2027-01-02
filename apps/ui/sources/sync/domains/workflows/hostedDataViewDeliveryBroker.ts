@@ -617,7 +617,7 @@ export async function openHostedDataViewRunResult(
             const { runId, viewId, viewRevision } = result;
             const snapshot = reportSnapshot?.snapshot;
             return { ok: true, runId, viewId, viewRevision, sourceKind, sourceRevision, projection, rowCount: answer.rowCount,
-                ...(sourceKind === 'analytics_view' && snapshot?.view.id === viewId && snapshot.view.revision === viewRevision
+                ...(snapshot?.view.id === viewId && snapshot.view.revision === viewRevision
                     ? { reportSnapshot: snapshot } : {}) };
         } finally {
             key.fill(0);

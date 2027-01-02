@@ -528,6 +528,44 @@ describe('canonical Run page occurrence target', () => {
         await expect(openSealedReport(view)).resolves.toMatchObject({ ...openedReport, reportSnapshot: { view } });
     });
 
+    it.each(['chart', 'table'] as const)('opens a saved database %s with the full table from History', async kind => {
+        const row = run({ state: 'succeeded' });
+        const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);
+        const viewId = '93116384-2c96-446c-9594-702f44b7d983';
+        const asOf = '2027-01-03T00:00:00.000Z';
+        const root = kind === 'chart' ? {
+            kind, label: 'Database history', style: 'line', rows: [],
+            data: { kind: 'value', value: [{ x: 'first', y: 7 }, { x: 'second', y: 8 }] },
+            x: { path: ['x'], type: 'string' }, y: { path: ['y'], type: 'number' },
+        } : {
+            kind, label: 'Database snapshot table', rows: [],
+            data: { kind: 'value', value: [{ c0: 'first' }, { c0: 'second' }] },
+            columns: [{ label: 'item', field: { path: ['c0'], type: 'string' } }],
+        };
+        await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
+        harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId, viewRevision: 3,
+            sourceKind: 'database_query', rowCount: 2, projection: {
+                columns: [{ name: 'item', nativeType: 'TEXT', semanticType: 'text' }],
+                rows: ['first', 'second'].map(value => ({ cells: [{ type: 'text', value }] })),
+                completeness: { complete: true },
+            },
+            reportSnapshot: { v: 1, view: { id: viewId, revision: 3 }, asOf, preview: {
+                v: 1, asOf, provenance: [{ label: 'Hosted Data View' }], document: { version: 1, root },
+            } },
+        } });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
+        await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-table')).toBeTruthy());
+        expect(screen.getTextContent()).toContain('second');
+        if (kind === 'chart') expect(screen.findByTestId('hosted-data-view-result-chart')).toBeTruthy();
+        else {
+            expect(screen.findByTestId('hosted-data-view-result-chart')).toBeFalsy();
+            expect(screen.getTextContent()).not.toContain('Database snapshot table');
+        }
+    });
+
     it('says how many rows a shortened hosted table shows', async () => {
         const row = run({ state: 'succeeded' });
         const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);

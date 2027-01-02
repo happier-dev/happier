@@ -110,6 +110,8 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
     const sideChat = useSideChat();
     const recordRef = React.useMemo(() => ({ kind: 'hostedDataViewRun', id: runId }), [runId]);
     const result = focused && state.kind === 'open' && accountLifetime.isCurrent() ? state.result : null;
+    const reportDocument = result?.reportSnapshot?.preview.document;
+    const chartDocument = reportDocument?.root.kind === 'chart' ? reportDocument : undefined;
     const currentResult = renewal ? null : result;
     const context = React.useMemo(() => currentResult ? {
         recordRef,
@@ -221,10 +223,10 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                             if (accountLifetime.isCurrent()) sideChat.openDraft(accountLifetime.scope, { params: {}, recordRef });
                         }} /> : undefined}
                     />
+                    {chartDocument && <SessionBoardDeclarativeContent testID="hosted-data-view-result-chart"
+                        document={chartDocument} actionBinding={null} snapshot />}
                     {result.sourceKind === 'database_query' ? <HostedDatabaseResult projection={result.projection} />
-                        : result.reportSnapshot ? <SessionBoardDeclarativeContent testID="hosted-data-view-result-chart"
-                            document={result.reportSnapshot.preview.document} actionBinding={null} snapshot />
-                        : <Text selectable>{JSON.stringify(result.projection, null, 2)}</Text>}
+                        : !chartDocument && <Text selectable>{JSON.stringify(result.projection, null, 2)}</Text>}
                 </>
             ) : <Item testID="hosted-data-view-result-open"
                 title={t(renewal ? 'workflows.bi.hostedPreviousResult' : 'workflows.bi.hostedResult')}

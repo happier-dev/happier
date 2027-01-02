@@ -227,11 +227,12 @@ export function bindProductAnalyticsReadingV1(selection: ProductAnalyticsSelecti
 /** Pin the exact displayed data at SQL publication and when signing or renewing delivery. */
 export function resolveHostedDatabaseViewDeliveryProjectionV1(
     view: Extract<SavedAnalyticsViewV1, { source: { kind: 'database-query' } }>,
-    intent: 'alert' | 'digest' | undefined,
+    intent: 'alert' | 'digest' | 'read' | undefined,
 ): Readonly<{ reportTable?: true; series?: AnalyticsViewSeriesMappingV1 }> {
     const { presentation } = view;
     if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true };
-    return intent !== undefined && presentation.series ? { series: presentation.series } : {};
+    const pinsSeries = intent !== undefined && (intent !== 'read' || presentation.kind === 'chart');
+    return pinsSeries && presentation.series ? { series: presentation.series } : {};
 }
 
 /** Pin the exact displayed measure when publishing a Product Analytics deliverable. */

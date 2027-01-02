@@ -149,6 +149,8 @@ it.each([
     ['delivers and reopens every point of an hourly chart', 'plain', false, false, undefined],
     ['refuses missing and oversized chart output from the generic report job', 'plain', false, false, undefined],
     ['shortens oversized tables and reports the retained row count in Telegram', 'plain', false, false, undefined],
+    ['runs Show the result with a chart and table for a plain Account', 'plain', false, false, undefined],
+    ['runs Show the result with a chart and table for an E2EE Account', 'e2ee', false, false, undefined],
     ['runs Show the result with a plain Account and no Channel', 'plain', false, false, undefined],
     ['runs Show the result with an E2EE Account and no Channel', 'e2ee', false, false, undefined],
     ['runs Show the result through App deletion for a plain Account', 'plain', false, false, undefined],
@@ -762,15 +764,23 @@ it.each([
             }
             if (_title.startsWith('runs Show the result')) {
                 const reopensAfterRemoval = _title.includes('through App deletion');
-                const reportSigner = reopensAfterRemoval ? { ...authority, encryptionMode } : authority;
+                const comparesReports = _title.includes('with a chart and table');
+                const usesAppReader = reopensAfterRemoval || comparesReports;
+                const reportSigner = usesAppReader ? { ...authority, encryptionMode } : authority;
                 const database = await addEntry('data_view_query', target.href, undefined, undefined, reportSigner);
                 const startsAt = (Math.floor(Date.now() / hourMs) + 1) * hourMs;
                 async function report(name = 'Report', createView?: (chart: ReturnType<typeof encodeAnalyticsViewArtifact>) => Promise<{ artifactId: string; revision: { headerVersion: number; bodyVersion: number } }>,
-                    existingView?: { artifactId: string; revision: { headerVersion: number; bodyVersion: number } }, notBefore = startsAt) {
+                    existingView?: { artifactId: string; revision: { headerVersion: number; bodyVersion: number } }, notBefore = startsAt,
+                    databaseReport?: {
+                        kind: 'read' | 'digest'; sql: string;
+                        series?: { periodColumn: string; measureColumn: string; granularity: 'hour' };
+                    },
+                ) {
                     const scheduledFor = Math.max(notBefore, (Math.floor(Date.now() / hourMs) + 1) * hourMs);
                     const savedQuery = { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 };
                     const artifact = existingView ?? await createView?.(encodeAnalyticsViewArtifact({
-                        title: name, source: { kind: 'database-query', savedQuery }, presentation: { kind: 'table' },
+                        title: name, source: { kind: 'database-query', savedQuery },
+                        presentation: databaseReport?.series ? { kind: 'chart', series: databaseReport.series } : { kind: 'table' },
                     }));
                     const revision = artifact?.revision.bodyVersion ?? 1;
                     const view = { id: artifact
@@ -780,26 +790,37 @@ it.each([
                         kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below',
                             threshold: 1, cooldownMs: hourMs,
                             series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
-                    } as const : { kind: 'read' } as const;
+                    } as const : { kind: databaseReport?.kind ?? 'read' } as const;
+                    const telegramEntry = delivery.kind === 'digest'
+                        ? await addEntry('telegram_automation_result', '123456789:AAAAAAA_123456789012345678901234',
+                            undefined, undefined, reportSigner) : undefined;
                     const automationId = randomUUID();
                     const triggerId = randomUUID();
                     const permissionId = randomUUID();
                     const schedule = { kind: 'interval', everyMs: hourMs, scheduleExpr: null, timezone: null } as const;
-                    const answerKey = encryptionMode === 'e2ee' ? randomBytes(32) : undefined;
+                    const answerKey = encryptionMode === 'e2ee' && delivery.kind !== 'digest' ? randomBytes(32) : undefined;
                     const operand = {
                         view,
                         source: { kind: 'database_query', engine: 'postgresql', entryDigest: database.entryDigest,
                             savedQuery,
-                            definition: { statement: { sql: 'SELECT 13 AS visitors', parameters: [] },
-                                connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() }, parameters: [] } },
+                            definition: { statement: { sql: databaseReport?.sql ?? 'SELECT 13 AS visitors', parameters: [] },
+                                connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() }, parameters: [],
+                                ...(databaseReport?.series ? { series: databaseReport.series }
+                                    : delivery.kind === 'digest' ? { reportTable: true } : {}) } },
                         delivery,
+                        ...(telegramEntry ? { telegram: { entryDigest: telegramEntry.entryDigest, destination: {
+                            connection: { v: 1, connectionId: randomUUID(), providerConnectionKey: 'telegram-bot:123',
+                                providerConfigVersion: 1, providerConfig: { botUsername: 'HappierBot', canReadAllGroupMessages: false },
+                                credentialRef: { service: { pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }, accountId: 'bot:123' } },
+                            endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+                        } } } : {}),
                         ...(answerKey ? { answerKey: encodeBase64(answerKey, 'base64url') } : {}),
                     };
                     const input = { sealedOperand: await sealBrokerEntrySecret(key,
                         createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand) };
                     const permission = await prepareInstalledBrokerPermission(reportSigner, {
-                        brokerId, wrappingKey, actionId, input, entries: [database], permissionId,
-                        startsAt: scheduledFor, endsAt: Number.MAX_SAFE_INTEGER,
+                        brokerId, wrappingKey, actionId, input, entries: telegramEntry ? [database, telegramEntry] : [database],
+                        permissionId, startsAt: scheduledFor, endsAt: Number.MAX_SAFE_INTEGER,
                         subject: { kind: 'schedule', automationId, triggerId, triggerRevision: 0, schedule },
                     });
                     if (!permission) throw new Error('Expected the App to sign the report permission');
@@ -807,7 +828,7 @@ it.each([
                     expect(enrolled.statusCode, enrolled.body).toBe(201);
                     const { withdrawalSeed } = permission;
                     if (!withdrawalSeed) throw new Error('Expected the report permission to be withdrawable');
-                    const sealReview = reopensAfterRemoval ? async (artifactId: string) => {
+                    const sealReview = usesAppReader ? async (artifactId: string) => {
                         const payload = {
                             automationId, triggerId, artifactId, permission: permission.ref,
                             target: { dataViewId: view.id, revision: view.revision }, delivery,
@@ -837,7 +858,7 @@ it.each([
                         { brokerId, permission: permission.ref, input }, name, undefined, sealReview, artifact && { id: artifact.artifactId, ...artifact.revision, useChartRef: !!existingView });
                     return { armed, artifact, scheduledFor, automationId, triggerId, permissionId, permissionRef: permission.ref, view, answerKey };
                 }
-                if (reopensAfterRemoval) {
+                if (usesAppReader) {
                     const { captureLazyActionAccountContext } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountContext');
                     const { createArtifactActionsClient } = await import('../../../../../ui/sources/components/artifacts/artifactActionsClient');
                     const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
@@ -981,6 +1002,52 @@ it.each([
                             return (await listWorkflowTriggerSets({ scope: 'account_all' }, device)).map(set => set.automationId);
                         }
                         const first = await app('first-app');
+                        if (comparesReports) {
+                            const series = { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } as const;
+                            const hourly = (last: number, extraColumn = '') =>
+                                `SELECT to_char(TIMESTAMP '2026-01-01' + n * INTERVAL '1 hour', 'YYYY-MM-DD"T"HH24:MI:SS') AS period,
+                                    n::double precision AS amount ${extraColumn} FROM generate_series(1, ${last}) AS n ORDER BY n`;
+                            const cases = [
+                                { name: 'Kept chart', kind: 'read', sql: hourly(3), series, count: 3, node: 'chart' },
+                                { name: 'Kept table', kind: 'read', sql: hourly(3), count: 3 },
+                                { name: 'Delivered chart', kind: 'digest', sql: hourly(3), series, count: 3, node: 'chart' },
+                                { name: 'Delivered table', kind: 'digest', sql: hourly(3), count: 3, node: 'table' },
+                                { name: 'Unmappable chart', kind: 'read', sql: 'SELECT 13 AS amount', series, count: 1 },
+                                { name: 'Snapshot exceeds retained budget', kind: 'read', sql: hourly(350, ", repeat('x', 45) AS large_cell"),
+                                    series, count: 350 },
+                            ] as const;
+                            const completed = [];
+                            for (const { name, count, ...definition } of cases) {
+                                const armed = await report(name, first.createView, undefined, startsAt, definition);
+                                const run = await settle(armed);
+                                const raw = await readRunResult(run.id);
+                                expect(raw.statusCode, raw.body).toBe(200);
+                                expect('sealedProjection' in raw.json()).toBe(encryptionMode === 'e2ee' && definition.kind === 'read');
+                                completed.push({ run, name, definition, count });
+                            }
+                            const reader = await app('fresh-report-reader');
+                            for (const { run, name, definition, count } of completed) {
+                                const result = HostedDataViewReadResultV1Schema.parse(await openReport(reader, run.id));
+                                expect(result, name).toMatchObject({ ok: true, sourceKind: 'database_query', rowCount: count });
+                                if (!result.ok || !('projection' in result)) throw new Error('Expected the reopened database report');
+                                const table = DatabaseStatementResultV1Schema.parse(result.projection);
+                                expect(table.rows).toHaveLength(count);
+                                expect(table.completeness.complete).toBe(true);
+                                if ('node' in definition) {
+                                    expect.soft(result, name).toMatchObject({ reportSnapshot: {
+                                        preview: { document: { root: { kind: definition.node,
+                                            ...(definition.node === 'chart' ? { data: { kind: 'value', value: [1, 2, 3].map(y => ({
+                                                x: new Date(Date.UTC(2026, 0, 1, y)).toISOString(), y, partial: false,
+                                            })) } } : {}) },
+                                        } },
+                                    } });
+                                } else {
+                                    expect.soft(result, name).not.toHaveProperty('reportSnapshot');
+                                }
+                            }
+                            expect(outgoing).toHaveLength(2);
+                            return;
+                        }
                         const withdrawn = await report('Withdraw placement', first.createView);
                         const withdrawnRun = await settle(withdrawn);
                         const check = await report('Number Check', undefined, withdrawn.artifact!, withdrawn.scheduledFor + 2 * hourMs);

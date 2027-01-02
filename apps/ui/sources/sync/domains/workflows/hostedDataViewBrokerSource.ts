@@ -42,7 +42,6 @@ export async function readHostedDataViewBrokerSource(
     previousCredential?: HostedWorkerSecretPinV1,
     editing = false,
 ) {
-    const projectionIntent = deliveryKind === 'read' ? undefined : deliveryKind;
     if (view.access !== 'owner' || view.ownerAccountId !== account.accountId) brokerRefusal('data_view_access_denied');
     if (deliveryKind === 'alert') {
         const series = resolveAnalyticsViewAlertSeriesV1(view);
@@ -110,7 +109,7 @@ export async function readHostedDataViewBrokerSource(
     const entry = eligible ?? (scheduleCredential
         && await readOwnedDeploymentSavedSecretBrokerEntry(account, { ...scheduleCredential, consent: dataViewQueryConsent }, signal));
     if (!entry) brokerRefusal('offline_delivery_requires_home_custody');
-    const definition = { statement, connectionRef, parameters, ...resolveHostedDatabaseViewDeliveryProjectionV1(view, projectionIntent) };
+    const definition = { statement, connectionRef, parameters, ...resolveHostedDatabaseViewDeliveryProjectionV1(view, deliveryKind) };
     const source = {
         kind: 'database_query', engine, savedQuery, definition, entryDigest: entry.entryDigest,
     } satisfies BrokerDataViewDeliveryOperandV1['source'];

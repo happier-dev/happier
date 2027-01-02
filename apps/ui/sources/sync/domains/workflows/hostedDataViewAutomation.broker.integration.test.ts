@@ -313,9 +313,11 @@ it.each([
                 const savedQuery = { ownerAccountId: accountId, rowId: 'schedule-query', revision: 1 };
                 const connectionRef = { ownerAccountId: accountId, connectionId: 'reporting-db' };
                 const exact = { connectionRef, sql: 'SELECT 13 AS count', parameters: [] };
-                const view = openAnalyticsViewArtifact({
-                    ...encodeAnalyticsViewArtifact({ title: 'Row count', source: { kind: 'database-query', savedQuery },
-                        presentation: { kind: 'table' } }),
+                const series = { periodColumn: 'period', measureColumn: 'count', granularity: 'hour' } as const;
+                const openDatabaseView = (
+                    presentation: { kind: 'table'; series: typeof series } | { kind: 'chart'; series: typeof series },
+                ) => openAnalyticsViewArtifact({
+                    ...encodeAnalyticsViewArtifact({ title: 'Row count', source: { kind: 'database-query', savedQuery }, presentation }),
                     artifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
                     revision: { headerVersion: 1, bodyVersion: 1 },
                 });
@@ -369,14 +371,15 @@ it.each([
                 prompt.mockResolvedValueOnce(uri).mockResolvedValueOnce(uri);
                 const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
                 try {
-                    const compileSource = (draft: { saved?: { resourceId: string; resourceRevision: number } }) =>
-                        readHostedDataViewBrokerSource(view, 'read', homeId, account, operation, () => ({
+                    const compileSource = (
+                        view: ReturnType<typeof openDatabaseView>, draft: { saved?: { resourceId: string; resourceRevision: number } },
+                    ) => readHostedDataViewBrokerSource(view, 'read', homeId, account, operation, () => ({
                             surface: 'ui', authority: 'present_user', expectedAccountId: accountId,
                             externalActionTarget: { kind: 'machine', machineId: 'db-workbench' },
                         }), draft);
-                    const first = await compileSource({});
+                    const first = await compileSource(openDatabaseView({ kind: 'chart', series }), {});
                     expect(creates).toHaveLength(1);
-                    const second = await compileSource({});
+                    const second = await compileSource(openDatabaseView({ kind: 'table', series }), {});
                     expect(creates).toHaveLength(2);
                     expect(prompt).toHaveBeenCalledTimes(2);
                     expect(first?.scheduleCredential?.resourceId).toBe(creates[0]!.resourceId);
@@ -389,6 +392,8 @@ it.each([
                             entries: [{ signedEntry: { entry: { ref: { savedSecret: created.resourceId, revision: 1, purpose: 'data_view_query' } } } }],
                         });
                     }
+                    expect(second?.source.definition).not.toHaveProperty('series');
+                    expect(first?.source.definition).toMatchObject({ series });
                     expect(JSON.stringify([...creates, ...home.requestsFor(entryRequestPath)])).not.toContain(uri);
                 } finally {
                     account.dispose();

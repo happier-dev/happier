@@ -25,7 +25,7 @@ import { z } from 'zod/mini';
 import { runHostedAnalyticsViewEffect } from '@/app/dataViews/hostedAnalyticsViewEffect';
 import { runHostedDatabaseViewEffect } from '@/app/dataViews/hostedDatabaseViewEffect';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
-import { fitHostedTable, HOSTED_DATA_VIEW_LIMITS, type HostedDataViewEffectResult } from '@/app/dataViews/hostedDataViewEffect';
+import { fitHostedTable, hostedDataViewProjectionBytes, HOSTED_DATA_VIEW_LIMITS, type HostedDataViewEffectResult } from '@/app/dataViews/hostedDataViewEffect';
 import {
     hostedDataViewDigestText, projectHostedDataViewReport, renderHostedDataViewAttachment,
     selectHostedDatabaseReportDisplay, type HostedReportDisplay,
@@ -169,7 +169,11 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ...(effect.sourceRevision === undefined ? {} : { sourceRevision: effect.sourceRevision }) };
         const reportSnapshot = display ? projectHostedDataViewReport(view, scheduledFor, retained, display) : undefined;
         if (display && !reportSnapshot && delivery.kind === 'digest') return null;
-        return { ...retained, ...(reportSnapshot ? { reportSnapshot } : {}) };
+        if (!reportSnapshot) return retained;
+        const withReport = { ...retained, reportSnapshot };
+        if (source.kind === 'database_query' && delivery.kind === 'read'
+            && hostedDataViewProjectionBytes(withReport) > view.outputBytesLimit) return retained;
+        return withReport;
     };
     let queryResult: Extract<HostedDataViewEffectResult<unknown>['body'], { ok: true }>;
     let retained: TelegramResult['projection'] | null = null;
@@ -180,10 +184,14 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         if (!definition.success || definition.data.connectionRef.ownerAccountId !== requester.accountId) {
             return failLook('data_view_rearm_required');
         }
-        const display = delivery.kind === 'digest' ? selectHostedDatabaseReportDisplay(definition.data) : undefined;
+        const reportDisplay = selectHostedDatabaseReportDisplay(definition.data);
+        const display = delivery.kind === 'digest' || (delivery.kind === 'read' && reportDisplay?.kind === 'chart')
+            ? reportDisplay : undefined;
         if (delivery.kind === 'digest' && !display) return brokerFailure('data_view_rearm_required');
         const effect = await runHostedDatabaseViewEffect({
-            ...query, view: { ...view, engine: source.engine }, source: definition.data,
+            ...query, view: { ...view, engine: source.engine },
+            // Kept reads retain the tabular query result even when a chart cannot use it.
+            source: delivery.kind === 'read' ? { ...definition.data, series: undefined } : definition.data,
             queryRef: source.savedQuery, secretValue: databaseSecret,
             networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine),
         });

@@ -84,9 +84,9 @@ export async function readHostedDataViewRunResult(input: Readonly<{
                 ...(review ? { review } : {}),
             }).data ?? unavailable;
         }
-        const reportSnapshot = stored.sourceKind === 'analytics_view' ? readHostedDataViewDisplayedSnapshot(
+        const reportSnapshot = readHostedDataViewDisplayedSnapshot(
             { id: cloudDataViewId, revision: address.viewRevision }, stored.reportSnapshot,
-        ) : null;
+        );
         return HostedDataViewReadResultSuccessV1Schema.safeParse({
             ...(reportSnapshot ? { reportSnapshot } : {}),
             sourceKind: stored.sourceKind, projection: stored.projection,
