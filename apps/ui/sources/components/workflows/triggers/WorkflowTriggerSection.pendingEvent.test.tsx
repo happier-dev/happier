@@ -234,6 +234,7 @@ it.each(['sentence', 'list'] as const)('opens the same trigger inspector with it
         } },
       }, payloadSchema: { type: 'object', properties: {
         branch: { title: 'Declared branch', type: 'string' },
+        labels: { title: 'Declared labels', type: 'array', items: { type: 'string' } },
         content: { title: 'Undeclared scalar', type: 'object' },
       } } }], updates: {}, removes: [] }}
       onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved
@@ -255,6 +256,7 @@ it.each(['sentence', 'list'] as const)('opens the same trigger inspector with it
       expect(screen.findHostByTestId(`${row}-inspector-step-io`)).not.toBeNull();
     }
     expect(screen.getTextContent()).toContain('Declared branch');
+    expect(screen.getTextContent()).toContain('Declared labels');
     expect(screen.getTextContent()).not.toContain('Undeclared scalar');
   } finally { await screen.unmount(); }
 });

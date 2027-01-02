@@ -475,7 +475,7 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
   const modalTarget = useModalPortalTarget();
   const modalLayer = useModalLayerZIndex();
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
-  const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null, true) : [];
+  const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null, 'lists') : [];
   const output = props.renderOutput?.() ?? null;
   const overlay = (
     <WorkflowStepIoFrame

@@ -107,10 +107,10 @@ function indexEventFields(payloadSchema: PluginJsonSchemaV2 | null): IndexedEven
 
 export function listWorkflowEventPayloadFields(
   payloadSchema: PluginJsonSchemaV2 | null,
-  allowStructuredTriggerEvent = false,
+  structured: boolean | 'lists' = false,
 ) {
   return indexEventFields(payloadSchema).fields.flatMap(field => {
-    if (!field.scalar && !allowStructuredTriggerEvent) return [];
+    if (!field.scalar && (structured === 'lists' ? field.schema.type !== 'array' : !structured)) return [];
     const facts = field.scalar ? eventFieldFacts(field.schema) : UNKNOWN;
     return [{
       path: field.path,
