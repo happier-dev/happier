@@ -1,5 +1,6 @@
 import type { ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { StoredCredentials } from '@/persistence';
 import { resolveConnectedServiceAccountMode } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
 import { resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
@@ -26,6 +27,7 @@ function rethrowCurrentnessReadRefusal(error: unknown): void {
 export async function validateConnectedServiceGroupMutationCurrentness(params: Readonly<{
   input: ConnectedServiceGroupMutationCurrentnessInput;
   credentials: StoredCredentials;
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
   api: Partial<Pick<ConnectedServiceCredentialApi, 'getAccountEncryptionMode'>>;
   readGroup(input: Pick<ConnectedServiceGroupMutationCurrentnessInput, 'serviceId' | 'groupId'>): Promise<Readonly<{
     activeConnectedAccountId: string | null;
@@ -50,6 +52,7 @@ export async function validateConnectedServiceGroupMutationCurrentness(params: R
     ? await readQualifiedConnectedAccountCredentialMaterial({ credentials: params.credentials,
         account: { service, accountId: currentGroup.activeConnectedAccountId },
         requestPurpose: 'connected-accounts:auth-group',
+        savedSecretOperationContext: params.savedSecretOperationContext,
         getAccountEncryptionMode: signal => resolveConnectedServiceAccountMode(params.api, { signal }),
       }).catch(error => { rethrowCurrentnessReadRefusal(error); return null; })
     : null;

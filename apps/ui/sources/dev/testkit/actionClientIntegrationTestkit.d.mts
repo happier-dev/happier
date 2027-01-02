@@ -28,6 +28,7 @@ export function saveUiConnectedAccountCredential(
     ref: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef,
     authenticationModeId: string,
     payload: import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope').QualifiedConnectedAccountCredentialPayloadV1,
+    credentialSecretResources?: import('@happier-dev/cli-common/connectedAccounts').ConnectedAccountAttemptSettlementRequest['credentialSecretResources'],
 ): Promise<void>;
 
 export function pickUiGuestSessionConnectedAccount(

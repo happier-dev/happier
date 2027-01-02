@@ -2862,6 +2862,47 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         );
     });
 
+    it('shows the saved-secret refusal returned by the account switch Action', async () => {
+        const { readSessionConnectedServiceAuthSwitchActionResult } = await import('@/sync/ops/connectedServices/sessionAuthSwitch');
+        const { presentSessionAuthSwitchFailure } = await import('@/components/sessions/presentation/sessionRuntimeIssuePresentation');
+        const code = 'saved_secret_account_snapshot_unavailable';
+        seedCodexProfile();
+        setSessionConnectedServiceAuthBindingMock.mockImplementationOnce(async () =>
+            readSessionConnectedServiceAuthSwitchActionResult({ ok: false, errorCode: code, error: code }));
+
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            sessionId: 'session-1',
+            agentId: 'codex',
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS,
+            sessionMetadata: { connectedServices: { v: 1, bindingsByServiceId: { [CODEX_SERVICE_KEY]: { source: 'native' } } } },
+            settings: {
+                connectedServicesDefaultProfileByServiceId: {},
+                connectedServicesProviderStateSharingSettingsV1: {
+                    v: 1,
+                    defaults: { configMode: 'linked', stateMode: 'shared' },
+                    byAgentId: {},
+                    acknowledgedRisksByAgentId: {},
+                },
+            },
+            switchingDisabledReason: null,
+        }));
+
+        const props = renderChipPopover(hook);
+        await act(async () => {
+            props.setBindingForService(CODEX_SERVICE_KEY, {
+                source: 'connected', selection: 'profile', profileId: 'happier',
+            });
+        });
+
+        expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledOnce();
+        expect(modalAlertMock).toHaveBeenCalledWith(
+            'common.error', presentSessionAuthSwitchFailure(code), expect.any(Array),
+        );
+    });
+
     it('uses structured switch diagnostics with body params instead of generic provider-state-sharing copy', async () => {
         setSessionConnectedServiceAuthBindingMock.mockResolvedValueOnce({
             ok: false,

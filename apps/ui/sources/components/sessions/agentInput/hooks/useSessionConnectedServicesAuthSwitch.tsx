@@ -98,6 +98,7 @@ import { useProfile, useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { presentSessionAuthSwitchFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { HappyError } from '@/utils/errors/errors';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
     createManualAuthSwitchRestartSignal,
@@ -1046,7 +1047,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             setActionableState(null);
             setProviderSessionDiagnosticActionState(null);
             setOptimisticBindingsByServiceId(previousBindings);
-            presentFailure(readRpcErrorCode(error));
+            presentFailure(error instanceof HappyError ? error.code : readRpcErrorCode(error));
         });
         })();
     }, [

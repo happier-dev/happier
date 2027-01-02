@@ -36,7 +36,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { requesterSessionCredentialPath } from '../../../../apps/cli/src/daemon/sessionEncryption/requesterSessionCustody';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { startFakeTokenServer } from '../../src/testkit/connectedServicesCodexDaemon';
-import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { enrollProjectDaemonHome, startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -54,7 +54,7 @@ async function accept(person: Person, action: Parameters<Person['executeAsPerson
 }
 
 // App, Home and daemon use the ordinary Full guest admission. Only Claude and its vendor endpoint are substituted.
-it.each([
+const guestPickCases = [
   { name: 'lends a plain guest’s account after Start itself is refused, then answers the next message', variant: 'next' },
   { name: 'answers the plain guest’s held message once before answering the next message after an account choice', variant: 'held' },
   { name: 'answers the plain guest’s held message after reopening an ordinary refused start and choosing an account', variant: 'ordinary' },
@@ -67,7 +67,14 @@ it.each([
   { name: 'lets the owner Send past an input held for the sharing guest', variant: 'guest-held' },
   { name: 'lets the sharing guest Send past an input held for the owner', variant: 'owner-held' },
   { name: 'answers a later Send after the older signed-out message is withdrawn', variant: 'discard' },
-])('$name', async ({ variant }) => {
+] as const;
+
+it.each(guestPickCases)('$name', ({ variant }) => runGuestPick(variant));
+
+it('answers after a CLI start on a Full friend’s computer with an account key saved by reference', () =>
+  runGuestPick('friend-cli'));
+
+async function runGuestPick(variant: typeof guestPickCases[number]['variant'] | 'friend-cli') {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
@@ -77,7 +84,9 @@ it.each([
   })]));
 
   const testDir = createRunDirs({ runLabel: 'guest-pick-after-refused-start' }).testDir('claude-plain');
-  const choiceReopens = variant === 'first-choice' || variant === 'archived-held';
+  const friendCli = variant === 'friend-cli';
+  const archivedHeld = variant === 'archived-held' || friendCli;
+  const choiceReopens = variant === 'first-choice' || archivedHeld;
   const ordinary = variant === 'ordinary' || variant === 'withdraw' || choiceReopens;
   const shared = variant === 'owner-held' || variant === 'guest-held';
   const nativeRecovery = shared || variant === 'native' || variant === 'discard';
@@ -124,7 +133,10 @@ it.each([
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', observeActionRequests: true,
     requestObservation: { captureRequestBody: request => request.method === 'POST'
       && request.path.endsWith('/machine-secret-grants') },
-    serverEnv: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' },
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      ...(friendCli ? { HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1' } : {}),
+    },
   });
   onTestFinished(() => fixture.stop());
   const owner = await fixture.createAccount('owner', { encryptionMode: 'plain' });
@@ -139,9 +151,17 @@ it.each([
   } }));
   if (guest !== owner) {
     const guestId = readAccountIdFromToken(guest.auth.token);
-    const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
-      initialOwnerAccountId: ownerId, requestKey: randomUUID() }));
-    await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
+    if (friendCli) {
+      if (!guestId) throw new Error('The guest token names no Account');
+      await setUsername(fixture.server.baseUrl, owner.auth.token, 'heldchoice_owner');
+      await setUsername(fixture.server.baseUrl, guest.auth.token, 'heldchoice_guest');
+      await addFriend(fixture.server.baseUrl, owner.auth.token, guestId);
+      await addFriend(fixture.server.baseUrl, guest.auth.token, ownerId);
+    } else {
+      const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+        initialOwnerAccountId: ownerId, requestKey: randomUUID() }));
+      await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
+    }
     await accept(owner, 'machines.access.grant.set', {
       ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass: 'full',
     });
@@ -164,6 +184,22 @@ it.each([
   const baseUrl = fixture.server.baseUrl;
   expect((await fetchSessionsV2(baseUrl, person.auth.token)).sessions).toEqual([]);
   const startRefusedSession = async () => {
+    if (friendCli) {
+      const cli = await enrollProjectDaemonHome({
+        account: guest, homeDir: join(testDir, 'guest-cli'), testDir: join(testDir, 'guest-login'),
+        serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+      });
+      const refused = await fixture.createSessionFromArgv({ homeDir: cli.homeDir, workspaceDir: machine.workspaceDir },
+        ['--machine-id', machine.target.machineId, '--agent', 'claude', '--permission-mode', 'read-only', '--terminal-json', '{"mode":"plain"}'],
+        'Full friend’s CLI start');
+      expect(refused).toMatchObject({ ok: false, error: { code: 'agent_signed_out' } });
+      const { sessions } = await fetchSessionsV2(baseUrl, person.auth.token, { archivedOnly: true });
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0]).toMatchObject({ active: false, encryptionMode: 'plain' });
+      expect(refused.error).toMatchObject({ details: { sessionId: sessions[0]!.id } });
+      expect(vendor.requests()).toHaveLength(0);
+      return sessions[0]!.id;
+    }
     const start = await submitUiSessionSpawnNew({
       ...fixture.personActionConnection, accountSecret: person.auth.accountSigningSeed, accountEncryptionMode: 'plain',
       machineHomeDir: machine.homeDir, userAttemptId: randomUUID(),
@@ -289,7 +325,7 @@ it.each([
   }
 
   const needsLaterSend = await author.withPersonActionClient(async (execute, compose, openSession) => {
-    const hasHeldSend = variant === 'held' || variant === 'ordinary' || variant === 'archived-held' || ownComputer;
+    const hasHeldSend = variant === 'held' || variant === 'ordinary' || archivedHeld || ownComputer;
     let heldLocalId: string | undefined;
     if (hasHeldSend) {
       const submitted = await compose(sessionId, first);
@@ -315,7 +351,7 @@ it.each([
       return heldLocalId;
     }
 
-    if (variant === 'archived-held') {
+    if (archivedHeld) {
       expect(await execute('session.archive', { sessionId })).toMatchObject({ ok: true });
     }
     if (choiceReopens) {
@@ -336,7 +372,8 @@ it.each([
       });
     }
 
-    await saveUiConnectedAccountCredential({ service, accountId: profileId }, 'api-key', { v: 1, values: { token: apiKey } });
+    await saveUiConnectedAccountCredential({ service, accountId: profileId }, 'api-key', { v: 1, values: { token: apiKey } },
+      friendCli ? { token: { resourceId: randomUUID(), displayName: 'Guest Claude key' } } : undefined);
     const choice = {
       sessionId, machineId: machine.target.machineId,
       routing: { agentId: 'claude', selectedServiceId: serviceKey,
@@ -365,7 +402,7 @@ it.each([
       ]);
       expect((await fetchSessionsV2(baseUrl, person.auth.token)).sessions.map(session => session.id)).toEqual([sessionId]);
     }
-    if (variant === 'archived-held') {
+    if (archivedHeld) {
       if (!heldLocalId) throw new Error('The original Send has no Pending id');
       await waitForApi(async () => (await readReplies(first)).length === 1,
         { context: 'the reopened Session answers the held message from the account choice', timeoutMs: 65_000 });
@@ -455,4 +492,4 @@ it.each([
     }
   }
   if (variant === 'ordinary') await deleteSessionAndVerifyCustody();
-});
+}

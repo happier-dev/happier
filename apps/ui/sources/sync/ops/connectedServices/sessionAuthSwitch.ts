@@ -13,6 +13,7 @@ import {
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 export const SESSION_CONNECTED_SERVICE_AUTH_SWITCH_MACHINE_RPC_METHOD =
     RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH;
@@ -96,7 +97,7 @@ export async function setSessionConnectedServiceAuthBinding({ machineId, serverI
     const accountSettingsVersionHint = typeof params.accountSettingsVersionHint === 'number'
         ? params.accountSettingsVersionHint
         : accountSettingsPreparation?.accountSettingsVersionHint;
-    return await machineRpcWithServerScope<SessionConnectedServiceAuthSwitchReceipt, SessionConnectedServiceAuthSwitchRpcParams>({
+    const result = await machineRpcWithServerScope<SessionConnectedServiceAuthSwitchReceipt, SessionConnectedServiceAuthSwitchRpcParams>({
         machineId,
         serverId: serverId ?? accountScope?.serverId ?? null,
         ...(accountScope ? { accountId: accountScope.accountId } : {}),
@@ -110,5 +111,5 @@ export async function setSessionConnectedServiceAuthBinding({ machineId, serverI
             ...(typeof accountSettingsVersionHint === 'number' ? { accountSettingsVersionHint } : {}),
         },
     });
-
+    return readMachineActionRpcResult(result);
 }

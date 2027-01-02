@@ -2904,6 +2904,7 @@ export async function startDaemonSessionControlRuntime(
       await withSessionAccountHome(accountContext, async () => {
         return await validateGroupMutationCurrentness({ input,
           credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+          savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
           api: accountContext?.api ?? params.api,
           readGroup: group => readQualifiedConnectedServiceAuthGroup({ ...group, ...(sessionId ? { sessionId } : {}) }),
         });
@@ -7671,6 +7672,7 @@ export async function startDaemonSessionControlRuntime(
                     validateGroupMutationCurrentness: group => validateConnectedServiceGroupMutationCurrentness(group, materializerInput.sessionId),
                     input: materializerInput,
                     accountSettings: readSessionSettings(),
+                    savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                     processEnv: params.processEnv,
                     allowNativeAccountState: accountContext === null,
                     ...(accountContext ? { accountPluginSettingsSource: createRequesterPluginSettingsSource({
@@ -19325,6 +19327,7 @@ export async function startDaemonSessionControlRuntime(
                     validateGroupMutationCurrentness: group => validateConnectedServiceGroupMutationCurrentness(group, materializerInput.sessionId),
                     input: materializerInput,
                     accountSettings: readSessionSettings(),
+                    savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                     processEnv: params.processEnv,
                     allowNativeAccountState: accountContext === null,
                     ...(accountContext ? { accountPluginSettingsSource: createRequesterPluginSettingsSource({

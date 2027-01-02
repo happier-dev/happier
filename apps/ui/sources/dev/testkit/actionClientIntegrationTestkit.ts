@@ -453,7 +453,7 @@ export async function createUiTeamSharedSecretReference(teamId: string,
 
 /** Supplies a vendor sign-in through the App's credential persistence owner. */
 export const saveUiConnectedAccountCredential: typeof import('./actionClientIntegrationTestkit.d.mts').saveUiConnectedAccountCredential =
-    async (ref, authenticationModeId, payload) => {
+    async (ref, authenticationModeId, payload, credentialSecretResources) => {
         const [{ captureLazyActionAccountContext }, { createUiConnectedAccountCredentialPersistence }] = await Promise.all([
             import('@/sync/ops/actions/actionAccountContext'),
             import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence'),
@@ -463,6 +463,18 @@ export const saveUiConnectedAccountCredential: typeof import('./actionClientInte
         const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
         try {
             const persistence = createUiConnectedAccountCredentialPersistence(account);
+            if (credentialSecretResources) {
+                const settled = await persistence.settlement.settle({
+                    ...ref, intent: 'connect', authenticationModeId, includesApiKey: true,
+                    expectedCredentialRevision: null, expectedCredentialConfigurationRevision: null,
+                    expectedConfigurationRevision: 'unconfigured',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-1', installSource: 'archive' },
+                    stagedCredentials: payload.values ?? {}, credentialSecretResources,
+                    displayName: ref.accountId, scopes: [],
+                });
+                if (settled.status !== 'connected') throw new Error(`The App could not save the key (${settled.status})`);
+                return;
+            }
             await persistence.mutateCredential({
                 ref, authenticationModeId, expectedCredentialRevision: null, metadata: { scopes: [] },
                 content: await persistence.content.seal('credential', undefined, payload),

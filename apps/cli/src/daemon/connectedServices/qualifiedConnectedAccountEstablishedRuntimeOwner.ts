@@ -16,6 +16,7 @@ import type { QualifiedConnectedAccountRef, QualifiedConnectedAccountCredentialP
 import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountMaterialError } from './qualifiedConnectedAccountMaterialError';
 import { createAccountSettingsConnectedAccountSecrets } from './qualifiedConnectedAccountDaemonPersistence';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createEstablishedAccountReadScope } from './establishedAccountRead';
 import { observeCurrentConnectedServiceMaterializationPhase as observeMaterializationPhase } from './materialize/materializationPhase';
@@ -49,6 +50,7 @@ type CredentialReadInput = Readonly<{
   requestPurpose?: Parameters<CredentialSnapshotReader>[0]['requestPurpose'];
   /** The daemon's Saved Secret catalog for keys held by reference; defaults to the active Account's. */
   secrets?: CredentialSecretReader;
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>;
 export function readQualifiedConnectedAccountCredentialMaterial(input: CredentialReadInput & Readonly<{
@@ -78,6 +80,7 @@ export async function readQualifiedConnectedAccountCredentialMaterial(input: Cre
     }),
     secrets: input.secrets ?? createAccountSettingsConnectedAccountSecrets({
       expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+      operationContext: input.savedSecretOperationContext,
     }),
     signal: input.signal,
   };

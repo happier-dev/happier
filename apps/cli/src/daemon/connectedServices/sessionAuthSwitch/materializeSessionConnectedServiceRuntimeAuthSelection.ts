@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
 import type { ApiClient } from '@/api/api';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialReadError } from '@/api/client/qualifiedConnectedAccountApi';
 import { ConnectedServiceCredentialResolutionError } from '@/cloud/connectedServices/connectedServiceCredentialResolutionErrors';
 import { resolveConnectedServiceAccountMode } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
@@ -51,6 +55,7 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
     => ReturnType<typeof validateConnectedServiceGroupMutationCurrentness>;
   input: SessionConnectedServiceRuntimeAuthSelectionMaterializerInput;
   accountSettings?: AccountSettings | null;
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
   processEnv?: NodeJS.ProcessEnv;
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
@@ -98,7 +103,14 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
     requestPurpose: legacyBinding ? 'connected-accounts:purpose-binding' : 'connected-accounts:request-auth-replacement',
     getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(params.api, { signal }),
     includeBrokerReference: true,
+    savedSecretOperationContext: params.savedSecretOperationContext,
   }).catch((error: unknown) => {
+    if (error instanceof SavedSecretOperationAdmissionError) {
+      throw new RpcError(error.reason, error.reason, error.failureCause);
+    }
+    if (error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError) {
+      throw new RpcError(error.code, error.code);
+    }
     if (legacyBinding && error instanceof QualifiedConnectedAccountCredentialReadError) {
       throw new ConnectedServiceCredentialResolutionError(legacyBinding, error.kind);
     }

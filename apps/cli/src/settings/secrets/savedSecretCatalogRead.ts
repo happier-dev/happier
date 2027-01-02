@@ -1,6 +1,7 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import axios from '@/api/client/credentialAxios';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody, readServerRefusalCode } from '@/api/client/httpStatusError';
 
@@ -458,12 +459,12 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
       // Lazy Settings can throw before loading. Currentness and the read below settle admission.
     }
     if (admittedScopeKey !== undefined && admittedScopeKey !== input.expectedScopeKey) {
-      throw new Error('saved_secret_account_snapshot_unavailable');
+      throw new RpcError('saved_secret_account_snapshot_unavailable', 'saved_secret_account_snapshot_unavailable');
     }
-    if (!await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+    if (!await context.isCurrent(input.signal)) throw new RpcError('saved_secret_account_lifetime_changed', 'saved_secret_account_lifetime_changed');
   }
   const current = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  if (!current || current.scopeKey !== input.expectedScopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
+  if (!current || current.scopeKey !== input.expectedScopeKey) throw new RpcError('saved_secret_account_snapshot_unavailable', 'saved_secret_account_snapshot_unavailable');
   const sharedReferences = sharedOperationReferences(current, requestedReferences);
   if (sharedReferences.length === 0 && input.refreshCatalog !== true) return { snapshot: current, catalogRead: false };
 
@@ -472,7 +473,7 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
   const credentialScopeKey = context ? context.readSnapshot()?.scopeKey
     : credentials && resolveAccountSettingsScopeKey(credentials);
   if (!credentials || credentialScopeKey !== input.expectedScopeKey) {
-    throw new Error('saved_secret_account_credentials_unavailable');
+    throw new RpcError('saved_secret_account_credentials_unavailable', 'saved_secret_account_credentials_unavailable');
   }
   // Only a full refresh needs the entire catalog. A reference census can
   // accompany either a full refresh or the selected resources of an operation.
@@ -753,7 +754,7 @@ export async function captureSavedSecretReferencesForOperation(input: Readonly<{
   if (!references.length) return { referencedSavedSecretIds: [], savedSecretRevisions: [] };
   const credentials = context?.credentials ?? input.ownerEnvelopeRepair?.credentials ?? await readStoredCredentials().catch(() => null);
   if (!credentials || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey) {
-    throw new Error('saved_secret_account_credentials_unavailable');
+    throw new RpcError('saved_secret_account_credentials_unavailable', 'saved_secret_account_credentials_unavailable');
   }
   const response = await axios.get(`${context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}/v1/account/saved-secrets/resources`, {
     headers: { Authorization: `Bearer ${credentials.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },

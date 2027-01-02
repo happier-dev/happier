@@ -102,6 +102,20 @@ describe('setSessionConnectedServiceAuthBinding', () => {
         return registerAccountSettingsDaemonSpawnPreparation(prepareFocusedSettings);
     });
 
+    it('preserves a serialized daemon refusal before reading the switch receipt', async () => {
+        const code = 'saved_secret_account_snapshot_unavailable';
+        const failureCause = { phase: 'rpc.handler', errorClass: 'RpcError', errorCode: code };
+        machineRpcWithServerScopeMock.mockResolvedValueOnce({ error: code, errorCode: code, failureCause });
+        const { setSessionConnectedServiceAuthBinding } = await import('./sessionAuthSwitch');
+
+        await expect(setSessionConnectedServiceAuthBinding({
+            sessionId: 'session-1', agentId: 'claude', machineId: 'machine-1', serverId: 'server-1',
+            bindings: { v: 2, bindingsByServiceId: {
+                'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'work' },
+            } },
+        })).rejects.toMatchObject({ rpcErrorCode: code, failureCause });
+    });
+
     it('routes existing-session auth switches through the L4 daemon switch contract', async () => {
         machineRpcWithServerScopeMock.mockResolvedValueOnce({
             ok: true,
