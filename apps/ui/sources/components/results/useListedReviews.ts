@@ -30,6 +30,7 @@ export type ListedReviews = Readonly<{
 }>;
 
 const NO_ROWS: readonly OpenedReviewListRow[] = Object.freeze([]);
+const NO_OUTCOMES: ReadonlyMap<string, DocumentReviewOutcome> = new Map();
 const PAGE = { includeRoundEvidence: true, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } as const;
 /** The Home can't tell which document a Review is about, so it can only be asked for all of them. */
 const DOCUMENTS: ReviewListRequestV1 = { ...PAGE, subjectKind: 'document' };
@@ -73,16 +74,18 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         return newest && !(newest.subject && documents.has(newest.subject.artifactId)) ? [{ row, round: newest }] : [];
     }), [documents, serverId]);
     // Conversations that join ask anew. What was read stays until that answer reaches as far.
-    const [held, setHeld] = React.useState<Readonly<{ scope: ServerAccountScope | null; items: readonly OpenedReviewListRow[] | null; cursor: string | null }>>({ scope, items: null, cursor: null });
+    const [held, setHeld] = React.useState<Readonly<{
+        scope: ServerAccountScope | null;
+        items: readonly OpenedReviewListRow[] | null;
+        cursor: string | null;
+        outcomes: ReadonlyMap<string, DocumentReviewOutcome>;
+    }>>({ scope, items: null, cursor: null, outcomes: NO_OUTCOMES });
     const read = held.scope === scope ? held.items?.length ?? 0 : 0;
     const here = useReviewsUntil(byConversation, scope, enabled && sessionIds.length > 0,
         items => items.length >= read && toRows(items).some(({ round }) => round.at >= lastChange(items)));
     // No Review of a document is older than the document.
     const ofDocuments = useReviewsUntil(DOCUMENTS, scope, enabled && documents.size > 0, items => lastChange(items) < oldestDocument);
 
-    if (held.scope !== scope || (!here.loading && (held.items !== here.items || held.cursor !== here.cursor) && (here.items !== null || here.error !== null))) {
-        setHeld({ scope, items: here.items, cursor: here.cursor });
-    }
     const items = (held.scope === scope ? held.items : null) ?? here.items ?? NO_ROWS;
     const cursor = held.scope === scope && held.items ? held.cursor : here.cursor;
 
@@ -121,7 +124,7 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         const outcome = facts ? reviewRowFact(row, false, { facts, state: round.state })?.label ?? round.outcome : round.outcome;
         return { ...round, outcome, serverId };
     }), [byId, selected, serverId]);
-    const outcomes = React.useMemo(() => {
+    const readOutcomes = React.useMemo(() => {
         const known = new Map<string, DocumentReviewOutcome>();
         for (const [artifactId, reviewAddress] of documentReviews) {
             const { reviewId, roundOrdinal, bodyVersion, at } = reviewAddress;
@@ -137,6 +140,28 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         }
         return known;
     }, [addressed.error, addressed.items, byId, documentReviews, serverId]);
+
+    const previousOutcomes = held.scope === scope ? held.outcomes : NO_OUTCOMES;
+    const awaitingEvidence = scope !== null && wantsAddressed && ofDocuments.error === null
+        && addressed.items === null && addressed.error === null;
+    const outcomes = React.useMemo(() => {
+        if (!awaitingEvidence) return readOutcomes;
+        const showing = new Map<string, DocumentReviewOutcome>();
+        for (const [artifactId, address] of documentReviews) {
+            const previous = previousOutcomes.get(artifactId);
+            // A new evidence request can start before it has rows. Keep this edition's admitted outcome while it reads.
+            if (previous?.bodyVersion === address.bodyVersion && previous.reviewAddress.reviewId === address.reviewId) {
+                showing.set(artifactId, previous);
+            }
+        }
+        return showing;
+    }, [awaitingEvidence, documentReviews, previousOutcomes, readOutcomes]);
+    const replaceRows = held.scope !== scope || (!here.loading && (held.items !== here.items || held.cursor !== here.cursor)
+        && (here.items !== null || here.error !== null));
+    const holdOutcomes = awaitingEvidence ? previousOutcomes : readOutcomes;
+    if (replaceRows || held.outcomes !== holdOutcomes) {
+        setHeld({ scope, items: replaceRows ? here.items : held.items, cursor: replaceRows ? here.cursor : held.cursor, outcomes: holdOutcomes });
+    }
 
     const { loadMore, refresh } = here;
     const busy = here.loading || here.status === 'loading_more';
