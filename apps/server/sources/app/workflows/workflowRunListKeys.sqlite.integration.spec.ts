@@ -817,7 +817,7 @@ it.each(["membership", "automation-status"] as const)("retains admitted Team %s 
         header: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }))),
         body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({}))),
         dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)) } });
-    await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+    await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id, accessLevel: "edit", createdByAccountId: owner.id } });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "test" } });
     const runId = crypto.randomUUID();
     const automation = await db.automation.create({ data: { accountId: owner.id, name: "Team status", targetType: null, templateCiphertext: "{}" } });
@@ -866,7 +866,7 @@ it.each(["plain", "e2ee"] as const)("serves access-only %s membership through th
     const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
         header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
     await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
-        accessLevel: "view", createdByAccountId: owner.id } });
+        accessLevel: "edit", createdByAccountId: owner.id } });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "test" } });
     const runId = crypto.randomUUID();
     await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, sourceArtifactId: artifact.id,
@@ -891,10 +891,10 @@ it.each(["plain", "e2ee"] as const)("serves access-only %s membership through th
             }
         }
     } });
-    const read = async (accountId = viewer.id) => {
+    const read = async (accountId = viewer.id, filter: { attention?: "required" } = { attention: "required" }) => {
         const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
             headers: { "x-test-user-id": accountId }, payload: { operation: "list",
-                request: { projection: "membership", attention: "required", sourceArtifactId: artifact.id }, pageByteLimit: 1_000_000 } });
+                request: { projection: "membership", ...filter, sourceArtifactId: artifact.id }, pageByteLimit: 1_000_000 } });
         expect(response.statusCode, response.body).toBe(200);
         const page: Awaited<ReturnType<typeof listWorkflowRuns>> = response.json();
         return page;
@@ -916,9 +916,13 @@ it.each(["plain", "e2ee"] as const)("serves access-only %s membership through th
         await db.artifactGrant.deleteMany({ where: { principalKind: 'team', artifactId: artifact.id, teamId: team.id } });
         expect(await read()).toMatchObject({ runs: [] });
         expect(await read(owner.id)).toMatchObject({ runs: [{ id: runId }] });
-        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
-            accessLevel: "view", createdByAccountId: owner.id } });
+        const restoredGrant = await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
+            accessLevel: "edit", createdByAccountId: owner.id } });
         expect(await read()).toMatchObject({ runs: [{ id: runId }] });
+
+        await db.artifactGrant.update({ where: { id: restoredGrant.id }, data: { accessLevel: "view" } });
+        expect(await read()).toMatchObject({ runs: [] });
+        expect(await read(viewer.id, {})).toMatchObject({ runs: [{ id: runId }] });
         expect(privateReads).toEqual([]);
     } finally { nativeTransactions.afterCommit = undefined; stop(); await app.close(); }
 });
