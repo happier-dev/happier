@@ -45,6 +45,8 @@ export function SessionComposerAgentInput({
     return <AgentInput {...props}
         statusCard={statusCard}
         maxPanelHeight={caps?.maxPanelHeight}
+        // The column's room holds the whole card on every platform: pieces that don't fit fold, so Send stays in reach.
+        panelMaxHeightMode="host-constrained"
         fullScreenLandscapeKeyboard={column !== null && fullScreenLandscapeKeyboard}
         inputMaxHeight={caps?.inputMaxHeight}
         inputExpansion={caps?.inputExpansion}
