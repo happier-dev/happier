@@ -130,7 +130,7 @@ import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
 import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from './workflowRunFileDeletion';
 
-import { assertWorkflowStoredEnvelopeOuterForMode, readWorkflowStoredEnvelopeMode, WorkflowStoredContentError } from "./runs/storedContent";
+import { assertKeptWorkflowStoredEnvelopeReadable, assertWorkflowStoredEnvelopeOuterForMode, readWorkflowStoredEnvelopeMode, WorkflowStoredContentError } from "./runs/storedContent";
 import { workflowInvocationAttentionWhere, workflowRunAttentionWhere, workflowRunSqlIdentifier, workflowRunFailureAt, workflowRunFailureUnseen,
     readWorkflowRunAttentionIndexInTx, workflowRunCanHaveInterruptedFailure, workflowRunAttentionSql,
     workflowRunFailureUnseenSql, workflowRunInvocationAttentionSql, workflowRunSqlEnumList, workflowRunSqlEnumValue } from "./workflowRunAttention";
@@ -2025,9 +2025,9 @@ export async function getWorkflowRun(params: Readonly<{
         }
         const checkpointEnvelope = decodeStoredText(row.workflowCheckpointEnvelope, row.workflowCheckpointEnvelopeBytes);
         const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: keyCensus.ownerAccountId, runId: params.runId } });
-        if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: keyCensus.ownerAccountId, runId: params.runId } });
-        if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        assertKeptWorkflowStoredEnvelopeReadable({ raw: row.workflowAcceptedSnapshotEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        if (checkpointEnvelope !== null) assertKeptWorkflowStoredEnvelopeReadable({ raw: checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        if (resultEnvelope !== null) assertKeptWorkflowStoredEnvelopeReadable({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         const hasInvocations = row.workflowInvocations.length > 0;
         const progress = hasInvocations || workflowRunCanHaveInterruptedFailure(row, params.accountId)
             ? await readWorkflowRunProjectionProgressInTx(tx, [row], "held", params.accountId)
@@ -2056,7 +2056,7 @@ export async function getWorkflowRun(params: Readonly<{
                 select: { sessionCreationPolicy: true } })
             : undefined;
         const displayEnvelope = run.starterOrigin ? row.workflowDisplaySummaryEnvelope : null;
-        if (displayEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: displayEnvelope, mode, binding: { v: 1, purpose: "display_summary", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        if (displayEnvelope !== null) assertKeptWorkflowStoredEnvelopeReadable({ raw: displayEnvelope, mode, binding: { v: 1, purpose: "display_summary", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
             ...(isManualObservationComparison(row.observationReservationKey) ? { compareObservation: true as const } : {}),
             ...(displayEnvelope === null ? {} : { displayEnvelope }),
@@ -3751,7 +3751,7 @@ export async function readWorkflowRunRevision(params: Readonly<{
         });
         const revisionRecords = rows.map(row => {
             const revision = Number(row.attempt);
-            assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode: keyCensus.encryptionMode,
+            assertKeptWorkflowStoredEnvelopeReadable({ raw: row.contentEnvelope, mode: keyCensus.encryptionMode,
                 binding: { v: 1, purpose: "run_revision", accountId: keyCensus.ownerAccountId, runId: params.runId,
                     recordId: row.id, revision } });
             return { id: row.id, revision, contentEnvelope: row.contentEnvelope };
@@ -4309,7 +4309,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
         // Both history and newest-member windows disclose the same admitted
         // progress sidecar and spend the same exact response-byte budget.
         const discloseProgressEnvelope = (row: InvocationRow): [string, string] => {
-            assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
+            assertKeptWorkflowStoredEnvelopeReadable({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
             return [row.id, row.contentEnvelope];
         };
         const isKnownProgress = (row: Pick<InvocationRow, "id" | "contentRevision">) =>
@@ -4551,7 +4551,7 @@ export async function getWorkflowRunInvocation(params: Readonly<{ accountId: str
         const mode = keyCensus.encryptionMode;
         const row = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId }, select: { ...invocationSelect, filmEnvelope: true } });
         if (!row || isWorkflowRunRevisionRecordV1(row)) throw new WorkflowRunServiceError("run_not_found");
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
+        assertKeptWorkflowStoredEnvelopeReadable({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
         const destinationEnvelopes = row.parentRecordId === null
             ? (await readWorkflowDestinationEnvelopesByRootInTx(tx, [row.id])).get(row.id)
             : undefined;
@@ -4580,7 +4580,7 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
         const mode = keyCensus.encryptionMode;
         const row = await readCurrentWorkflowRunInvocationRowInTx(tx, params);
         if (!row) return { invocation: null, parentRevision: run.revision, keyCensus };
-        assertWorkflowStoredEnvelopeOuterForMode({
+        assertKeptWorkflowStoredEnvelopeReadable({
             raw: row.contentEnvelope,
             allowReviewUpdateAttribution: true,
             mode,

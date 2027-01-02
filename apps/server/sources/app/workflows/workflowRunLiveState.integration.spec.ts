@@ -122,6 +122,23 @@ describe("workflow Run live state", () => {
         } finally { publication.mockRestore(); }
     });
 
+    it("says that a kept Run of an earlier form can't be read, and still refuses such content as new input", async () => {
+        const seeded = await seed();
+        const { input } = await admit(seeded);
+        const kept = JSON.parse(input.acceptedEnvelope) as { v: { v: number } };
+        const earlier = JSON.stringify({ ...kept, v: { ...kept.v, v: 1 } });
+        await db.automationRun.update({ where: { id: input.runId }, data: { workflowAcceptedSnapshotEnvelope: earlier } });
+        await expect(service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId }))
+            .rejects.toMatchObject({ code: "history_not_readable" });
+        await expect(service.admitWorkflowRun({ ...input, runId: randomUUID(), acceptedEnvelope: earlier }))
+            .rejects.toMatchObject({ code: "invalid_input" });
+        const other = await admit(seeded);
+        // Another Run's program isn't an earlier form of this one.
+        await db.automationRun.update({ where: { id: input.runId }, data: { workflowAcceptedSnapshotEnvelope: other.input.acceptedEnvelope } });
+        await expect(service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId }))
+            .rejects.toMatchObject({ code: "content_unavailable" });
+    });
+
     it("returns the exact opaque root progress with the lean page and excludes child progress", async () => {
         const seeded = await seed();
         const { input } = await admit(seeded);
