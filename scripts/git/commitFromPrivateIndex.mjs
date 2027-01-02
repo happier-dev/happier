@@ -406,22 +406,27 @@ function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD'))
     const hold = (name, start) => { setHold(repo, name, start ?? from, to); held.push(name); };
     const files = [];
     const starts = new Map();
+    const kept = new Set();
     for (const { name, from: old, to: landed } of rows) {
       const draft = here.get(name);
       const start = merged.get(name) ?? holdOf(repo, name);
       const base = start ? versions(repo, start, [name]).get(name) : old;
       let next = combine(repo, name, draft, base, landed);
+      // One clash keeps a file held for days. What lands beside it still arrives; the hold stays for the clash.
+      const beside = next === false && start && old !== landed;
+      if (beside) next = combine(repo, name, draft, old, landed);
+      if (beside && next !== false) setHold(repo, name, start, to);
       // An old copy of a file that only a script writes holds nobody's work.
       if (next === false && madeByScript(name)) next = landed;
       // A file that never comes to rest waits for its author.
       if (next === false || round > 20) hold(name, start);
-      else if (next !== draft) { files.push({ name, draft, next }); starts.set(name, start); }
-      else if (start) clearHold(repo, name);
+      else if (next !== draft) { files.push({ name, draft, next }); starts.set(name, start); if (beside) kept.add(name); }
+      else if (start && !beside) clearHold(repo, name);
     }
     const blocked = [];
     const done = files.length ? swap(repo, files, scratch, blocked) : new Set();
     for (const name of blocked) hold(name, starts.get(name));
-    for (const name of done) if (starts.get(name)) clearHold(repo, name);
+    for (const name of done) if (starts.get(name) && !kept.has(name)) clearHold(repo, name);
     // Somebody saved the others since they were read. Look at those again.
     rows = rows.filter(({ name }) => starts.has(name) && !done.has(name) && !blocked.includes(name));
   }

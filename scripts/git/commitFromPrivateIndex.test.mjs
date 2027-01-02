@@ -130,6 +130,32 @@ test('never undoes a landed line: a conflicting file is kept, refused, and lands
   a.land(['file.txt']);
 });
 
+test('a held file still takes what lands at its other lines, and stays held for the clash', t => {
+  const { a, b, landed } = setup(t, { 'file.txt': numbered });
+  const theirs = numbered.replace('line 5\n', 'line 5 from b\n');
+  const draft = numbered.replace('line 5\n', 'line 5 from a\n');
+  a.write('file.txt', draft);
+  b.write('file.txt', theirs);
+  b.land(['file.txt']);
+  catchUp(a.root);
+  assert.equal(a.read('file.txt'), draft);
+  const change = text => text.replace('line 15\n', 'line 15 landed\n').replace('line 25\n', 'line 25\nadded\n');
+  b.write('file.txt', theirs.replace('line 15\n', 'line 15 landed\n'));
+  b.land(['file.txt']);
+  b.write('file.txt', change(theirs));
+  b.land(['file.txt']);
+  catchUp(a.root);
+  assert.equal(a.read('file.txt'), change(draft));
+  // Line 5 from b is still missing here, so landing this file must not take it away.
+  assert.throws(() => a.land(['file.txt']), /--merged/u);
+  b.write('file.txt', change(theirs).replace('line 5 from b\n', 'line 5 from b again\n'));
+  b.land(['file.txt']);
+  catchUp(a.root);
+  assert.equal(a.read('file.txt'), change(draft));
+  assert.throws(() => a.land(['file.txt']), /--merged/u);
+  assert.equal(landed('file.txt'), b.read('file.txt'));
+});
+
 test('a held file that its author made equal to v0.3 again follows v0.3 and takes patches', t => {
   const { a, b, landed } = setup(t, { 'file.txt': numbered, 'other.txt': 'other\n' });
   a.write('file.txt', numbered.replace('line 5\n', 'line 5 from a\n'));
