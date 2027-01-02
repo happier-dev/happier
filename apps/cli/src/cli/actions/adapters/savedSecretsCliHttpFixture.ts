@@ -1,4 +1,5 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ACCOUNT_STORED_CONTENT_PROFILE_PRESERVING_SETTINGS_WRITER_PROTOCOL_VERSION, ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { createServer } from 'node:http';
@@ -65,7 +66,18 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
       if (url.pathname === '/v1/account/encryption') return send({ mode: 'plain', updatedAt: 1 });
       if (url.pathname === '/v1/account/encryption/currentness') return send({ mode: 'plain', version: 1, settingsVersion: 7,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-      if (url.pathname.startsWith('/v1/features')) return send({ features: { teams: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: options.serverIdentityId ?? 'srv_fixture' } } });
+      if (url.pathname.startsWith('/v1/features')) return send({
+        features: { teams: { enabled: true } },
+        capabilities: {
+          serverIdentity: { serverIdentityId: options.serverIdentityId ?? 'srv_fixture' },
+          accountStoredContentCompatibility: {
+            v: 1,
+            minimumProtocolVersion: ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2,
+            currentProtocolVersion: ACCOUNT_STORED_CONTENT_PROFILE_PRESERVING_SETTINGS_WRITER_PROTOCOL_VERSION,
+            declarationTransport: 'http-header-and-socket-auth-v1',
+          },
+        },
+      });
       if (url.pathname === '/v2/account/settings') return send({ content: { t: 'plain', v: rawSettings }, version: 7 });
       if (url.pathname === '/v1/account/saved-secrets/resources/materials') return send({ resources: [...resources.values()].map(resource => {
         const key = resource.keyEnvelopes?.find(envelope => envelope.recipientAccountId === 'account-cli-fixture');
