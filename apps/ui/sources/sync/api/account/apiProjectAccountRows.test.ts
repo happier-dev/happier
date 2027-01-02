@@ -3,7 +3,7 @@ import { createApiProjectAccountRowsTransport } from './apiProjectAccountRows';
 
 describe('Project row authoring metadata negotiation', () => {
 
-    it('reads newer Home Project rows while preserving exact keys and envelopes', async () => {
+    it('reads added Project row fields while enforcing row identity and encrypted envelopes', async () => {
         const key = { kind: 'project-organization' as const, serverId: 'home', projectKey: 'selected' };
         const row = { key, revision: 1, content: { t: 'plain' as const, v: { key, value: {} } } };
         let response: unknown;
@@ -15,9 +15,15 @@ describe('Project row authoring metadata negotiation', () => {
         response = { status: 'updated', rows: [{ ...row, zzNewField: true }], cursor: 1, zzNewField: true };
         expect(await transport.mutate({ mutations: [{ key, expectedRevision: 1, content: row.content }],
             expectedRefs: [], topologyChange: false })).toEqual({ status: 'updated', rows: [row], cursor: 1 });
-        response = { status: 'present', row: { ...row, key: { ...key, zzNewField: true } } };
-        await expect(transport.read(key)).rejects.toThrow();
-        response = { status: 'present', row: { ...row, content: { ...row.content, zzNewField: true } } };
+        response = { status: 'present', row: { ...row, key: { ...key, zzNewField: true },
+            content: { ...row.content, zzNewField: true } } };
+        expect(await transport.read(key)).toEqual({ status: 'present', row });
+        response = { status: 'present', row: { ...row, key: { ...key, projectKey: 'other', zzNewField: true } } };
+        await expect(transport.read(key)).rejects.toThrow('Project row identity mismatch');
+        const encryptedRow = { ...row, content: { t: 'encrypted', c: 'fixture-ciphertext' } };
+        response = { status: 'present', row: encryptedRow };
+        expect(await transport.read(key)).toEqual({ status: 'present', row: encryptedRow });
+        response = { status: 'present', row: { ...encryptedRow, content: { ...encryptedRow.content, zzNewField: true } } };
         await expect(transport.read(key)).rejects.toThrow();
     });
 
