@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '@happier-dev/protocol/sessions/creation/installationKeyRefusalCodesV1';
+import { projectGuestInstallationRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { preloadTranslations, t } from '@/text';
 import { resolveSessionSpawnErrorDetailFailureMessage, presentSessionCredentialReconnectFailure, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
   resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
@@ -20,6 +22,18 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
       ok: false, errorCode: 'machine_key_unconfirmed', error: 'machine_key_unconfirmed', effectAttempted: false,
     }, 'details');
     expect(message).toBe('The owner of this computer needs to pair it again.');
+  });
+
+  it.each(INSTALLATION_KEY_REFUSAL_CODES_V1)('explains recovery from %s before the Session start is sent', async code => {
+    await preloadTranslations('en');
+    const refusal = projectGuestInstallationRefusalV1(code);
+    const recovery = t('deploymentRecovery.remedy.installation_key_unbound');
+    expect(resolveSessionSpawnNewActionFailureMessage(refusal, 'details')).toBe(recovery);
+    const { errorCode, error, effectAttempted } = refusal;
+    expect(resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode, error, effectAttempted } }, 'details'))
+      .toBe(recovery);
+    expect(resolveSessionSpawnNewActionFailureMessage({ ...refusal, effectAttempted: true }, 'details'))
+      .toBe(t('newSession.failedToStart'));
   });
 
   it('explains who can pair a shared computer when target preparation refuses a start', async () => {

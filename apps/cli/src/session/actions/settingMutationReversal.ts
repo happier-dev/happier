@@ -6,9 +6,10 @@ import { captureSettingMutationV1, restoreSettingMutationV1 } from '@happier-dev
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { describeAccountSettingsMutationLock } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { readAccountSettingsV2Raw, updateAccountSettingsV2Once, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 
-const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+const refuse = (errorCode: string, error = errorCode) => ({ ok: false as const, errorCode, error });
 class SettingReversalRefused extends Error {
   constructor(readonly errorCode: 'credential_scope_retired' | 'account_settings_conflict' | 'invalid_setting_value') { super(errorCode); }
 }
@@ -72,7 +73,9 @@ export async function executeCliSettingMutationReversal(params: Readonly<{
     if (error instanceof SettingReversalRefused) return refuse(error.errorCode);
     throw error;
   }
-  if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return { ...refuse(`account_settings_${result.status}`), details: result };
+  if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') {
+    return { ...refuse(`account_settings_${result.status}`, describeAccountSettingsMutationLock(result, params.credentials)), details: result };
+  }
   const projected = params.readValue(result.settings);
   const response = { anchor: declaration.anchor,
     ...(projected === undefined ? { unset: true as const } : { value: SettingsDeclarationValueV1Schema.parse(projected) }), settingsVersion: result.version };

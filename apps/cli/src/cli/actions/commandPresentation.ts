@@ -1,4 +1,4 @@
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import type { AccountProfileResponse } from '@happier-dev/protocol/account/profile';
 import type { ActionId } from '@happier-dev/protocol';
@@ -85,6 +85,26 @@ const ACTION_POLICY_PRESENTATION: ActionCliPresentation = {
     ? 'Some of your schedules may still use your earlier choice until you open the Happier app.' : null,
 };
 
+const INTERNAL_TASK_FAILURE_MESSAGES = {
+  failed: 'The Task request failed.',
+  refused: 'The Task request was refused.',
+  unavailable: 'Tasks are unavailable.',
+  uncertain: 'Could not confirm the Task change.',
+  unknown: 'Could not confirm the Task change.',
+} as const;
+
+const INTERNAL_TASK_PRESENTATION: ActionCliPresentation = {
+  classifyResult: (payload) => {
+    const { status, reason } = readRecord(payload);
+    if (typeof status !== 'string' || !Object.hasOwn(INTERNAL_TASK_FAILURE_MESSAGES, status)) return null;
+    const errorCode = typeof reason === 'string' && reason ? reason : status;
+    const errorMessage = errorCode === 'account_storage_currentness_unavailable'
+      ? 'Could not open Account storage. Check your connection to your Home and that this device can read your Account data.'
+      : INTERNAL_TASK_FAILURE_MESSAGES[status as keyof typeof INTERNAL_TASK_FAILURE_MESSAGES];
+    return { errorCode, errorMessage, details: payload };
+  },
+};
+
 async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentation> {
   const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
   return {
@@ -169,6 +189,11 @@ function describePublicLinkEnd(expiresAt: unknown): string | null {
 }
 
 const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPresentation>>> = {
+  ...Object.fromEntries([
+    ...ACTION_ID_FAMILIES_V1.internal_tasks,
+    ...ACTION_ID_FAMILIES_V1.list_reorder.filter(id => id.startsWith('tasks.internal.')),
+    ...ACTION_ID_FAMILIES_V1.todo_session_link,
+  ].map(id => [id, async () => INTERNAL_TASK_PRESENTATION])),
   [MCP_SERVER_TEST_ACTION_ID_V1]: async () => {
     const { McpEventListFailureSchema } = await import('@happier-dev/protocol/mcp/servers/daemonRpcV1');
     return {

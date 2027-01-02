@@ -38,6 +38,7 @@ import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { logger } from '@/ui/logger';
 import { resolveActiveHomeHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { describeAccountSettingsMutationLock } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { readAccountSettingsV2Raw, updateAccountSettingsV2Once, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import type { executeCliSettingMutationReversal } from './settingMutationReversal';
@@ -64,7 +65,7 @@ import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actio
 
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
-const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+const refuse = (errorCode: string, error = errorCode) => ({ ok: false as const, errorCode, error });
 class RejectedSettingMutation extends Error {
   constructor(readonly errorCode: 'invalid_setting_value' | 'credential_scope_retired' | 'setting_value_unavailable'
     | 'settings_too_large' | 'account_settings_invalid' = 'invalid_setting_value') {
@@ -248,7 +249,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
           },
         });
         if (result.status === 'invalid' && result.reason === 'tooLarge') return refuse('settings_too_large');
-        if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return refuse(`account_settings_${result.status}`);
+        if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') {
+          return refuse(`account_settings_${result.status}`, describeAccountSettingsMutationLock(result, credentials));
+        }
         const saved = profileResult ?? applied;
         if (!saved) return refuse('account_settings_content_unavailable');
         return 'actionId' in saved ? { ...saved, ...await renewAfterChoice(context) } : saved;
@@ -440,7 +443,8 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
           : await updateAccountSettingsV2Once({ ...options, expectedVersion });
         if (written.status === 'conflict') return { ...refuse('account_settings_mutation_conflict'), details: written };
         if (written.status !== 'applied' && written.status !== 'unchanged' && written.status !== 'satisfied') {
-          return { ...refuse(written.status === 'unavailable' && written.reason || `account_settings_${written.status}`), details: written };
+          const errorCode = written.status === 'unavailable' && written.reason || `account_settings_${written.status}`;
+          return { ...refuse(errorCode, describeAccountSettingsMutationLock(written, custody.credentials)), details: written };
         }
         if (setting.id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID && context.authority === 'present_user') {
           void params.tellActionChoicesElsewhere?.('quotaWait');
@@ -498,7 +502,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
             return AccountSettingMutationV1Schema.parse({ operations: Object.entries(patch).map(([key, value]) => ({ op: 'set', key, value })) });
           },
         });
-        if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return refuse(`account_settings_${result.status}`);
+        if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') {
+          return refuse(`account_settings_${result.status}`, describeAccountSettingsMutationLock(result, credentials));
+        }
         return { anchor: parsed.anchor, value: change.data };
       } catch (error) {
         if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
@@ -671,7 +677,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
           ? await updateAccountSettingsV2WithRetry({ credentials, prepareMutation, signal: context.signal })
           : await updateAccountSettingsV2Once({ credentials, expectedVersion: requested.expectedSettingsVersion,
             prepareMutation, signal: context.signal });
-        if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return { ...refuse(`account_settings_${result.status}`), details: result };
+        if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') {
+          return { ...refuse(`account_settings_${result.status}`, describeAccountSettingsMutationLock(result, credentials)), details: result };
+        }
         if (storage.key === 'actionsSettingsV1') await renewAfterChoice(context);
         if (portableBinding === autoWaitStorage && context.authority === 'present_user') void params.tellActionChoicesElsewhere?.('quotaWait');
         return { anchor: declaration.anchor, value: value.value,

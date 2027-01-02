@@ -11,10 +11,9 @@ import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJson
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { isMachineCliSignIn, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
-import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { describeCliAccountEncryptionRelink, resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -290,9 +289,7 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
     }
   })();
   if (!encryption || !crypto) {
-    const message = !encryption && isMachineCliSignIn(params.credentials)
-      ? PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE
-      : 'Account encryption material is unavailable';
+    const message = describeCliAccountEncryptionRelink(params.credentials) ?? 'Account encryption material is unavailable';
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', message);
   }
   const { contentRoot: candidateRoot, ...material } = crypto;

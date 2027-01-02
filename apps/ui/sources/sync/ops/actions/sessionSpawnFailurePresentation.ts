@@ -5,6 +5,7 @@ import { isExternalActionMachineKeyRefusalCode } from '@happier-dev/protocol/act
 import { ACCOUNT_RECIPIENT_KEY_UNAVAILABLE } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CLOUD_SESSION_START_SETTINGS_UNSUPPORTED, SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/installationKeyRefusalCodesV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -185,6 +186,15 @@ export function isStartRefusedAfterCreation(errorCode: string, cause: ActionFail
     return cause !== undefined && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish' && !isActionOutcomeUnknownErrorCodeV1(errorCode);
 }
 
+function presentInstallationKeyStartRefusal(
+    failure: Readonly<{ errorCode: string; effectAttempted?: boolean; failureCause?: ActionFailureCauseV1 }>,
+    codePlacement: SessionSpawnFailureCodePlacement,
+): string | null {
+    if (failure.effectAttempted !== false || !isInstallationKeyRefusalV1(failure.errorCode)
+        || isStartRefusedAfterCreation(failure.errorCode, failure.failureCause)) return null;
+    return formatSessionSpawnFailureCode(t('deploymentRecovery.remedy.installation_key_unbound'), failure.errorCode, codePlacement);
+}
+
 function presentUnnamedStartFailure(errorCode: string, cause: ActionFailureCauseV1 | undefined): string {
     return isStartRefusedAfterCreation(errorCode, cause)
         ? t('session.startFailure.sessionCreated') : t('newSession.failedToStart');
@@ -254,6 +264,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
     const poolWithoutAccount = presentPoolWithoutAccount(result.errorCode, isRecord(result.details) ? result.details.poolName : undefined);
     if (poolWithoutAccount) return poolWithoutAccount;
     if (result.errorCode === CLOUD_SESSION_START_SETTINGS_UNSUPPORTED) return redactBugReportSensitiveText(result.error);
+    const installationKeyRefusal = presentInstallationKeyStartRefusal(result, codePlacement);
+    if (installationKeyRefusal) return installationKeyRefusal;
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) 
         ?? (key === 'newSession.failedToStart' ? presentUnnamedStartFailure(result.errorCode, result.failureCause) : t(key));
@@ -483,7 +495,10 @@ function resolveSessionSpawnNewResultFailureBody(
     configuredAgentTitle?: string,
 ): string {
     if (result.type === 'error') {
-        const { errorCode, failureCause } = projectSessionSpawnNewRefusalFailureV1(result);
+        const failure = projectSessionSpawnNewRefusalFailureV1(result);
+        const installationKeyRefusal = presentInstallationKeyStartRefusal(failure, codePlacement);
+        if (installationKeyRefusal) return installationKeyRefusal;
+        const { errorCode, failureCause } = failure;
         const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(errorCode, failureCause);
         if (requesterMaterialCopy) return requesterMaterialCopy;
     }
@@ -699,7 +714,8 @@ export function resolveSessionSpawnNewOperationFailureMessage(
     if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, undefined, codePlacement);
     const failure = operation.error;
     if (!failure) return t('newSession.failedToStart');
-    return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)
+    return presentInstallationKeyStartRefusal(failure, codePlacement ?? 'inline')
+        ?? resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)
         ?? presentDirectSharedSignInActionRefusal(failure.errorCode, failure.failureCause)
         ?? presentSessionCreationRefusal(failure.errorCode, failure.failureCause) ?? t('errors.errorWithCode', {
         message: presentUnnamedStartFailure(failure.errorCode, failure.failureCause),

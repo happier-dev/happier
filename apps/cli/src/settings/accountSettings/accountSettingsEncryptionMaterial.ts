@@ -1,4 +1,5 @@
-import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { describeCliAccountEncryptionRelink, resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import type { AccountSettingsMutationResult } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { createHash } from 'node:crypto';
 import type { Credentials, StoredCredentials } from '@/persistence';
 import tweetnacl from 'tweetnacl';
@@ -9,6 +10,20 @@ import { matchesRotatedTerminalProvisioningCurrentness } from '@happier-dev/prot
 export const ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE =
   'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' as const;
 
+const SETTINGS_MATERIAL_UNAVAILABLE_MESSAGE = 'Account settings are encrypted and require account encryption material on this device.';
+
+export function describeAccountSettingsMutationLock(result: AccountSettingsMutationResult, credentials: StoredCredentials): string | undefined {
+  if (result.status !== 'locked') return undefined;
+  switch (result.reason) {
+    case 'encryptionMaterialUnavailable':
+      return describeCliAccountEncryptionRelink(credentials) ?? SETTINGS_MATERIAL_UNAVAILABLE_MESSAGE;
+    case 'modeMismatch':
+      return 'Account Settings do not match the Account’s encryption mode.';
+    case 'contentUnreadable':
+      return 'This device could not decrypt your Account Settings.';
+  }
+}
+
 export class AccountSettingsEncryptionMaterialUnavailableError extends Error {
   readonly code = ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE;
   readonly ok = false;
@@ -16,7 +31,7 @@ export class AccountSettingsEncryptionMaterialUnavailableError extends Error {
   get error(): string { return this.message; }
 
   constructor(
-    message = 'Account settings are encrypted and require account encryption material on this device.',
+    message = SETTINGS_MATERIAL_UNAVAILABLE_MESSAGE,
   ) {
     super(message);
     this.name = 'AccountSettingsEncryptionMaterialUnavailableError';
@@ -27,7 +42,7 @@ export function requireAccountSettingsEncryptionCredentials(
   credentials: StoredCredentials,
 ): Credentials {
   if (!credentials.encryption) {
-    throw new AccountSettingsEncryptionMaterialUnavailableError();
+    throw new AccountSettingsEncryptionMaterialUnavailableError(describeCliAccountEncryptionRelink(credentials));
   }
   return credentials;
 }

@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
+import { PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -34,7 +35,7 @@ const resourceId = 'catalog-token';
 const secretRef = formatSharedSavedSecretRefV1(resourceId);
 const promptRowsPath = '/v1/account/entity-rows/prompt-library';
 
-async function serveHome(name: string) {
+async function serveHome(name: string, mode: 'plain' | 'e2ee' = 'plain') {
   const identity = `srv_${name}`;
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const token = `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub: accountId, session: name, tokenEpoch: 7,
@@ -74,11 +75,14 @@ async function serveHome(name: string) {
     if (request.headers.authorization !== `Bearer ${token}`) return send({ error: 'invalid_fixture_authorization' }, 401);
     if (path === '/v1/account/profile') return send(AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [] }));
     if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === PROFILE_TRANSFER_ROUTE_V1) return send({ status: 'absent' });
-    if (path === '/v1/account/encryption') return send({ mode: 'plain', updatedAt: 1 });
-    if (path === '/v1/account/encryption/currentness') return send({ mode: 'plain', version: 1, settingsVersion: 7,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    if (path === '/v2/account/settings') return send({ version: 7, content: { t: 'plain', v: {} } });
+    if (path === '/v1/account/encryption') return send({ mode, updatedAt: 1 });
+    if (path === '/v1/account/encryption/currentness') return send({ mode, version: 1, settingsVersion: 7,
+      signingKeyFingerprint: null, contentKeyFingerprint: mode === 'e2ee' ? 'a'.repeat(64) : null, updatedAt: 1 });
+    if (path === '/v2/account/settings') return send({ version: 7, content: mode === 'e2ee' ? null : { t: 'plain', v: {} } });
     if (path === '/v2/account/settings/history') return send({ snapshots: [] });
+    if (mode === 'e2ee' && (path === '/v1/tasks' || path.startsWith('/v1/tasks/'))) {
+      return send({ statusCode: 404, error: 'Not Found', message: `Route ${request.method}:${path} not found` }, 404);
+    }
     if (path === '/v1/artifacts') {
       const filtered = ['kind', 'kinds', 'unclassified'].some(key => url.searchParams.has(key));
       return send(filtered ? { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } : []);
@@ -200,6 +204,59 @@ it('uses the explicitly selected saved Home for Provider, Preset, registry, ACP 
       env.restore();
       reloadConfiguration();
       await Promise.all([active.close(), selected.close()]);
+    }
+  });
+});
+
+it('presents Settings and Task refusals from a saved sign-in without the current Account key', async () => {
+  await withTempDir('happier-cli-pair-again-', async homeDir => {
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    const home = await serveHome('pairing', 'e2ee');
+    const exitCode = process.exitCode;
+    try {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      await seedTestServerProfile({ id: 'saved-pairing', homeId: home.identity,
+        serverUrl: 'https://pairing.example.test', localServerUrl: home.origin });
+      await writeStoredCredentialsForServerId('saved-pairing', { token: home.token, encryption: null, credentialProvenance: 'stored_session' });
+      await updateSettings(settings => ({ ...settings, activeServerId: 'saved-pairing' }));
+      reloadConfiguration();
+
+      const run = async (path: readonly string[], input: unknown, json = false) => {
+        const command = findCompiledActionCliCommand(path);
+        if (!command) throw new Error(`Missing command ${path.join(' ')}`);
+        const output = captureConsoleJsonOutput<unknown>();
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        process.exitCode = undefined;
+        try {
+          await runCompiledActionCliCommand({ command, argv: [...path, '--input-json', JSON.stringify(input),
+            '--server-id', 'saved-pairing', ...(json ? ['--json'] : [])], confirmedByPerson: true });
+          return { exit: process.exitCode ?? 0, errors: errors.mock.calls.flat().join(' '),
+            ...(json ? { envelope: output.json<SessionControlJsonEnvelope>() } : {}) };
+        } finally {
+          errors.mockRestore();
+          output.restore();
+        }
+      };
+      const setting = { anchor: 'account.analytics', value: true };
+      expect.soft(await run(['settings', 'set'], setting), 'Settings text')
+        .toMatchObject({ exit: 1, errors: expect.stringContaining(PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE) });
+      expect.soft(await run(['settings', 'set'], setting, true), 'Settings JSON')
+        .toMatchObject({ exit: 1, envelope: { ok: false, error: { code: 'account_settings_locked' } } });
+
+      for (const [command, input] of [['list', {}], ['create', { fields: { title: 'Before pairing' } }]] as const) {
+        const human = await run(['tasks', 'internal', command], input);
+        expect.soft(human.exit, `Task ${command} exit`).toBe(1);
+        expect.soft(human.errors, `Task ${command} text`).toContain('Could not open Account storage');
+        expect.soft(await run(['tasks', 'internal', command], input, true), `Task ${command} JSON`)
+          .toMatchObject({ exit: 1, envelope: { ok: false, error: { code: 'account_storage_currentness_unavailable' } } });
+      }
+    } finally {
+      process.exitCode = exitCode;
+      resetActiveAccountSettingsSnapshotForTests();
+      env.restore();
+      reloadConfiguration();
+      await home.close();
     }
   });
 });

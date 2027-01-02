@@ -1,8 +1,13 @@
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
-import type { Credentials, StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, type Credentials, type StoredCredentials } from '@/persistence';
+
+export function describeCliAccountEncryptionRelink(credentials: StoredCredentials): string | undefined {
+    return !credentials.encryption && isMachineCliSignIn(credentials) ? PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE : undefined;
+}
 
 /** Project stored custody into Account-scoped crypto without deriving a predecessor key from a rotated secret. */
 export function resolveCliAccountScopedCryptoMaterial(
