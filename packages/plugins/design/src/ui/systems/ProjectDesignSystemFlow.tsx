@@ -108,8 +108,12 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
     const create = (destination?: DesignTeamOwner) => publication
       ? adoptPublishedDesignSystem(executeAction, publication, signal, destination)
       : createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, destination);
+    const waitingToSave = () => ({
+      waiting: say('plugins.design.ui.approveTheRequestToFinishSaving', 'Approve the request to finish saving the design system.'),
+    });
     if (!project) {
       const created = await create(owner);
+      if (isPluginActionApprovalRequestCreated(created)) return waitingToSave();
       await onSaved(created.artifactId);
       return;
     }
@@ -135,6 +139,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
     const created = savedCopy.current?.outcome === outcome && savedCopy.current.teamId === team?.teamId
       ? savedCopy.current.created
       : await create(team);
+    if (isPluginActionApprovalRequestCreated(created)) return waitingToSave();
     savedCopy.current = { outcome, teamId: team?.teamId, created };
     if (targetSource) {
       const attached = await executeAction(
@@ -155,10 +160,9 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           ? new Error(say('plugins.design.ui.approveTheRequestThenSaveAgain', 'Approve the request, then save again.'))
           : error;
       });
-      if (isPluginActionApprovalRequestCreated(attached))
-        throw new Error(
-          say('plugins.design.ui.approveTheDesignSystemAttachment', 'Approve the Design System attachment to finish saving.'),
-        );
+      if (isPluginActionApprovalRequestCreated(attached)) {
+        return { waiting: say('plugins.design.ui.approveTheDesignSystemAttachment', 'Approve the Design System attachment to finish saving.') };
+      }
       const source = (attached as { source?: ProjectSourceV1 } | null)?.source;
       if (!source)
         throw new Error(say('plugins.design.ui.theSavedDesignSystemAttachment', 'The saved Design System attachment is unavailable.'));

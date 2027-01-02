@@ -257,10 +257,11 @@ export const designSourceActions = {
                 && current.revision.kind === revision.kind && current.revision.bodyVersion === revision.bodyVersion) {
                 return { sourceId: project.source.id, revision: project.source.revision, source: project.source };
             }
-            const result = completed(await context.services.actions.execute('projects.sources.update', {
+            const result = await context.services.actions.execute('projects.sources.update', {
                 serverId, sourceId, expectedRevision,
                 patch: { attachment: { kind: 'attach', attachment }, ...(breakpoints === undefined ? {} : { designBreakpoints: breakpoints }) },
-            }, options));
+            }, options);
+            if (isPluginActionApprovalRequestCreated(result)) return result;
             if (!result.ok) unavailable(result.error, 'The Design System could not be attached.');
             return { sourceId: result.source.id, revision: result.source.revision, source: result.source };
         }, { invokingUi: true }),

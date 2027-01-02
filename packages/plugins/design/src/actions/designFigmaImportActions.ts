@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { designId } from '../artifacts/designMarkup.js';
 import { convertFigmaImport, FigmaImportSource } from '../sources/figmaImport.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
@@ -17,6 +18,7 @@ export const designFigmaImportActions = {
             const imported = await convertFigmaImport(source, context.signal);
             context.signal.throwIfAborted();
             const saved = await createDesignWork(context, { title: title ?? imported.title, projectKey, projectSourceId, work: imported.work });
+            if (isPluginActionApprovalRequestCreated(saved)) return saved;
             return { ...saved, designSystem: imported.designSystem, diagnostics: imported.diagnostics };
         }, { invokingUi: true }),
 };

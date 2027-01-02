@@ -83,9 +83,10 @@ export async function adoptPublishedDesignSystem(
     signal: AbortSignal,
     owner?: DesignTeamOwner,
 ) {
-    return readCreatedDesignSystem(await executeAction(DESIGN_ACTION_IDS.storeAdopt, {
+    const result = await executeAction(DESIGN_ACTION_IDS.storeAdopt, {
         kind: 'designSystem', source, ...(owner ? { owner } : {}),
-    }, { signal }));
+    }, { signal });
+    return isPluginActionApprovalRequestCreated(result) ? result : readCreatedDesignSystem(result);
 }
 
 function readCreatedDesignSystem(result: unknown) {

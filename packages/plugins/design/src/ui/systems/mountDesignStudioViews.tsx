@@ -225,11 +225,12 @@ function SavedSystem({
 }
 
 /** Import DESIGN.md: read the chosen file, blend it into a proposed system, preview it, and save it on request. */
-function ImportFailure({ failure }: Readonly<{ failure?: Readonly<{ text: string; retry?: () => void }> }>) {
+type ImportNotice = Readonly<{ text: string; retry?: () => void; waiting?: true }>;
+function ImportFailure({ failure }: Readonly<{ failure?: ImportNotice }>) {
   if (!failure) return null;
   return (
     <>
-      <p role="alert">{failure.text}</p>
+      <p role={failure.waiting ? 'status' : 'alert'}>{failure.text}</p>
       {failure.retry ? <button type="button" className="dce-btn secondary" onClick={failure.retry}>{say('plugins.design.ui.retry', 'Retry')}</button> : null}
     </>
   );
@@ -385,7 +386,7 @@ function ImportFigma({
   const { phone } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Readonly<{ text: string; retry?: () => void }>>();
+  const [failure, setFailure] = useState<ImportNotice>();
   async function read(selected: File) {
     setBusy(true);
     setFailure(undefined);
@@ -394,7 +395,7 @@ function ImportFigma({
         { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, { signal });
       if (signal.aborted) return;
       if (imported.kind === 'approval') {
-        setFailure({ text: imported.message });
+        setFailure({ text: imported.message, waiting: true });
         return;
       }
       onImported(imported.artifactId, imported.diagnostics);

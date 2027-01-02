@@ -213,7 +213,7 @@ export const designPreviewActions = {
                 const retainedStamp = sameContent && typeof stamp === 'number' && pluginJsonValuesEqual(currentFacts, facts) ? stamp : undefined;
                 const saved = retainedStamp !== undefined ? current
                     : bytes ? await saveDesignPackageContent(context, opened, bytes)
-                        : await saveDesignSnapshotContent(context, opened, snapshot);
+                        : completed(await saveDesignSnapshotContent(context, opened, snapshot));
                 const home = { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };
                 if (cloudDestination) {
                     try {
@@ -243,7 +243,7 @@ export const designPreviewActions = {
             await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }),
                 ...(cloudDestination ? { cloudDestination } : {}) },
                 { expectedRevision: 'absent', signal });
-            const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
+            const created = completed(await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId));
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
         }, { invokingUi: true, settings: true, changesAccount: true }),
         confirmVerb: { key: 'plugins.design.text.publish', fallback: 'Publish' },

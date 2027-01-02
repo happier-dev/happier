@@ -2814,8 +2814,12 @@ it.each([
     await pick(picked.file);
     await vi.waitFor(() => expect(attempts).toHaveBeenCalledOnce());
     if (outcome === 'approval') {
-        expect(root.querySelector('[role=alert]')?.textContent).toContain(origin === 'figma'
-            ? 'Approve the request to finish importing from Figma.' : 'Approve the request to finish importing assets.');
+        const role = origin === 'figma' ? 'status' : 'alert';
+        const message = origin === 'figma'
+            ? 'Approve the request to finish importing from Figma.' : 'Approve the request to finish importing assets.';
+        await vi.waitFor(() => {
+            expect([...root.querySelectorAll(`[role="${role}"]`)].map(notice => notice.textContent?.trim())).toContain(message);
+        });
         if (!importAssets) expect(retry()).toBeUndefined();
         expect(root.querySelector('[aria-label="Design canvas"]')).toBeNull();
         return;

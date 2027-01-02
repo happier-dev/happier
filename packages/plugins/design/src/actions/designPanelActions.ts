@@ -7,7 +7,7 @@ import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/a
 
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignPanelImproveInputSchema } from '../workflows/designPanelResults.js';
 import { designPanelExploreDirections, designPanelInitialDirections, designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW } from '../workflows/designPanel.js';
-import { createDesignWork, defineDesignAccountAction, openDesignArtifactRef, openWork } from './designActions.js';
+import { completed, createDesignWork, defineDesignAccountAction, openDesignArtifactRef, openWork } from './designActions.js';
 import { projectDesignPromptText } from '../artifacts/projectDesignPrompt.js';
 import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
@@ -85,7 +85,9 @@ function selectEngine(engine: z.infer<typeof engineSelection>) {
 async function saveNewDesignTarget(context: PluginAccountActionContext, { title, width, height }: z.output<typeof newDesignTarget>, serverId?: string) {
     if (!serverId) throw new PluginError({ code: 'design_content_unavailable', message: 'Select Design references on this Home.' });
     const [viewport] = starterWork.viewports;
-    const { artifactId, revision } = await createDesignWork(context, { title, work: { ...starterWork, viewports: [{ ...viewport!, name: title, width, height }] } });
+    const { artifactId, revision } = completed(await createDesignWork(context, {
+        title, work: { ...starterWork, viewports: [{ ...viewport!, name: title, width, height }] },
+    }));
     const { frameId, frameRevision } = starterWork.frames.page;
     return { ref: { serverId, artifactId }, revision, frames: [{ frameId, frameRevision }] };
 }

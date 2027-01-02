@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -116,7 +116,7 @@ function saveSystem(context: PluginAccountActionContext, target: SystemBasis | N
     }
     return context.services.actions.execute('artifact.update', {
         artifactId: target.artifact.artifactId, expectedRevision: target.artifact.revision, header: target.artifact.header, body: snapshot,
-    }, { signal: context.signal }).then(completed);
+    }, { signal: context.signal });
 }
 
 function workFrame(work: DesignWorkV1, frameId: string) {
@@ -399,7 +399,7 @@ export const designBlockActions = {
             ...(input.description === undefined ? {} : { description: input.description }),
             revision: 'artifact' in target ? nextDesignBlockRevision(target.artifact.revision.bodyVersion + 1, prior?.revision) : 1, layerTree: tree, ...(parameters?.length ? { parameters } : {}) };
         const saved = await saveSystem(context, target, prior ? blocks.map(entry => entry === prior ? block : entry) : [...blocks, block], added);
-        return { ...saved, block };
+        return isPluginActionApprovalRequestCreated(saved) ? saved : { ...saved, block };
     }, { invokingUi: true }),
     [ids.delete]: defineDesignAccountAction(ids.delete, { key: 'plugins.design.actions.system.blocks.delete', fallback: 'Delete reusable Design block' }, z.strictObject(blockMutation), true,
         async (input, context) => {

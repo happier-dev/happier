@@ -37,7 +37,7 @@ import {
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readDesignCopyProject, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { completed, conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readDesignCopyProject, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 import { DesignPanelTargetSchema } from './designPanelInput.js';
 export { DesignPanelTargetSchema } from './designPanelInput.js';
@@ -220,9 +220,9 @@ export const designPanelResultActions = {
                     assets: new Map([...(opened.media?.assets ?? [])].filter(([id]) => assetIds.has(id))), fontFaces,
                 } : undefined;
                 const prepared = prepareDesignRepoDraftCopy({ title, draft: { ...work, assets: [...assetIds] }, media });
-                const { artifactId, revision } = await createDesignWork(context, {
+                const { artifactId, revision } = completed(await createDesignWork(context, {
                     ...prepared, ...await readDesignCopyProject(context, serverId, opened.artifact),
-                });
+                }));
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId], ...(hypothesis ? { hypothesis } : {}) };
             }, { settings: true, confirmation: { title: { key: 'plugins.design.text.saveThisDesignQuestion', fallback: 'Save this design?' },
                 body: { key: 'plugins.design.text.itIsSavedToYourHomeAnd', fallback: 'It is saved to your Home and shown on the session’s Board.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },

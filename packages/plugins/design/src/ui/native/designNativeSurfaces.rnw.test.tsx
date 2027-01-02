@@ -24,6 +24,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { designActions } from '../../actions/designActions.js';
 import { designBlockActions, DESIGN_BLOCK_ACTION_IDS } from '../../actions/designBlockActions.js';
 import { readOpenedDesignBreakpoints } from '../../actions/designWorkBreakpoints.js';
 import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
@@ -1399,6 +1400,31 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Your folders could not be read.');
     await view.press('Create design');
     expect(view.opened).toEqual([studio('work/untitled')]);
+  });
+
+  it('keeps New design waiting for approval without reopening or retrying', async () => {
+    const execute = vi.fn(async (id: string, input: unknown) => {
+      expect(id).toBe('artifact.create');
+      expect(ArtifactActionInputSchemasV1['artifact.create'].parse(input).header).toMatchObject({
+        kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Untitled design',
+      });
+      return { kind: 'approval_request_created', artifactId: 'design-approval', actionId: id };
+    });
+    const context = {
+      accountScope: { serverId: 'home', accountId: 'person' },
+      signal: new AbortController().signal,
+      services: { actions: { execute } },
+    } as unknown as PluginAccountActionContext;
+    const view = await mount(renderHome, (id, input) => id === DESIGN_ACTION_IDS.create
+      ? designActions[DESIGN_ACTION_IDS.create].run(input as JsonValue, context)
+      : catalog(id, input));
+    await view.press('More ways to start');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.press('Create design');
+    expect(view.text()).toContain('Approve the request to finish creating your design.');
+    expect(view.text()).not.toContain('Retry');
+    expect(view.opened).toEqual([]);
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a failed New design on screen with its cause and creates the Work on Retry', async () => {

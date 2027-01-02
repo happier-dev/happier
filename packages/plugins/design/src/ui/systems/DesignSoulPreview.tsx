@@ -52,7 +52,7 @@ export type DesignSoulPreviewProps = Readonly<{
     /** The standalone draft lets its author choose an owner. A Project supplies its own owner. */
     ownership?: DesignSystemOwnerChoice;
     /** Absent for a saved system, which the preview only shows. */
-    onSave?(outcome: DesignBlendOutcome, owner?: DesignTeamOwner, folderId?: string): Promise<void>;
+    onSave?(outcome: DesignBlendOutcome, owner?: DesignTeamOwner, folderId?: string): Promise<void | { waiting: string }>;
     folderHost?: DesignArtifactFolderHost;
     /**
      * Ask an agent to adjust the soul, through the host's Session handoff; returns the owner’s delivery result so refused input remains editable.
@@ -114,7 +114,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const [ownerSelection, setOwnerSelection] = useState(props.ownership?.initial);
     const [folder, setFolder] = useState<{ id: string; label?: string }>();
     const [duplicating, setDuplicating] = useState(false);
-    const [message, setMessage] = useState<string>();
+    const [message, setMessage] = useState<string | { waiting: string }>();
     const [target, setTarget] = useState<(typeof PREVIEW_TARGETS)[number][0]>('app');
     const { result, evidence, references } = outcome;
     const palette = specimenPalette(result.system.tokenModes, mode);
@@ -175,7 +175,9 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const save = () => {
         setBusy(true);
         setMessage(undefined);
-        void props.onSave?.(outcome, ownerSelection?.owner ?? undefined, folder?.id).catch(async error =>
+        void props.onSave?.(outcome, ownerSelection?.owner ?? undefined, folder?.id).then(result => {
+            if (result && !props.signal.aborted) setMessage(result);
+        }).catch(async error =>
             setMessage(await failureText(error, say('plugins.design.ui.theDesignSystemCouldNotBe', 'The design system could not be saved.'), props.presentFailure, props.signal))).finally(() => setBusy(false));
     };
 
@@ -345,7 +347,8 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                     </div>
                     {phone ? specimenModeControl : null}
                     <div className="bd">
-                        {message ? <p className="dss-err" role="alert">{message}</p> : null}
+                        {typeof message === 'string' ? <p className="dss-err" role="alert">{message}</p> : null}
+                        {typeof message === 'object' ? <p role="status">{message.waiting}</p> : null}
                         {panelBody}
                     </div>
                 </aside>
