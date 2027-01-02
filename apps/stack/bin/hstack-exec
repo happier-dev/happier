@@ -95,8 +95,17 @@ parse() {
     # The quick type check reads all its files in one process, in about twelve seconds.
     case " $*" in *[\ /]typesOfFiles.mjs\ *) [ "$named" -le 1 ] || named=1 ;; esac
     if [ "$named" -gt 3 ] && [ "$where" = here ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
-    if [ "$named" -gt 0 ] && [ "$named" -le 3 ] && [ "$where" = worker ]; then
-      say 'the named tests run here, on a worker with --target=NAME'; where=here
+    # happier.directTestMaxLoad: at or above this one-minute load named tests go to a worker too. Waiting here, they
+    # all started in the moment the load fell below the limit: 29 at once on 2 January 2027, and the Home took 15 seconds.
+    busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
+    load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
+    if [ "$named" -gt 0 ] && [ "$named" -le 3 ]; then
+      if [ -n "$busy" ] && [ -n "$load" ] && [ "$load" -ge "$busy" ]; then
+        [ "$where" = worker ] || say "load $load: the named tests run on a worker, here with --local"
+        where=worker target=''
+      elif [ "$where" = worker ]; then
+        say 'the named tests run here, on a worker with --target=NAME'; where=here
+      fi
     fi
   fi
   if [ -n "$base" ] && [ "$where" = here ]; then
