@@ -10,7 +10,7 @@ import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { resolveGitDefaultRef } from '../statusSnapshot.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { mayAnyGitBaseContainEquivalentPatch } from './branchIntegration.js';
-import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
+import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, gitWorktreeRemoveUnforcedArgs } from '../worktreeRemovalIndex.js';
 import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
@@ -138,7 +138,7 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
       const current = await files.lstat(path);
       if (source.dev !== current.dev || source.ino !== current.ino) return retained('checkout_mismatch');
       // Never force: Git also refuses a checkout that acquired edits after the last read.
-      const removed = await command(mainPath, ['worktree', 'remove', '--', path]);
+      const removed = await command(mainPath, gitWorktreeRemoveUnforcedArgs(path));
       return removed.success ? { status: 'removed' } : retained('changed_files');
     } catch { return unavailable; }
   });

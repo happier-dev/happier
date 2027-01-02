@@ -24,7 +24,7 @@ import { inspectGitCheckoutIdentity, resolveGitMainWorktreePath } from '../check
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { readGitPathOutput } from '../readGitPathOutput.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
-import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
+import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, gitWorktreeRemoveUnforcedArgs } from '../worktreeRemovalIndex.js';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
 import { readGitIndexHasSubmodules } from '../worktreeStatusEnricher.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
@@ -276,7 +276,7 @@ export async function gitWorktreeRemove(input: {
             bin: 'git',
             cwd: input.context.cwd,
             args: force ? ['worktree', 'remove', '--force', '--force', '--', path]
-                : [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', path],
+                : gitWorktreeRemoveUnforcedArgs(path),
             timeoutMs: 60_000,
             env: buildScmNonInteractiveEnv(),
         });

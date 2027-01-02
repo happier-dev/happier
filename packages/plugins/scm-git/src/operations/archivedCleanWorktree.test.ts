@@ -63,6 +63,24 @@ describe('archived Session Git worktree cleanup', () => {
     await expect(access(f.path)).resolves.toBeUndefined();
   });
 
+  it('keeps a file that arrives after the last read, also when Git is set not to show untracked files', async () => {
+    const f = await fixture();
+    git(f.repo, 'config', 'status.showUntrackedFiles', 'no');
+    const gitRuntime = createRealGitScmBackendRuntimeServices();
+    let removals = 0;
+    const result = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async input => {
+      if (input.args.includes('worktree') && input.args.includes('remove')) {
+        removals += 1;
+        await writeFile(join(f.path, 'new-file'), 'saved');
+      }
+      return 'stdoutConsumer' in input ? gitRuntime.runCommandStreaming!(input) : gitRuntime.runCommand(input);
+    }, () => removeArchivedClean({ context: f.context, request: f.request })));
+
+    expect(removals).toBe(1);
+    expect(await readFile(join(f.path, 'new-file'), 'utf8')).toBe('saved');
+    expect(result).toEqual({ status: 'retained', reason: 'changed_files' });
+  });
+
   it.each(['assume-unchanged', 'skip-worktree'])('retains an edit hidden by %s', async flag => {
     const f = await fixture();
     git(f.path, 'update-index', `--${flag}`, 'tracked');

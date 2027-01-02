@@ -8,6 +8,11 @@ export const GIT_WORKTREE_REMOVAL_STATUS_OPTIONS = [
     '--no-optional-locks', '-c', 'core.sparseCheckout=true', '-c', 'sparse.expectFilesOutsideOfPatterns=false',
 ] as const;
 
+/** Removal without force: Git's own last check stands, and counts new files also when the person's settings hide them. */
+export function gitWorktreeRemoveUnforcedArgs(path: string): string[] {
+    return [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', path];
+}
+
 export const GIT_ASSUME_UNCHANGED_INDEX_ARGS = ['ls-files', '-v', '-z', '--deduplicate'] as const;
 
 /** In `git ls-files -v`, lowercase tags mean assume-unchanged. */
