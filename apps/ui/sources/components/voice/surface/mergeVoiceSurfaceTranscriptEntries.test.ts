@@ -7,7 +7,7 @@ describe('mergeVoiceSurfaceTranscriptEntries', () => {
     const canonical = {
       epoch: 1, attemptIdentity: 'compact-attempt', itemId: 'older', role: 'assistant' as const,
       text: 'Older correction', final: true, corrected: true, revision: 2,
-      firstSequence: 1, lastSequence: 3, provenance: 'live' as const, announce: 'polite' as const,
+      createdAt: 1, firstSequence: 1, lastSequence: 3, provenance: 'live' as const, announce: 'polite' as const,
     };
     const persisted = [
       { id: 'voice-realtime:compact-attempt:assistant:older', createdAt: 1, kind: 'assistant' as const, text: 'Older original' },
@@ -46,6 +46,7 @@ describe('mergeVoiceSurfaceTranscriptEntries', () => {
       final: false,
       corrected: false,
       revision: 1,
+      createdAt: 1,
       firstSequence: 1,
       lastSequence: 1,
       provenance: 'live',
@@ -64,6 +65,7 @@ describe('mergeVoiceSurfaceTranscriptEntries', () => {
       final: true,
       corrected: true,
       revision: 3,
+      createdAt: 1,
       firstSequence: 1,
       lastSequence: 3,
       provenance: 'live',
@@ -84,6 +86,7 @@ describe('mergeVoiceSurfaceTranscriptEntries', () => {
       final: true,
       corrected: false,
       revision: 1,
+      createdAt: 1,
       firstSequence: 4,
       lastSequence: 4,
       provenance: 'replay',
@@ -98,6 +101,7 @@ describe('mergeVoiceSurfaceTranscriptEntries', () => {
       final: true,
       corrected: false,
       revision: 1,
+      createdAt: 1,
       firstSequence: 4,
       lastSequence: 4,
       provenance: 'replay',
@@ -115,6 +119,7 @@ describe('mergeVoiceSurfaceTranscriptEntries', () => {
       final: true,
       corrected: false,
       revision: 1,
+      createdAt: 1,
       firstSequence: 1,
       lastSequence: 1,
       provenance: 'live' as const,
