@@ -267,7 +267,8 @@ export function projectSessionAwarenessRuntimeV1(
     && live
     && isFreshAwarenessTimestampV1(runtime.thinkingAtMs, nowMs, SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS)
     && !hasTerminalPrimaryTurnProjection && !waitingForAction;
-  const freshOptimisticPendingInput = live
+  // This device sent the message itself: a page that just opened the Session knows it runs, not yet that it is online.
+  const freshOptimisticPendingInput = potentiallyLive
     && !waitingForAction
     && isFreshAwarenessTimestampV1(
       runtime.optimisticThinkingAtMs,

@@ -1150,6 +1150,16 @@ describe('getSessionStatus', () => {
         expect(status.shouldShowStatus).toBe(true);
     });
 
+    it.each([
+        ['does not know yet whether it is online', undefined, 'thinking'],
+        ['knows that it is offline', 999_000, 'ready'],
+    ] as const)('reads a message just sent from a page that %s', async (_name, presence, state) => {
+        const { getSessionStatus } = await import('./sessionUtils');
+        const now = 1_000_000;
+        const session = createBaseSession({ active: true, presence, latestTurnStatus: 'completed', optimisticThinkingAt: now - 1_000 });
+        expect(getSessionStatus(session, now).state).toBe(state);
+    });
+
     it('does not return resuming when an inactive session only has recent optimistic send activity', async () => {
         const { getSessionStatus } = await import('./sessionUtils');
         const now = 1_000_000;
