@@ -3,6 +3,7 @@ import { showLoadFailure } from './sources/boot/launchShellLoadFailure.web';
 import './sources/boot/installDemoStorageAtEntry';
 import '@expo/metro-runtime';
 import { installAbortSignalThrowIfAborted } from './sources/boot/installAbortSignalThrowIfAborted';
+import { installPluralRules } from './sources/boot/installPluralRules';
 import { installUtf8TextDecoder } from './sources/boot/installUtf8TextDecoder';
 import { installWorkspaceBrowserHistory } from './sources/components/appShell/workspace/workspaceBrowserHistory';
 import { desktopHostKind, getDesktopHostWindowLabel } from './sources/utils/platform/desktopHost';
@@ -17,6 +18,9 @@ installAbortSignalThrowIfAborted();
 
 // Hermes: replace Expo's per-code-point TextDecoder before any response body is decoded.
 installUtf8TextDecoder();
+
+// Hermes has no Intl.PluralRules; App texts and plugin pages count with it.
+installPluralRules();
 
 // Capture OAuth responses before Router can retain the initial address.
 captureConnectedAccountOAuthCallbackUrl();
