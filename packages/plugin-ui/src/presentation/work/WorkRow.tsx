@@ -353,7 +353,8 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
             // The open row already carries its fill; the hover paint would cover it.
             hovered && !rowSelected ? { backgroundColor: theme.colors.hover } : null,
             fill && !rowSelected ? { backgroundColor: theme.colors.selected } : null,
-            happierFocusRingStyle({ visible: focused, color: theme.colors.focus }),
+            // Inset, like every list row: cards clip what is drawn outside the row, and the next line stands right under it.
+            happierFocusRingStyle({ visible: focused, color: theme.colors.focus, placement: 'inset' }),
             { opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1 },
           ]}
         >

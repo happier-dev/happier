@@ -147,6 +147,26 @@ describe('Work primitives for plugin authors', () => {
     }
   });
 
+  it.each(['pane', 'page', 'inline'] as const)('keeps a %s row\'s focus ring inside the row, where no card cuts it off', (density) => {
+    const { container, unmount } = mountThroughReactNativeWeb(inSurface(
+      <authorBarrel.HappierWorkRowShell testID="work-row" accessibilityLabel="Review work" density={density} onPress={() => {}}>
+        <span>Review work</span>
+      </authorBarrel.HappierWorkRowShell>,
+    ));
+    try {
+      const row = byTestId(container, 'work-row')!;
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        row.focus();
+      });
+      const ring = getComputedStyle(row);
+      expect(ring.outlineStyle).toBe('solid');
+      const width = Number.parseFloat(ring.outlineWidth);
+      expect(width).toBeGreaterThan(0);
+      expect(Number.parseFloat(ring.outlineOffset) + width).toBeLessThanOrEqual(0);
+    } finally { unmount(); }
+  });
+
   it('sets a row\'s below-text actions on its text column, outside the row button', () => {
     const open = vi.fn();
     const decide = vi.fn();
