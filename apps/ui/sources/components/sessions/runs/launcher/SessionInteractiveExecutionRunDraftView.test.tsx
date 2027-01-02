@@ -5938,7 +5938,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         })]);
         expect(fixture.inputs[0]).not.toHaveProperty('backendTarget');
         // The page's own picture is read from the chosen project; a page without one has nothing of the kind.
-        expect(fixture.selection().faceOf('basket')).toEqual({ source: { kind: 'workspace', filePath: '.happier/app/basket.png',
+        expect(fixture.selection().faceOf('basket')).toEqual({ kind: 'saved', worksWhen: undefined, source: { kind: 'workspace', filePath: '.happier/app/basket.png',
             scope: { serverId, machineId: 'machine_1', rootPath: '/repo' } } });
         expect(fixture.selection().faceOf('receipt')).toBeNull();
         await fixture.close();
