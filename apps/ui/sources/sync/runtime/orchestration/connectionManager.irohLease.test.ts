@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTokenStorageModuleMock } from '@/dev/testkit';
 import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { IrohError } from '@happier-dev/iroh-native';
+import type { IrohHomeTunnelAcquireInput } from '@/sync/runtime/nativeIrohTunnels/types';
 
 function createIrohRuntimeMock() {
     return {
         getIrohHomeTunnelRuntime: () => irohRuntimeMock,
-        ensureHomeTunnel: vi.fn(async () => ({
+        ensureHomeTunnel: vi.fn(async (_input: IrohHomeTunnelAcquireInput) => ({
             leaseId: 'iroh-home:test',
             key: 'test',
             remoteHostId: 'srv_home_a',
@@ -206,12 +207,14 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         await switchConnectionToActiveServer();
 
         expect(irohRuntimeMock.ensureHomeTunnel).toHaveBeenCalledTimes(1);
+        const [tunnelRequest] = irohRuntimeMock.ensureHomeTunnel.mock.calls[0]!;
         expect(irohRuntimeMock.ensureHomeTunnel).toHaveBeenCalledWith({
             homeServerIdentityId: 'srv_home_a',
             endpoint: { kind: 'iroh', endpointId: 'endpoint-a', relayUrls: ['https://relay.example.test'] },
             canonicalServerUrl: 'https://iroh-home.example.test',
             verification: { kind: 'authenticated', token: 'scoped-token' },
             signal: expect.any(AbortSignal),
+            renewRefusedSignIn: { serverId: 'srv_home_a', signal: tunnelRequest.signal },
         });
         expect(startLifecycleSpy).toHaveBeenCalled();
         // The verified lease exists before the sync switch so HTTP and Socket.IO
