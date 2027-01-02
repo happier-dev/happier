@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -10,6 +11,28 @@ import { expect, it, vi } from 'vitest';
 import { createScpReadyPayloadArchive } from './createScpReadyPayloadArchive.js';
 
 const execFileAsync = promisify(execFile);
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
+
+it('hashes the bytes of a fresh archive without reopening it', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'happier-archive-stream-'));
+  try {
+    await writeFile(join(scratch, 'happier'), 'payload');
+    const archive = await createScpReadyPayloadArchive(scratch);
+    try {
+      const file = join(archive.archiveStageRoot, archive.archiveFileName);
+      expect(archive.sha256).toBe(createHash('sha256').update(await readFile(file)).digest('hex'));
+      expect(vi.mocked(createReadStream).mock.calls.filter(([path]) => path === file)).toHaveLength(0);
+    } finally {
+      await archive.cleanup();
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
 
 it.skipIf(process.platform === 'win32')('reuses verified archive bytes and rebuilds a same-size corrupt cache entry', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'happier-archive-cache-'));

@@ -29,7 +29,7 @@ import {
   type ManagedGuestCliLocalBuildMetadata,
 } from '../ssh/managedGuestCliSupplier.js';
 
-import { createScpReadyPayloadArchive } from './createScpReadyPayloadArchive.js';
+import { createScpReadyPayloadArchive, createScpReadyReleasePayloadArchive } from './createScpReadyPayloadArchive.js';
 import type { SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
 import {
   normalizeRemoteFirstPartyHomeDir,
@@ -451,7 +451,10 @@ export async function installRemoteFirstPartyComponentPayload(
     }
     params.signal?.throwIfAborted();
     params.onPhase?.('archive');
-    const scpReadyPayload = await createScpReadyPayloadArchive(prepared.payloadRoot, archiveIdentity).catch((error: unknown) => {
+    const archive = localCliPayloadRoot
+      ? createScpReadyPayloadArchive(prepared.payloadRoot, archiveIdentity)
+      : createScpReadyReleasePayloadArchive(prepared.payloadRoot);
+    const scpReadyPayload = await archive.catch((error: unknown) => {
       params.signal?.throwIfAborted();
       if (localCliPayloadRoot) throw new SystemTaskExecutionError('invalid_payload', 'The local CLI payload could not be prepared for delivery.', { cause: error });
       throw error;

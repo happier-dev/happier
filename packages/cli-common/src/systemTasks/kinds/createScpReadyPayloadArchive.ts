@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { link, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { constants as zlibConstants } from 'node:zlib';
 import { createHappierTempDir, getHappierTempRoot, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '../../tempDirs/createHappierTempDir.js';
 
 // Keep finalized payloads for this process only. The temp-dir owner can reclaim
@@ -78,16 +81,32 @@ async function listPayloadEntries(sourcePath: string, archivePath: string, seen:
   return entries;
 }
 
-export async function createScpReadyPayloadArchive(
-  payloadRoot: string,
-  identity?: string,
-  { excludeRootEntries }: { excludeRootEntries?: readonly string[] } = {},
-): Promise<Readonly<{
+type ScpReadyPayloadArchive = Readonly<{
   archiveStageRoot: string;
   archiveFileName: string;
   sha256: string;
   cleanup: () => Promise<void>;
-}>> {
+}>;
+
+export async function createScpReadyPayloadArchive(
+  payloadRoot: string,
+  identity?: string,
+  { excludeRootEntries }: { excludeRootEntries?: readonly string[] } = {},
+): Promise<ScpReadyPayloadArchive> {
+  return await stageScpArchive(payloadRoot, true, identity, excludeRootEntries);
+}
+
+/** A downloaded release is repacked for SCP once; local and cached payloads keep their usual compression. */
+export async function createScpReadyReleasePayloadArchive(payloadRoot: string): Promise<ScpReadyPayloadArchive> {
+  return await stageScpArchive(payloadRoot, { level: zlibConstants.Z_BEST_SPEED });
+}
+
+async function stageScpArchive(
+  payloadRoot: string,
+  gzip: true | { level: number },
+  identity?: string,
+  excludeRootEntries?: readonly string[],
+): Promise<ScpReadyPayloadArchive> {
   const archiveStageRoot = createHappierTempDir({ purpose: 'first-party-scp-archive' });
   const archiveFileName = `${basename(payloadRoot)}.tar.gz`;
 
@@ -103,8 +122,19 @@ export async function createScpReadyPayloadArchive(
         listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), new Set(), new Set(excludeRootEntries)),
         import('tar'),
       ]);
-      await create({ cwd, file: stagedArchive, gzip: true, portable: true, follow: true, noDirRecurse: true, strict: true }, entries);
-      sha256 = await archiveDigest(stagedArchive);
+      const hash = createHash('sha256');
+      const hashCompressedBytes = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          hash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      await pipeline(
+        create({ cwd, gzip, portable: true, follow: true, noDirRecurse: true, strict: true }, entries),
+        hashCompressedBytes,
+        createWriteStream(stagedArchive),
+      );
+      sha256 = hash.digest('hex');
       if (cacheEntry) await publishCachedArchive(cacheEntry, stagedArchive, sha256).catch(() => undefined);
     }
     return {
