@@ -83,7 +83,7 @@ import type { PendingResetStartBindingV1, PendingResetStartReleaseRequestV1, Pen
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { isSessionCredentialRefusal } from "@/app/session/turns/decideSessionTurnMutation";
+import { isSessionCredentialRefusal, isSessionStopCredentialRefusal } from "@/app/session/turns/decideSessionTurnMutation";
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
@@ -2463,7 +2463,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 && localId === createContinuationLocalId(sessionId, stoppedSignInAttemptId, stoppedSignInAttemptId)
                 ? await tx.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId, turnId } },
                     select: { lastRuntimeIssueJson: true } }) : null;
-            const suppressContinuation = cancelled && !isSessionCredentialRefusal(
+            const suppressContinuation = cancelled && !isSessionStopCredentialRefusal(
                 parseStoredSessionRuntimeIssue(stoppedTurn?.lastRuntimeIssueJson),
             );
             const cancelledPriorityContinuation = suppressContinuation && admissionMode === undefined
@@ -5816,7 +5816,7 @@ export async function holdUnreadPendingAfterRefusalStopInTx(tx: Tx, input: Reado
     const waiting = queued.filter(row => !isHostSentLocalId(row.localId)
         // The reopened input can still carry the start witness of this refused Turn.
         && (row.turnStartWitnessId === null
-            || isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data))
+            || isSessionStopCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data))
         && (row.requestedAction === null || PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction).data?.kind === 'enqueue'));
     const blocked = await markPendingDeliveryRowsBlocked(tx, {
         sessionId,

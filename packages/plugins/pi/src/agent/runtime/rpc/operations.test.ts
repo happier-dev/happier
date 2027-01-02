@@ -1349,7 +1349,7 @@ describe('createPiRuntimeOperations', () => {
     await waitForWrittenCount(capture, 2);
     await emit(capture, { type: 'agent_end', willRetry: false });
     await ackLastCommand(capture);
-    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
     await emit(capture, extensionUserInput(text));
     const committed = events.filter((event) => event.kind === 'transcript-message-committed');
     expect(committed).toEqual([
@@ -1589,7 +1589,7 @@ describe('createPiRuntimeOperations', () => {
     await waitForWrittenCount(capture, 3);
     expect(capture.written.at(-1)).toEqual(expect.objectContaining({ type: 'abort' }));
     await ackLastCommand(capture);
-    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
 
     await runtime.dispose();
   });
@@ -3810,7 +3810,7 @@ describe('createPiRuntimeOperations', () => {
       finalError: 'Retry cancelled',
     });
     await ackLastCommand(capture);
-    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
 
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -3824,6 +3824,39 @@ describe('createPiRuntimeOperations', () => {
     ]));
     expect(events.some((event) => event.kind === 'turn-complete')).toBe(false);
     await runtime.dispose();
+  });
+
+  it('projects a refused sign-in from Pi cancellation while the native attempt settles', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'renew this sign-in');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await expect(prompt).resolves.toEqual({ status: 'admitted' });
+
+      const message = {
+        role: 'assistant', provider: 'openai-codex', content: [], stopReason: 'error',
+        errorMessage: 'OAuth refresh failed for openai-codex: 401 Unauthorized',
+      };
+      await emit(capture, { type: 'agent_start' });
+      await emit(capture, { type: 'message_end', message });
+      await emit(capture, { type: 'agent_end', messages: [message], willRetry: true });
+
+      const cancel = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
+      await waitForWrittenCount(capture, 2);
+      await ackLastCommand(capture);
+      const result = await cancel;
+      const stopped = events.find(event => event.kind === 'turn-cancelled');
+      if (!stopped) throw new Error('Missing Pi Stop outcome');
+      expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'pi', error: stopped.diagnostic }))
+        .toMatchObject({ source: 'auth_error', failureCause: {
+          phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+        } });
+      expect(result).toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
+    } finally { await runtime.dispose(); }
   });
 
   it('treats abort as cancelled when cleanup disposes the Pi RPC client first', async () => {
@@ -3970,7 +4003,7 @@ describe('createPiRuntimeOperations', () => {
     await ackCommandAt(capture, 0);
     await expect(prompt).resolves.toEqual({ status: 'admitted' });
     await ackLastCommand(capture);
-    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
 
     expect(events.map((event) => event.kind).filter((kind) => ![
       'available-commands',
@@ -4029,7 +4062,7 @@ describe('createPiRuntimeOperations', () => {
       const remainingAtAbort = [...capture.pendingSteering!];
       await emit(capture, { type: 'agent_end', willRetry: false });
       await ackLastCommand(capture);
-      await expect(stop).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+      await expect(stop).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
       expect(remainingAtAbort).toEqual([]);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['pi-read-steer'] }));
       expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['pi-read-steer'] }));
@@ -4105,7 +4138,7 @@ describe('createPiRuntimeOperations', () => {
       event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled'
     ))).toBe(false);
     await ackLastCommand(capture);
-    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+    await expect(cancel).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1', outcomeReportedByRuntime: true });
 
     const terminalEvents = () => events.filter((event) => (
       event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled'

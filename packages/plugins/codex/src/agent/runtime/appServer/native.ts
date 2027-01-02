@@ -32,6 +32,7 @@ import {
 
 import type {
   CodexAppServerEvent,
+  CodexAppServerTurnFailureDetails,
   CodexAppServerSendResult,
   CodexAppServerSession,
 } from './core.js';
@@ -469,6 +470,19 @@ function readCommittedMessage(
   };
 }
 
+function turnFailureDiagnostic(
+  event: CodexAppServerTurnFailureDetails,
+): PluginDiagnosticData {
+  return diagnostic(
+    event.issue.code,
+    event.issue.sanitizedPreview ?? event.issue.code,
+    { v: 1, source: event.issue.source,
+      ...(event.providerError ? { providerError: event.providerError } : {}),
+      ...(event.issue.failureCause ? { failureCause: event.issue.failureCause } : {}),
+      ...(event.runtimeAuthClassification ? { runtimeAuthClassification: toJsonValue(event.runtimeAuthClassification) } : {}) },
+  );
+}
+
 function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventInput | null {
   switch (event.kind) {
     case 'context-compaction':
@@ -517,14 +531,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         kind: 'turn-failed',
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
-        diagnostic: diagnostic(
-          event.issue.code,
-          event.issue.sanitizedPreview ?? event.issue.code,
-          { v: 1, source: event.issue.source,
-            ...(event.providerError ? { providerError: event.providerError } : {}),
-            ...(event.issue.failureCause ? { failureCause: event.issue.failureCause } : {}),
-            ...(event.runtimeAuthClassification ? { runtimeAuthClassification: toJsonValue(event.runtimeAuthClassification) } : {}) },
-        ),
+        diagnostic: turnFailureDiagnostic(event),
       };
     case 'turn-cancelled':
       return {
@@ -532,7 +539,8 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         cause: event.reason ?? 'providerCancelled',
-        ...(event.reason ? { diagnostic: diagnostic('codex_turn_cancelled', event.reason) } : {}),
+        ...(event.refusal ? { diagnostic: turnFailureDiagnostic(event.refusal) }
+          : event.reason ? { diagnostic: diagnostic('codex_turn_cancelled', event.reason) } : {}),
       };
     case 'message-delta': {
       const delta = readTextDelta(event.delta);

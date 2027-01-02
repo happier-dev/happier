@@ -105,6 +105,7 @@ const SessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.extend(ExactSessio
     transcriptAnchors: z.optional(z.never()),
     usageWaits: z.optional(z.never()),
     issue: z.optional(z.never()),
+    credentialRefusal: z.optional(z.never()),
     reason: z.optional(z.never()),
     publisherDisconnected: z.optional(z.never()),
     agentRollbackOrdinal: z.optional(z.never()),
@@ -218,6 +219,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   }),
   z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('cancel'),
+    credentialRefusal: z.optional(SessionRuntimeIssueV1Schema),
     helpersOut: z.optional(SessionTurnHelpersOutV1Schema),
     usageWaits: z.optional(SessionTurnUsageWaitWriteV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
@@ -242,6 +244,9 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
     reason: z.optional(SessionTurnReasonV1Schema),
   }),
 ]).check(z.superRefine((mutation, context) => {
+  if (mutation.action === 'cancel' && mutation.credentialRefusal && mutation.reason !== 'explicit_stop') {
+    context.addIssue({ code: 'custom', path: ['credentialRefusal'], message: 'A credential refusal is carried by an explicit Stop' });
+  }
   if (mutation.action !== 'complete' && 'transcriptAnchors' in mutation
     && mutation.transcriptAnchors?.toolsRan !== undefined) {
     context.addIssue({ code: 'custom', path: ['transcriptAnchors', 'toolsRan'], message: 'Tool activity is settled by turn completion' });

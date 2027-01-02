@@ -468,6 +468,7 @@ describe('activate', () => {
     await expect(cancelling).resolves.toEqual({
       status: 'requested',
       turnId: 'pi-session-cancel-turn',
+      outcomeReportedByRuntime: true,
     });
     await session.dispose();
   });

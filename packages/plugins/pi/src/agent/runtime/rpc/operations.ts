@@ -19,6 +19,7 @@ import type {
   AgentExecutionRunConversationSendOptionsV1,
   AgentModelImageInput,
   AgentSessionActiveInputService,
+  AgentSessionCancelResult,
   AgentSessionCompactRequest,
   AgentSessionConfigurationSnapshot,
   AgentSessionInputFilesService,
@@ -330,15 +331,13 @@ type PiRuntimeTurnOperations = Readonly<{
   waitForTurnCompletion(opts?: Readonly<Record<string, unknown>>): Promise<void>;
   subscribeRuntimeEvents(handler: PiConversationEventHandler, replayStartupEvents?: boolean): () => void;
   /**
-   * Cancel the exact tracked Pi turn (active or in-flight admission). Returns
-   * `false` without touching the Pi process when `turnId` does not identify
-   * the tracked turn, so a stale or replayed cancel can never abort an
-   * unrelated native turn.
+   * Cancel the exact tracked Pi turn (active or in-flight admission).
+   * A stale or replayed request reports `notRunning` without aborting Pi.
    */
   cancelTurn(
     turnId: string,
     reason: PendingCancellation['reason'],
-  ): Promise<boolean>;
+  ): Promise<AgentSessionCancelResult>;
   readSessionIdentity(): PiOpenedSessionIdentity;
   updateSessionRuntimeConfig(update: AgentSessionConfigurationSnapshot): Promise<readonly string[]>;
   compactContext(request: AgentSessionCompactRequest): Promise<void>;
@@ -920,9 +919,9 @@ function createRuntimeOperations(params: Readonly<{
   function settleTurnCancelled(
     turnId: string,
     reason: PendingCancellation['reason'],
-  ): void {
+  ): boolean {
     const turn = activeTurn;
-    if (!turn || turn.turnId !== turnId) return;
+    if (!turn || turn.turnId !== turnId) return false;
     const completion = pendingCompletion;
     const providerFailure = activeTurnProviderFailure
       ?? (retryingTurnProviderFailure === 'length' ? null : retryingTurnProviderFailure);
@@ -944,6 +943,7 @@ function createRuntimeOperations(params: Readonly<{
     settledTurnFailure = null;
     clearActiveTurn();
     completion?.resolve();
+    return true;
   }
 
   function handleRuntimeRecordNow(record: Readonly<Record<string, unknown>>, observedAtMs: number): void {
@@ -1474,7 +1474,7 @@ function createRuntimeOperations(params: Readonly<{
     subscribeRuntimeEvents(handler: PiConversationEventHandler, replayStartupEvents?: boolean): () => void {
       return params.subscribeRuntimeEvents(handler, replayStartupEvents);
     },
-    async cancelTurn(turnId, reason): Promise<boolean> {
+    async cancelTurn(turnId, reason): Promise<AgentSessionCancelResult> {
       if (pendingCancellation) {
         throw new Error('Pi cancellation is already in progress');
       }
@@ -1487,7 +1487,7 @@ function createRuntimeOperations(params: Readonly<{
           finalBoundaryAgentTurnId: null,
         }
         : null;
-      if (!cancellation) return false;
+      if (!cancellation) return { status: 'notRunning' };
       pendingCancellation = cancellation;
       try {
         // The native terminal's abort already clears its composer queue.
@@ -1511,7 +1511,7 @@ function createRuntimeOperations(params: Readonly<{
         await params.rpc.send({ type: 'abort' }, 30_000);
       } catch (error) {
         if (pendingCancellation === cancellation) pendingCancellation = null;
-        if (isPluginError(error) && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') return true;
+        if (isPluginError(error) && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') return { status: 'requested', turnId };
         if (
           cancellation.finalBoundaryObserved
           && activeTurn?.turnId === cancellation.turnId
@@ -1521,7 +1521,7 @@ function createRuntimeOperations(params: Readonly<{
         throw error;
       }
       if (pendingCancellation === cancellation) pendingCancellation = null;
-      settleTurnCancelled(cancellation.turnId, cancellation.reason);
+      const outcomeReportedByRuntime = settleTurnCancelled(turnId, reason);
       // An abort acknowledged while the exact prompt admission is still awaiting
       // its own acknowledgement fences that admission: its late prompt ACK may
       // still arrive, and it must settle the turn cancelled instead of running it.
@@ -1533,7 +1533,8 @@ function createRuntimeOperations(params: Readonly<{
       ) {
         pendingAdmission.cancelledReason = cancellation.reason;
       }
-      return true;
+      // An emitted outcome can carry a refusal the host's fallback has never seen.
+      return { status: 'requested', turnId, ...(outcomeReportedByRuntime ? { outcomeReportedByRuntime: true } : {}) };
     },
     readSessionIdentity() {
       return { sessionId, sessionFile };
@@ -1859,10 +1860,7 @@ function createPiConversationRuntime(params: Readonly<{
         return { status: 'unavailable', diagnostic: diagnostic('pi_cancel_aborted', 'Pi cancellation was aborted') };
       }
       try {
-        const cancelled = await params.operations.cancelTurn(request.turnId, request.reason);
-        return cancelled
-          ? { status: 'requested', turnId: request.turnId }
-          : { status: 'notRunning' };
+        return await params.operations.cancelTurn(request.turnId, request.reason);
       } catch (error) {
         return {
           status: 'unavailable',

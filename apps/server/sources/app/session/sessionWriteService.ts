@@ -124,7 +124,7 @@ import {
 import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed } from "./sessionTranscriptMessageInsert";
 import { parseStoredSessionTurnFacts, parseStoredSessionTurnTranscriptAnchors } from "./turns/parseSessionTurnState";
 import { deriveSessionTurnTranscriptAnchorProjection } from "./turns/sessionTurnTranscriptAnchorProjection";
-import { decideSessionTurnMutation, isSessionCredentialRefusal, isSessionStopEligibleRefusal, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
+import { decideSessionTurnMutation, isSessionStopCredentialRefusal, isSessionStopEligibleRefusal, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
 import {
     applySessionTranscriptPublicationCeilingToProjection,
     buildSessionMessagePublicationWhere,
@@ -4265,8 +4265,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 reason: transition.reason, state: materializedSessionTurnState(session), receipt,
             });
         }
-        const { updatesRollbackFacet, completesWaitingTurn } = transition;
-        if (transition.cancelsCurrentRefusal) {
+        const { updatesRollbackFacet, completesWaitingTurn, stoppedRefusalIssue } = transition;
+        if (stoppedRefusalIssue) {
             await holdUnreadPendingAfterRefusalStopInTx(tx, {
                 sessionId, turnId: targetTurnId, changedByAccountId: params.actorUserId, observedAt: params.turnMutation.observedAt,
             });
@@ -4274,8 +4274,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
         const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation, currentTurn);
         // Stop clears the Session's failure. Keep the refused Turn's evidence for an explicit account choice.
-        const stoppedCredentialIssue = transition.cancelsCurrentRefusal ? sessionTurnRowRuntimeIssue(currentTurn) : null;
-        const keepsStoppedRefusal = isSessionCredentialRefusal(stoppedCredentialIssue);
+        const stoppedCredentialIssue = isSessionStopCredentialRefusal(stoppedRefusalIssue)
+            ? sanitizeSessionRuntimeIssueV1(stoppedRefusalIssue) : null;
+        const keepsStoppedRefusal = stoppedCredentialIssue !== null;
         // Detaching the publisher leaves accepted work running at the cloud provider.
         const keepsAcceptedCloudTurn = params.preserveAcceptedCloudTurn && currentTurn?.status === "in_progress"
             && lastRuntimeIssue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE;
@@ -4406,7 +4407,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     updatedAt: observedAt,
                     ...(terminalStatus && !completesWaitingTurn ? { terminalAt: observedAt } : {}),
                     ...usageWaitWrite,
-                    ...((terminalStatus || keepsAcceptedCloudTurn) && !keepsStoppedRefusal ? { lastRuntimeIssueJson } : {}),
+                    ...(terminalStatus || keepsAcceptedCloudTurn
+                        ? { lastRuntimeIssueJson: stoppedCredentialIssue ? JSON.stringify(stoppedCredentialIssue) : lastRuntimeIssueJson }
+                        : {}),
                     ...(terminalStatus ? { automationLifecycleFactsJson: 'automationLifecycleFacts' in params.turnMutation
                         && params.turnMutation.automationLifecycleFacts !== undefined
                         ? JSON.stringify(params.turnMutation.automationLifecycleFacts) : null } : {}),
@@ -4442,7 +4445,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
         }
         await projectSessionInputRepliesFromTurnInTx(tx, appliedTurn, undefined,
-            params.turnMutation.action === 'cancel' && params.turnMutation.reason === 'user' ? true : undefined);
+            params.turnMutation.action === 'cancel'
+                && (params.turnMutation.reason === 'user' || params.turnMutation.credentialRefusal !== undefined) ? true : undefined);
         if (terminalStatus !== null && terminalStatus !== 'waiting') {
             // Held reads of inputs without reply custody still observe the committed turn.
             afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId }));

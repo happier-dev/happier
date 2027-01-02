@@ -1,4 +1,4 @@
-import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isSessionRuntimeIssueSignInFailure, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionTurnMutationDecisionV1, SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { isExactSessionTurnEndMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
@@ -17,8 +17,15 @@ export function isSessionCredentialRefusal(issue: SessionRuntimeIssueV1 | null |
         && issue.failureCause.failureReason === 'authentication_required';
 }
 
+export function isSessionStopCredentialRefusal(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
+    return isSessionCredentialRefusal(issue)
+        || (issue?.usageLimit?.limitCategory === 'auth_invalid'
+            && Boolean(issue.usageLimit.connectedService?.profileId)
+            && isSessionRuntimeIssueSignInFailure(issue));
+}
+
 export function isSessionStopEligibleRefusal(issue: SessionRuntimeIssueV1 | null): boolean {
-    return isSessionUsageLimitIssueCurrentV1({ issue }) || isSessionCredentialRefusal(issue);
+    return isSessionUsageLimitIssueCurrentV1({ issue }) || isSessionStopCredentialRefusal(issue);
 }
 
 function isTerminal(status: string): boolean {
@@ -46,7 +53,7 @@ export async function decideSessionTurnMutation(params: Readonly<{
     archiveWaitingTurn?: true;
     loadLatestTurn: (turnId: string) => Promise<Readonly<{ status: string; continuesTurnId?: string }> | null>;
     readWaitingAncestors: (continuesTurnId: string) => Promise<ReadonlyMap<string, readonly number[]>>;
-}>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean; cancelsCurrentRefusal: boolean; completesWaitingTurn: boolean }>> {
+}>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean; stoppedRefusalIssue: SessionRuntimeIssueV1 | null; completesWaitingTurn: boolean }>> {
     const { mutation, currentTurn, targetTurnId, requestedTurnId, latestTurnId, terminalStatus } = params;
     const terminal = (): Refusal => ({ ok: false, reason: 'terminal-turn', decision: 'stale-terminal' });
     if (mutation.action === 'begin' && currentTurn && isTerminal(currentTurn.status)) return terminal();
@@ -75,13 +82,20 @@ export async function decideSessionTurnMutation(params: Readonly<{
         && (isExplicitStop || personStopsWaitingTurn || withdrawsQuestion || params.archiveWaitingTurn === true);
     // A refusal and a person's Stop can reach Home in either order. The Stop
     // settles the exact current turn, so a late refusal cannot make it current again.
-    const currentRefusal = isExplicitStop && currentTurn?.status === 'failed' && targetTurnId === latestTurnId
-        ? params.readCurrentTurnIssue() : null;
-    const cancelsCurrentRefusal = isSessionStopEligibleRefusal(currentRefusal);
+    let stoppedRefusalIssue: SessionRuntimeIssueV1 | null = null;
+    if (isExplicitStop && targetTurnId === latestTurnId) {
+        if (currentTurn?.status === 'failed') {
+            const issue = params.readCurrentTurnIssue();
+            if (issue && isSessionStopEligibleRefusal(issue)) stoppedRefusalIssue = issue;
+        } else if (currentTurn?.status === 'in_progress') {
+            const issue = mutation.credentialRefusal;
+            if (issue && isSessionStopCredentialRefusal(issue)) stoppedRefusalIssue = issue;
+        }
+    }
     // Late anchors may annotate a cancelled turn without reopening its lifecycle.
     const appendsCancelledTurnAnchors = currentTurn?.status === 'cancelled' && mutation.action === 'append_transcript_anchors';
     if (currentTurn && isTerminal(currentTurn.status)
-        && !updatesRollbackFacet && !cancelsWaitingTurn && !completesWaitingTurn && !cancelsCurrentRefusal && !appendsCancelledTurnAnchors) {
+        && !updatesRollbackFacet && !cancelsWaitingTurn && !completesWaitingTurn && !stoppedRefusalIssue && !appendsCancelledTurnAnchors) {
         return { ...terminal(), decision: isExitSettlement
             && requestedTurnId === targetTurnId && latestTurnId === targetTurnId
                 ? 'duplicate-terminal' : 'stale-terminal' };
@@ -102,5 +116,5 @@ export async function decideSessionTurnMutation(params: Readonly<{
         && BigInt(Math.max(0, Math.floor(mutation.observedAt))) <= currentTurn.updatedAt) {
         return { ok: false, reason: 'stale-in-progress', decision: 'stale-in-progress' };
     }
-    return { ok: true, updatesRollbackFacet, cancelsCurrentRefusal, completesWaitingTurn };
+    return { ok: true, updatesRollbackFacet, stoppedRefusalIssue, completesWaitingTurn };
 }

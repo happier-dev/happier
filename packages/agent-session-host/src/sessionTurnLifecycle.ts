@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { isSessionRuntimeIssueSignInFailure } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -25,7 +26,8 @@ export type SessionTurnLifecycleMutationPort = Readonly<{
 }>;
 
 export type SessionTurnLifecycleParams = Readonly<{
-    classifyTurnFailure: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>) => SessionRuntimeIssueV1;
+    classifyTurnFailure: (event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
+        'agentTurnId' | 'diagnostic' | 'emittedAtMs'>) => SessionRuntimeIssueV1;
     enrichTurnFailure?: (
         mutation: Extract<RuntimeSessionTurnMutationV1, { action: 'fail' }>,
         event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }> | undefined,
@@ -635,13 +637,20 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
 
             if (event.kind === 'turn-cancelled') {
                 if (activeTurnId !== event.turnId) return;
+                const issue = event.cause === 'user' && event.diagnostic?.details
+                    ? params.classifyTurnFailure({
+                        agentTurnId: event.agentTurnId, diagnostic: event.diagnostic, emittedAtMs: event.emittedAtMs,
+                    })
+                    : null;
+                const credentialRefusal = issue && isSessionRuntimeIssueSignInFailure(issue) ? issue : null;
                 publish(
                     {
                         ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'cancel', event }),
                         action: 'cancel',
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
-                        reason: event.cause,
+                        reason: credentialRefusal ? 'explicit_stop' : event.cause,
+                        ...(credentialRefusal ? { credentialRefusal } : {}),
                         ...readHelpersOut(event.turnId, 'cancel'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'turn_cancelled', turnId: event.turnId },

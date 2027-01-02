@@ -2506,11 +2506,22 @@ export function createCodexAppServerRuntime(
     terminalPendingTurnFailure = null;
     setActive(false);
     if (status === 'interrupted' || readCodexTerminalOutcome('turn/completed', notificationParams) === 'interrupted') {
+      const refusedRenewal = activeTurn.interruptionReason === 'user' ? activeTurn.refusedRenewal : undefined;
+      // The native interrupt can win the race with its terminal failure notification.
+      const refusal = refusedRenewal && readCodexAppServerRuntimeIssueSource(refusedRenewal) === 'auth_error'
+        ? {
+            issue: buildCodexAppServerTurnFailureIssue(refusedRenewal, activeTurn),
+            runtimeAuthClassification: sanitizeCodexAppServerRuntimeAuthClassification(
+              readRecord(refusedRenewal)?.runtimeAuthClassification,
+            ),
+          }
+        : undefined;
       publishRuntimeEvent({
         kind: 'turn-cancelled',
         turnId: activeTurn.sessionTurnId,
         ...(activeTurn.interruptionReason ? { reason: activeTurn.interruptionReason } : {}),
         ...(agentTurnId ? { agentTurnId } : {}),
+        ...(refusal ? { refusal } : {}),
       });
     } else {
       // Only a native completed turn proves that the accepted steer left this item unfinished.

@@ -98,6 +98,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
   }
   respond(true, {});
+  if (key === 'owner-a' && text === 'renew this sign-in') {
+    const message = { role: 'assistant', content: [], api: 'openai-responses', provider: 'openai-codex',
+      model: model.id, stopReason: 'error', errorMessage: 'OAuth refresh failed for openai-codex: 401 Unauthorized' };
+    send({ type: 'agent_start' });
+    send({ type: 'message_end', message });
+    // Modern Pi keeps the turn open between an errored attempt and agent_settled.
+    send({ type: 'agent_end', messages: [message] });
+    return;
+  }
   if (key === 'owner-a' && text === 'use this direct key') {
     const message = { role: 'assistant', content: [], api: 'openai-responses', provider: model.provider,
       model: model.id, stopReason: 'error', errorMessage: '401 Unauthorized', timestamp: Date.now() };
@@ -169,6 +178,7 @@ async function platformExecutable(dir: string, name: string, script: string): Pr
 
 it.each([
   { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: false, stop: 'without Stop' },
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with Stop during sign-in refusal' },
   { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true, stop: 'without Stop' },
   { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true, stop: 'with Stop before refusal' },
   { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
@@ -183,12 +193,13 @@ it.each([
   const { backend, role, pool, queueFollower, stop } = scenario;
   const preference = 'preference' in scenario ? scenario.preference : null;
   const recovery = 'recovery' in scenario ? scenario.recovery : null;
-  const plainAccount = role === 'guest' || preference !== null;
+  const stopDuringRefusal = stop === 'with Stop during sign-in refusal';
+  const plainAccount = role === 'guest' || preference !== null || stopDuringRefusal;
   const stopBeforeRefusal = stop === 'with Stop before refusal';
   const sharedSession = role === 'guest';
   const agent = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
   const modelId = backend === 'pi' ? 'openai/fake-model' : 'fake-model';
-  const dir = run.testDir([backend, role, pool, ...(preference ? [stop.replaceAll(' ', '-')] : stopBeforeRefusal ? ['stop'] : [])].join('-'));
+  const dir = run.testDir([backend, role, pool, ...(preference || stopDuringRefusal ? [stop.replaceAll(' ', '-')] : stopBeforeRefusal ? ['stop'] : [])].join('-'));
   const log = join(dir, 'native-prompts.jsonl');
   const refusalGate = join(dir, 'release-refusal');
   const env = backend === 'pi'
@@ -295,7 +306,7 @@ it.each([
         { timeoutMs: 40_000, context: 'the first native turn is running on A' });
     }
     const localId = randomUUID();
-    const text = pool === 'direct' && !preference ? 'use this direct key' : 'move this input';
+    const text = stopDuringRefusal ? 'renew this sign-in' : pool === 'direct' && !preference ? 'use this direct key' : 'move this input';
     expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: text, localId,
       requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
     if (stopBeforeRefusal) {
@@ -304,6 +315,43 @@ it.each([
     }
     await waitFor(async () => (await prompts()).some(row => row.account === 'owner-a' && row.text === text),
       { timeoutMs: 40_000, context: 'the original queued input reaches the native Agent on A' });
+    if (stopDuringRefusal) {
+      const readSession = () => fetchSessionV2(query.baseUrl, query.token, query.sessionId);
+      const pending = async () => (await fetchJson<{ pending: Array<{ localId: string; deliveryStatus: PendingDeliveryStatusV1 }> }>(
+        `${query.baseUrl}/v2/sessions/${query.sessionId}/pending`, { headers: { authorization: `Bearer ${query.token}` } },
+      )).data.pending;
+      const send = async (message: string) => {
+        const localId = randomUUID();
+        expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message, localId,
+          requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
+        return localId;
+      };
+      await settle(execute('settings.set', { anchor: 'coordination.sessionMessageCollect', value: { afterMinutes: null } }));
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'in_progress',
+        { timeoutMs: 40_000, context: 'Pi is still settling the refused native turn' });
+      const first = await send('first Pi waiter');
+      const second = await send('second Pi waiter');
+      const queue = async () => (await pending()).map(row => [row.localId, row.deliveryStatus.status]);
+      expect(await queue()).toEqual([[first, 'queued'], [second, 'queued']]);
+      expect(await execute('session.turn.cancel', { sessionId: started.sessionId })).toMatchObject({ ok: true });
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'cancelled',
+        { timeoutMs: 40_000, context: 'Home confirms the Stop' });
+      expect(await queue()).toEqual([[first, 'blocked'], [second, 'blocked']]);
+      expect((await prompts()).map(row => row.text)).toEqual([text]);
+
+      await send('ordinary Pi send');
+      await waitFor(async () => (await prompts()).length >= 4 && (await pending()).length === 0
+        && (await readSession()).latestTurnStatus === 'completed',
+      { timeoutMs: 75_000, context: 'Pi finishes the waiters and the next Send' }).catch(async error => {
+        throw new Error(JSON.stringify({
+          prompts: (await prompts()).map(row => row.text),
+          pending: await queue(),
+          latestTurnStatus: (await readSession()).latestTurnStatus,
+        }), { cause: error });
+      });
+      expect((await prompts()).map(row => row.text)).toEqual([text, 'first Pi waiter', 'second Pi waiter', 'ordinary Pi send']);
+      return;
+    }
     if (pool === 'direct' && !preference) {
       const readSession = () => fetchSessionV2(query.baseUrl, query.token, query.sessionId);
       await waitFor(async () => (await readSession()).latestTurnStatus === 'failed',

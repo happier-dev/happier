@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it } from 'vitest';
 import { ConnectedAccountServiceKeyIngressSchema } from '@happier-dev/protocol';
+import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { decryptStoredSessionPayload, encryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
@@ -30,7 +31,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 /** The vendor withdrew the sign-in of "work": Codex is refused in its turn and the renewal fails too. */
 async function startPool(what: string, input: Readonly<{ backupWorks: boolean; sessions: number; workStatus?: 403;
-  manualReplacement?: true; onFirstRefusal?: () => Promise<void>; }>) {
+  manualReplacement?: true; onFirstRefusal?: () => Promise<void>; onBackupWorkspaceRefusal?: () => Promise<void>; }>) {
   const testDir = run.testDir(`codex-refused-sign-in-${what}`);
   const submissions = new Map<string, { profile: string; text: string }>();
   const vendor = await startFakeTokenServer({ respond: async ({ path, body }) => {
@@ -44,6 +45,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
       return { status: 401, body: { error: { code: 'token_invalidated' } } };
     }
     if (path === '/workspace-routing') {
+      await input.onBackupWorkspaceRefusal?.();
       return { status: 401, body: { error: { code: 'token_invalidated' } } };
     }
     if (input.manualReplacement && path.endsWith('/wham/usage')) {
@@ -120,6 +122,19 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
     if (crypto?.mode !== 'e2ee') throw new Error('Expected an open encrypted Session');
     const prompt = `Finish this once ${randomUUID()}`;
     return { prompt, state,
+      stop: async () => {
+        const { connectUiSignedInActionClient } = await import('@happier-tests/ui-action-client');
+        const app = await connectUiSignedInActionClient({
+          serverUrl: baseUrl, accountSecret: account.auth.accountSigningSeed, withAccountLifecycle: false,
+        });
+        try {
+          const result = await app.executeConfirmed('session.turn.cancel', { sessionId }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: app.serverId, serverIdentityId: journey.serverId, actionRequestId: randomUUID(),
+          });
+          expect(result).toMatchObject({ ok: true, result: { requested: true } });
+        } finally { await app.close(); }
+      },
       send: async (text = prompt, kind: 'send_now' | 'enqueue' = 'send_now') => {
         const localId = randomUUID();
         const sent = await enqueuePendingQueueV2({ baseUrl, token, sessionId, localId, messageRole: 'user', requestedAction: { v: 1, kind },
@@ -219,13 +234,28 @@ it('asks for a sign-in that names the account only when no account of the pool w
   await expectBackupSignInInHome({ baseUrl, token, serverId, credentials, id: (await session!.state()).id });
 }, 600_000);
 
-it('answers the refused Codex input before its queued followers after both pool logins fail', async () => {
+it('answers the refused Codex input before its queued followers after both pool logins fail',
+  () => checkQueuedRefusal(false), 600_000);
+it('holds queued messages through foreground Stop and account choice after Codex sign-in fails',
+  () => checkQueuedRefusal(true), 600_000);
+
+it('holds queued messages when Codex sign-in fails before its native turn settles',
+  () => checkQueuedRefusal('beforeNativeEnd'), 600_000);
+
+async function checkQueuedRefusal(stopped: boolean | 'beforeNativeEnd') {
   const releaseRefusal = Promise.withResolvers<void>();
-  const { sessions: [session], submissions, renewals, readPool, baseUrl, token, serverId, credentials } = await startPool('manual-after-both-refused', {
+  const nativeRefusal = Promise.withResolvers<void>();
+  const releaseNativeEnd = Promise.withResolvers<void>();
+  const { sessions: [session], submissions, renewals, readPool, baseUrl, token, serverId, credentials } = await startPool(stopped === 'beforeNativeEnd' ? 'stop-before-native-end' : stopped ? 'stop-after-both-refused' : 'manual-after-both-refused', {
     backupWorks: false, sessions: 1, manualReplacement: true,
     onFirstRefusal: () => releaseRefusal.promise,
+    ...(stopped === 'beforeNativeEnd' ? { onBackupWorkspaceRefusal: () => {
+      nativeRefusal.resolve();
+      return releaseNativeEnd.promise;
+    } } : {}),
   });
   if (!session) throw new Error('Expected the Codex Session');
+  cleanups.push(async () => releaseNativeEnd.resolve());
   const warm = `Warm ${randomUUID()}`;
   const waiting = `Queued ${randomUUID()}`;
   const secondWaiting = `Queued ${randomUUID()}`;
@@ -242,6 +272,62 @@ it('answers the refused Codex input before its queued followers after both pool 
     waitingIds = [await session.send(waiting, 'enqueue'), await session.send(secondWaiting, 'enqueue')];
   } finally {
     releaseRefusal.resolve();
+  }
+  if (stopped) {
+    if (stopped === 'beforeNativeEnd') {
+      let refused = false;
+      void nativeRefusal.promise.then(() => { refused = true; });
+      await waitFor(() => refused, { timeoutMs: 55_000, context: 'the backup vendor rejects routing after a refused renewal' });
+      expect(await session.state()).toMatchObject({ latestTurnStatus: 'in_progress' });
+      expect((await session.state()).lastRuntimeIssue ?? null).toBeNull();
+      expect(renewals()).toEqual(['work-refresh', 'backup-refresh']);
+    } else {
+      await waitFor(async () => (await session.transcript()).some(line =>
+        line.includes('"type":"connected-service-runtime-auth-recovery"') && line.includes('"terminal":true')
+        && line.includes('connected_service_credential_reconnect_required')),
+      { timeoutMs: 90_000, context: 'Codex publishes its terminal account refusal before Stop' });
+      expect(await session.state()).toMatchObject({
+        latestTurnStatus: 'failed',
+        lastRuntimeIssue: {
+          source: 'auth_error', failureCause: { phase: 'turn', failureReason: 'refresh_failed' },
+          usageLimit: { limitCategory: 'auth_invalid', connectedService: { groupId, profileId: 'backup' } },
+        },
+      });
+    }
+    const beforeStop = await session.state();
+    const queue = async () => (await session.pending()).map(({ localId, position, deliveryStatus }) =>
+      ({ localId, position, status: parsePendingDeliveryStatusV1(deliveryStatus)?.status }));
+    const waitingBeforeStop = await queue();
+    expect(waitingBeforeStop).toEqual(waitingIds.map(localId => ({
+      localId, position: expect.any(Number), status: 'queued',
+    })));
+    const heldInPlace = waitingBeforeStop.map(row => ({ ...row, status: 'blocked' }));
+    const turnsBeforeStop = await session.turns();
+
+    await session.stop();
+    await waitFor(async () => (await session.state()).latestTurnStatus === 'cancelled'
+      || (await queue()).length !== waitingIds.length,
+    { timeoutMs: 45_000, context: 'Home settles Stop or a waiter leaves the unread queue' });
+    expect(await queue(), 'Stop holds both unread messages at Home').toEqual(heldInPlace);
+    expect(await session.state()).toMatchObject({ latestTurnId: beforeStop.latestTurnId, latestTurnStatus: 'cancelled' });
+    expect(await session.turns()).toBe(turnsBeforeStop);
+    releaseNativeEnd.resolve();
+
+    await session.chooseAccount();
+    expect(await queue(), 'account choice preserves the unread messages').toEqual(heldInPlace);
+    expect(await session.turns()).toBe(turnsBeforeStop);
+    expect(submissions().filter(row => row.profile === 'chosen')).toEqual([]);
+
+    await session.send(ordinary, 'enqueue');
+    await waitForAnswer(ordinary);
+    await waitFor(async () => (await session.pending()).length === 0,
+      { timeoutMs: 45_000, context: 'Home settles all three inputs after the next Send' });
+    expect(submissions().filter(row => row.profile === 'chosen')).toEqual([
+      { profile: 'chosen', text: expect.stringContaining(waiting) },
+      { profile: 'chosen', text: expect.stringContaining(secondWaiting) },
+      { profile: 'chosen', text: expect.stringContaining(ordinary) },
+    ]);
+    return;
   }
   await waitFor(async () => (await session.transcript()).some(line =>
     line.includes('"type":"connected-service-runtime-auth-recovery"') && line.includes('"terminal":true')
@@ -284,7 +370,7 @@ it('answers the refused Codex input before its queued followers after both pool 
     { profile: 'chosen', text: expect.stringContaining(secondWaiting) },
     { profile: 'chosen', text: expect.stringContaining(ordinary) },
   ]);
-}, 600_000);
+}
 
 it('keeps a direct vendor 403 as a provider refusal', async () => {
   const { sessions: [session], readPool, renewals } = await startPool('forbidden', { backupWorks: true, sessions: 1, workStatus: 403 });

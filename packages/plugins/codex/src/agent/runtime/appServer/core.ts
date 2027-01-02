@@ -51,6 +51,12 @@ type NativeCompactionObservation = Extract<AgentSessionRuntimeEvent, { kind: 'co
     : never
   : never;
 
+export type CodexAppServerTurnFailureDetails = Readonly<{
+  issue: CodexAppServerRuntimeIssue;
+  providerError?: ProviderErrorV1;
+  runtimeAuthClassification?: ReturnType<typeof sanitizeCodexAppServerRuntimeAuthClassification>;
+}>;
+
 export type CodexAppServerEvent =
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'skill-usage';
@@ -104,15 +110,11 @@ export type CodexAppServerEvent =
       lengthStop?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
       interruptedAnswerMessageIds?: string[];
     }>)
-  | (CodexAppServerTurnEventBase & Readonly<{
-      kind: 'turn-failed';
-      issue: CodexAppServerRuntimeIssue;
-      providerError?: ProviderErrorV1;
-      runtimeAuthClassification?: ReturnType<typeof sanitizeCodexAppServerRuntimeAuthClassification>;
-    }>)
+  | (CodexAppServerTurnEventBase & CodexAppServerTurnFailureDetails & Readonly<{ kind: 'turn-failed' }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-cancelled';
       reason?: CodexAppServerTurnCancelReason;
+      refusal?: CodexAppServerTurnFailureDetails;
     }>)
   | (CodexAppServerEventBase & Readonly<{
       kind: 'turn-agent-id-observed';
