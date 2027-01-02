@@ -1882,7 +1882,7 @@ function TableCells<Item>(props: Readonly<{
         const selected = isCell && props.cursorColumn !== undefined && props.cursorColumn === cellKey;
         const press = isCell ? pressCell(cellKey) : undefined;
         const value = item === null ? null : column.render === null
-          ? !props.withTitle ? null : anatomy.titleCell === undefined ? <TableTitle item={item} anatomy={anatomy} metaStyle={props.textStyle} />
+          ? !props.withTitle ? null : anatomy.titleCell === undefined ? <TableTitle item={item} anatomy={anatomy} layer={layer} keepCellPress={press !== undefined} metaStyle={props.textStyle} />
             : <TableCellValue value={anatomy.titleCell.render(item)} tabular={false} textStyle={props.textStyle} />
           : column.visibleOnly
             ? !props.withTitle ? null : (
@@ -2009,8 +2009,11 @@ function TableTitle<Item>(props: Readonly<{
   list?: boolean;
   /** The list renders its controls at the end of the byline. */
   hideControls?: boolean;
+  layer: typeof ROW_LAYER_POINTER_EVENTS | null;
+  keepCellPress?: boolean;
 }>): ReactElement {
-  const { item, anatomy } = props;
+  const { item, anatomy, layer } = props;
+  const nativeLeaf = Platform.OS === 'web' || props.keepCellPress ? undefined : layer?.leaf;
   const typography = useOptionalHappierUiTypography();
   // An identifier title reads in the mono face here as on the list row, so one record is never drawn two ways.
   const identifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
@@ -2026,7 +2029,6 @@ function TableTitle<Item>(props: Readonly<{
   const pending = anatomy.titlePending?.(item) === true;
   if (controls !== null && controls !== false) {
     // A row with controls: the title and its line pass presses to the row beneath; the controls take their own.
-    const layer = rowLayerPointerEvents(anatomy);
     const empty = suffix === null || suffix === false || suffix === '';
     return (
       <View pointerEvents={layer?.content} style={titleWithLineStyle}>
@@ -2051,11 +2053,13 @@ function TableTitle<Item>(props: Readonly<{
       {titleText}
     </HappierText>
   );
-  if (suffix === null || suffix === false || suffix === '') return title;
+  if (suffix === null || suffix === false || suffix === '') {
+    return nativeLeaf === undefined ? title : <View pointerEvents={nativeLeaf} style={titleTextStyle}>{title}</View>;
+  }
   // A row that leads with a picture has the height: the name keeps the whole line, and its designation stands under it.
   if (anatomy.glyphPicture !== undefined && !props.list) {
     return (
-      <View style={titleOverLineStyle}>
+      <View pointerEvents={nativeLeaf} style={titleOverLineStyle}>
         {title}
         {inline ? suffix : <HappierText variant="meta" tone="muted" numberOfLines={1}>{suffix}</HappierText>}
       </View>
@@ -2063,14 +2067,14 @@ function TableTitle<Item>(props: Readonly<{
   }
   if (inline) {
     return (
-      <View style={titleWithLineStyle}>
+      <View pointerEvents={nativeLeaf} style={titleWithLineStyle}>
         {title}
         <View style={titleLineStyle}>{suffix}</View>
       </View>
     );
   }
   return (
-    <View style={titleWithSuffixStyle}>
+    <View pointerEvents={nativeLeaf} style={titleWithSuffixStyle}>
       {title}
       <HappierText
         variant="meta"
@@ -2269,6 +2273,9 @@ function ListCells<Item>(props: Readonly<{
   const layer = props.beneath === null && props.leading?.content == null ? rowLayerPointerEvents(anatomy) : ROW_LAYER_POINTER_EVENTS;
   const controls = anatomy.titleControls?.(item) ?? null;
   const controlsOnTitle = anatomy.titleControlsOnTitleLine === true && !catalog;
+  const titleControl = controlsOnTitle && controls !== null && controls !== false && layer !== null
+    ? <View pointerEvents={layer.control} style={titleControlsStyle}>{controls}</View> : null;
+  const layeredTitleControl = Platform.OS !== 'web' && titleControl !== null;
   // A page row with nothing to say under its name this time (an empty byline, no line end, controls or meta beneath)
   // draws its name alone, on one centre line with its mark and columns, instead of an empty second line that lifts the
   // name and pads the row's foot (Services → Apps, UI refinements 11-16).
@@ -2290,6 +2297,15 @@ function ListCells<Item>(props: Readonly<{
         <View pointerEvents={layer.control} style={controlsStyle}>{controls}</View>
       )}
     </>
+  );
+  const title = anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
+    <HappierText variant="label" tone={titleTone(anatomy, item)} {...(titleWraps ? {} : resolveCollectionTitleLine(item, anatomy, true))}
+      style={[titleTextStyle, catalog || layeredTitleControl ? null : controlsOnTitle ? titleBesideControlsStyle : flexCellStyle,
+        resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
+        titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
+      <CollectionTitleText item={item} anatomy={anatomy} list oneLine={!titleWraps} />
+      {kindWord}
+    </HappierText>
   );
   return (
     <View pointerEvents={layer?.content} {...(catalog ? { onLayout: onCatalogRowLayout } : {})} style={[listRowContentStyle,
@@ -2341,7 +2357,7 @@ function ListCells<Item>(props: Readonly<{
           <View pointerEvents={layer?.content} style={lineStyle}>
             <View pointerEvents={layer?.content} style={flexCellStyle}>
               {/* The table's own title line (label weight, suffix after it); a page section keeps its row title step. */}
-              <TableTitle item={item} anatomy={anatomy} list {...(page ? { titleStyle: resolveHappierPageTextStyle('rowTitle', typography) } : {})} />
+              <TableTitle item={item} anatomy={anatomy} layer={layer} list {...(page ? { titleStyle: resolveHappierPageTextStyle('rowTitle', typography) } : {})} />
             </View>
             {/* A row-aligned meta stands in the row's end column instead (see `metaOnRow`). */}
             {metaCell === null || metaOnRow ? null : layer === null ? metaCell : <View pointerEvents={layer.leaf}>{metaCell}</View>}
@@ -2350,23 +2366,15 @@ function ListCells<Item>(props: Readonly<{
             )}
           </View>
         ) : null}
-        {singleLine ? null : <View pointerEvents={layer?.leaf} style={catalog ? catalogTitleLineStyle : props.wrapTitle && !suffixOnTitle ? wrappedTitleLineStyle : lineStyle}>
+        {singleLine ? null : <View pointerEvents={layeredTitleControl ? layer?.content : layer?.leaf} style={catalog ? catalogTitleLineStyle : props.wrapTitle && !suffixOnTitle ? wrappedTitleLineStyle : lineStyle}>
           {/* A catalog name, and an authored name on the resting page list, is never ellipsized: it wraps and the
               row grows above its floor (ST-5; a phone at large text, FIN-QA-LARGETEXT T1). A dense index row keeps one line. */}
           {suffixOnTitle ? (
-            <View style={flexCellStyle}>
-              <TableTitle item={item} anatomy={anatomy} list hideControls titleStyle={resolveHappierTextStepStyle(listTitleStep, typography)} />
+            <View pointerEvents={layeredTitleControl ? layer?.leaf : undefined} style={flexCellStyle}>
+              <TableTitle item={item} anatomy={anatomy} layer={null} list hideControls titleStyle={resolveHappierTextStepStyle(listTitleStep, typography)} />
             </View>
-          ) : anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
-          <HappierText variant="label" tone={titleTone(anatomy, item)} {...(titleWraps ? {} : resolveCollectionTitleLine(item, anatomy, true))}
-            style={[titleTextStyle, catalog ? null : controlsOnTitle ? titleBesideControlsStyle : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
-              titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
-            <CollectionTitleText item={item} anatomy={anatomy} list oneLine={!titleWraps} />
-            {kindWord}
-          </HappierText>)}
-          {controlsOnTitle && controls !== null && controls !== false && layer !== null ? (
-            <View pointerEvents={layer.control} style={titleControlsStyle}>{controls}</View>
-          ) : null}
+          ) : layeredTitleControl ? <View pointerEvents={layer?.leaf} style={titleBesideControlsStyle}>{title}</View> : title}
+          {titleControl}
           {/* A catalog name keeps its natural width, so its meta grows to stand at the line's end; any other title fills
               the line and the meta keeps its own width (a growing meta took half of a phone row's title line). */}
           {metaPlacement === 'inline' && metaCell !== null && !metaOnRow ? (catalog ? <View style={catalogMetaInlineStyle}>{metaCell}</View> : metaCell) : null}
@@ -2592,11 +2600,12 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     setSize: node.setSize,
   }), [branchOpen, node]);
   const cursorColumn = useHappierCollectionCellCursorColumn(itemKey);
+  const besidePressable = hasRowControls(anatomy) || beneath !== null || listDisclosure;
   const rowContents = geometry === 'table' ? (
     <TableCells item={item} itemKey={itemKey} height={height} grow={stage.growTableRows} textStyle={metrics.tableTextStyle} withTitle anatomy={anatomy} leading={leading}
       cursorColumn={cursorColumn} onColumnFocus={stage.onColumnFocus} />
   ) : (
-    <View pointerEvents={anatomy.bylineHasControls || listDisclosure ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
+    <View pointerEvents={anatomy.bylineHasControls || listDisclosure || (Platform.OS !== 'web' && besidePressable) ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
       <ListCells
         item={item}
         anatomy={anatomy}
@@ -2639,7 +2648,6 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     if (id === peekActionId) toggle(itemKey);
     else actions.onSecondaryAction?.(id, selection);
   };
-  const besidePressable = hasRowControls(anatomy) || beneath !== null || listDisclosure;
   const rowItem: ReactElement<ItemProps> = secondaryActions.length > 0 ? (
     <List.Item
       rowRole={geometry === 'list' ? stage.rowRole : 'item'}

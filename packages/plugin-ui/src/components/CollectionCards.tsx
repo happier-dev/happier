@@ -442,12 +442,15 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const help = hovered ? anatomy.card?.help?.(item) : undefined;
   const edgeColor = (anatomy.needsYou?.(item) ?? null) === null ? palette.sheetBorder
     : softenHappierWorkColor(theme.colors.attention, 0.55, palette.sheet) ?? palette.sheetBorder;
+  const native = Platform.OS !== 'web';
+  const title = <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={2} accessibilityRole="header"
+    style={native ? undefined : denseNameStyle}>{anatomy.title(item)}</HappierText>;
   const card = <View ref={cardRef} {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
     style={[denseCardStyle, { backgroundColor: chosen ? palette.navigationSelected : hovered ? palette.navigationHover : palette.sheet, borderColor: edgeColor },
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
-    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest && !ownControl ? { paddingEnd: 28 } : null]}>
+    <View pointerEvents={native ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined} style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest && !ownControl ? { paddingEnd: 28 } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
-      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={2} accessibilityRole="header" style={denseNameStyle}>{anatomy.title(item)}</HappierText>
+      {native ? <View pointerEvents="none" style={denseNameStyle}>{title}</View> : title}
       {ownControl && choice !== null && (checkAtRest || chosen || hovered) ? <View style={checkAtRest ? denseCheckRoomAtRestStyle : denseCheckRoomStyle} /> : null}
       {!present(age) || ownControl ? null : <View style={[boardMarkStyle, { height: text.description }, choice !== null && !checkAtRest && (chosen || hovered) ? { opacity: 0 } : null]}>
         {actionsCorner === null ? <Slot value={age} /> : <ListItemTrailingValue><Slot value={age} /></ListItemTrailingValue>}
@@ -466,7 +469,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   if (anatomy.card?.stacked?.(item) !== true) return card;
   // The edges of the cards beneath it.
   const edge = [denseStackEdgeStyle, { backgroundColor: palette.sheet, borderColor: palette.sheetBorder }];
-  return <View style={{ marginBottom: 9 }}>
+  return <View pointerEvents={native ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined} style={{ marginBottom: 9 }}>
     <View pointerEvents="none" style={[edge, { left: 4, right: 4, bottom: -7 }]} />
     <View pointerEvents="none" style={[edge, { left: 2, right: 2, bottom: -4 }]} />
     {card}

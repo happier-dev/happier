@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
-import { create, type ReactTestRenderer } from 'react-test-renderer';
-import { StyleSheet, View } from 'react-native';
+import { create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 import { HAPPIER_CATALOG_LIST_ROLE } from '../presentation/capabilities/CapabilityAddBody.js';
@@ -213,6 +213,81 @@ it('lets a tap on a native grid card preview reach the open target beneath its c
   expect(blockers).toEqual([]);
   act(() => target.props.onPress());
   expect(opened).toEqual(['work']);
+});
+
+it.each([
+  { name: 'table', presentation: 'table', control: 'leading' },
+  { name: 'table title and suffix', presentation: 'table', control: 'leading', suffix: true },
+  { name: 'table with an empty title control slot', presentation: 'table', control: 'empty' },
+  { name: 'table with title controls', presentation: 'table', control: 'title' },
+  { name: 'single-line list', presentation: 'list', control: 'leading' },
+  { name: 'grouped list', presentation: 'list', grouped: true, control: 'title' },
+  { name: 'grid', presentation: 'grid' },
+  { name: 'board', presentation: 'board', grouped: true },
+  { name: 'dense stacked board card', presentation: 'board', grouped: true, dense: true },
+] as const)('opens a native $name from its title', (scenario) => {
+  platform.os = 'android';
+  const context = createSurfaceContext({ platform: 'android' });
+  const opened = vi.fn();
+  const controlPressed = vi.fn();
+  const grouped = 'grouped' in scenario;
+  const dense = 'dense' in scenario;
+  const control = 'control' in scenario ? scenario.control : null;
+  const rowControl = () => <Pressable testID="row-control" onPress={controlPressed} />;
+
+  function Tasks() {
+    const model = useHappierCollection({
+      items: ['Review plans'], keyOf: item => item, openKey: null, onOpenChange: opened,
+      ...(grouped ? { groups: { axis: [{ key: 'todo', title: 'To do' }], groupOf: () => 'todo' } } : {}),
+    });
+    return <Collection model={model} presentation={scenario.presentation} detail="none" minListWidth={240} minDetailWidth={400} preferredListRatio={0.3}
+      accessibilityLabel="Tasks" testID="tasks"
+      anatomy={{
+        glyph: () => null, title: item => item, accessibilityLabel: item => item, testID: () => 'task', columnTitles: { title: 'Task' },
+        ...('suffix' in scenario ? { titleSuffix: () => 'Waiting' } : {}),
+        ...(control === 'leading' ? { leadingControl: rowControl } : {}),
+        ...(control === 'empty' ? { titleControls: () => null } : {}),
+        ...(control === 'title' ? { titleControls: rowControl, titleControlsOnTitleLine: true } : {}),
+        ...(scenario.name === 'grouped list' ? { description: () => 'Ready' } : {}),
+        ...(dense ? { card: { dense: true as const, stacked: () => true, headerRight: rowControl } } : {}),
+      }} />;
+  }
+
+  act(() => {
+    renderer = create(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}><Tasks /></PluginUiProvider>);
+  });
+  const stage = renderer!.root.find(node => node.type === 'View' && node.props.testID === 'tasks:stage');
+  act(() => stage.props.onLayout({ nativeEvent: { layout: { width: 1280, height: 800 } } }));
+  const target = renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'task');
+  const textOf = (node: ReactTestInstance | string): string => typeof node === 'string' ? node : node.children.map(textOf).join('');
+  const label = renderer!.root.find(node => node.type === 'Text' && textOf(node) === 'Review plans');
+  const pointerEvents = (node: typeof label) => node.props.pointerEvents ?? StyleSheet.flatten(node.props.style)?.pointerEvents ?? 'auto';
+
+  // Native Text claims the hit itself except under a pointer-inert View.
+  // Every covering View above that leaf must also yield to the row target.
+  const hitPath: string[] = [];
+  let blocked = true;
+  for (let node = label.parent; node; node = node.parent) {
+    if (node === target) { blocked = false; break; }
+    if (node.findAll(child => child === target).length) break;
+    if (node.type !== 'View') continue;
+    hitPath.push(`${node.props.testID ?? node.type}:${pointerEvents(node)}`);
+    if (pointerEvents(node) === 'none') blocked = false;
+    else if (pointerEvents(node) !== 'box-none') blocked = true;
+  }
+  expect(blocked, hitPath.join(' → ')).toBe(false);
+  act(() => target.props.onPress({}));
+  expect(opened).toHaveBeenCalledExactlyOnceWith('Review plans');
+
+  if (control === 'title' || control === 'leading' || dense) {
+    const ownTarget = renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'row-control');
+    for (let node = ownTarget.parent; node && !node.findAll(child => child === target).length; node = node.parent) {
+      if (node.type === 'View') expect(pointerEvents(node)).not.toBe('none');
+    }
+    act(() => ownTarget.props.onPress());
+    expect(controlPressed).toHaveBeenCalledOnce();
+    expect(opened).toHaveBeenCalledOnce();
+  }
 });
 
 it('exposes native branch disclosure separately from activation and announces the expanded state', () => {
