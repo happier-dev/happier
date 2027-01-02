@@ -30,6 +30,7 @@ import {
     resolveSessionModelSourceDescriptor,
 } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
+import { presentDraftModelProbe } from '@/components/sessions/new/modules/presentDraftModelProbe';
 import {
     resolveNewSessionCapabilityProbeContext,
     resolveNewSessionOperationalBackendTarget,
@@ -708,7 +709,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     const favoritesReady = matchingFavorites.length > 0
         && staleFavorites.every(favorite => availableValues.includes(buildFavoriteOptionValue(favorite.selection)));
     const unifiedProbe = React.useMemo(() => mergeOptionPickerProbes([
-        favoritesReady && modelProbe.phase === 'loading' ? { ...modelProbe, phase: 'idle' } : modelProbe,
+        presentDraftModelProbe(favoritesReady && modelProbe.phase === 'loading' ? { ...modelProbe, phase: 'idle' } : modelProbe),
         providerProjection.loading && !favoritesReady
             ? { phase: 'loading' as const }
             : { phase: 'idle' as const, onRefresh: () => { void providerProjection.refresh(); } },

@@ -181,6 +181,107 @@ describe('useNewSessionPreflightModelsState', () => {
     await hook.unmount();
   });
 
+  it('keeps the personal Agent model picker quiet before starting on a shared computer', async () => {
+    const { createFilesystemEffectByteOwner } = await import(new URL('../../../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectBytes.ts', import.meta.url).href);
+    const { FilesystemEffectConfigurationSchema } = await import(new URL('../../../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation.ts', import.meta.url).href);
+    const { resolveSessionCreationAgentTarget } = await import(new URL('../../../../../../../cli/src/session/creation/resolveSessionCreationAgentTarget.ts', import.meta.url).href);
+    const { useNewSessionScreenPreflightState } = await import('./useNewSessionScreenPreflightState');
+    const { buildNewSessionAgentPickerOptionInteractions } = await import('./buildNewSessionAgentPickerOptionInteractions');
+    const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+    const backendTarget = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'private-acp' } as const;
+    const target = resolveSessionCreationAgentTarget(backendTarget);
+    if (!target) throw new Error('Configured Agent is not installed');
+    const machine = createMachineFixture({
+      id: 'guest-workstation', activeAt: Date.now(), isShared: true,
+      access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+    });
+    act(() => {
+      storage.setState({ machines: {}, profileScope: { serverId: preflight.serverId, accountId: 'preflight-account' } });
+      storage.getState().applyMachines([machine], true);
+    });
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'private-acp', name: 'private-acp',
+      title: 'Private ACP', launch: { kind: 'command', command: 'private-acp', args: [] }, createdAt: 1, updatedAt: 1 }] });
+    const projection = PluginProjectionV2Schema.parse({ ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+      installedPackagesById: { [CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId]: {
+        id: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId, displayName: 'Configured ACP', version: '1.0.0',
+        enabled: true, source: { kind: 'path', locator: '/plugins/custom-acp' } } },
+      agentsById: { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
+        title: 'Configured ACP', catalogAgentId: 'codex' } } });
+    preflight.network.setHttpResponder(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url, 'https://new-session-preflight.test').pathname === '/v1/account/entity-rows/acp') {
+        return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } });
+      }
+      return preflight.respondHttp(url);
+    });
+    preflight.network.setRpcResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+      ? { protocolVersion: 1, projection } : preflight.respondRpc(request));
+
+    const child = createFilesystemEffectByteOwner(FilesystemEffectConfigurationSchema.parse({
+      workingDirectory: '/repo', accessPolicy: { kind: 'osUser' }, requesterAccountId: 'preflight-account',
+      capabilityAgentInstallExecutionScope: 'member',
+    }));
+    const reply = vi.fn(async (_machineId: string, input: unknown) =>
+      child.execute({ kind: 'filesystem.rpc', method: RPC_METHODS.CAPABILITIES_INVOKE, input }));
+    preflight.setCapabilityResponder(reply);
+    const params = {
+      backendTarget,
+      runtimeCarrierAgentId: target.agentId,
+      selectedMachineId: machine.id, capabilityServerId: preflight.serverId, cwd: '/repo',
+    } as const;
+    try {
+      const session = await renderHook(() => useNewSessionPreflightModelsState({
+        ...params, backendTarget: { kind: 'backend', backendId: 'private-acp', configuredBackendId: 'private-acp', sourceKind: 'configured' },
+      }));
+      try {
+        await waitForHomeGovernance(() => expect(reply).toHaveBeenCalledWith(
+          machine.id, expect.objectContaining({ method: 'probeModels' }), expect.anything(),
+        ));
+        await expect(reply.mock.results[0]?.value).resolves.toMatchObject({ ok: false, error: {
+          code: 'ACP_CATALOG_UNAVAILABLE', failureCause: { providerErrorCode: 'account-settings-unavailable' },
+        } });
+        await waitForHomeGovernance(() => expect(session.getCurrent().probe.refreshErrorMessage).toBe(t('agentInput.model.unavailable')));
+        expect(session.getCurrent().probe.onRefresh).toBeUndefined();
+      } finally { await session.unmount(); }
+      resetDynamicModelProbeCacheForTests();
+      reply.mockClear();
+      const draft = await renderHook(() => useNewSessionScreenPreflightState(params));
+      try {
+        await waitForHomeGovernance(() => expect(reply).toHaveBeenCalledWith(
+          machine.id, expect.objectContaining({ method: 'probeModels' }), expect.anything(),
+        ));
+        await waitForHomeGovernance(() => expect(draft.getCurrent().modelOptionsProbeState.namesPending).toBe(false));
+        expect(draft.getCurrent().preflightModels).toBeNull();
+        expect(draft.getCurrent().modelOptionsProbeState).toMatchObject({ phase: 'idle', failed: false });
+        expect(draft.getCurrent().modelOptionsProbeState.refreshErrorMessage).toBeUndefined();
+        expect(draft.getCurrent().modelOptionsProbeState.onRefresh).toBeUndefined();
+      } finally { await draft.unmount(); }
+      const entry = getResolvedBackendCatalogEntries({
+        enabledAgentIds: [],
+        acpCatalogSnapshot: { status: 'ready', revision: 1, record: catalog },
+        mergedProviderProjectionById: null,
+      }).find(item => item.kind === 'configuredBackend');
+      if (!entry) throw new Error('Configured Agent missing from the catalog');
+      const detail = buildNewSessionAgentPickerOptionInteractions({
+        entry, disabled: false, selectedMachineId: machine.id, capabilityServerId: preflight.serverId,
+        selectedPath: '/repo', connectedServices: null,
+        getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+        selectBackendTarget: () => {}, selectEngineSelection: () => {},
+      }).renderDetailContent?.({ onRequestClose: () => {} });
+      if (!React.isValidElement(detail)) throw new Error('Draft Agent picker detail missing');
+      const picker = await renderScreen(detail);
+      try {
+        await waitForHomeGovernance(() => {
+          expect(picker.getTextContent()).toContain(t('agentInput.model.useCliSettings'));
+          expect(reply).toHaveBeenCalledWith(
+            machine.id, expect.objectContaining({ method: 'probeConfigOptions' }), expect.anything(),
+          );
+        });
+        expect(picker.findByTestId('model-picker-overlay-probe-failure')).toBeNull();
+      } finally { await picker.unmount(); }
+    } finally { await child.dispose(); }
+  });
+
   describe('with an account of the person picked on somebody else\'s computer', () => {
     beforeEach(() => { capabilityRpc.mockReset(); capabilityRpc.mockResolvedValue({ ok: true, result: { availableModels: [{ id: 'model-a', name: 'Model A' }], supportsFreeform: false } }); });
     const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,

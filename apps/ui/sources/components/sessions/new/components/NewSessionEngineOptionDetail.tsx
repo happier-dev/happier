@@ -17,9 +17,8 @@ import { agentInputChipPickerRailActionsRender } from '@/components/sessions/age
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { useNewSessionPreflightConfigOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState';
-import {
-    useNewSessionPreflightModelsState,
-} from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
+import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
+import { presentDraftModelProbe } from '@/components/sessions/new/modules/presentDraftModelProbe';
 import type { NewSessionCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { resolveNewSessionOperationalBackendTarget, withNewSessionConfigOptionOverrides } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
@@ -64,6 +63,7 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
     canonicalReasoningEffort?: boolean;
     /** The host takes an Agent and its model alone, so nothing else is offered here. */
     agentAndModelOnly?: boolean;
+    draftModelList?: boolean;
     capabilityProbeContext?: NewSessionCapabilityProbeContext | null;
     /**
      * Optional additional probe surface to merge into the model section's refresh affordance.
@@ -342,14 +342,16 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         ],
         [modelProbe.failed, modelProbe.phase, preflightModels?.unavailable, props.modelSummary],
     );
+    const quietConfigRefusal = props.draftModelList === true && modelProbe.retryCannotHelp === true
+        && configProbe.failureCause?.providerErrorCode === modelProbe.failureCause?.providerErrorCode;
     const configNotes = React.useMemo(
-        () => configProbe.failed && configProbe.refreshErrorMessage !== undefined
+        () => quietConfigRefusal ? [] : configProbe.failed && configProbe.refreshErrorMessage !== undefined
             ? [configProbe.refreshErrorMessage]
             // The machine that could not list its models could not list these either: one cause, one line.
             : configOptionsUnavailable && !modelProbe.failed && preflightModels?.unavailable !== true
             ? [t('agentInput.acp.optionsUnavailable')]
             : [],
-        [configOptionsUnavailable, configProbe.failed, configProbe.refreshErrorMessage, modelProbe.failed, preflightModels?.unavailable],
+        [configOptionsUnavailable, configProbe.failed, configProbe.refreshErrorMessage, modelProbe.failed, preflightModels?.unavailable, quietConfigRefusal],
     );
 
     const authoredConfigOverrides = React.useMemo(() => canonicalizeOverrides(selectedConfigOverrides),
@@ -485,8 +487,8 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         return mergeOptionPickerProbes([
             props.refreshProbe ?? null,
             props.teamModels?.probe,
-            modelProbe ?? null,
-            configProbe ?? null,
+            props.draftModelList ? presentDraftModelProbe(modelProbe) : modelProbe,
+            quietConfigRefusal ? null : configProbe,
             providersFeatureEnabled
                 ? providerProjection.loading
                     ? { phase: 'loading' as const }
@@ -496,6 +498,8 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     }, [
         configProbe,
         modelProbe,
+        props.draftModelList,
+        quietConfigRefusal,
         props.refreshProbe,
         props.teamModels?.probe,
         providerProjection.loading,

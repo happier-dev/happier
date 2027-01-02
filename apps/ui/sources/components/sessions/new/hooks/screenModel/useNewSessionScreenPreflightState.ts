@@ -18,6 +18,7 @@ import type {
     AgentPluginSettingsSnapshot,
 } from '@/agents/registry/registryUiBehavior';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
+import { presentDraftModelProbe } from '@/components/sessions/new/modules/presentDraftModelProbe';
 import { useNewSessionPreflightConfigOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState';
 import { useNewSessionPreflightSessionModesState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightSessionModesState';
 import { useNewSessionAfterFirstPaint } from '@/components/sessions/new/hooks/screenModel/newSessionPostPaint';
@@ -67,6 +68,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     selectedModelDiscovery: ReturnType<typeof useNewSessionPreflightModelsState> | undefined;
     connectedServicesForProviderProjection: ConnectedServiceBindingsV2 | undefined;
     modelOptionsProbeState: ModelOptionsProbeState;
+    modelDiscoveryFailed: boolean;
     preflightSessionModes: ReturnType<typeof useNewSessionPreflightSessionModesState>['preflightModes'];
     acpSessionModeOptions: ReturnType<typeof useNewSessionPreflightSessionModesState>['modeOptions'];
     acpSessionModeProbeState: AcpSessionModeProbeState;
@@ -178,13 +180,16 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         [acpSessionModeProbe.onOpen, acpSessionModeProbe.onRefresh, acpSessionModeProbe.phase],
     );
 
+    const presentedModelProbe = React.useMemo(() => presentDraftModelProbe(modelOptionsProbe), [modelOptionsProbe]);
+
     return {
         connectedAccountSelected,
         preflightModels,
         preflightModelsTargetKey,
         unavailableConfiguredDefaultModel,
         modelOptions,
-        modelOptionsProbeState: modelOptionsProbe,
+        modelOptionsProbeState: presentedModelProbe,
+        modelDiscoveryFailed: modelOptionsProbe.failed,
         selectedModelDiscovery: params.homeCloudModels || usesBorrowedPoolCatalog ? modelDiscovery : undefined,
         connectedServicesForProviderProjection,
         preflightSessionModes,
