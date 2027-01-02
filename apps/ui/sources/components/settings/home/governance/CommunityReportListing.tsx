@@ -75,8 +75,10 @@ export function useCommunityReportListing(
     setResult(null);
     readAgain();
   }, []);
-  const applyComparisonRead = useEventCallback((listing: CommunityIndexReportedListingV1) => {
+  const applyComparisonRead = useEventCallback((listing: CommunityIndexReportedListingV1, startedAt: AbortController | null) => {
     if (!lifetime?.isCurrent()) return;
+    // A background read that began after Compare has newer facts, or is about to.
+    if (ordinaryRead.current !== startedAt && result?.kind !== 'failed') return;
     const previous = result?.kind === 'succeeded' ? result.value : undefined;
     const previousKeys = previous?.preview?.listingDetails?.galleryKeys;
     const nextKeys = listing.preview?.listingDetails?.galleryKeys;
@@ -103,15 +105,20 @@ export function useCommunityReportListing(
       ordinaryRead.current = null;
     };
   }, [lifetime, reportId, attempt, readAt]);
-  return { result, retry, applyComparisonRead };
+  /** Called as Compare starts; its answer updates the listing unless a newer background read began meanwhile. */
+  const beginComparisonRead = React.useCallback(() => {
+    const startedAt = ordinaryRead.current;
+    return (listing: CommunityIndexReportedListingV1) => applyComparisonRead(listing, startedAt);
+  }, [applyComparisonRead]);
+  return { result, retry, beginComparisonRead };
 }
 
-export function CommunityReportListing({ lifetime, reportId, result, retry, applyComparisonRead }: Readonly<{
+export function CommunityReportListing({ lifetime, reportId, result, retry, beginComparisonRead }: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   reportId: string;
   result: ReturnType<typeof useCommunityReportListing>['result'];
   retry: () => void;
-  applyComparisonRead: (listing: CommunityIndexReportedListingV1) => void;
+  beginComparisonRead: ReturnType<typeof useCommunityReportListing>['beginComparisonRead'];
 }>) {
   const router = useRouter();
   const compareRequest = React.useRef<AbortController | null>(null);
@@ -127,6 +134,7 @@ export function CommunityReportListing({ lifetime, reportId, result, retry, appl
     compareRequest.current?.abort();
     const controller = new AbortController();
     compareRequest.current = controller;
+    const applyComparisonRead = beginComparisonRead();
     const isCurrent = () => !controller.signal.aborted && lifetime.isCurrent();
     try {
       const outcome = await readCommunityIndexReportedListing({

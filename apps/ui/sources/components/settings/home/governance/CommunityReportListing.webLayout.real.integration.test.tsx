@@ -62,7 +62,7 @@ it.each([390, 1440])('stands a reported listing’s contents on the card’s inn
   root = createRoot(container);
   await act(async () => root!.render(<View style={{ width: paneWidth, height: 900 }}><ItemList>
     <CommunityReportListing lifetime={{ scope: { serverId: 'home', accountId: 'operator' }, isCurrent: () => true } as ListingProps['lifetime']}
-      reportId="report" result={{ kind: 'succeeded', value: listing }} retry={() => {}} applyComparisonRead={() => {}} />
+      reportId="report" result={{ kind: 'succeeded', value: listing }} retry={() => {}} beginComparisonRead={() => () => {}} />
   </ItemList></View>));
   await vi.waitFor(() => expect(container.querySelector('[data-testid="store.payload.exact"]')).not.toBeNull());
   const layout = await measureWebLayout(container, { viewport: { width, height: 900 }, settle: replay => act(replay),

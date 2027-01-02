@@ -855,6 +855,36 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     await waitForHomeGovernance(() => expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Later refresh'));
   });
 
+  it('keeps a newer background read when an older Compare settles after it', async () => {
+    const home = await addHome();
+    const { listing } = reportedListingFixture();
+    const listingRequest = `GET ${REPORT_LISTING_PATH}`;
+    harness.answer(home, listingRequest, { body: { reports: [], listing } });
+    const screen = await openReportedListing(home);
+    const olderRow = 'home-community-report-version:1.0.0';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(olderRow)).not.toBeNull());
+
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
+    const response = createDeferred<void>();
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, { respondAfter: response.promise,
+      body: { reports: [], listing: { ...listing, comparison: null } } });
+    const updated = { ...listing, versions: listing.versions.map(row => ({ ...row, changelog: 'Published meanwhile' })) };
+    const versions = () => textUnder(screen.findByTestId('home-community-report-versions'));
+    try {
+      await screen.pressByTestIdAsync(olderRow);
+      await waitForHomeGovernance(() => expect(harness.requestsFor(REPORT_COMPARISON_PATH)).toHaveLength(1));
+      harness.answer(home, listingRequest, { body: { reports: [], listing: updated } });
+      await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+      await waitForHomeGovernance(() => expect(versions()).toContain('Published meanwhile'));
+    } finally {
+      await act(async () => response.resolve());
+    }
+    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+    await flushHookEffects();
+    expect(versions()).toContain('Published meanwhile');
+  });
+
   it('alerts on a failed Compare and keeps the listing, versions, and activity available', async () => {
     const home = await addHome();
     const { listing, olderVersion } = reportedListingFixture();
