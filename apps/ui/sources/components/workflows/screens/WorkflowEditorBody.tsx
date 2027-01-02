@@ -21,6 +21,7 @@ import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneRe
 
 const selectWorkflowEditorRightPaneOpen = (scope: PaneScopeState | null) => scope?.right.isOpen === true;
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import { PaneMainHideButton } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import type { PaneHeaderLineSegment } from '@/components/appShell/panes/paneHeaderSlot';
 import { HEADER_BAND_HORIZONTAL_PADDING_PX, HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -2346,6 +2347,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 {duplicateButton}
                 {testRunBeside ? testRunButton : null}
                 {runNowButton}
+                <PaneMainHideButton />
             </View></RoundButtonSizeScope>
         ),
     };

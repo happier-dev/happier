@@ -2667,8 +2667,11 @@ describe('workflow editor body', () => {
         expect(host.props.destinationDetails).toBeNull();
         expect(screen.findHostByTestId('workflow-editor-flow-node-analyze')).toBeNull();
         expect(screen.findHostByTestId('workflow-editor-settings-pane')).toBeNull();
+        expect(screen.findHostByTestId('pane-main-hide')).toBeNull();
         await selectColumnTab('side', 'flow');
         expect(screen.findHostByTestId('workflow-editor-flow-node-analyze')).not.toBeNull();
+        // Something stands beside the editor now: its one band offers to hide the workflow.
+        expect(screen.findAllHostsByTestId('pane-main-hide')).toHaveLength(1);
         await screen.pressByTestIdAsync('workflow-editor-flow-node-analyze');
         expect(screen.findHostByTestId('workflow-editor-step-analyze-prompt')).not.toBeNull();
         expect(paneUiState.readAll()?.['workflow-editor']?.right.isOpen).toBe(true);
