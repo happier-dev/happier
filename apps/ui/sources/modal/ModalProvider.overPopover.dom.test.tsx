@@ -26,6 +26,7 @@ vi.mock('react-native-keyboard-controller', async () => {
 const { ModalProvider } = await import('./ModalProvider');
 const { Modal } = await import('./ModalManager');
 const { Popover } = await import('@/components/ui/popover/Popover');
+const { InputBrowseButton } = await import('@/components/ui/buttons/InputBrowseButton');
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 
@@ -70,6 +71,74 @@ it('puts a global modal opened from a retained popover above it and delivers poi
     } finally {
         await act(async () => root.unmount());
         measure.mockRestore();
+        container.remove();
+    }
+});
+
+it.each([false, true])('completes a stationary browse press through a popover move and cancels a drag (drag: %s)', async (drag) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 180, 40));
+    const { Dimensions } = await import('react-native');
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+    function FolderDialog() {
+        return <span data-testid="folder-dialog">Folders</span>;
+    }
+    function Harness({ anchorTop }: { anchorTop: number }) {
+        return <ModalProvider>
+            <Popover
+                open
+                anchor={{ kind: 'rect', rect: { left: 100, top: anchorTop, width: 180, height: 40 } }}
+                placement="bottom"
+                portal={{ web: { target: 'body' } }}
+                backdrop={false}
+                onRequestClose={() => {}}
+            >
+                {() => <InputBrowseButton testID="browse-folders" accessibilityLabel="Browse folders"
+                    onPress={() => { Modal.show({ component: FolderDialog }); }} />}
+            </Popover>
+        </ModalProvider>;
+    }
+    const pointer = (type: string, y: number) => Object.assign(
+        new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 120, clientY: y }),
+        { pointerId: 1, pointerType: 'mouse', isPrimary: true },
+    );
+    try {
+        await act(async () => root.render(<Harness anchorTop={100} />));
+        const browse = document.querySelector<HTMLElement>('[data-testid="browse-folders"]')!;
+        const panel = browse.closest<HTMLElement>('[id^="popover-"]')!;
+        const firstTop = Number.parseFloat(panel.style.top);
+        expect(firstTop).toBeGreaterThan(100);
+
+        // jsdom delegates layout and pointer capture to this platform boundary.
+        // An uncaptured release after the picker moves has a different hit target.
+        let captured = false;
+        Object.assign(browse, {
+            getBoundingClientRect: () => new DOMRect(100, Number.parseFloat(panel.style.top), 36, 36),
+            setPointerCapture: () => { captured = true; },
+            hasPointerCapture: () => captured,
+            releasePointerCapture: () => { captured = false; },
+        });
+        await act(async () => browse.dispatchEvent(pointer('pointerdown', firstTop + 18)));
+        await act(async () => root.render(<Harness anchorTop={180} />));
+        expect(Number.parseFloat(panel.style.top)).toBe(firstTop + 80);
+        await act(async () => {
+            if (drag) (captured ? browse : panel).dispatchEvent(pointer('pointermove', firstTop + 70));
+            const clickTarget = captured ? browse : panel;
+            const y = firstTop + (drag ? 70 : 18);
+            clickTarget.dispatchEvent(pointer('pointerup', y));
+            captured = false;
+            clickTarget.dispatchEvent(pointer('click', y));
+        });
+
+        const dialog = document.querySelector('[data-testid="folder-dialog"]');
+        if (drag) expect(dialog).toBeNull();
+        else expect(dialog).not.toBeNull();
+    } finally {
+        await act(async () => root.unmount());
+        measure.mockRestore();
+        viewport.mockRestore();
         container.remove();
     }
 });
