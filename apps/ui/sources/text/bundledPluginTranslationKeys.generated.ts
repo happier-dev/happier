@@ -2820,6 +2820,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.statement'
     | 'plugins.database.insights.statementGone'
     | 'plugins.database.insights.statementGoneLine'
+    | 'plugins.database.insights.statementTime'
     | 'plugins.database.insights.statements'
     | 'plugins.database.insights.table'
     | 'plugins.database.insights.tables'
@@ -2827,6 +2828,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.tablesDescription'
     | 'plugins.database.insights.tablesFailed'
     | 'plugins.database.insights.tablesOrder'
+    | 'plugins.database.insights.tellWhenSlow'
     | 'plugins.database.insights.title'
     | 'plugins.database.insights.topShare'
     | 'plugins.database.insights.topStatements'
@@ -5649,6 +5651,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.changedSinceEdit'
     | 'plugins.documentPreviews.officePage.checkAgain'
     | 'plugins.documentPreviews.officePage.clearSelection'
+    | 'plugins.documentPreviews.officePage.column'
+    | 'plugins.documentPreviews.officePage.columns'
     | 'plugins.documentPreviews.officePage.copied'
     | 'plugins.documentPreviews.officePage.copy'
     | 'plugins.documentPreviews.officePage.couldNotCheck'
@@ -5702,6 +5706,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.quickView'
     | 'plugins.documentPreviews.officePage.quote'
     | 'plugins.documentPreviews.officePage.restAsWas'
+    | 'plugins.documentPreviews.officePage.row'
+    | 'plugins.documentPreviews.officePage.rows'
     | 'plugins.documentPreviews.officePage.selection'
     | 'plugins.documentPreviews.officePage.slideNamed'
     | 'plugins.documentPreviews.officePage.stillOnSlide'
@@ -5715,6 +5721,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.undone'
     | 'plugins.documentPreviews.officePage.viewerSlow'
     | 'plugins.documentPreviews.officePage.was'
+    | 'plugins.documentPreviews.officePage.wholeSheet'
     | 'plugins.documentPreviews.officePage.wordsNotSaved'
     | 'plugins.documentPreviews.opening'
     | 'plugins.documentPreviews.partUnsupported'
@@ -15831,6 +15838,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.statement",
   "plugins.database.insights.statementGone",
   "plugins.database.insights.statementGoneLine",
+  "plugins.database.insights.statementTime",
   "plugins.database.insights.statements",
   "plugins.database.insights.table",
   "plugins.database.insights.tables",
@@ -15838,6 +15846,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.tablesDescription",
   "plugins.database.insights.tablesFailed",
   "plugins.database.insights.tablesOrder",
+  "plugins.database.insights.tellWhenSlow",
   "plugins.database.insights.title",
   "plugins.database.insights.topShare",
   "plugins.database.insights.topStatements",
@@ -18660,6 +18669,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.changedSinceEdit",
   "plugins.documentPreviews.officePage.checkAgain",
   "plugins.documentPreviews.officePage.clearSelection",
+  "plugins.documentPreviews.officePage.column",
+  "plugins.documentPreviews.officePage.columns",
   "plugins.documentPreviews.officePage.copied",
   "plugins.documentPreviews.officePage.copy",
   "plugins.documentPreviews.officePage.couldNotCheck",
@@ -18713,6 +18724,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.quickView",
   "plugins.documentPreviews.officePage.quote",
   "plugins.documentPreviews.officePage.restAsWas",
+  "plugins.documentPreviews.officePage.row",
+  "plugins.documentPreviews.officePage.rows",
   "plugins.documentPreviews.officePage.selection",
   "plugins.documentPreviews.officePage.slideNamed",
   "plugins.documentPreviews.officePage.stillOnSlide",
@@ -18726,6 +18739,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.undone",
   "plugins.documentPreviews.officePage.viewerSlow",
   "plugins.documentPreviews.officePage.was",
+  "plugins.documentPreviews.officePage.wholeSheet",
   "plugins.documentPreviews.officePage.wordsNotSaved",
   "plugins.documentPreviews.opening",
   "plugins.documentPreviews.partUnsupported",
