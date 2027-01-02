@@ -16,8 +16,8 @@ import { readExactHomeAccountSettings } from '../delivery/useExactHomeAccountSet
 import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { resolveActivityAttentionDeliveryPlan } from '../delivery/resolveActivityAttentionDeliveryPlan';
-import { consumeOtherLegActivityAlertPresentation, noteActivityAlertPresented } from './remoteAlerts/activityAlertPresentationNotes';
-import { REMOTE_ALERT_EVENT_KIND, type ActivityAlertEventKind } from './remoteAlerts/activityRemoteAlertRouting';
+import { consumeOtherLegActivityAlertPresentation, noteActivityAlertPresented, resolveUntimedActivityRequestPresentationIdentity } from './remoteAlerts/activityAlertPresentationNotes';
+import { REMOTE_ALERT_EVENT_KIND, resolveRemoteAlertUntimedRequestPresentationIdentity, type ActivityAlertEventKind } from './remoteAlerts/activityRemoteAlertRouting';
 import { resolveRemoteAlertForegroundPresentation } from './remoteAlerts/resolveRemoteAlertForegroundPresentation';
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import { resolveIncomingMachineRemoteAlert } from './remoteAlerts/machineRemoteAlertRouting';
@@ -35,6 +35,7 @@ type ForegroundNotificationArrival = Readonly<{
     accountId?: string;
     personalEvent?: ActivityAlertEventKind;
     eventIdentity?: string;
+    untimedRequestIdentity?: string;
     committedLocalId?: string;
 }>;
 
@@ -78,20 +79,19 @@ function resolveArrival(content: Readonly<{ data?: unknown; categoryIdentifier?:
     const committedLocalId = personalEvent === 'ready' ? readTrimmedString(record, 'activityEventLocalId') ?? undefined : undefined;
     const requestId = readTrimmedString(record, 'requestId');
     let eventIdentity: string | undefined;
+    let untimedRequestIdentity: string | undefined;
     if (parsedEvent.success) {
         eventIdentity = resolveActivityEventIdentityV2(parsedEvent.data);
+        untimedRequestIdentity = resolveRemoteAlertUntimedRequestPresentationIdentity(parsedEvent.data);
     } else if (requestId && (personalEvent === 'permission_required' || personalEvent === 'user_action_required')) {
-        const requestTurnId = TurnIdSchema.safeParse(record.turnId);
-        const requestCreatedAt = SessionQuestionRequestCreatedAtSchema.safeParse(record.requestCreatedAt);
-        eventIdentity = resolveActivityRequestEventIdentityV1(
-            requestId,
-            requestTurnId.success ? requestTurnId.data : undefined,
-            requestCreatedAt.success ? requestCreatedAt.data : undefined,
-        );
+        const turnId = TurnIdSchema.safeParse(record.turnId).data;
+        const requestCreatedAt = SessionQuestionRequestCreatedAtSchema.safeParse(record.requestCreatedAt).data;
+        eventIdentity = resolveActivityRequestEventIdentityV1(requestId, turnId, requestCreatedAt);
+        untimedRequestIdentity = resolveUntimedActivityRequestPresentationIdentity(requestId, turnId, requestCreatedAt);
     } else {
         eventIdentity = committedLocalId ? resolveActivityTranscriptLocalIdEventIdentityV1(committedLocalId) : undefined;
     }
-    const identity = { personalEvent, eventIdentity, committedLocalId };
+    const identity = { personalEvent, eventIdentity, untimedRequestIdentity, committedLocalId };
     const localServerId = readTrimmedString(record, 'serverId');
     if (localServerId) return { serverId: localServerId, sessionId, event, channel: 'local_notification', ...identity };
     const serverUrl = readTrimmedString(record, 'serverUrl');
@@ -172,6 +172,7 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
             channel: 'expo_push',
             personalEvent: target.event,
             eventIdentity: target.eventIdentity,
+            untimedRequestIdentity: target.untimedRequestIdentity,
         }
         : providerNotice ?? resolveArrival(params.content);
     if (!arrival) return 'off';
@@ -224,6 +225,7 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
             accountId: resolution.scope.accountId,
             event: arrival.personalEvent,
             identity: arrival.eventIdentity,
+            untimedRequestIdentity: arrival.untimedRequestIdentity,
             committedLocalId: arrival.committedLocalId,
             source: target ? 'home_remote_alert' as const
                 : arrival.channel === 'local_notification' ? 'local_notification' as const : 'rich_push' as const,

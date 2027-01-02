@@ -1,5 +1,5 @@
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { resolveActivityTranscriptLocalIdEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
+import { resolveActivityRequestEventIdentityV1, resolveActivityTranscriptLocalIdEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 
 import type { ActivityAlertEventKind } from './activityRemoteAlertRouting';
 
@@ -15,7 +15,8 @@ import type { ActivityAlertEventKind } from './activityRemoteAlertRouting';
  *
  * A note exists only for a canonical committed-event identity and suppresses at
  * most one alert from the *other* leg. A ready message's existing localId and
- * committed sequence may name the same note; consumption retires both.
+ * committed sequence may name the same note. A timed request also has an alias
+ * for an untimed alert for that request and turn. Consumption retires both keys.
  * Identityless state observations are
  * deliberately never recorded or consumed: they must re-run current
  * eligibility and policy instead of being conflated by Session/category.
@@ -23,7 +24,11 @@ import type { ActivityAlertEventKind } from './activityRemoteAlertRouting';
 export type ActivityAlertPresentationSource = 'home_remote_alert' | 'rich_push' | 'local_notification';
 
 type PresentationNoteKeys = readonly [string] | readonly [string, string];
-type PresentationNote = Readonly<{ source: ActivityAlertPresentationSource; keys: PresentationNoteKeys }>;
+type PresentationNote = Readonly<{
+    source: ActivityAlertPresentationSource;
+    keys: PresentationNoteKeys;
+    untimedRequestKey?: string;
+}>;
 
 const notes = new Map<string, PresentationNote>();
 
@@ -38,11 +43,25 @@ type PresentationIdentity = Readonly<{
     identity: string;
     /** The same ready message's existing transport identity, not a new event id. */
     committedLocalId?: string;
+    untimedRequestIdentity?: string;
     source: ActivityAlertPresentationSource;
 }>;
 
+export function resolveUntimedActivityRequestPresentationIdentity(
+    requestId: string,
+    turnId?: string,
+    requestCreatedAt?: number,
+): string | undefined {
+    return turnId && requestCreatedAt !== undefined
+        ? resolveActivityRequestEventIdentityV1(requestId, turnId)
+        : undefined;
+}
+
 function noteKeys(params: PresentationIdentity): PresentationNoteKeys {
     const key = noteKey(params.address, params.accountId, params.event, params.identity);
+    if (params.untimedRequestIdentity) {
+        return [key, noteKey(params.address, params.accountId, params.event, params.untimedRequestIdentity)];
+    }
     if (params.event !== 'ready' || !params.committedLocalId) return [key];
     const localKey = noteKey(params.address, params.accountId, params.event, resolveActivityTranscriptLocalIdEventIdentityV1(params.committedLocalId));
     return key === localKey ? [key] : [key, localKey];
@@ -62,21 +81,25 @@ export function noteActivityAlertPresented(params: PresentationIdentity): void {
     const keys = noteKeys(params);
     for (const key of keys) {
         const existing = notes.get(key);
-        if (existing) removeNote(existing);
+        // Replacing a request alias leaves the older exact occurrence matchable.
+        if (existing && existing.untimedRequestKey !== key) removeNote(existing);
     }
-    const note = { source: params.source, keys };
+    const note = { source: params.source, keys, untimedRequestKey: params.untimedRequestIdentity ? keys[1] : undefined };
     for (const key of keys) notes.set(key, note);
 }
 
 /**
- * True when the other leg already showed this device an alert for this exact
- * event. The note is consumed, so it can never suppress a second time.
+ * True when the other leg showed the same event, allowing an untimed request
+ * to match a timed occurrence in the same turn. A note suppresses only once.
  */
 export function consumeOtherLegActivityAlertPresentation(params: PresentationIdentity): boolean {
     if (!params.identity || !params.accountId) return false;
-    for (const key of noteKeys(params)) {
+    const keys = noteKeys(params);
+    for (const key of keys) {
         const note = notes.get(key);
         if (!note || note.source === params.source) continue;
+        // Two timed arrivals may match only by their exact keys.
+        if (params.untimedRequestIdentity && key === keys[1] && note.untimedRequestKey) continue;
         removeNote(note);
         return true;
     }

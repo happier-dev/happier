@@ -756,9 +756,17 @@ describe('ActivityLocalNotificationRuntime', () => {
         await act(async () => { screen.tree.unmount(); });
     });
 
-    it.each(['Home question', 'rich question', 'rich permission'] as const)(
-        'presents a replacement within the same turn once after a %s alert in either order',
-        async transport => {
+    it.each([
+        { transport: 'Home question', scenario: 'keeps distinct timed replacements' },
+        { transport: 'rich question', scenario: 'keeps distinct timed replacements' },
+        { transport: 'rich permission', scenario: 'keeps distinct timed replacements' },
+        { transport: 'Home permission', scenario: 'suppresses a timed local duplicate after an untimed remote alert' },
+        { transport: 'Home permission', scenario: 'suppresses an untimed remote duplicate after a timed local alert' },
+        { transport: 'Home question', scenario: 'suppresses a timed local duplicate after an untimed remote alert' },
+        { transport: 'Home question', scenario: 'suppresses an untimed remote duplicate after a timed local alert' },
+    ] as const)(
+        '$transport $scenario',
+        async ({ transport, scenario }) => {
             await setActiveAccountSettings({ attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full' } });
             const { buildAgentRequestNotificationContent } = await import('@happier-dev/protocol/activity/agentRequestNotificationContent');
             const { resolveActivityRemoteAlertEventForPersonalEventV2 } = await import('@happier-dev/protocol/push/activityRemoteAlert');
@@ -769,16 +777,19 @@ describe('ActivityLocalNotificationRuntime', () => {
             const { notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
             const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
             const address = { serverId: 'srv_home_a', sessionId: 'session-1' };
-            const requestKind = transport === 'rich permission' ? 'permission' : 'user_action';
+            const requestKind = transport.endsWith('permission') ? 'permission' : 'user_action';
             const requestId = 'reused-request';
             const turnId = 'same-turn';
             const arrival = (content: Parameters<typeof resolveForegroundNotificationBehavior>[0]['content']) =>
                 resolveForegroundNotificationBehavior({ content, localSettings: localSettingsParse(localSettingsValue),
                     now: new Date('2026-09-26T12:00:00Z'), isSessionVisible: () => false });
-            const remote = (requestCreatedAt?: number) => transport === 'Home question'
+            const remote = (requestCreatedAt?: number) => transport.startsWith('Home')
                 ? arrival({ data: {
                     type: 'activity_alert', v: 2, ...address, accountId: 'account-a',
-                    event: resolveActivityRemoteAlertEventForPersonalEventV2('user_action_required', undefined, turnId, requestId, requestCreatedAt),
+                    event: resolveActivityRemoteAlertEventForPersonalEventV2(
+                        requestKind === 'permission' ? 'permission_required' : 'user_action_required',
+                        undefined, turnId, requestId, requestCreatedAt,
+                    ),
                     previewBehavior: 'title_only',
                 } })
                 : arrival({
@@ -801,6 +812,16 @@ describe('ActivityLocalNotificationRuntime', () => {
 
             try {
                 resetActivityAlertPresentationNotesForTests();
+                if (scenario === 'suppresses a timed local duplicate after an untimed remote alert') {
+                    await expect(remote()).resolves.toBe('full');
+                    await expect(local(10)).resolves.toBe('off');
+                    return;
+                }
+                if (scenario === 'suppresses an untimed remote duplicate after a timed local alert') {
+                    await expect(local(10)).resolves.toBe('full');
+                    await expect(remote()).resolves.toBe('off');
+                    return;
+                }
                 await expect(remote(10)).resolves.toBe('full');
                 await expect(local(20)).resolves.toBe('full');
                 await expect(remote(20)).resolves.toBe('off');
@@ -809,6 +830,12 @@ describe('ActivityLocalNotificationRuntime', () => {
                 await expect(local(30)).resolves.toBe('full');
                 await expect(remote(40)).resolves.toBe('full');
                 await expect(local(40)).resolves.toBe('off');
+
+                resetActivityAlertPresentationNotesForTests();
+                await expect(remote(50)).resolves.toBe('full');
+                await expect(remote(60)).resolves.toBe('full');
+                await expect(local(50)).resolves.toBe('off');
+                await expect(local(60)).resolves.toBe('off');
 
                 resetActivityAlertPresentationNotesForTests();
                 await expect(remote()).resolves.toBe('full');

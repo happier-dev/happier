@@ -56,6 +56,7 @@ import { syncSessionChangedBackgroundWakeTaskRegistration } from '../backgroundW
 import {
     consumeOtherLegActivityAlertPresentation,
     noteActivityAlertPresented,
+    resolveUntimedActivityRequestPresentationIdentity,
 } from '../remoteAlerts/activityAlertPresentationNotes';
 import { buildActivityLocalNotificationContent } from '../buildActivityLocalNotificationContent';
 import { sendExpoLocalNotification } from '../channels/sendExpoLocalNotification';
@@ -357,6 +358,9 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
             }
 
             const eventIdentity = resolveLocalNotificationEventIdentity(event);
+            const untimedRequestIdentity = event.kind === 'agent-request'
+                ? resolveUntimedActivityRequestPresentationIdentity(event.requestId, event.turnId, event.requestCreatedAt)
+                : undefined;
             const accountId = scope.accountId;
             const committedSequence = 'committedSequence' in event ? event.committedSequence : undefined;
             if (event.kind === 'ready' && committedSequence) {
@@ -374,6 +378,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                 accountId,
                 event: event.event,
                 identity: eventIdentity,
+                untimedRequestIdentity,
                 committedLocalId: event.kind === 'ready' ? event.committedLocalId : undefined,
                 source: 'local_notification',
             })) {
@@ -447,6 +452,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                         accountId,
                         event: event.event,
                         identity: eventIdentity,
+                        untimedRequestIdentity,
                         committedLocalId: event.kind === 'ready' ? event.committedLocalId : undefined,
                         source: 'local_notification',
                     });

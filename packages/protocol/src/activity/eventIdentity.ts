@@ -51,7 +51,8 @@ export function resolveActivityStalledEventIdentityV1(occurrence: Readonly<{ tur
  * Stable identity for a committed Agent request (permission or user action).
  *
  * The bound turn and creation time distinguish successive uses of a request id.
- * An arrival missing one of those facts only matches the same legacy identity.
+ * If creation time is missing, this returns the request-and-turn identity.
+ * Presentation consumers can use that identity to correlate an untimed alert.
  */
 export function resolveActivityRequestEventIdentityV1(requestId: string, turnId?: string, requestCreatedAt?: number): string {
   if (!turnId) return `request:${requestId}`;
