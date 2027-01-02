@@ -118,8 +118,12 @@ it('draws what came back among the Results, only for somebody who may open it, a
     await screen.unmount();
 });
 
-it.each([{ accountId: 'alice', access: 'admin' }, { accountId: 'bob', access: 'view' }] as const)(
-    'names the Team that owns a method with $access access', async ({ accountId, access }) => {
+it.each([
+    { accountId: 'alice', access: 'admin', state: 'waiting_for_review' },
+    { accountId: 'bob', access: 'view', state: 'waiting_for_review' },
+    { accountId: 'bob', access: 'view', state: 'running' },
+] as const)(
+    'names the Team and shows the last Run with $access access when the Run is $state', async ({ accountId, access, state }) => {
         const definitionId = '11111111-1111-4111-8111-111111112943';
         const title = 'Team arrival summary';
         const { definitions } = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
@@ -128,12 +132,12 @@ it.each([{ accountId: 'alice', access: 'admin' }, { accountId: 'bob', access: 'v
             contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
         }] });
         const recent = createWorkflowRunRecentSummaryFixture({
-            state: 'waiting_for_review', workflowCustodyState: 'settled', invocationAttentionRequired: true, attentionRequired: true,
+            state, workflowCustodyState: 'pending', invocationAttentionRequired: true, attentionRequired: access === 'admin',
         });
         const at = '2026-12-31T12:00:00.000Z';
         const summaries = WorkflowRunSourceSummariesResultV1Schema.parse({
             summaries: [{ sourceArtifactId: definitionId, lastRun: { ...recent, canEdit: access === 'admin', createdAt: at, startedAt: at, finishedAt: null },
-                recent: [recent], needsYouCount: 1, needsYouRunId: recent.runId }],
+                recent: [recent], needsYouCount: Number(access === 'admin'), needsYouRunId: access === 'admin' ? recent.runId : null }],
             remainingSourceArtifactIds: [],
         });
         const otherTeams = Array.from({ length: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 }, (_, index) =>

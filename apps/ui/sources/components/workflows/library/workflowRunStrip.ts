@@ -2,7 +2,7 @@ import type { WorkflowRunSourceSummariesResultV1 } from '@happier-dev/protocol/w
 
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { isWorkflowRunReviewWait, readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { describeWorkflowTestOutcome } from '@/components/workflows/run/workflowSuiteResult';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
@@ -38,8 +38,7 @@ export function readWorkflowLibraryActiveRunState(summary: Pick<SummaryInput, 'r
     let waiting = false;
     for (const run of summary?.recent ?? []) {
         if (run.state === 'queued') queued = true;
-        else if (run.attentionRequired === false && (run.state === 'waiting_for_review'
-            || (run.state === 'running' && run.invocationAttentionRequired === true))) waiting = true;
+        else if (isWorkflowRunReviewWait(run)) waiting = true;
         else if (resolveWorkStatusTone({
             kind: 'workflow_run', facts: { state: run.state, workflowCustodyState: run.workflowCustodyState, word: '' },
         }).bucket === 'working') return 'running';

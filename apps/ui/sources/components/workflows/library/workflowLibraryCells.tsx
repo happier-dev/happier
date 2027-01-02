@@ -19,6 +19,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
+import { workflowRunWaitingWord } from '@/components/work/status/workflowWorkStatusFacts';
 
 import {
   readWorkflowStartMarks,
@@ -52,7 +53,7 @@ export function readWorkflowLibraryStateWord(state: WorkflowLibraryRowState): st
     case 'needsYou': return t('workflows.destination.sections.needsYou');
     case 'running': return t('workflows.destination.sections.running');
     case 'queued': return t('workflows.runState.queued');
-    case 'waiting': return t('workStatus.words.waiting');
+    case 'waiting': return workflowRunWaitingWord();
     case 'off': return t('workflows.destination.off');
     case 'unavailable': return t('common.unavailable');
     case null: return null;

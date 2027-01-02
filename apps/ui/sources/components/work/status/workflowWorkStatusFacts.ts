@@ -48,6 +48,18 @@ export function workflowRunEndShowsFailedSteps(state: WorkflowRunSummaryV1['stat
     return state === 'succeeded' || state === 'skipped';
 }
 
+export function isWorkflowRunReviewWait(
+    summary: WorkflowRunWorkStatusSummary,
+    inAttentionWindow = summary.attentionRequired,
+): boolean {
+    return inAttentionWindow === false && (summary.state === 'waiting_for_review'
+        || (summary.state === 'running' && summary.invocationAttentionRequired === true));
+}
+
+export function workflowRunWaitingWord(): string {
+    return t('workStatus.words.waiting');
+}
+
 /** Normalize already-admitted Run facts; failure identity and attention stay with the Run owner. */
 export function readWorkflowRunWorkStatusFacts(
     summary: WorkflowRunWorkStatusSummary,
@@ -81,7 +93,7 @@ export function readWorkflowRunWorkStatusFacts(
         word: context.word ?? (isSkippedScheduleDate(summary) ? t('workflows.runState.skipped') : undefined) ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
-            // Parked outside the attention window, a date ends the wait and nobody is asked; a full computer may have a name this person can't read.
-            ?? (state === 'waiting_for_review' || (state === 'running' && summary.startWaitReason) ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
+            ?? (isWorkflowRunReviewWait(summary, inAttentionWindow) || (state === 'running' && summary.startWaitReason)
+                ? workflowRunWaitingWord() : t(`workflows.runState.${state}`)),
     };
 }

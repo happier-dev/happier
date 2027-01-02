@@ -3,6 +3,7 @@ import * as React from 'react';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
+import { workflowRunWaitingWord } from '@/components/work/status/workflowWorkStatusFacts';
 
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
 import { readWorkflowLibraryActiveRunState } from '../library/workflowRunStrip';
@@ -33,7 +34,7 @@ export function WorkflowWhenItRunsCard(
   const runs = useWorkflowLibrarySummaries(workflowDefinitionId === undefined ? [] : [workflowDefinitionId]);
   const active = readWorkflowLibraryActiveRunState(workflowDefinitionId === undefined ? undefined : runs.summaries?.get(workflowDefinitionId));
   const activity = active === 'waiting'
-    ? t('workStatus.words.waiting')
+    ? workflowRunWaitingWord()
     : active === null ? null : t(`workflows.runState.${active}`);
   return (
     // How and where it runs always follows, so the spine runs on to its mark.
