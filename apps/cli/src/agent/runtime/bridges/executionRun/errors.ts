@@ -241,7 +241,8 @@ function readExecutionRunFailureCause(
       ? error.failureCause : undefined).data
     ?? providerError?.failureCause
     ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined)
-    ?? workspaceRefusal;
+    ?? (nativeCause?.phase === 'dispatch' && 'errorCode' in nativeCause
+      && nativeCause.errorCode === 'credential_scope_denied' ? nativeCause : workspaceRefusal);
 }
 
 export function readTeamCredentialRefusal(error: unknown) {
@@ -316,7 +317,8 @@ export function projectExecutionRunError(
   } : cause;
   const failureCause = withExecutionRunFailureRequestId(publicCause, context?.requestId);
   const refusedTool = readExecutionRunRefusedTool(error);
-  const ownCode = readExecutionRunErrorCode(error) ?? 'execution_run_failed';
+  const ownCode = cause?.phase === 'dispatch' && 'errorCode' in cause && cause.errorCode === 'credential_scope_denied'
+    ? cause.errorCode : readExecutionRunErrorCode(error) ?? 'execution_run_failed';
   // The Agent's own missing sign-in shares its code with a Provider's missing credential; a Session names it apart too.
   const code = ownCode === 'provider_endpoint_auth_required' && runtimeIssueV1?.source === 'auth_error'
     ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : ownCode;

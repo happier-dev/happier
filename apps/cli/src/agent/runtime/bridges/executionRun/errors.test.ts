@@ -29,6 +29,22 @@ describe('Run startup failure redaction', () => {
             .toMatchObject({ code: 'claude_sdk_stream_error', failureCause });
     });
 
+    it('keeps a native dispatch refusal on the Run read', () => {
+        const failureCause = { phase: 'dispatch', errorClass: 'Error' as const, errorCode: 'credential_scope_denied',
+            httpStatus: null };
+        const pluginError = new PluginError({ code: 'credential_scope_denied', failureCause });
+        const failure = createRuntimeTurnFailureAlreadySurfacedError({
+            message: 'Provider stream failed',
+            event: { kind: 'turn-failed', sessionId: 'run', turnId: 'turn', sequence: 1, emittedAtMs: 1,
+                diagnostic: { code: 'claude_sdk_stream_error', severity: 'error', message: 'Provider stream failed',
+                    details: { failureCause: projectSessionRuntimeFailureCause(pluginError, 'turn', 'agent.turn')! } } },
+        });
+        expect(ExecutionRunErrorSchema.parse(projectExecutionRunError(sanitizeExecutionRunError(failure, value => value))))
+            .toMatchObject({ code: 'credential_scope_denied', failureCause, runtimeIssueV1: {
+                failureCause: { actionCause: failureCause },
+            } });
+    });
+
     it('shows the HTTP 404 from a Codex turn on the public Run result', () => {
         const failure = createCodexAppServerTurnFailure({
             providerConnectionId: 'pc_fixture',
