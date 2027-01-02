@@ -632,6 +632,7 @@ function createRuntimeOperations(params: Readonly<{
   cancelBlockingExtensionUiRequests: () => Promise<void>;
   adoptsHeldAgent?: boolean;
   isTerminalConnected?: () => boolean;
+  prepareRemoteInput?: () => Promise<void>;
 }>): RuntimeOperationsWithRecordHandler {
   const runtimeEventProjector = createPiRuntimeEventProjector(
     type => params.logger.debug('Unread Pi RPC event', { type }),
@@ -1548,12 +1549,16 @@ function createRuntimeOperations(params: Readonly<{
     hasActiveInput: () => activeTurn !== null || pendingPromptAdmission !== null,
     async updateSessionRuntimeConfig(update): Promise<readonly string[]> {
       const changed: string[] = [];
-      const modelId = readString(update.model.value);
+      const requestedModel = readString(update.model.value);
       // Without a choice Pi stays on the model it opened with: its own default, or the last one it was given.
-      if (modelId && modelId !== 'default') {
-        if (params.providerModelId && modelId !== params.providerModelId) {
-          throw new Error('Pi model selection does not match the Session Provider binding');
-        }
+      const modelId = requestedModel === 'default' ? null : requestedModel;
+      if (modelId && params.providerModelId && modelId !== params.providerModelId) {
+        throw new Error('Pi model selection does not match the Session Provider binding');
+      }
+      const reasoning = update.options.reasoning_effort ?? update.options.piThinkingLevel;
+      const level = normalizePiThinkingLevel(reasoning?.value);
+      if (modelId || level) await params.prepareRemoteInput?.();
+      if (modelId) {
         const selection = modelId === params.providerModelId
           ? { provider: PI_PROVIDER_ID, modelId }
           : parsePiModelId(modelId);
@@ -1563,8 +1568,6 @@ function createRuntimeOperations(params: Readonly<{
         }, 30_000);
         changed.push('model');
       }
-      const reasoning = update.options.reasoning_effort ?? update.options.piThinkingLevel;
-      const level = normalizePiThinkingLevel(reasoning?.value);
       if (level) {
         await params.rpc.send({ type: 'set_thinking_level', level }, 30_000);
         changed.push('options');
@@ -2400,6 +2403,7 @@ async function createPiConversationRuntimeOperations(
       readResult: () => nativeTurnForkResult,
     } } : {}),
     adoptsHeldAgent: params.adoptsHeldAgent === true,
+    ...(params.nativeTerminal ? { prepareRemoteInput } : {}),
     providerModelId: params.providerModelId,
     nativeModelServices: params.nativeModelServices,
     mcpServerNames: params.mcpServerNames,

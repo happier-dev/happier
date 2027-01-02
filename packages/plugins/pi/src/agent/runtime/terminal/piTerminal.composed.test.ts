@@ -327,6 +327,15 @@ it.skipIf(process.platform === 'win32').each([
       expect(prompts).toEqual(['First terminal turn', 'Terminal after bridge loss']);
       await first.quit();
 
+      if (bound) {
+        // The host applies the conversation's model and effort before it delivers a new prompt.
+        await expect(runtime.updateConfiguration!({
+          mode: { value: null, updatedAtMs: 1 },
+          model: { value: 'fixture', updatedAtMs: 1 },
+          permissionIntent: { value: null, updatedAtMs: 1 },
+          options: { reasoning_effort: { value: 'minimal', updatedAtMs: 1 } },
+        })).resolves.toMatchObject({ status: 'applied', changed: ['model', 'options'] });
+      }
       expect(await send()).toMatchObject({ status: 'admitted' });
       await vi.waitFor(async () => expect(await readMessages()).toContain('Answer 3'), { timeout: 8_000 });
       await vi.waitFor(() => {
