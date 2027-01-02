@@ -12,6 +12,7 @@ class MockBrowserRecordDatabaseOpenError extends Error {
 /** IndexedDB boundary fixture; keeps the synchronous transactional update contract. */
 export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModule {
     const records = new Map<string, string>();
+    const clearListeners = new Set<() => void>();
     const updateBrowserRecords: BrowserRecordStorageModule['updateBrowserRecords'] = async (keys, update) => {
         const next = update(new Map(keys.map((key) => [key, records.get(key)])));
         if (next.deletePrefix !== undefined) {
@@ -51,7 +52,14 @@ export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModu
         deleteBrowserRecordsByPrefix: (prefix) => deleteBrowserRecordsWhere(key => key.startsWith(prefix)),
         deleteBrowserRecordsWhere,
         listBrowserRecords: async (prefix) => new Map([...records].filter(([key]) => key.startsWith(prefix))),
-        clearBrowserRecords: async () => { records.clear(); },
+        clearBrowserRecords: async () => {
+            records.clear();
+            for (const listener of clearListeners) listener();
+        },
+        onBrowserRecordsCleared: (listener) => {
+            clearListeners.add(listener);
+            return () => { clearListeners.delete(listener); };
+        },
         clearEmbedBrowserRecords: () => { records.clear(); },
     };
 }
