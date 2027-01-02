@@ -66,12 +66,12 @@ export const preservesLocalizedFunctionReturn: Equal<ReturnType<typeof zhHans.ne
             exclude: [],
         };
         writeFileSync(join(fixture, 'tsconfig.json'), JSON.stringify(config));
-        const run = () => new Promise<{ status: number | null; output: string }>((done, reject) => {
+        const run = (cwd = repoRoot) => new Promise<{ status: number | null; output: string }>((done, reject) => {
             compilerOutput = '';
             const child = spawn(process.execPath, [
                 join(repoRoot, 'scripts/workspaces/runTypeScriptCli.mjs'),
                 '--project', join(fixture, 'tsconfig.json'), '--pretty', 'false',
-            ], { cwd: repoRoot, env: { ...process.env, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' }, stdio: ['ignore', 'pipe', 'pipe'] });
+            ], { cwd, env: { ...process.env, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' }, stdio: ['ignore', 'pipe', 'pipe'] });
             children.add(child);
             child.stdout.on('data', chunk => { compilerOutput += String(chunk); });
             child.stderr.on('data', chunk => { compilerOutput += String(chunk); });
@@ -127,7 +127,9 @@ ca.common.cancel = 'changed';
 const { common, ...missingNamespace } = ca;
 export const invalidStructure: TranslationStructure = missingNamespace;
 `);
-        const rejected = await run();
+        // The external consumer uses only emitted files. Run it from its own cwd
+        // so the expected failure does not trigger a workspace dependency inspection.
+        const rejected = await run(fixture);
         expect(rejected.status).not.toBe(0);
         expect(rejected.output.match(/consumer\.ts.*TS2322/gu), rejected.output).toHaveLength(6);
         expect(rejected.output.match(/consumer\.ts.*TS2540/gu), rejected.output).toHaveLength(1);
