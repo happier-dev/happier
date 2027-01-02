@@ -7,6 +7,7 @@ import { persistTargetActionReceipt, settleTargetActionExecution } from './targe
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { afterEach, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
@@ -58,7 +59,9 @@ it.each([
   if (custody === 'absent') {
     const { approvalInputCustody: _liveOnly, ...durableIntent } = intent;
     await seed(durableIntent);
-    stored = TargetActionApprovalRequestV1Schema.parse({ ...stored, approvalInputCustody: 'live_only', status,
+    const request = await read();
+    if (!request) throw new Error('Missing approval Artifact');
+    stored = TargetActionApprovalRequestV1Schema.parse({ ...request, approvalInputCustody: 'live_only', status,
       ...(status === 'approved' ? { decision: { kind: 'approve', decidedAtMs: Date.now() } } : {}) });
   }
   const pending = custody === 'present' ? adapter(intent) : null;
@@ -91,7 +94,7 @@ it.each([
 });
 
 
-it.each(['opened', 'spawnRefused', 'privateResult'] as const)('retains the live Agent Account Action $0 outcome in its approval receipt', async outcome => {
+it.each(['opened', 'spawnRefused', 'privateResult', 'outcomeUnknown'] as const)('retains the live Agent Account Action $0 outcome in its approval receipt', async outcome => {
   const artifactId = 'agent-account-action';
   const input: Record<string, string> = outcome === 'privateResult' ? { privateOperand: 'private-value' } : {};
   const secretInputPaths = outcome === 'privateResult' ? ['privateOperand'] : [];
@@ -106,6 +109,8 @@ it.each(['opened', 'spawnRefused', 'privateResult'] as const)('retains the live 
     details: { requestId: 'nested-spawn-request' },
     failureCause: { phase: 'session.spawn_new', errorClass: 'RpcError', errorCode: 'permission_denied', httpStatus: 403 } } as const;
   let stored: TargetActionApprovalRequestV1 | undefined;
+  const uncertain = { code: 'action_outcome_unknown', effectAttempted: true, retryable: false,
+    message: 'Couldn’t check whether the change is in the file.' } as const;
   let claim: TargetActionApprovalRequestV1 | undefined;
   let ready!: () => void;
   const waiting = new Promise<void>(resolve => { ready = resolve; });
@@ -135,6 +140,7 @@ it.each(['opened', 'spawnRefused', 'privateResult'] as const)('retains the live 
     requestCurrentIntent: request => requestCurrentIntent({ ...request, approvalInputCustody: 'live_only' }),
     invoke: async () => {
       if (outcome === 'spawnRefused') throw new PluginError(refusal);
+      if (outcome === 'outcomeUnknown') throw new PluginError(uncertain);
       return { status: 'executed', value: result };
     },
   });
@@ -144,6 +150,22 @@ it.each(['opened', 'spawnRefused', 'privateResult'] as const)('retains the live 
     targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) });
   await inbox.execute('approval.request.decide', { artifactId, decision: 'approve' },
     { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
+  if (outcome === 'outcomeUnknown') {
+    expect(await pending).toMatchObject({
+      status: 'failed', code: uncertain.code, message: uncertain.message, retryable: false, data: { effectAttempted: true },
+    });
+    const retained = { ok: false as const, effectAttempted: true, errorCode: 'approval_execution_outcome_unknown',
+      error: 'approval_execution_outcome_unknown' };
+    expect(stored).toMatchObject({ status: 'outcome_unknown', execution: retained });
+    let replay: TargetActionApprovalRequestV1 | undefined;
+    await settleTargetActionExecution({
+      request: claim!, result: { ...retained, errorCode: uncertain.code, error: uncertain.message },
+      operationCredentialUses: [], executedAtMs: stored!.updatedAtMs,
+      persist: async request => { replay = TargetActionApprovalRequestV1Schema.parse(request); return null; },
+    });
+    expect(replay).toMatchObject({ status: 'outcome_unknown', execution: retained });
+    return;
+  }
   if (outcome !== 'spawnRefused') {
     expect(await pending).toMatchObject({ status: 'executed', value: result });
   } else {
@@ -210,7 +232,7 @@ it.each([
       await persistTargetActionReceipt({ request, execution: receipt.execution, executedAtMs: 3,
         write: async next => { stored = TargetActionApprovalRequestV1Schema.parse(next); return true; } });
     } }),
-    invoke: async () => ({ status: 'executed', value }),
+    invoke: async () => ({ status: 'executed', value: StrictJsonValueSchema.parse(value) }),
   });
   // The Agent keeps the exact result; the person's record says that the change did not land.
   await expect(executor.execute({ pluginId: 'happier.database', localId: 'edits/apply', input, surface: 'agent' }))

@@ -7,12 +7,13 @@ import { isOfficeRefusal } from '../refusal.js';
 
 /** Why a picture or its description isn't in the file: Happier's own sentence, or the page's words for it. */
 export type PictureProblem = Readonly<{ words: string }>
-    | Readonly<{ copy: 'officePage.pictureKind' | 'officePage.pictureNotTaken' | 'officePage.notSentYet' | 'typing.unreachable' | 'typing.notSaved' }>;
+    | Readonly<{ copy: 'officePage.pictureKind' | 'officePage.pictureNotTaken' | 'officePage.notSentYet' | 'officePage.couldNotCheck' | 'typing.unreachable' | 'typing.notSaved' }>;
 
 export function pictureProblem(error: unknown): PictureProblem {
     const code = documentFailureCode(error, '');
     if (code === 'office_pptx_image_kind') return { copy: 'officePage.pictureKind' };
     if (isPptxPictureRefusal(code)) return { copy: 'officePage.pictureNotTaken' };
+    if (code === 'action_outcome_unknown') return { copy: 'officePage.couldNotCheck' };
     // Happier says what is wrong in the person's language, for example which computer is offline.
     if (isPluginError(error) && error.message.trim() && error.message !== code && !isOfficeRefusal(code)) {
         return { words: projectPluginFailureText(new Error(error.message)) };

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/plugin-sdk/protocol';
+import english from '../i18n/en.json' with { type: 'json' };
 import type { OfficeChange } from './contracts.js';
 
 function completed<T>(result: T | ActionApprovalRequestCreatedResult): T {
@@ -88,6 +89,15 @@ export async function updateWordArtifact(
             pending = false;
             return { bytes, mime, ...readArtifactBodyEditionFactsV1(edition) };
         } },
+    }).catch((error: unknown) => {
+        // For a failed artifact.update, the host sets this flag when the Home write is still ambiguous.
+        if (!isPluginError(error) || error.data.effectAttempted !== true) throw error;
+        throw new PluginError({
+            ...error.data,
+            code: 'action_outcome_unknown',
+            message: english['plugins.documentPreviews.officePage.couldNotCheck'],
+            retryable: false,
+        }, { cause: error });
     }));
     return String(saved.revision.bodyVersion);
 }

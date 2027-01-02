@@ -6,17 +6,27 @@ import { join } from 'node:path';
 
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { ArtifactBlobWriteV1Schema, type ArtifactBlobReadResponseV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { expect, onTestFinished, test } from 'vitest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { createTargetActionExecutor } from '@/plugins/runtime/invocation/actionExecutor';
+import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createCliArtifactActions } from '@/session/actions/artifactActions';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { activate, manifest } from '../../../../../packages/plugins/document-previews/src/manifest';
-import { OFFICE_ACTION_IDS } from '../../../../../packages/plugins/document-previews/src/office/officeActionIds';
+import officeEnglish from '../../../../../packages/plugins/document-previews/src/i18n/en.json' with { type: 'json' };
+import { officeActions } from '../../../../../packages/plugins/document-previews/src/office/actions';
+import { OFFICE_ACTION_IDS, officeActionName } from '../../../../../packages/plugins/document-previews/src/office/officeActionIds';
 import { createAccountArtifactStore } from './accountArtifactStore';
 import { readCarrierMutation } from './accountArtifactStore.testkit';
 
@@ -31,8 +41,8 @@ test.each([
     { mode: 'cut then forbidden', code: 'update_failed', attempted: true, review: 'prepared', writes: 2 },
     { mode: 'stored then database unavailable', code: 'database_connection_unavailable', attempted: true, review: 'prepared', writes: 8 },
     { mode: 'server error', code: 'update_failed', attempted: true, review: 'original', writes: 8 },
-    { mode: 'refusal', code: 'update_failed', attempted: false, review: null, writes: 1 },
-    { mode: 'first conflict', code: 'version_mismatch', attempted: false, review: null, writes: 1 },
+    { mode: 'refusal', code: 'update_failed', message: 'artifact_update_failed', attempted: false, review: null, writes: 1 },
+    { mode: 'first conflict', code: 'version_mismatch', message: 'artifact_version_mismatch', attempted: false, review: null, writes: 1 },
 ])('reopens the kept file after $mode from the Home', async scenario => {
     const directory = await mkdtemp(join(tmpdir(), 'office-home-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
@@ -151,13 +161,80 @@ test.each([
         const address = { v: 1, source, sha256: digest(original), place, label: 'Picture' };
         const target = await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address }, person) as { operationPlace: { picture: string } };
         expect(target.operationPlace.picture).toBeTruthy();
-        const failure = await kit.invokeAction(OFFICE_ACTION_IDS.edit, { address, changeId, operations: [{
+        const input = { address, changeId, operations: [{
             kind: 'replacePicture', place: { format: place.format, slideNumber: 1, shapeId: place.shapeId, picture: target.operationPlace.picture },
             image: { kind: 'sent', base64: image.toString('base64') },
-        }] }, person).catch((error: unknown) => error);
-        expect.soft(failure).toMatchObject({ code: scenario.code });
-        if (scenario.attempted) expect.soft(failure).toHaveProperty('data.effectAttempted', true);
-        else expect.soft(failure).not.toHaveProperty('data.effectAttempted', true);
+        }] };
+        const approvalArtifactId = randomUUID();
+        let stored: TargetActionApprovalRequestV1 | undefined;
+        let ready!: () => void;
+        const waiting = new Promise<void>(resolve => { ready = resolve; });
+        // Substitute only approval Artifact persistence. Admitting the decision and writing the receipt use the live path.
+        const read = async () => stored ?? null;
+        const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+            if (!stored) throw new Error('Missing approval');
+            const transition = admitTargetActionApprovalTransition(stored, request);
+            if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
+            return transition;
+        };
+        onTestFinished(() => getSharedBlockingApprovalCoordinator().dispose());
+        const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+            read, update,
+            create: async request => { stored = request; return { artifactId: approvalArtifactId, request }; },
+            subscribeChanges: () => { ready(); return { dispose() {} }; },
+        });
+        const { dangerLevel, scopes, surfaces, confirmation, confirmationWhen } = officeActions[OFFICE_ACTION_IDS.edit];
+        let executions = 0;
+        const office = createTargetActionExecutor({
+            resolve: () => ({
+                qualifiedId: officeActionName('edit'), pluginId: manifest.id, localId: OFFICE_ACTION_IDS.edit,
+                occurrenceId: 'office', sourceCustody: { kind: 'development', registeredRootId: 'office-root' },
+                dangerLevel, scopes, surfaces, confirmation, confirmationWhen, hostAccess: [], input, accountId,
+                policyFingerprint: 'a'.repeat(64),
+            }),
+            resolveHostBinding: async action => ({
+                action, serviceBinding: createUnavailablePluginInvocationServiceBinding(action.occurrenceId, 'office-binding'),
+            }),
+            resolveAuthorizationFacts: () => ({
+                generation: { targetGeneration: 'office', desiredGeneration: 'office', appliedGeneration: 'office' },
+                resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [],
+            }),
+            requestCurrentIntent: request => requestCurrentIntent({ ...request, approvalInputCustody: 'live_only' }),
+            invoke: async (_action, { currentIntentAdmitted }) => {
+                expect(currentIntentAdmitted?.approvedBy).toEqual({ accountId });
+                executions += 1;
+                return { status: 'executed', value: await kit.invokeAction(OFFICE_ACTION_IDS.edit, input, { ...person, surface: 'agent' }) };
+            },
+        });
+        const pending = office.execute({ pluginId: manifest.id, localId: OFFICE_ACTION_IDS.edit, input, surface: 'agent' });
+        await Promise.race([waiting, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+        expect(executions).toBe(0);
+        const inbox = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) });
+        await inbox.execute('approval.request.decide', { artifactId: approvalArtifactId, decision: 'approve' },
+            { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId });
+        const failure = await pending;
+        expect(executions).toBe(1);
+        if (failure.status !== 'failed') throw new Error(JSON.stringify(failure));
+        if (scenario.attempted) {
+            const message = officeEnglish['plugins.documentPreviews.officePage.couldNotCheck'];
+            expect.soft(failure).toMatchObject({
+                code: 'action_outcome_unknown', message, retryable: false, data: { effectAttempted: true },
+            });
+            expect.soft(await read()).toMatchObject({
+                status: 'outcome_unknown', execution: { ok: false, effectAttempted: true,
+                    errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' },
+            });
+            const tool = formatHappierMcpToolFailure({ ok: false, errorCode: failure.code, error: failure.message });
+            expect.soft(tool).toMatchObject({ isError: true, content: [{ type: 'text',
+                text: JSON.stringify({ errorCode: 'action_outcome_unknown', error: message }) }] });
+        } else {
+            expect.soft(failure).toMatchObject({ code: scenario.code, message: scenario.message });
+            expect.soft(failure).not.toHaveProperty('data.effectAttempted', true);
+            expect.soft(await read()).toMatchObject({
+                status: 'failed', execution: { ok: false, errorCode: scenario.code, error: scenario.message },
+            });
+        }
         if (scenario.mode === 'server error') expect.soft(failure).toHaveProperty('data.failureCause.httpStatus', 500);
         if (homeStopped) {
             await homeStopped;

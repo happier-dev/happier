@@ -5,6 +5,15 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+
+import english from '../../src/i18n/en.json' with { type: 'json' };
+import french from '../../src/i18n/fr.json' with { type: 'json' };
+import { useDocumentPreviewCopy } from '../../src/ui/copy.js';
+import { OfficePictureWords } from '../../src/ui/office/OfficePictureWords.js';
+import { pictureProblemWords } from '../../src/ui/office/pictureProblemWords.js';
 
 import { OFFICE_ACTION_REFS } from '../../src/office/officeActionIds.js';
 import { readPictureBefore } from '../../src/office/page/readPictureBefore.js';
@@ -162,4 +171,66 @@ test('reads only the earlier artifact edition and handles an expired history ver
     expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.inspect, {
         changeId, pictureBefore: input.delta.place,
     }, expect.anything());
+});
+
+const couldNotCheck = 'plugins.documentPreviews.officePage.couldNotCheck';
+
+test.for([
+    { operation: 'picture', code: 'action_outcome_unknown', sentence: french[couldNotCheck], canTryAgain: false },
+    { operation: 'description', code: 'action_outcome_unknown', sentence: french[couldNotCheck], canTryAgain: false },
+    { operation: 'picture', code: 'machine_offline', sentence: french['plugins.documentPreviews.typing.unreachable'], canTryAgain: true },
+    { operation: 'picture', code: 'hash_mismatch', sentence: french['plugins.documentPreviews.typing.notSaved'], canTryAgain: false },
+] as const)('shows the French page result for a kept $operation ($code)', async ({ operation, code, sentence, canTryAgain }, { onTestFinished }) => {
+    const dom = new JSDOM();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    onTestFinished(async () => {
+        await act(async () => root.unmount());
+        dom.window.close();
+        vi.unstubAllGlobals();
+    });
+
+    const kept = { kind: 'artifact', artifactId: 'kept-deck', revision: '2' } as const;
+    const failure = new PluginError(code === 'action_outcome_unknown'
+        ? { code, effectAttempted: true, retryable: false, message: english[couldNotCheck] }
+        : code === 'hash_mismatch' ? { code, message: 'The file has changed since it was read.' } : { code });
+    const executeAction = vi.fn<DeckPictureOptions['host']['executeAction']>(async (ref, input) => {
+        if (ref === OFFICE_ACTION_REFS.edit) throw failure;
+        if (ref !== OFFICE_ACTION_REFS.inspect || !input || typeof input !== 'object' || !('address' in input)) throw new Error('Unexpected Action');
+        return { kind: 'inspected', address: input.address, picture: { description: 'Un paysage', replaceable: true }, operationPlace };
+    });
+    const surface = createSurfaceContextFixture({ locale: 'fr', translations: french });
+    const hostApi = { executeAction, readOpenableContent: vi.fn(), readResource: vi.fn(),
+        watchContext: async () => ({ dispose() {} }) } as RenderContext['hostApi'];
+    const signal = new AbortController().signal;
+    let pictures!: ReturnType<typeof useDeckPictures>;
+    const Page = defineUiSurface(() => {
+        const copy = useDocumentPreviewCopy();
+        pictures = useDeckPictures({ host: hostApi, file: { source: kept }, content: { status: 'ready', sha256 },
+            review: null, signal, name: () => 'Une image' });
+        if (operation === 'description') return <OfficePictureWords read={() => pictures.description(place)}
+            onSave={text => pictures.describe(place, text)} onClose={() => {}} />;
+        return <p role="status">{pictures.problem && pictureProblemWords(copy, pictures.problem)}</p>;
+    });
+
+    await act(async () => root.render(Page({ surface, hostApi, signal, plugin: { id: 'com.acme.fixture', version: '1' } })));
+    if (operation === 'picture') {
+        const bytes = await readFile(new URL('./fixtures/new.png', import.meta.url));
+        await act(async () => pictures.fromDevice(place, new File([new Uint8Array(bytes)], 'input.png')));
+    } else {
+        const form = container.querySelector('form')!;
+        await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+    }
+
+    expect.soft(container.querySelector('[role="status"]')?.textContent).toBe(sentence);
+    expect.soft(pictures.waitsAt(place)).toBe(canTryAgain);
+    const writes = () => executeAction.mock.calls.filter(([ref]) => ref === OFFICE_ACTION_REFS.edit);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]?.[1]).toMatchObject({ address: { source: kept }, operations: operation === 'picture'
+        ? [{ kind: 'replacePicture', image: { kind: 'sent' } }] : [{ kind: 'replacePicture', description: 'Un paysage' }] });
+    await act(async () => pictures.again());
+    expect(writes()).toHaveLength(canTryAgain ? 2 : 1);
 });

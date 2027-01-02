@@ -421,7 +421,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
         { kind: 'replacePicture', place: picture, description: 'Final caption' },
     ] });
     loseNextUpdate = true;
-    await expect(joinCaption()).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(joinCaption()).rejects.toMatchObject({ code: 'action_outcome_unknown' });
     expect(head).toBe(7);
     await expect.soft(inspect({ source: source(), observedSha256: address().sha256, changeId }))
         .resolves.toMatchObject({ kind: 'review', state: 'prepared', change: { changeId, after: { revision: '7' } } });
@@ -438,7 +438,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     loseNextUpdate = true;
     await expect(edit({ address: address(), joins: changeId, operations: [
         { kind: 'replacePicture', place: picture, description: 'Unanswered before Undo' },
-    ] })).rejects.toMatchObject({ code: 'ECONNRESET' });
+    ] })).rejects.toMatchObject({ code: 'action_outcome_unknown' });
     expect(await edit({ changeId, operation: { kind: 'undo' } })).toMatchObject({ kind: 'undone' });
     const reviews = join(directory, digest(Buffer.from(person.requesterAccount.accountId)));
     await expect(readdir(join(reviews, changeId))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -452,7 +452,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     loseNextUpdate = true;
     await expect(edit({ address: address(), joins: keptId, operations: [
         { kind: 'replacePicture', place: picture, description: 'Unanswered before Keep' },
-    ] })).rejects.toMatchObject({ code: 'ECONNRESET' });
+    ] })).rejects.toMatchObject({ code: 'action_outcome_unknown' });
     expect(await edit({ changeId: keptId, operation: { kind: 'keep' } })).toEqual({
         kind: 'kept', ...(previousPictureMayRemain ? { previousPictureMayRemain } : {}),
     });

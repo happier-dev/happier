@@ -399,7 +399,7 @@ test('recovers the exact edited edition after the Artifact update reply is lost'
     const file = await fixture(onTestFinished, false, true);
     file.loseNextUpdateReply();
     const address = { ...file.address, source: file.artifactSource };
-    await expect(file.edit(address)).rejects.toMatchObject({ code: 'version_mismatch' });
+    await expect(file.edit(address)).rejects.toMatchObject({ code: 'action_outcome_unknown' });
     const bytes = file.editions.get(7)!;
     const result = await file.reopen({ ...file.artifactSource, revision: '7' }, digest(bytes));
     expect(result).toMatchObject({ kind: 'review', state: 'prepared', change: {
@@ -417,7 +417,7 @@ test.for(['keep', 'undo', 'leave'] as const)('keeps the lost Word draft for expl
     const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
     file.loseNextUpdateReply('before');
     await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
-        .rejects.toMatchObject({ code: 'ECONNRESET' });
+        .rejects.toMatchObject({ code: 'action_outcome_unknown' });
     await expect(file.reopen(file.artifactSource, file.address.sha256)).resolves.toMatchObject({
         kind: 'review', state: 'original', change: { changeId },
     });
@@ -446,11 +446,11 @@ test.for(['before', 'after'] as const)('rechecks the kept edition when Apply aga
     const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
     file.loseNextUpdateReply('before');
     await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
-        .rejects.toMatchObject({ code: 'ECONNRESET' });
+        .rejects.toMatchObject({ code: 'action_outcome_unknown' });
     const prepared = file.preparedBytes()!;
 
     file.loseNextUpdateReply(when);
-    await expect(file.follow(changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: when === 'after' ? 'version_mismatch' : 'ECONNRESET' });
+    await expect(file.follow(changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: 'action_outcome_unknown', data: { effectAttempted: true } });
     if (when === 'before') {
         expect([...file.editions.values()]).toEqual([file.original]);
         await expect(file.reopen(file.artifactSource, file.address.sha256))
@@ -485,7 +485,7 @@ test('shows a newer Word edition as changed and refuses Apply again from the old
     const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
     file.loseNextUpdateReply('before');
     await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
-        .rejects.toMatchObject({ code: 'ECONNRESET' });
+        .rejects.toMatchObject({ code: 'action_outcome_unknown' });
     // The competing edition has the same bytes as the original. Its revision still wins.
     const newer = file.addEdition(file.original);
     await expect(file.follow(changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: 'version_mismatch' });
@@ -512,7 +512,7 @@ test('does not recover a lost Word save from another change at the exact next re
     const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
     file.loseNextUpdateReply();
     await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
-        .rejects.toMatchObject({ code: 'version_mismatch' });
+        .rejects.toMatchObject({ code: 'action_outcome_unknown' });
     // Model the Artifact owner's winning update after our request lost its reply.
     const header = file.headers.get(7)!;
     expect(header.officeWordReview).toMatchObject({ changeId });
@@ -529,7 +529,7 @@ test('does not recover a lost Word save from another change at the exact next re
 test('does not attach a lost reply to a later Word edition with identical bytes', async ({ onTestFinished }) => {
     const file = await fixture(onTestFinished, false, true);
     file.loseNextUpdateReply();
-    await expect(file.edit({ ...file.address, source: file.artifactSource })).rejects.toMatchObject({ code: 'version_mismatch' });
+    await expect(file.edit({ ...file.address, source: file.artifactSource })).rejects.toMatchObject({ code: 'action_outcome_unknown' });
     const editedBytes = file.editions.get(7)!;
     const later = file.addEdition(editedBytes);
     await expect(file.reopen(later, digest(editedBytes))).resolves.toMatchObject({ kind: 'review', state: 'changed' });
@@ -550,7 +550,7 @@ test.for(['keep', 'undo'] as const)('settling a later Word edit with %s also cle
     const draftId = 'c056af94-15e6-40d8-ac22-483482cb8675';
     const savedId = 'c0fa0b0b-40cb-487d-bc74-bc66e33c935f';
     file.loseNextUpdateReply('before');
-    await expect(file.edit(address, true, draftId)).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(file.edit(address, true, draftId)).rejects.toMatchObject({ code: 'action_outcome_unknown' });
     await expect(file.edit(address, true, savedId)).resolves.toMatchObject({ kind: 'edited' });
     const reopened = () => {
         const version = Math.max(...file.editions.keys());

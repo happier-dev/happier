@@ -8,6 +8,7 @@ export function pictureProblemWords(copy: ReturnType<typeof useDocumentPreviewCo
 /** Why what the person typed about a picture isn't in the file. */
 export function descriptionNotSaved(copy: ReturnType<typeof useDocumentPreviewCopy>, error: unknown): string {
     const problem = pictureProblem(error);
-    return 'words' in problem ? `${copy('officePage.wordsNotSaved')} ${problem.words}`
-        : copy(problem.copy === 'typing.unreachable' ? problem.copy : 'officePage.wordsNotSaved');
+    if ('words' in problem) return `${copy('officePage.wordsNotSaved')} ${problem.words}`;
+    return copy(problem.copy === 'typing.unreachable' || problem.copy === 'officePage.couldNotCheck'
+        ? problem.copy : 'officePage.wordsNotSaved');
 }
