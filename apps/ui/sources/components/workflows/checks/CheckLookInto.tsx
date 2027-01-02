@@ -14,7 +14,7 @@ import { answerExperimentFrom, type ExperimentAnswerSource, type ExperimentStart
 import { initialExperimentVisitorDraft } from '@/components/experiments/experimentVisitorDraft';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, readWorkflowRunMachineId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -110,7 +110,7 @@ function CheckImproveFields(props: CheckImproveStartProps & CustomModalInjectedP
     const roleIds = React.useMemo(() => workflowUsedRoleIds(recipe), [recipe]);
     const [agentChoices, setAgentChoices] = React.useState<readonly RoleOverrideV1[]>(saved?.roles ?? []);
     const roles = useWorkflowRunRoleSelections(recipe, roleIds, agentChoices, { enabled: roleIds.length > 0,
-        start: { serverId: accountLifetime.scope.serverId, machineId: target.machineId } });
+        start: { serverId: accountLifetime.scope.serverId, machineId: readWorkflowRunMachineId(target) } });
     const finish = async (choice: ExperimentStartDraft) => {
         setProblem(null);
         if (!project || !accountLifetime.isCurrent()) return false;
@@ -137,7 +137,7 @@ function CheckImproveFields(props: CheckImproveStartProps & CustomModalInjectedP
     return <ExperimentStartWindow subject={subject} draft={draft} onClose={onClose} setChrome={setChrome} onStart={finish} submitTitle={t('common.done')}
             blocked={project === null} problem={problem} requireProjectForAgent strictComparators requireComparator={!reopened && setup.comparator === null}
             agents={(way) => <WorkflowRunRoles roles={experimentRolesFor(way, roles)} overrides={agentChoices} onChange={setAgentChoices} pending={false} engineOnly
-                prefix="check-improve" serverId={accountLifetime.scope.serverId} machineId={target.machineId} directory={project?.directory} />}
+                prefix="check-improve" serverId={accountLifetime.scope.serverId} machineId={readWorkflowRunMachineId(target)} directory={project?.directory} />}
             place={<WorkflowProjectTargetControl purpose="workflow" presentation="inline" accountLifetime={accountLifetime}
                 target={target} onChange={setTarget} machineName={machineName} directoryEditable
                 testIDPrefix="check-improve-place" />} />;

@@ -14,7 +14,7 @@ import { useWorkflowPlace } from '@/components/workflows/editor/WorkflowProjectT
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useServerScopedMachine, useSession } from '@/sync/domains/state/storage';
-import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowPoolProject, readWorkflowRunMachineId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
@@ -42,7 +42,7 @@ export function useRepeatResultFacts(serverId: string, sessionId: string, projec
     const machineName = project ? chosenName : chatMachineName;
     // A computer somebody turns on is waited for; a cloud computer is woken for the work.
     const made = project !== null && (isWorkflowPoolProject(project) || project.sessionPlacement?.kind === 'preset');
-    const chosenMachineWaits = useServerScopedMachine(serverId, made ? null : project?.machineId, isTurnedOnByHand);
+    const chosenMachineWaits = useServerScopedMachine(serverId, made ? null : readWorkflowRunMachineId(project), isTurnedOnByHand);
     const machineWaits = project ? chosenMachineWaits : chatMachineWaits;
     const agent = session ? readSessionAgentLabel(session) : null;
     const agentId = session ? readSessionPresentationAgentId(session) : null;

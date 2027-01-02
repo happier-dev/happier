@@ -365,6 +365,65 @@ describe('workflow project target control', () => {
         await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '' }));
     });
 
+    it('names and changes the computer that runs the work while its folder is on another one', async () => {
+        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+        const { setWorkflowProjectFilesSource } = await import('@/sync/domains/workflows/workflowProjectTarget');
+        type Target = import('@/sync/domains/workflows/workflowProjectTarget').WorkflowAuthoringTarget;
+        const serverId = HOME_ID;
+        const provisioner = { pluginId: 'example.sandbox', localId: 'local' };
+        const [laptop, tower] = MACHINES as [typeof MACHINES[number], typeof MACHINES[number]];
+        const studio = createAnsweredMachineFixture({ ...tower, id: 'studio', isShared: true, accessClass: 'full',
+            access: { custodian: { accountId: 'nora', displayName: 'Nora' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            metadata: { ...tower.metadata!, displayName: 'Nora Studio', isolationPolicyV1: {
+                configuredSandboxes: { development: { provisioner, presetId: 'dev-box' }, release: { provisioner, presetId: 'release-box' } },
+                workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+            } } });
+        const machines = [laptop, tower, studio];
+        storage.getState().applyMachines(machines, true, { sourceServerId: account!.home.id });
+        const source = { target: { serverId, machineId: laptop.id }, directory: '/repo/payments' };
+        const started = setWorkflowProjectFilesSource({ machineId: studio.id, directory: '/studio/app',
+            sessionPlacement: { kind: 'machine', target: { serverId, machineId: studio.id }, configuredSandbox: {
+                kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'fresh', provisioner, presetId: 'dev-box' } } },
+        { id: 'ref-main', serverId, machineId: laptop.id, rootPath: '/repo/payments' });
+        let target: Target = started;
+        let change: (next: Target) => void = () => {};
+        function Start() {
+            const [project, setProject] = React.useState<Target>(started);
+            target = project;
+            change = setProject;
+            return <WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
+                machineId={project.machineId} startPlacement={{ target: project, onChange: setProject, machines,
+                    machineName: machines.find(machine => machine.id === project.machineId)?.metadata?.displayName ?? null,
+                    testID: 'where', testIDPrefix: 'where' }} />;
+        }
+        const screen = await renderScreen(<Start />, { wrapper: ModalHost });
+        const shows = (words: string) => screen.getTextContent().includes(words);
+        const choose = async (option: string) => {
+            await screen.pressByTestIdAsync('where');
+            await screen.pressByTestIdAsync(`where-machine-option:${option}`);
+        };
+        expect(shows('Nora Studio')).toBe(true);
+        expect(shows('Mac Studio')).toBe(false);
+        expect(shows('machineRequester.runsOn')).toBe(true);
+
+        // Another sandbox of that computer, its defaults, and another computer each keep the folder.
+        await choose('sandbox:release');
+        expect(target).toMatchObject({ sessionPlacement: { target: { machineId: studio.id }, configuredSandbox: { presetId: 'release-box' }, projectFilesSource: source } });
+        await choose('sandbox-default');
+        expect(target).toMatchObject({ sessionPlacement: { target: { machineId: studio.id }, projectFiles: { kind: 'copy_once' }, projectFilesSource: source } });
+        expect(target).not.toHaveProperty('sessionPlacement.configuredSandbox');
+        await act(async () => change(started));
+        await choose(tower.id);
+        expect(target).toEqual({ machineId: laptop.id, directory: '/repo/payments', workspaceRefId: 'ref-main',
+            sessionPlacement: { kind: 'machine', target: { serverId, machineId: tower.id }, projectFiles: { kind: 'copy_once' }, projectFilesSource: source } });
+        expect(shows('machineRequester.runsOn')).toBe(false);
+
+        // The folder's own computer needs no copy.
+        await act(async () => change(started));
+        await choose(laptop.id);
+        expect(target).toEqual({ machineId: laptop.id, directory: '/repo/payments', workspaceRefId: 'ref-main' });
+    });
+
     it("keeps a shared computer's requester folder read alive when choosing where to start", async () => {
         const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
         const sharedMachine = createMachineFixture({

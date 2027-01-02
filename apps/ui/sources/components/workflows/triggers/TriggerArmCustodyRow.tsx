@@ -45,6 +45,7 @@ import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDi
 import { useWorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { publishWorkflowTriggerPostWriteFailure } from '../presentation/workflowPostWriteNotice';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
+import { readWorkflowRunMachineId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { readHeldWorkflowSteps, useHeldWorkflowSignIns } from './useHeldWorkflowSignIns';
@@ -317,7 +318,7 @@ function usePresetCustody(props: Readonly<{
   const armPlacement = preset && presetId && scope ? projectPresetArmingPlacement(preset, scope.accountId) : null;
   const router = useRouter();
   const cloudRunsEnded = useCloudRunsEndedByEncryption(scope, preset?.hostedProviderSecretRef);
-  const requester = useWorkflowRequesterDisclosure({ machineId: props.target?.machineId, accountLifetime: props.accountLifetime, retention: 'trigger' });
+  const requester = useWorkflowRequesterDisclosure({ machineId: readWorkflowRunMachineId(props.target), accountLifetime: props.accountLifetime, retention: 'trigger' });
   const savedArm = props.arming && !props.off ? props.arming : undefined;
   const requested = !armPlacement || !profile ? null : readPlacementKind(armPlacement);
   // Whether this Home can hold a Workflow is its own published fact; nothing is offered while it is still being read.

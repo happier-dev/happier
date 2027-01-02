@@ -240,7 +240,7 @@ describe('trigger Runs on', () => {
         const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-runs-on" target={target}
             onChange={vi.fn()} description="Where this trigger runs" copyOnceScheduleWarning />);
 
-        expect(screen.getTextContent()).toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+        expect(screen.getTextContent()).toContain(t('workflows.start.copyOnlyToOwnComputers'));
     });
     it('does not show the Copy once warning outside a known schedule save', async () => {
         if (!home) throw new Error('Expected a bound Home');
@@ -262,7 +262,7 @@ describe('trigger Runs on', () => {
         const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-non-schedule-runs-on" target={target}
             onChange={vi.fn()} description="Where this trigger runs" />);
 
-        expect(screen.getTextContent()).not.toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.start.copyOnlyToOwnComputers'));
     });
     it('does not warn when Copy once already opens the selected computer\'s folder', async () => {
         if (!home) throw new Error('Expected a bound Home');
@@ -284,7 +284,7 @@ describe('trigger Runs on', () => {
         const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-local-runs-on" target={target}
             onChange={vi.fn()} description="Where this trigger runs" copyOnceScheduleWarning />);
 
-        expect(screen.getTextContent()).not.toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.start.copyOnlyToOwnComputers'));
     });
     it('says when the copy kept on another person\'s Machine is older than the Workflow, until the trigger is off', async () => {
         if (!home) throw new Error('Expected a bound Home');

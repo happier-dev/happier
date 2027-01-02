@@ -153,7 +153,7 @@ import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './use
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
-import { isWorkflowTriggerProject, readWorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject, readWorkflowAuthoringTarget, readWorkflowRunMachineId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
 import { readWorkflowRunPoolPlacement, readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
@@ -563,12 +563,15 @@ export function WorkflowRunComposer(
   const { showsWorkflowAgent, hasSteps } = React.useMemo(() => reviewedDefinition
     ? readWorkflowBlockShape(reviewedDefinition) : { showsWorkflowAgent: false, hasSteps: false }, [reviewedDefinition]);
   const reviewedMachineId = retained?.project?.machineId ?? props.machineId;
+  const startTarget = props.startPlacement?.pool ?? props.startPlacement?.target;
+  // The work runs on the computer its placement names, also while the folder is on another one.
+  const reviewedRunMachineId = readWorkflowRunMachineId(retained?.project ?? startTarget) ?? props.machineId;
   const agentReadinessCause = useWorkflowRunAgentReadiness({
     definition: definitionIssue === null ? reviewedDefinition : undefined,
     materializedLeaves: props.materializedLeaves,
     frozenChildren: props.frozenChildren,
     agentOverride: props.agentOverride,
-    machineId: reviewedMachineId,
+    machineId: reviewedRunMachineId,
     serverId: props.serverId,
     enabled: retained === null,
   });
@@ -593,8 +596,7 @@ export function WorkflowRunComposer(
   const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacementTarget,
     machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir, conversation });
   // The files are read from their own computer when the Run starts, so its being away is said before the press.
-  const copyTarget = startPlacement?.pool ?? startPlacement?.target;
-  const copyPlacement = copyTarget && 'sessionPlacement' in copyTarget ? copyTarget.sessionPlacement : undefined;
+  const copyPlacement = startTarget && 'sessionPlacement' in startTarget ? startTarget.sessionPlacement : undefined;
   const copySource = retained === null && copyPlacement ? readSessionProjectFilesCopySourceOperandV1({
     // A Pool's computer isn't known yet; only the files it will get matter here.
     placement: copyPlacement.kind === 'pool' ? { ...copyPlacement, kind: 'managed' } : copyPlacement,
@@ -608,7 +610,7 @@ export function WorkflowRunComposer(
   const startRefusal = props.startRefusal ?? (copyRefused ? t('workflows.start.copyNeedsFullAccess') : undefined);
   // A saved cloud computer or a Pool gets its computer at the start; only a computer already chosen can be offline.
   const runsOnMachineId = retained === null && !canChooseOwnMachine && copyPlacement?.kind !== 'preset' && copyPlacement?.kind !== 'pool'
-    ? copyTarget?.machineId ?? reviewedMachineId : null;
+    ? reviewedRunMachineId : null;
   const placeMachineLabel = startPlace.machineName;
   const placeFolderLabel = startPlace.folderLabel;
   const placeInProjectFolder = startPlace.projectFolder !== undefined;
@@ -627,7 +629,7 @@ export function WorkflowRunComposer(
       } : {}),
       ...(startPlacement.onChange ? {
         onChange: (target) => {
-          const changedMachine = target.machineId !== startPlacement.target?.machineId;
+          const changedMachine = readWorkflowRunMachineId(target) !== readWorkflowRunMachineId(startPlacement.target);
           if (canChooseOwnMachine && !changedMachine) return;
           startPlacement.onChange?.(target);
           if (changedMachine) onStartPlacementRecovered?.();
@@ -662,7 +664,7 @@ export function WorkflowRunComposer(
     { selectedTeamId: props.visibleTeamId, onChange: props.onChangeVisibleTeamId },
   );
   const requesterDisclosure = useWorkflowRequesterDisclosure({
-    machineId: retained?.project?.machineId ?? props.machineId,
+    machineId: reviewedRunMachineId,
     serverId: props.serverId,
     retention: 'run',
   });
@@ -698,7 +700,7 @@ export function WorkflowRunComposer(
     enabled: !acceptedRepeat && roleIds.length > 0,
     start: retained === null ? {
       serverId: props.serverId,
-      machineId: props.startPlacement?.pool ? null : (props.machineId ?? null),
+      machineId: props.startPlacement?.pool ? null : (reviewedRunMachineId ?? null),
       originSession: props.originSession,
     } : undefined,
   });
@@ -1136,9 +1138,9 @@ export function WorkflowRunComposer(
     : NO_POOL_SCOPES, [offersPools, props.serverId, scopedPlacementMachines]);
   const pools = useMachinePoolProjections(poolScopes)[0];
   // Where every Run makes its own computer, this sheet is the one place that says what that costs before the press.
-  const freshComputer = retained === null ? readWorkflowRunPresetPlacement(copyTarget) : null;
+  const freshComputer = retained === null ? readWorkflowRunPresetPlacement(startTarget) : null;
   // On a Pool, its steps may get new computers: the same place says what those can cost.
-  const costPlacement = freshComputer ?? (retained === null ? readWorkflowRunPoolPlacement(copyTarget) : null);
+  const costPlacement = freshComputer ?? (retained === null ? readWorkflowRunPoolPlacement(startTarget) : null);
   const settling = visibility.status === 'loading' || startPlace.presetLoading || (!acceptedRepeat && roleStartStatus === 'loading')
     || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
   const nothingToChoose = !disabled && retained === null && props.startProblem == null
@@ -1408,7 +1410,7 @@ export function WorkflowRunComposer(
                     <WorkflowRunRoles
                       roles={roles}
                       serverId={props.serverId}
-                      machineId={props.machineId ?? null}
+                      machineId={reviewedRunMachineId ?? null}
                       directory={props.directory ?? null}
                       overrides={roleOverrides}
                       onChange={roleDraft.onChange}
@@ -1803,7 +1805,7 @@ export function WorkflowRunComposer(
                 style={styles.secondary}
                 serverId={props.serverId ?? null}
                 computer={props.pendingComputer ?? null}
-                machineId={retained?.project?.machineId ?? null}
+                machineId={readWorkflowRunMachineId(retained?.project) ?? null}
                 stop={props.pendingStop}
               />
             ) : props.pendingStop ? <WorkflowPendingRunStopButton {...props.pendingStop} kind="request" /> : null}

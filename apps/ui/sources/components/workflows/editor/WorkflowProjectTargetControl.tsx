@@ -34,7 +34,7 @@ import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
@@ -43,6 +43,8 @@ import { useMachinePoolName } from '@/sync/engine/machines/useMachinePoolProject
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { buildMachineOwnershipGroups } from '@/sync/domains/machines/machineOwnershipGroups';
 import {
+    readWorkflowFolderCopy,
+    readWorkflowRunMachineId,
     selectWorkflowProjectMachine,
     setWorkflowProjectDirectory,
     setWorkflowProjectFiles,
@@ -132,7 +134,8 @@ const EMPTY_WORKSPACE_REFS: ReadonlyArray<WorkspaceRefV1> = [];
 
 /**
  * Where a workflow's work happens, for every place that names it. On a saved cloud computer that is the preset and the
- * repository or folder it brings; the person's own computer only holds the workflow's folder.
+ * repository or folder it brings; the person's own computer only holds the workflow's folder. `machineName` names the
+ * target's own computer, which is not the one that runs the work when its folder is copied to another computer.
  *
  * `summary` is the one "where it runs" text: "{machine} · {folder}". The header chip, the
  * Workflow settings field, the start composers' Where chip and the phone value
@@ -170,7 +173,10 @@ export function useWorkflowPlace(params: Readonly<{
     const configuredSandbox = sandbox?.configuredSandbox;
     const { state: { value: held, loading: heldLoading } } = useMachinePreset(preset?.homeId ?? sandbox?.target.serverId ?? '',
         preset?.presetId ?? configuredSandbox?.presetId ?? '');
-    const machineName = preset ? held?.name ?? t('managedMachines.picker.newMachine') : pool ? poolName ?? t('machinePools.title') : params.machineName;
+    const runMachineId = readWorkflowRunMachineId(target);
+    const copiesTo = placement?.kind === 'machine' && runMachineId !== target?.machineId ? placement.target : null;
+    const copiesToName = useServerScopedMachineLabel(copiesTo?.serverId, copiesTo?.machineId);
+    const machineName = copiesTo ? copiesToName ?? t('machine.unnamedMachine') : preset ? held?.name ?? t('managedMachines.picker.newMachine') : pool ? poolName ?? t('machinePools.title') : params.machineName;
     const source = made?.projectFiles?.kind === 'none' ? undefined : made?.projectFilesSource;
     const repository = made?.projectFiles?.kind === 'git_clone' ? made.projectFiles.source?.repository.nameWithOwner : undefined;
     const directory = made ? source && ('directory' in source ? source.directory : source.workspace.rootPath)
@@ -312,7 +318,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             machinePoolPurpose={props.machinePoolPurpose}
             machines={props.machines}
             machineEditable={props.machineEditable}
-            machineName={props.pool ? place.machineName : props.machineName}
+            machineName={props.pool || readWorkflowRunMachineId(target) !== target?.machineId ? place.machineName : props.machineName}
             machineHomeDir={machineHomeDir ?? null}
             projectFolder={place.projectFolder}
             onChange={props.onChange}
@@ -536,11 +542,17 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
 
     const listed = target === null ? undefined : machines?.find((candidate) => candidate.id === target.machineId);
     const stored = useServerScopedMachine(serverId, listed ? null : target?.machineId ?? null);
-    const machine = listed ?? stored ?? undefined;
+    const folderMachine = listed ?? stored ?? undefined;
+    // The computer that runs the work is the one shown and changed; only the folder's facts come from the folder's own.
+    const runMachineId = readWorkflowRunMachineId(target);
+    const runsElsewhere = runMachineId !== target?.machineId;
+    const listedRunMachine = runsElsewhere ? machines?.find((candidate) => candidate.id === runMachineId) : undefined;
+    const storedRunMachine = useServerScopedMachine(serverId, runsElsewhere && !listedRunMachine ? runMachineId : null);
+    const machine = runsElsewhere ? listedRunMachine ?? storedRunMachine ?? undefined : folderMachine;
     const ownIsolation = useMachineOwnIsolationStatus({ machineId: machine?.id, machine, serverId,
         enabled: machine?.isShared === true || hasUnresolvedRequesterDirectories({ machine }) });
-    const machineHomeDir = resolveMachineHomeDirectory({ machine, ownStatus: ownIsolation.status }) ?? props.machineHomeDir;
-    const machinePlatform = machine?.metadata?.platform ?? null;
+    const machineHomeDir = resolveMachineHomeDirectory({ machine: folderMachine, ownStatus: runsElsewhere ? null : ownIsolation.status }) ?? props.machineHomeDir;
+    const machinePlatform = folderMachine?.metadata?.platform ?? null;
     const { readStatus: readOwnStatus, isCurrent: isRequesterReadCurrent } = ownIsolation;
     const canChooseMachine = (machines !== undefined || props.machineEditable === true) && onChange !== undefined;
     const selectMachine = React.useCallback(async (selected: Machine) => {
@@ -564,15 +576,18 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
     const placement = target !== null && isWorkflowTriggerProject(target) ? target.sessionPlacement : undefined;
     const presetPlacement = placement?.kind === 'preset' ? placement : null;
     const sandboxPlacement = placement?.kind === 'machine' && placement.configuredSandbox ? placement : undefined;
+    const folderCopy = readWorkflowFolderCopy(target);
+    // On a computer without a sandbox the folder picker offers that computer's own folders, which need no copy.
+    const copiesToPlainMachine = folderCopy !== null && sandboxPlacement === undefined;
+    const pickerHomeDir = copiesToPlainMachine && runsElsewhere
+        ? resolveMachineHomeDirectory({ machine, ownStatus: ownIsolation.status }) : machineHomeDir;
     const selectConfiguredSandbox = React.useCallback((configuredSandbox: ConfiguredSandboxSelection | undefined) => {
-        if (!onChange || target?.machineId === undefined || !serverId) return;
-        onChange(setWorkflowProjectSessionPlacement(target, configuredSandbox ? {
-            ...sandboxPlacement,
-            kind: 'machine',
-            target: { machineId: target.machineId, serverId },
-            configuredSandbox,
-        } : undefined, serverId, machineHomeDir));
-    }, [machineHomeDir, onChange, sandboxPlacement, serverId, target]);
+        if (!onChange || !target || runMachineId === undefined || !serverId) return;
+        const files = readWorkflowFolderCopy(target)?.files;
+        const place = { ...files, kind: 'machine' as const, target: { machineId: runMachineId, serverId } };
+        onChange(setWorkflowProjectSessionPlacement(target, configuredSandbox ? { ...sandboxPlacement, ...place, configuredSandbox }
+            : files ? place : undefined, serverId, machineHomeDir));
+    }, [machineHomeDir, onChange, runMachineId, sandboxPlacement, serverId, target]);
     const purpose = props.purpose;
     const selectManagedPreset = React.useCallback(async (chosen: Parameters<ManagedPresetChoice>[0]) => {
         if (!onChange) return;
@@ -620,8 +635,9 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         // A folder or repository already chosen for a cloud computer or another Pool stays chosen.
         onChangePool?.(workflowPoolProject({ homeId, poolId: chosen.poolId }, pool?.sessionPlacement ?? presetPlacement ?? undefined));
     }, [onChangePool, pool, presetPlacement]);
-    const latest = React.useRef({ target, pool, serverId, machineHomeDir, workspaceRefs, onChange, onChangePool });
-    latest.current = { target, pool, serverId, machineHomeDir, workspaceRefs, onChange, onChangePool };
+    const held = { target, pool, serverId, machineHomeDir, pickerHomeDir, runMachineId, copiesToPlainMachine, workspaceRefs, onChange, onChangePool };
+    const latest = React.useRef(held);
+    latest.current = held;
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
         if (latest.current.target !== openedFor) return;
         const selectedDirectory = resolveAbsolutePath(directory, latest.current.machineHomeDir);
@@ -629,15 +645,20 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
             serverId: latest.current.serverId, workspaceRefs: latest.current.workspaceRefs }));
     }, []);
     const selectPath = React.useCallback((directory: string) => {
-        if (latest.current.target) moveToDirectory(latest.current.target, directory);
+        const { target: current, runMachineId: machineId } = latest.current;
+        if (!current) return;
+        if (!latest.current.copiesToPlainMachine || machineId === undefined) { moveToDirectory(current, directory); return; }
+        latest.current.onChange?.(setWorkflowProjectDirectory({ current: { machineId, directory: '' },
+            directory: resolveAbsolutePath(directory, latest.current.pickerHomeDir),
+            serverId: latest.current.serverId, workspaceRefs: latest.current.workspaceRefs }));
     }, [moveToDirectory]);
     const choice: SessionPlacementChoiceProps = {
         requesterIsolation: ownIsolation,
         serverId: serverId ?? '',
         machine: machine ?? null,
-        machineName: props.machineName,
-        machineHomeDir,
-        recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
+        machineName: runsElsewhere && !machine ? t('machine.unnamedMachine') : props.machineName,
+        machineHomeDir: pickerHomeDir,
+        recentPaths: runMachineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(runMachineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: selectMachine,
             ...(props.purpose === 'workflow' || detachedPress || (props.purpose === 'trigger' && props.allowRestrictedSchedule)

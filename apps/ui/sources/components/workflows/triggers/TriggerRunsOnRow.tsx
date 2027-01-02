@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
-import { resolveWorkflowProjectTargetMachineV1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
@@ -27,14 +27,13 @@ import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdent
 import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { isWorkflowPoolProject, isWorkflowTriggerProject, type WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowPoolProject, isWorkflowTriggerProject, readWorkflowRunMachineId, type WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
-import { describeWorkflowWorkspaceProblem } from '../presentation/workflowProblemPresentation';
 import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
 
@@ -126,7 +125,7 @@ const selectStartedOnlyByOwnDevices = (machine: Machine | null) => machine !== n
 function TriggerStartsFromYourDevices(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'target' | 'accountLifetime'>) {
     const activeScope = useActiveServerAccountScope();
     const serverId = props.accountLifetime?.scope.serverId ?? activeScope?.serverId;
-    const applies = useServerScopedMachine(serverId, props.target?.machineId, selectStartedOnlyByOwnDevices);
+    const applies = useServerScopedMachine(serverId, readWorkflowRunMachineId(props.target), selectStartedOnlyByOwnDevices);
     return applies ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-starts-from-your-devices`}
         title={t('workflows.triggers.composerSentence.startsFromYourDevices')} /> : null;
 }
@@ -135,7 +134,7 @@ function TriggerStartsFromYourDevices(props: Pick<React.ComponentProps<typeof Tr
 function TriggerComputerReplaced(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'target' | 'accountLifetime'>) {
     const activeScope = useActiveServerAccountScope();
     const serverId = props.accountLifetime?.scope.serverId ?? activeScope?.serverId;
-    const replaced = useServerScopedMachine(serverId, props.target?.machineId, selectReplaced);
+    const replaced = useServerScopedMachine(serverId, readWorkflowRunMachineId(props.target), selectReplaced);
     return replaced ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-computer-replaced`}
         title={t('workflows.triggers.row.computerReplaced')} /> : null;
 }
@@ -153,9 +152,8 @@ function TriggerCopyOnceForeignReceiverWarning(props: Pick<React.ComponentProps<
     const selectForeignReceiver = React.useCallback((machine: Machine | null) => hasCopyOnceSource
         && readForeignMachineRole(machine, scope?.accountId) !== undefined, [hasCopyOnceSource, scope?.accountId]);
     const foreignReceiver = useServerScopedMachine(receiverServerId, target?.machineId, selectForeignReceiver);
-    const problem = describeWorkflowWorkspaceProblem(WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1);
-    return foreignReceiver && problem ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-copy-once-foreign-receiver`}
-        title={problem.message} /> : null;
+    return foreignReceiver ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-copy-once-foreign-receiver`}
+        title={t('workflows.start.copyOnlyToOwnComputers')} /> : null;
 }
 
 /** Said before the save: a schedule's new computers follow the preset's rule, whatever a start by hand was given. */
@@ -181,6 +179,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         <WorkflowRunComputerLine testID={`${props.testID}-computer-cost`} placement={target.sessionPlacement} scheduled={props.scheduledRuns} />
         {props.copyOnceScheduleWarning ? <TriggerScheduledPresetRule testID={props.testID} placement={target.sessionPlacement} /> : null}
     </> : null;
+    const runMachineId = readWorkflowRunMachineId(props.target);
     const machineLabel = useServerScopedMachineLabel(
         props.accountLifetime?.scope.serverId,
         props.target?.machineId ?? null,
@@ -197,7 +196,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
                     label={t('workflows.triggers.card.useSame')} onPress={props.onUseSame} /> : null}
             </View>
             {presetRule}</View>
-            <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime}
+            <WorkflowRequesterDisclosure machineId={runMachineId} accountLifetime={props.accountLifetime}
                 retention="trigger" allowRestrictedSchedule={props.allowRestrictedSchedule} />
             <TriggerComputerReplaced testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
             <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
@@ -229,7 +228,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             testIDPrefix={props.testID}
         />
         {presetRule}
-        <WorkflowRequesterDisclosure machineId={props.target?.machineId}
+        <WorkflowRequesterDisclosure machineId={runMachineId}
             accountLifetime={props.accountLifetime} retention="trigger" allowRestrictedSchedule={props.allowRestrictedSchedule} />
         <TriggerComputerReplaced testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />

@@ -1,6 +1,6 @@
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowPoolPlacementV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { resolveWorkflowProjectTargetMachineV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowPoolPlacementV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { setWorkflowDefaultField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { SessionNonPathDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -59,6 +59,30 @@ export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target
 /** Everything a Workflow or its trigger set can save as its place: a project on a computer, or a saved cloud computer alone. */
 export function isWorkflowTriggerProject(target: WorkflowAuthoringTarget): target is WorkflowTriggerProjectV1 {
     return typeof target.directory === 'string';
+}
+
+/**
+ * The computer that runs the work. The target's own `machineId` can be the computer that holds the folder instead,
+ * when that folder is copied to another one.
+ */
+export function readWorkflowRunMachineId(target: WorkflowAuthoringTarget | WorkflowPoolProject | null | undefined): string | undefined {
+    if (!target) return undefined;
+    return isWorkflowPoolProject(target) || isWorkflowTriggerProject(target)
+        ? resolveWorkflowProjectTargetMachineV1(target).machineId : target.machineId;
+}
+
+/** The folder of another computer that is copied to the one that runs the work, with how the placement says so. */
+export function readWorkflowFolderCopy(target: WorkflowAuthoringTarget | null): Readonly<{
+    machineId: string;
+    directory: string;
+    files: Readonly<{ projectFiles: SessionProjectFilesV1; projectFilesSource: SessionProjectFilesSourceV1 }>;
+}> | null {
+    const placement = target && isWorkflowTriggerProject(target) ? target.sessionPlacement : undefined;
+    if (placement?.kind !== 'machine' || placement.projectFiles?.kind !== 'copy_once') return null;
+    const { projectFiles, projectFilesSource } = placement;
+    return projectFilesSource && 'target' in projectFilesSource && 'machineId' in projectFilesSource.target
+        && projectFilesSource.target.machineId !== placement.target.machineId
+        ? { machineId: projectFilesSource.target.machineId, directory: projectFilesSource.directory, files: { projectFiles, projectFilesSource } } : null;
 }
 
 /** The project names the computer; the definition keeps any folder intent resolved at Session start. */
@@ -174,7 +198,8 @@ function withWorkspaceRefId(
 }
 
 /**
- * Selects an exact Machine, keeping the directory only when the Machine is
+ * Selects an exact Machine, keeping the directory only when it is copied from
+ * another Machine or the Machine is
  * unchanged. A different Machine cannot inherit the previous Machine's path or
  * its project binding.
  */
@@ -184,6 +209,15 @@ export function selectWorkflowProjectMachine(input: Readonly<{
     /** Where this Machine starts, resolved by the shared default-directory policy. */
     defaultDirectory: string;
 }> & ProjectMutationContext): WorkflowAuthoringTarget {
+    // A folder copied from another Machine stays; its own Machine works in it without a copy.
+    const copied = readWorkflowFolderCopy(input.current);
+    if (copied && input.serverId) {
+        const { files, ...folder } = copied;
+        return withWorkspaceRefId({ ...folder, ...(folder.machineId === input.machineId ? {} : { sessionPlacement: {
+            kind: 'machine' as const, target: { serverId: input.serverId, machineId: input.machineId }, ...files } }) },
+        input.current?.machineId === folder.machineId ? input.current.workspaceRefId
+            : resolveWorkflowProjectWorkspaceRefId({ ...folder, serverId: input.serverId, workspaceRefs: input.workspaceRefs }));
+    }
     // Choosing the same Machine keeps its folder and returns to its policy.
     if (input.current !== null && input.current.machineId === input.machineId) return setWorkflowProjectSessionPlacement(input.current, undefined);
     if (input.current !== null && !isWorkflowTriggerProject(input.current)) {

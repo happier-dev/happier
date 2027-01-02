@@ -19,7 +19,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
-import { isWorkflowProjectTarget, isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, isWorkflowTriggerProject, readWorkflowRunMachineId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { buildWorkflowRunStartInputs, projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 
@@ -72,7 +72,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     const agentChoices = retainedRequest?.input.roleOverrides ?? chosenAgents;
     const roleIds = React.useMemo(() => props.definition ? workflowUsedRoleIds(props.definition) : [], [props.definition]);
     const roles = useWorkflowRunRoleSelections(props.definition, roleIds, agentChoices, { enabled: roleIds.length > 0,
-        start: retainedRequest ? undefined : { serverId: props.serverId, machineId: target?.machineId ?? null } });
+        start: retainedRequest ? undefined : { serverId: props.serverId, machineId: readWorkflowRunMachineId(target) ?? null } });
     // An agent could not be asked: the start review only knows refusals of a Run.
     const [askRefusal, setAskRefusal] = React.useState<string | null>(null);
     const router = useRouter();
@@ -131,7 +131,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
                 agents={(way) => <>
                     {roleIds.length > 0 ? <WorkflowRunRoles roles={experimentRolesFor(way, roles)} overrides={agentChoices} onChange={setChosenAgents} pending={locked}
-                        prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={directory} /> : null}
+                        prefix="experiment-start" engineOnly serverId={props.serverId} machineId={readWorkflowRunMachineId(target) ?? null} directory={directory} /> : null}
                     <FieldItem label={t('leveledSettings.whileAgentsWork')}>
                         <View style={styles.chips}>
                             <WorkSettingOptions ids={WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS} settings={settings} onChange={setChosenSettings} disabled={locked}
