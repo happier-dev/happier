@@ -13,6 +13,7 @@ import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -671,6 +672,7 @@ describe('Session Role and notes controls', () => {
     });
 
     it('explains how to repair withdrawn Crew setups on pending rows', async () => {
+        stubBrowserEventWindowForTests('https://app.happier.test');
         const { SessionCrewTree } = await import('../SessionCrewTree');
         const { projectSessionCrewTree } = await import('../projectSessionCrewTree');
         const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');

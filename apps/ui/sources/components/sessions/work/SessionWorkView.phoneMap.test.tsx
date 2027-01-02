@@ -1373,16 +1373,25 @@ describe('phone Work List → Map', () => {
         const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
         const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { Modal } = await import('@/modal');
-        const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
-        const actionModule = await import('@/sync/ops/actions/defaultActionExecutor');
+        const leadMachine = createMachineFixture({ id: 'lead-machine', activeAt: Date.now() });
+        const memberMachine = createMachineFixture({ id: 'member-machine', activeAt: Date.now() });
+        const machines = [leadMachine, memberMachine];
+        const machineRows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId: 'account', machine }));
+        let leadResponse: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-crew-folder.test', serverIdentityId: 'srv_work_crew_folder', accountId: 'account',
-            request: async url => {
+            request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-                return Response.json({}, { status: 404 });
+                if (path === '/v2/sessions/lead' && leadResponse) return Response.json(leadResponse);
+                if (path === '/v1/machines') return Response.json(machineRows);
+                if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(init.body, id => machineRows.find(machine => machine.id === id) ?? null);
+                }
+                const machine = machineRows.find(row => path === `/v1/machines/${row.id}`);
+                return machine ? Response.json({ machine }) : null;
             },
         });
         const initial = storage.getState();
@@ -1390,23 +1399,17 @@ describe('phone Work List → Map', () => {
         const draftScope = getActiveServerAccountScope();
         if (!draftScope) throw new Error('Expected the restored Account draft scope');
         await ensureSessionDraftRepositoryHydrated(draftScope);
-        const machine = createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() });
-        publishMachineActivityForTest([machine]);
+        publishMachineActivityForTest(machines);
         const roles = SessionRolesV1Schema.parse({ overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' }, rows: [
             { rowId: 'review', as: 'session', label: 'Reviewer', job: 'Read the change' },
             { rowId: 'build', as: 'session', label: 'Builder', job: 'Check the build',
-                setup: { kind: 'custom', setup: { placement: { fixed: { serverId, machineId: 'machine' } } } } },
+                setup: { kind: 'custom', setup: { placement: { fixed: { serverId, machineId: memberMachine.id } } } } },
         ] } });
-        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId, ...workingTurn(),
-            metadata: { path: '/repo', host: 'machine', machineId: 'machine', work: { sessionRolesV1: roles } } }) },
-            machines: { machine }, machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: {} });
-        const createExecutor = actionModule.createDefaultActionExecutor;
-        const executor = vi.spyOn(actionModule, 'createDefaultActionExecutor').mockImplementation(options => {
-            const delegate = createExecutor(options);
-            return { ...delegate, execute: async (...args) => args[0] === SESSION_SPAWN_NEW_ACTION_ID_V1
-                ? { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', details: { missing: 'directory' }, effectAttempted: false }
-                : await delegate.execute(...args) };
-        });
+        const lead = createSessionFixture({ id: 'lead', serverId, ...workingTurn(),
+            metadata: { path: '/repo', host: 'lead-machine', machineId: leadMachine.id, flavor: 'codex', work: { sessionRolesV1: roles } } });
+        leadResponse = createPlainSessionByIdResponseFixture(lead);
+        storage.setState({ sessions: { lead }, machines: { [leadMachine.id]: leadMachine, [memberMachine.id]: memberMachine },
+            machineListByServerId: { [serverId]: machines }, sessionListRowsByServerId: {} });
         const show = vi.mocked(Modal.show);
         show.mockClear();
         modalAlert.mockClear();
@@ -1422,12 +1425,12 @@ describe('phone Work List → Map', () => {
             expect(reason).toBe('crews.memberFolderRequired');
             await act(async () => { buttons.find((button: { text: string }) => button.text === 'crews.openSetup').onPress(); });
             const opened = show.mock.lastCall![0];
+            expect(opened.props).toMatchObject({ sessionId: 'lead', row: { rowId: 'build' } });
             const sheet = await renderScreen(React.createElement(opened.component, { ...opened.props, onClose: () => {}, setChrome: () => {} }), { wrapper });
             expect(sheet.findHostByTestId('crew.row.build.setup.custom.placement.directory')?.props.value).toBe('');
             await sheet.unmount();
         } finally {
             await screen.unmount();
-            executor.mockRestore();
             storage.setState(initial, true);
             await connection.dispose();
         }

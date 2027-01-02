@@ -80,7 +80,7 @@ describe('buildPutUnderChooserSections (K1c)', () => {
         const sections = buildPutUnderChooserSections({ sessions: records, sessionId: 'self', facts: null });
         const lead = sections.flatMap(section => section.options).find(option => option.id === 'lead');
         expect(lead).toMatchObject({ disabled: true, session: {
-            agentId: 'codex', roleId: 'orchestrator', roleName: 'Orchestrator', leadsCount: 7, workingCount: 3, updatedAt: 1,
+            agentId: 'codex', roleId: 'orchestrator', roleName: 'Lead', leadsCount: 7, workingCount: 3, updatedAt: 1,
         } });
         expect(sections.flatMap(section => section.options).find(option => option.id === 'peer'))
             .toMatchObject({ session: { agentId: 'acme.review-agent', roleId: null, roleName: null, leadsCount: null, workingCount: null } });
