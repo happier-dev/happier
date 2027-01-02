@@ -76,60 +76,115 @@ function readLocalityControllers(snapshot: MachinePoolCandidateSnapshot, candida
 
 type ManagedPresetPoolInput = Extract<MachinePoolResolveInputV1, { purpose: 'managed-preset' }>;
 
-/** The only pool selection: fresh acquire resolves once; admission later consumes its exact input. */
-export async function resolveManagedPresetPool(params: Context & Readonly<{
-    input: ManagedPresetPoolInput & { repository?: never };
-    repositoryLookup?: Readonly<{
-        repository: NonNullable<ManagedPresetPoolInput['repository']>;
-        forwardRpcForUser: ForwardRpcForUser;
-    }>;
-}> & MachineDaemonPresenceSource): Promise<Readonly<{ ok: true; value: MachinePoolResolveResultV1 }>> {
-    const { repositoryLookup } = params;
-    const unavailable = (code: ConstructorParameters<typeof ManagedMachineError>[0],
-        reason: Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'] = 'managed_preset_unavailable') =>
-        ({ ok: true as const, value: { kind: 'unavailable' as const, poolId: params.input.poolId, reason, code } });
+type RepositoryLookup = Readonly<{
+    repository: NonNullable<ManagedPresetPoolInput['repository']>;
+    forwardRpcForUser: ForwardRpcForUser;
+}>;
+type ManagedPresetPoolResult = Readonly<{ ok: true; value: MachinePoolResolveResultV1 }>;
+type PoolPlacementContext = Context & MachineDaemonPresenceSource;
+type PreparedManagedPresetPool = Readonly<{
+    poolId: string;
+    revision: number;
+    select: (requestKey: string) => Promise<ManagedPresetPoolResult>;
+}>;
+
+function unavailable(poolId: string, code: ConstructorParameters<typeof ManagedMachineError>[0],
+    reason: Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'] = 'managed_preset_unavailable'): ManagedPresetPoolResult {
+    return { ok: true, value: { kind: 'unavailable', poolId, reason, code } };
+}
+
+function managePoolRefusal(poolId: string, error: unknown): ManagedPresetPoolResult {
+    if (!(error instanceof ManagedMachineError)) throw error;
+    return unavailable(poolId, error.code, error.code === 'controller_unavailable' ? 'no_available_machine' : 'managed_preset_unavailable');
+}
+
+async function readPlacementSnapshotInTx(tx: Tx, params: Context, preset: ManagedMachinePresetV1, repositoryLookup?: RepositoryLookup) {
+    const pool = await readPresetPoolInTx(tx, params, preset);
+    let locality:
+        | Readonly<{ ok: true; candidates: Awaited<ReturnType<typeof readPoolControllersInTx>>; reusableTargets: Map<string, string> }>
+        | Readonly<{ ok: false; error: ManagedMachineError }>
+        | undefined;
+    if (repositoryLookup && pool.enabledMachineIds.length > 0) {
+        try {
+            const candidates = await readPoolControllersInTx(tx, pool.custodianAccountId, pool.enabledMachineIds);
+            const reusableTargets = await findReusableManagedRequesterTargetsInTx(tx, {
+                homeId: preset.homeId,
+                custodianAccountId: pool.custodianAccountId,
+                controllers: candidates.map(({ controller }) => controller),
+                presetId: preset.id,
+                presetConfigurationRevision: preset.configurationRevision ?? 0,
+                requesterAccountId: params.accountId,
+            });
+            locality = { ok: true, candidates, reusableTargets };
+        } catch (error) {
+            if (!(error instanceof ManagedMachineError)) throw error;
+            locality = { ok: false, error };
+        }
+    }
+    return { ...pool, locality };
+}
+
+type ManagedPresetPoolPlacementInput = ManagedPresetPoolInput & { repository?: never };
+
+/** Read the authorized Preset and its controller Pool together before checking presence. */
+export async function prepareManagedPresetPoolPlacement(params: PoolPlacementContext & Readonly<{
+    preset: Pick<ManagedPresetPoolInput['preset'], 'homeId' | 'id'>;
+}>): Promise<PreparedManagedPresetPool | undefined> {
+    return await inReadSnapshot<PreparedManagedPresetPool | undefined>(async tx => {
+        const found = await getMachinePresetInTx(tx, {
+            accountId: params.accountId, authentication: params.authentication, input: params.preset, includeLastUsedAt: false,
+        }).catch((error: unknown) => {
+            if (!(error instanceof ManagedMachineError)) throw error;
+            return { kind: 'refused' as const, code: error.code };
+        });
+        if (found.kind !== 'found' || !found.preset.controllerPoolId) return undefined;
+        const { homeId, id, revision, controllerPoolId: poolId } = found.preset;
+        try {
+            const snapshot = await readPlacementSnapshotInTx(tx, params, found.preset);
+            return { poolId, revision, select: (requestKey: string) => selectManagedPresetPool({
+                ...params, input: { purpose: 'managed-preset', poolId, preset: { homeId, id, revision }, requestKey },
+            }, snapshot) };
+        } catch (error) {
+            const result = managePoolRefusal(poolId, error);
+            return { poolId, revision, select: async () => result };
+        }
+    });
+}
+
+/** Read the explicitly named Preset revision and Pool before choosing a controller. */
+export async function resolveManagedPresetPool(params: PoolPlacementContext & Readonly<{
+    input: ManagedPresetPoolPlacementInput;
+    repositoryLookup?: RepositoryLookup;
+}>): Promise<ManagedPresetPoolResult> {
     try {
         const initial = await inReadSnapshot(async tx => {
-            const found = await getMachinePresetInTx(tx, {
-                ...params,
-                input: { homeId: params.input.preset.homeId, id: params.input.preset.id },
-                includeLastUsedAt: false,
-            });
+            const found = await getMachinePresetInTx(tx, { ...params, input: params.input.preset, includeLastUsedAt: false });
             if (found.kind === 'refused') throw new ManagedMachineError(found.code);
             const preset = found.preset;
             if (preset.revision !== params.input.preset.revision) throw new ManagedMachineError('request_conflict');
             if (preset.controllerPoolId !== params.input.poolId) throw new ManagedMachineError('permission_denied');
-            const pool = await readPresetPoolInTx(tx, params, preset);
-            let locality:
-                | Readonly<{ ok: true; candidates: Awaited<ReturnType<typeof readPoolControllersInTx>>; reusableTargets: Map<string, string> }>
-                | Readonly<{ ok: false; error: ManagedMachineError }>
-                | undefined;
-            if (repositoryLookup && pool.enabledMachineIds.length > 0) {
-                try {
-                    const candidates = await readPoolControllersInTx(tx, pool.custodianAccountId, pool.enabledMachineIds);
-                    const reusableTargets = await findReusableManagedRequesterTargetsInTx(tx, {
-                        homeId: preset.homeId,
-                        custodianAccountId: pool.custodianAccountId,
-                        controllers: candidates.map(({ controller }) => controller),
-                        presetId: preset.id,
-                        presetConfigurationRevision: preset.configurationRevision ?? 0,
-                        requesterAccountId: params.accountId,
-                    });
-                    locality = { ok: true, candidates, reusableTargets };
-                } catch (error) {
-                    if (!(error instanceof ManagedMachineError)) throw error;
-                    locality = { ok: false, error };
-                }
-            }
-            return { ...pool, preset, locality };
+            return await readPlacementSnapshotInTx(tx, params, preset, params.repositoryLookup);
         });
-        if (initial.enabledMachineIds.length === 0) return unavailable('pool_no_available_machine', 'empty');
+        return await selectManagedPresetPool(params, initial);
+    } catch (error) {
+        return managePoolRefusal(params.input.poolId, error);
+    }
+}
+
+async function selectManagedPresetPool(params: PoolPlacementContext & Readonly<{
+    input: ManagedPresetPoolPlacementInput;
+    repositoryLookup?: RepositoryLookup;
+}>, initial: Awaited<ReturnType<typeof readPlacementSnapshotInTx>>): Promise<ManagedPresetPoolResult> {
+    const { repositoryLookup } = params;
+    const poolId = params.input.poolId;
+    try {
+        if (initial.enabledMachineIds.length === 0) return unavailable(poolId, 'pool_no_available_machine', 'empty');
         const presenceInput = { accountId: initial.custodianAccountId, machineIds: initial.enabledMachineIds };
         const presence = 'io' in params
             ? await getMachineDaemonPresenceInventory({ ...presenceInput, io: params.io })
             : await params.readMachinePresence(presenceInput);
-        if (presence.state === 'unavailable') return unavailable('controller_unavailable', 'presence_unavailable');
-        if (presence.machineIds.size === 0) return unavailable('controller_unavailable',
+        if (presence.state === 'unavailable') return unavailable(poolId, 'controller_unavailable', 'presence_unavailable');
+        if (presence.machineIds.size === 0) return unavailable(poolId, 'controller_unavailable',
             presence.state === 'known' ? 'no_available_machine' : 'presence_unavailable');
         const repositoryPresentMachineIds = new Set<string>();
         let repositoryLocality: 'matched' | 'not_found' | 'unavailable' | undefined;
@@ -165,8 +220,8 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
         const selected = await inReadSnapshot(tx => resolveMachinePresetForAcquireInTx(tx, { ...params,
             ...params.input.preset, checkCapacity: false, poolSelection: { requestKey: params.input.requestKey, presence,
                 repositoryPresentMachineIds } }));
-        if (selected.kind === 'conflict') return unavailable('request_conflict');
-        if (selected.kind === 'refused') return unavailable(selected.code);
+        if (selected.kind === 'conflict') return unavailable(poolId, 'request_conflict');
+        if (selected.kind === 'refused') return unavailable(poolId, selected.code);
         const controller = selected.preset.controller;
         if (!controller || !selected.controllerAccess || selected.poolPriorityTier === undefined) throw new ManagedMachineError('controller_unavailable');
         if (repositoryLocality === 'matched' && !repositoryPresentMachineIds.has(controller.machineId)) {
@@ -188,7 +243,6 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
                     wakeOnAcceptedMessage: selected.preset.wakeOnAcceptedMessage }),
             } } };
     } catch (error) {
-        if (!(error instanceof ManagedMachineError)) throw error;
-        return unavailable(error.code, error.code === 'controller_unavailable' ? 'no_available_machine' : 'managed_preset_unavailable');
+        return managePoolRefusal(poolId, error);
     }
 }

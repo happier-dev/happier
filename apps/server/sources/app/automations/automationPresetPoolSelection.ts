@@ -180,24 +180,29 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     })) return selected;
     // Machine admission imports the Automation lifecycle. Defer this owner import
     // until preflight runs so Session birth can import the selector without a cycle.
-    const [{ getMachinePreset }, { resolveManagedPresetPool }, { resolveOwnedMachinePoolSessionComputers }] = await Promise.all([
-        import('@/app/machines/managed/machinePresetService'),
+    const [{ prepareManagedPresetPoolPlacement }, { resolveOwnedMachinePoolSessionComputers }] = await Promise.all([
         import('@/app/machines/managed/machinePresetPool'),
         import('@/app/machines/pools/machinePoolService'),
     ]);
     const presence = 'io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence };
+    const directSchedulePresets = new Map<string, Awaited<ReturnType<typeof prepareManagedPresetPoolPlacement>>>();
     const selectController = async ({ homeId, presetId }: Readonly<{ homeId: string; presetId: string }>,
-        requestKey: string): Promise<PresetControllerSelection | undefined> => {
-        const found = await getMachinePreset({ accountId: params.accountId, input: { homeId, id: presetId }, includeLastUsedAt: false });
-        if (found.kind !== 'found' || !found.preset.controllerPoolId) return undefined;
-        const poolId = found.preset.controllerPoolId;
-        const resolved = await resolveManagedPresetPool({ accountId: params.accountId,
-            input: { purpose: 'managed-preset', poolId, requestKey,
-                preset: { homeId, id: presetId, revision: found.preset.revision } },
-            ...presence });
-        const value = resolved.value;
+        requestKey: string, shareDirectSchedulePreset = false): Promise<PresetControllerSelection | undefined> => {
+        const key = JSON.stringify([homeId, presetId]);
+        const prepare = () => prepareManagedPresetPoolPlacement({
+            accountId: params.accountId, preset: { homeId, id: presetId }, ...presence,
+        });
+        // Keep placement in caller order. Only top-level direct schedules share
+        // the routing read. A Pool's start-preset decision still starts fresh.
+        if (shareDirectSchedulePreset && !directSchedulePresets.has(key)) {
+            directSchedulePresets.set(key, await prepare());
+        }
+        const prepared = shareDirectSchedulePreset ? directSchedulePresets.get(key) : await prepare();
+        if (!prepared) return undefined;
+        const { poolId, revision } = prepared;
+        const { value } = await prepared.select(requestKey);
         return value.kind === 'resolved' && value.managedPreset
-            ? { kind: 'resolved', homeId, presetId, presetRevision: found.preset.revision,
+            ? { kind: 'resolved', homeId, presetId, presetRevision: revision,
                 poolId, controllerMachineId: value.machineId,
                 controllerInstallationId: value.managedPreset.controller.installationId }
             : { kind: 'unavailable', homeId, presetId,
@@ -209,7 +214,7 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         const recipe = executionRecipe ?? recipes.get(automationId);
         if (recipe?.poolTarget) poolRequests.push({ automationId, requestKey, target: recipe.poolTarget });
         else if (recipe?.presetTarget) {
-            const controller = await selectController(recipe.presetTarget, requestKey);
+            const controller = await selectController(recipe.presetTarget, requestKey, params.scheduled);
             if (controller) selected.set(automationId, controller);
         }
     }
