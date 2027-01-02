@@ -6267,6 +6267,37 @@ describe('WorkflowRunContent', () => {
     expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('artifact-7'));
   });
 
+  it('counts completed occurrences of repeated steps in the Run outcome', async () => {
+    const wait = (id: string) => ({
+      kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] },
+    });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+        body: [wait('review'), wait('record'), wait('summary')] },
+      wait('optional'),
+    ] });
+    const indexRow = (id: string, parentRecordId: string | null, ordinal: number, sequence: number,
+      lifecycle: 'completed' | 'skipped' = 'completed') => createWorkflowInvocationIndexFixture({
+      id, parentRecordId, memberOrdinal: String(ordinal), sequence: String(sequence), lifecycle,
+    });
+    const invocations = [
+      indexRow('root', null, 0, 0),
+      indexRow('loop', 'root', 0, 1),
+      ...Array.from({ length: 3 }, (_, round) => {
+        const frame = `frame-${round}`;
+        const sequence = 2 + round * 4;
+        return [indexRow(frame, 'loop', round, sequence),
+          ...['review', 'record', 'summary'].map((step, index) =>
+            indexRow(`${step}-${round}`, frame, index, sequence + index + 1))];
+      }).flat(),
+      indexRow('optional', 'root', 1, 14, 'skipped'),
+    ];
+    const screen = await renderContent({ definition, invocations,
+      run: createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 3, skipped: 1, total: 4 } }) });
+    const completed = 'workflows.run.completedRestNotNeeded:{"completed":9}';
+    expect(screen.getTextContent()).toContain(JSON.stringify(completed).slice(1, -1));
+  });
+
   it('carries proven skipped step counts into the completed Run outcome', async () => {
     const definition = createWorkflowDefinitionFixture({ blocks: Array.from({ length: 4 }, (_, index) => ({
       kind: 'wait', id: `wait-${index}`, document: { text: `Review ${index + 1}`, references: [], attachments: [] },

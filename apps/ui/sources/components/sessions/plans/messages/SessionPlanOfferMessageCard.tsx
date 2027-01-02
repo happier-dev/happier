@@ -12,6 +12,7 @@ import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { editPlanSharedWorkflow, planSharedWorkflowInputs, projectPlanSharedWorkflow } from '@/components/sessions/plans/planSharedWorkflow';
 import { useWorkflowRunDetailRead } from '@/components/workflows/run/useOpenedWorkflowRunDetail';
+import type { WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -25,6 +26,7 @@ import { sendConfirmedPlanAdoption, sendConfirmedPlanInput } from '@/components/
 import { PlanCardRule } from '@/components/sessions/plans/PlanCardRule';
 import { useOfferedPlanJob, usePlannedTracker } from '@/components/sessions/plans/useOfferedPlanJob';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
+import { usePlanDraft } from '@/components/sessions/plans/usePlanDraft';
 import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/usePlanStart';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
@@ -52,6 +54,12 @@ import { reviseAuthoredPlan } from './reviseAuthoredPlan';
 import { AuthoredPlanV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 type OfferDecision = Exclude<SessionPlanOfferResponseV1['decision'], 'check_start'>;
+
+class PlanWorkflowStartRefusal extends Error {
+    constructor(readonly problem: WorkflowProblemPresentation) {
+        super(problem.message);
+    }
+}
 
 const NO_TASKS: NonNullable<SessionPlanOfferV1['plan']['tasks']> = [];
 
@@ -100,8 +108,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const runUnreadable = runReadCode === 'run_access_denied' || runReadCode === 'history_not_readable'
         || runReadCode === 'encryption_setup_required' || runReadCode === 'waiting_for_keys';
     const runNow = useWorkflowRunNowController(plan.sharedWorkflow ? account : null, taskSave.draftAddress);
-    const [planDraft, setPlanDraft] = React.useState<{ offerId: string; account: typeof account; draft: WorkflowEditorDraft }>();
-    const draft = planDraft?.offerId === offerId && planDraft.account === account ? planDraft.draft : undefined;
+    const [draft, setPlanDraft] = usePlanDraft(plan.sharedWorkflow ? account : null, taskSave.draftAddress, 'workflow', [offerId]);
     const sharedWorkflow = React.useMemo(() => plan.sharedWorkflow === undefined || draft === undefined
         ? plan.sharedWorkflow : buildWorkflowDefinitionCandidate(draft), [draft, plan.sharedWorkflow]);
     const isSessionOwner = useSessionSelector(sessionId, serverId, session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
@@ -113,9 +120,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             name: draft?.name ?? plan.summary,
             definition: sharedWorkflow,
             ...(editingPlan ? {
-                draft, onPlanDraftChange: (changed: WorkflowEditorDraft) => {
-                    if (account.isCurrent()) setPlanDraft(prior => prior?.draft === changed ? prior : { offerId, account, draft: changed });
-                },
+                draft, onPlanDraftChange: (changed: WorkflowEditorDraft) => setPlanDraft(() => changed),
             } : {}),
         }, account);
         router.pushRetainingCurrent({ pathname: '/workflows/new', params: { definitionDraftSeedId, serverId: account.scope.serverId } });
@@ -133,12 +138,18 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const operation = usePlanStart(offerId);
     const sentDecision = React.useRef<OfferDecision>('start');
     const startWorkflow = async (definition: NonNullable<typeof sharedWorkflow>, id: string, saved: Parameters<typeof planSharedWorkflowInputs>[1]) => {
+        const title = plan.summary.trim();
+        let refusal: WorkflowProblemPresentation | undefined;
         const admitted = await runNow.runNow({
+            ...(title ? { metadata: { title } } : {}),
             runId: id, source: { kind: 'inline', definition: toWorkflowRunDefinition(definition) },
             inputs: planSharedWorkflowInputs(definition, saved),
             originSessionId: sessionId, onComplete: { kind: 'originating_session' }, confirmed: true, refusal: 'inline',
+            onRefusal: problem => { refusal = problem; },
         });
-        if (!admitted) throw new Error(t('session.planOutput.failedToAdopt'));
+        if (admitted) return;
+        if (refusal) throw new PlanWorkflowStartRefusal(refusal);
+        throw new Error(t('session.planOutput.failedToAdopt'));
     };
     const wake = async (pressedAccount: NonNullable<typeof account>) => {
         const refusal = await wakeSessionForPlanOffer(sessionId, pressedAccount);
@@ -272,6 +283,8 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     } : undefined;
     const localWorkflowStart = localStatus !== 'waiting' && sentDecision.current === 'start';
     const missingRun = runNotFound && (!localWorkflowStart || !delivery || delivery.status === 'waiting');
+    const refusedRun = runId !== null && delivery?.status === 'failed' && delivery.offerAnswer?.responseId === runId
+        && delivery.error instanceof PlanWorkflowStartRefusal ? delivery.error.problem : null;
     const deliveringWorkflowStart = sharedWorkflow && delivery?.status !== 'complete' && delivery?.offerAnswer?.taskSave !== undefined;
     const retry = canSendMessages && account && run === null && !missingRun
         && (offer.status !== 'started' || !deliveringWorkflowStart || localWorkflowStart)
@@ -284,11 +297,13 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     if (offer.replacedByOfferId || offer.status === 'replaced' || localStatus === 'overtaken') state = { kind: 'overtaken', onOpenCurrent: openCurrent };
     else if (offer.status === 'declined' || localStatus === 'declined_offer') state = { kind: 'closed' };
     else if (run !== null || (offer.status === 'started' && !sharedWorkflow && !appTranscript)) state = { kind: 'started' };
+    else if (refusedRun) state = { kind: 'notSent', reason: refusedRun.message };
     else if (missingRun) state = { kind: 'readOnly', reason: t('session.planOutput.sharedSteps.runNotFound') };
     else if (localStatus === 'sending' || delivery?.status === 'sending') state = { kind: 'sending', starts: sentDecision.current === 'start' };
     else if (delivery?.status === 'failed') {
         const label = getSessionInputFailureLabelKey(delivery.error);
-        const workflowProblem = sharedWorkflow ? runNow.refusal : null;
+        const workflowProblem = delivery.error instanceof PlanWorkflowStartRefusal ? delivery.error.problem
+            : sharedWorkflow ? runNow.refusal : null;
         state = { kind: 'notSent', reason: workflowProblem?.message ?? (label ? t(label) : getErrorMessage(delivery.error) || t('session.planOutput.failedToAdopt')) };
     }
     else if (pendingAnswer) state = { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') };
@@ -322,9 +337,9 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 onEdit: command => {
                     const next = editPlanSharedWorkflow(sharedWorkflow, command);
                     if (next === sharedWorkflow) return;
-                    setPlanDraft({ offerId, account, draft: buildWorkflowEditorDraftFromDefinition({
-                        draftId: draft?.draftId ?? randomUUID(), name: draft?.name ?? plan.summary, definition: next,
-                    }) });
+                    setPlanDraft(previous => buildWorkflowEditorDraftFromDefinition({
+                        draftId: previous?.draftId ?? randomUUID(), name: previous?.name ?? plan.summary, definition: next,
+                    }));
                 },
                 onOpenAsWorkflow: () => openWorkflow(true),
             } : {}),

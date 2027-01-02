@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { createStore, useStore, type StoreApi } from 'zustand';
 import { shallow } from 'zustand/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -23,7 +22,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useAccountInventoryDemand, useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
-import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
@@ -31,6 +30,7 @@ import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 import type { PlanCardStep, PlanStepAgentChoice, PlanStepAgentPicker } from './planCardModel';
 import type { PlanStepAssignment, PlanStepAssignments } from './planStepAssignments';
 import { usePlanMachineAgentOptions } from './usePlanMachineAgentOptions';
+import { usePlanDraft } from './usePlanDraft';
 import { usePlanPageNavigation } from './OfferedPlanTasks';
 import { leadStepAgents } from './leadStepAgents';
 import { PLAN_STEP_WHO_ICON } from './planStepPresentation';
@@ -132,20 +132,6 @@ export function usePlanStepAgents(
     return { decorate, renderPicker };
 }
 
-type AgentPicks = ReadonlyMap<string, StepPick>;
-type OfferPicks = ReadonlyMap<string, AgentPicks>;
-const drafts = new WeakMap<ServerAccountScopeLifetime, StoreApi<OfferPicks>>();
-const emptyDrafts = createStore<OfferPicks>(() => new Map());
-
-function accountDrafts(account: ServerAccountScopeLifetime) {
-    const existing = drafts.get(account);
-    if (existing) return existing;
-    const store = createStore<OfferPicks>(() => new Map());
-    drafts.set(account, store);
-    account.onRetire(() => store.setState(new Map(), true));
-    return store;
-}
-
 /** One press-time Task projection for the label, Save and Start. An edit of the plan's words starts from it too. */
 export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, editable, version, stepIdOf, begunTaskIds, savedAssignmentsPending }: Readonly<{
     tasks: PlanOutputV1['tasks'];
@@ -160,15 +146,11 @@ export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, ed
 }>) {
     const account = taskSave?.account;
     const saved = taskSave?.saved;
-    const store = account ? accountDrafts(account) : emptyDrafts;
-    const key = JSON.stringify([taskSave?.draftAddress, version]);
-    const selected = useStore(store, offers => offers.get(key));
+    const [selected, setSelected] = usePlanDraft(account, taskSave?.draftAddress, 'stepAgents', version);
     const copying = taskSave ? canCopyPlanTasks(taskSave.state) : false;
     const choose: PlanStepAgentChoice | undefined = account && taskSave && editable && (canSavePlanTasks(taskSave.state) || copying)
-        ? (taskId, agent) => {
-            if (!account.isCurrent()) return;
-            store.setState(offers => new Map(offers).set(key, new Map(offers.get(key)).set(taskId, agent)), true);
-        } : undefined;
+        ? (taskId, agent) => setSelected(previous => new Map(previous).set(taskId, agent))
+        : undefined;
     const draftTasks = React.useMemo(() => selected && tasks ? tasks.map(task => {
         const agent = selected.get(task.id);
         return agent === undefined || isAssignment(agent) ? task : { ...task, agent };

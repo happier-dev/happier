@@ -1021,25 +1021,25 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
             return coverage.knownFailure ? t('workflows.runState.completed_with_failures') : formatWorkflowRunStateLabel(run.state);
         }
         if (coverage.knownFailure) return t('workflows.runState.completed_with_failures');
-        // Runtime rows count occurrences (including repeated steps). The root's
-        // authored progress is the same projection read by the Run row and map.
-        // Retained counters can include untaken stages; omitted skipped is unknown.
+        // Count completed runtime occurrences. Authored progress still tells us
+        // whether the Run skipped any paths, when retained counters include it.
+        const completed = coverage.observedLeafCounts.completed;
         const progress = run.stepProgress;
         // A settled Run's skipped steps are the paths it did not need (the map folds them under "Not taken"), so
         // the outcome counts what finished and says the rest were not needed, never "13 finished; 44 skipped".
         // A Wait its date ended was reached, never an untaken path.
         const waits = params.datedWaits;
         if (progress && waits && waits.settled > 0 && progress.skipped === waits.settled) {
-            return waits.unansweredAt.length === 0 ? t('workflows.run.completedCount', { count: progress.total })
+            return waits.unansweredAt.length === 0 ? t('workflows.run.completedCount', { count: completed + waits.settled })
                 : waits.settled === 1 ? t('workflows.review.completedWithoutAnswer', { time: formatWorkflowWaitTime(waits.unansweredAt[0]!) })
                     : formatWorkflowRunStateLabel(run.state);
         }
         return progress
             ? progress.skipped !== undefined && progress.skipped > 0
-                ? t('workflows.run.completedRestNotNeeded', { completed: progress.completed })
+                ? t('workflows.run.completedRestNotNeeded', { completed })
                 : progress.skipped === 0 && progress.completed === progress.total
                     ? params.setup ? t('workflows.run.setupInstalledSentence', { summary: params.setup.label })
-                        : t('workflows.run.completedCount', { count: progress.total })
+                        : t('workflows.run.completedCount', { count: completed })
                     : formatWorkflowRunStateLabel(run.state)
             : formatWorkflowRunStateLabel(run.state);
     }

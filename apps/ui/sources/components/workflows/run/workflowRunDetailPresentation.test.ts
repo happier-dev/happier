@@ -1384,10 +1384,10 @@ describe('managed workflow Run presentation', () => {
             invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }), progress, machineHomeDirectory: null }).failureCause)
             .toMatchObject({ kind: 'reported_failure', headline: t('workflows.problem.conversationChecks.connectedServices') });
     });
-    it('uses authored progress rather than repeated runtime attempts for completion counts', () => {
+    it('counts completed runtime occurrences in the Run outcome', () => {
         const coverage = { observedLeafCounts: { completed: 7, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
         const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 3, skipped: 0, total: 3 } });
-        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.completedCount', { count: 3 }));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.completedCount', { count: 7 }));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: null }, coverage })).toBe(t('workflows.runState.succeeded'));
     });
     it('keeps retained terminal progress neutral when skipped steps were not recorded', () => {
@@ -1404,7 +1404,7 @@ describe('managed workflow Run presentation', () => {
         const coverage = { observedLeafCounts: { completed: 7, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
         const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 2, skipped: 1, total: 4 } });
         expect(formatWorkflowRunOutcomeSentence({ run, coverage }))
-            .toBe(t('workflows.run.completedRestNotNeeded', { completed: 2 }));
+            .toBe(t('workflows.run.completedRestNotNeeded', { completed: 7 }));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 2, total: 4 } }, coverage }))
             .toBe(t('workflows.runState.succeeded'));
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false }))
@@ -2310,7 +2310,7 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, datedWaits: { settled: 1, unansweredAt: [] } }))
             .toBe(t('workflows.run.completedCount', { count: 3 }));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 1, skipped: 2, total: 3 } }, coverage, datedWaits: { settled: 1, unansweredAt } }))
-            .toBe(t('workflows.run.completedRestNotNeeded', { completed: 1 }));
+            .toBe(t('workflows.run.completedRestNotNeeded', { completed: 2 }));
     });
 
     it('states an uncertain step by its kind and never for a plain failed step', () => {

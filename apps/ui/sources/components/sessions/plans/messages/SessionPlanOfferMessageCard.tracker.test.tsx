@@ -245,13 +245,13 @@ async function renderOffer(
     plan: ReturnType<typeof SessionPlanOfferInputV1Schema.parse>['plan'] = {
         summary: 'Open the shop', sections: [], tasks: [{ id: 'build', title: 'Build the shop page' }],
     },
-    answer: Pick<SessionPlanOfferV1, 'status' | 'responseId'> = { status: 'waiting' },
+    answer: Pick<SessionPlanOfferV1, 'status' | 'responseId' | 'revisesOfferId'> = { status: 'waiting' },
     access = createSessionAccessFixture(),
-    { waitForStart = true } = {},
+    { waitForStart = true, offerId = 'shop-work' } = {},
 ) {
     const canSendMessages = access.capabilities.submitAgentInput;
     const serverId = home.offer.serverId!;
-    const offer: SessionPlanOfferV1 = { offerId: 'shop-work', mode: 'wait', held: true, plan, ...answer };
+    const offer: SessionPlanOfferV1 = { offerId, mode: 'wait', held: true, plan, ...answer };
     const agentState = AgentStateSchema.parse({ controlledByUser: false, waitingSessionPlanOfferV1: { createdAt: 2, offer } });
     const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState, access });
     storage.getState().applySessions([session]);
@@ -400,8 +400,18 @@ it('starts the card and full-editor edits with the offered conditions, plugin op
     expect(card().after.map(({ name }) => name)).toEqual(['Publish the result']);
     expect(starts).toHaveLength(0);
 
-    await screen.pressByTestIdAsync('plan-card-start');
+    await screen.unmount();
+    const revision = await renderOffer(home, plan, { status: 'waiting', revisesOfferId: 'shop-work' }, undefined, { offerId: 'shop-work-next' });
+    const revisedWorkflow = (revision.findByType(PlanCard).props as React.ComponentProps<typeof PlanCard>).model.sharedWorkflow!;
+    expect.soft(revisedWorkflow.rows.map(({ name }) => name)).toEqual(['Test', 'Second look']);
+    await revision.unmount();
+    const reopened = await renderOffer(home, plan);
+    const reopenedWorkflow = (reopened.findByType(PlanCard).props as React.ComponentProps<typeof PlanCard>).model.sharedWorkflow!;
+    expect.soft(reopenedWorkflow.rows.map(({ name }) => name)).toEqual(['Test fixtures', 'Check again']);
+    expect.soft(reopenedWorkflow.after.map(({ name }) => name)).toEqual(['Publish the result']);
+    await reopened.pressByTestIdAsync('plan-card-start');
     await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect.soft(starts[0]?.metadata).toEqual({ title: 'Repair the parts' });
     expect(starts[0]?.onComplete).toEqual({ kind: 'originating_session' });
     expect(starts[0]?.source).toMatchObject({ kind: 'inline', definition: { blocks: [{ body: [
         { name: 'Test fixtures', body: [plugin] },
@@ -424,7 +434,7 @@ it('starts the card and full-editor edits with the offered conditions, plugin op
     expect(run.ownerAccountId).toBe('owner');
     expect(answers).toContainEqual(expect.objectContaining({ decision: 'start', responseId: run.id }));
     const settled = { status: 'started', responseId: run.id } as const;
-    await screen.unmount();
+    await reopened.unmount();
     const ownerCard = await renderOffer(home, plan, settled);
     await vi.waitFor(() => expect(ownerCard.findByTestId('plan-card-shared-open-run')).toBeTruthy());
     await ownerCard.unmount();
@@ -537,7 +547,7 @@ it('retries an unconfirmed Workflow answer with the same response after reopenin
     await vi.waitFor(() => expect(answers).toEqual([firstAnswer, firstAnswer]));
 });
 
-it('retries a refused Workflow on the open card with its original response and saved Tasks', async () => {
+it.each([false, true])('keeps a Workflow Start refusal when revisiting the card (reopened: %s)', async reopen => {
     const attempts: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
     const refused = Symbol('refused start');
     const actions = await createExternalActionAccountHttpBoundary({
@@ -589,9 +599,18 @@ it('retries a refused Workflow on the open card with its original response and s
     expect(answers).toEqual([expect.objectContaining({ decision: 'check_start' }),
         expect.objectContaining({ decision: 'start', responseId: first.runId })]);
     expect(first.inputs?.pieces).toEqual([{ id: 'open', title: 'Open', task: { taskId: expect.any(String) } }]);
-    const fresh = await renderOffer(home, plan, { status: 'started', responseId: first.runId });
-    await expectMissingRun(fresh, true);
-    await fresh.unmount();
+    if (reopen) {
+        expect(original.getTextContent()).toContain(t('workflows.problem.targetUnavailable'));
+        await original.unmount();
+        const fresh = await renderOffer(home, plan, { status: 'started', responseId: first.runId });
+        await vi.waitFor(() => {
+            expect(fresh.getTextContent()).toContain(t('workflows.problem.targetUnavailable'));
+            expect(fresh.getTextContent()).not.toContain(t('session.planOutput.sharedSteps.runNotFound'));
+        });
+        expect(fresh.findByTestId('plan-card-retry')).toBeNull();
+        expect(attempts).toHaveLength(1);
+        return;
+    }
 
     const taskWrites = home.writes;
     await original.pressByTestIdAsync('plan-card-retry');

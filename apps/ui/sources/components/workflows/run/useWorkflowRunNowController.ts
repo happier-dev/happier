@@ -129,12 +129,14 @@ export type WorkflowRunNowRequest = Readonly<{
      * every other caller interrupts with the same problem as an alert.
      */
     refusal?: 'alert' | 'inline';
+    /** Hand a definitive inline refusal to the caller that owns this delivery. */
+    onRefusal?: (problem: WorkflowProblemPresentation) => void;
 }>;
 
 /** Preparation is part of this same press, including its retained id and pending/reconciliation custody. */
-export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'> & Readonly<{
+export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal' | 'onRefusal'> & Readonly<{
     preparation?: Pick<WorkflowRunNowRequest, 'inputs'>;
-    prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
+    prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal' | 'onRefusal'>>;
 }>;
 
 export type WorkflowPendingRunStop = Readonly<{
@@ -870,13 +872,15 @@ export function useWorkflowRunNowController(
                             ...(page ? { page, agentId: described.missingAgentId } : {}) } } : described;
                     if (request.refusal === 'inline') {
                         const approval = error instanceof WorkflowActionError ? error.approval : undefined;
-                        requestState.refusals.set(key, approval && !admission.unresolved ? {
+                        const inlineProblem = approval && !admission.unresolved ? {
                             ...problem,
                             approval: { artifactId: approval.artifactId, serverId: requestLifetime.scope.serverId },
                         } : discussionQuestionPosted && !admission.unresolved ? {
                             ...problem,
                             message: t('session.collaboration.discussion.controls.questionPostedStartFailed', { reason: problem.message }),
-                        } : problem);
+                        } : problem;
+                        requestState.refusals.set(key, inlineProblem);
+                        if (!admission.unresolved) request.onRefusal?.(inlineProblem);
                         requestState.publish(key);
                     }
                     else await Modal.alert(problem.title, problem.message);
