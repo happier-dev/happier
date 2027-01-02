@@ -557,7 +557,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       }
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
-      const scopedAttachmentsCanWait = hasAuthoredComposerAttachments && !isRecipient && !participantRecipient
+      // The requester can prepare a Task without access to the shared Session's computer.
+      const sharedTaskCanWait = isRecipient && machineId === null && pendingTriageReferences;
+      const scopedAttachmentsCanWait = hasAuthoredComposerAttachments && (!isRecipient || sharedTaskCanWait) && !participantRecipient
         && !requiresReplyCustody && args.requestedAction?.kind !== 'reset_start'
         && (args.callerSurface === undefined || args.callerSurface === 'ui')
         && structuredInput?.sessionAttachments === undefined && structuredInput?.reviewComments === undefined
@@ -571,7 +573,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       const resumeAfterRenewal = defaultResumeWhenAvailable !== false;
       const waitWithScopedAttachments = () => waitAtHome(
         renewal ? resumeAfterRenewal : asksForStart ? true : undefined, undefined, { dispatchScopedAttachments: true });
-      if (scopedAttachmentsCanWait && canDispatchScopedAttachments(stoppedMachineAtHome ? stoppedMachineAtHome.machine : machine)) {
+      if (!isRecipient && scopedAttachmentsCanWait && canDispatchScopedAttachments(stoppedMachineAtHome ? stoppedMachineAtHome.machine : machine)) {
         return await waitWithScopedAttachments();
       }
       if (renewal && canWaitAtHome) {
@@ -592,12 +594,14 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         return await waitAtHome(asksForStart ? true : undefined);
       }
-      if (!isApprovalResult && canWaitAtHome
+      const waitsWithSharedTask = sharedTaskCanWait && scopedAttachmentsCanWait;
+      if (!isApprovalResult && (canWaitAtHome || waitsWithSharedTask)
         && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn
           || pendingForStoppedSession || onlyQueued)) {
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
-        const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForStoppedSession || pendingWithoutSignIn)
-          && asksForStart ? true : undefined);
+        const waiting = waitsWithSharedTask ? await waitWithScopedAttachments()
+          : await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForStoppedSession || pendingWithoutSignIn)
+            && asksForStart ? true : undefined);
         if (triesForegroundStart && !pendingWithoutSignIn && 'status' in waiting
           && (waiting.status === 'accepted' || waiting.status === 'alreadyAccepted')) {
           const stopped = opened ?? await readAccountSessionControlTarget(account, sessionId, signal);

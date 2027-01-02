@@ -299,7 +299,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
         'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
         'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
         MACHINE_RPC_TIMEOUT_ERROR_CODE,
-        'workspace_sync_child_unavailable',
+        'workspace_sync_child_unavailable', 'bundled_plugin_declaration_changed',
         'route_conflict', 'invalid_provider_output', 're_link_required',
       ].includes(code) || isNodeTlsCertificateErrorCode(code) || Object.values(RPC_ERROR_CODES).some(known => known === code)
         || DeploymentTargetRoleFailureV1Schema.shape.code.safeParse(code).success

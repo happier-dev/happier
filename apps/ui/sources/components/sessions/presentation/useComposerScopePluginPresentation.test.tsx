@@ -284,6 +284,50 @@ const scopeCases: readonly Readonly<{
 ];
 
 describe('useComposerScopePluginPresentation', () => {
+    it.each(['edit', 'view'] as const)('uses the writer’s Task declaration in a shared chat without a Machine (%s)', async access => {
+        const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
+        const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1: identity } = await import('@happier-dev/triage-protocol/v1');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { createSessionFixture, createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const parsed = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!parsed.ok) throw new Error('Expected the Triage declaration');
+        const manifest = parsed.manifest;
+        const id = buildQualifiedPluginContributionKey(identity);
+        const composer = { kind: 'session', sessionId: 'market-bot' } as const;
+        const { sessions: previous } = storage.getState();
+        storage.setState({ sessions: { ...previous, [composer.sessionId]: createSessionFixture({
+            id: composer.sessionId, serverId: accountScope.serverId, metadata: null, access: createSessionAccessFixture(access),
+        }) } });
+        replacePluginAccountAvailabilityProjection({ scope: accountScope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+                    offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                release: { ref: { pluginId: manifest.id, version: manifest.version },
+                    archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+                    packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+            } }],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); storage.setState({ sessions: previous }); });
+        const isScopeCurrent = () => true;
+        const hook = await renderHook(() => useComposerScopePluginPresentation({
+            composer, physicalTarget: composer, resourceContext: composer, machineId: null, serverId: accountScope.serverId,
+            projectionPhase: 'idle', projectionInputs: null, accountLifetime, isScopeCurrent, attachmentsEnabled: true,
+        }));
+        try {
+            expect(hook.getCurrent().getCurrentActionSnapshot()).toBeNull();
+            if (access === 'edit') {
+                expect(hook.getCurrent().attachmentEntriesById?.[id]).toMatchObject({ identity, valueValidator: expect.any(Function) });
+            } else {
+                expect(hook.getCurrent().attachmentEntriesById).toBeNull();
+            }
+        } finally { await hook.unmount(); }
+    });
+
     it('refreshes visible copy without retiring the current Action snapshot', async () => {
         const base = publishDaemonMergedProjectionInputs({ projection: createProjection() });
         const projectionInputs = { ...base, pluginUiProjection: { ...base.pluginUiProjection, translationsByPluginId: {

@@ -15,6 +15,8 @@ import {
   standardCleanup,
 } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   primeServerFeaturesSnapshot,
@@ -537,6 +539,54 @@ describe('ItemDiscussionThread', () => {
     });
     expect(onPosted).toHaveBeenCalledOnce();
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
+  });
+
+  it.each([
+    { chat: 'own chat', sessionId: 'own-bot' },
+    { chat: 'member’s chat', sessionId: 'member-bot' },
+    { chat: 'outside chat', sessionId: 'outside-bot' },
+    { chat: 'outside chat they may only view', sessionId: 'outside-bot', access: 'view' as const },
+    { chat: 'outside chat known only from the list', sessionId: 'outside-bot', listOnly: true },
+  ])('handles a Task comment addressed to the $chat', async ({ sessionId, access = 'edit' as const, listOnly = false }) => {
+    const chat = createSessionFixture({
+      id: sessionId, serverId: credentials.serverId, access: createSessionAccessFixture(access),
+    });
+    if (listOnly) {
+      storage.setState(state => ({ sessions: Object.fromEntries(Object.entries(state.sessions).filter(([id]) => id !== sessionId)) }));
+      storage.getState().applyServerScopedSessionListRows(credentials.serverId,
+        [buildSessionListRenderableFromSession(chat)], { source: 'rowOnly', mode: 'append' });
+    } else storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: chat } }));
+    discussionApi.list.mockImplementation(() => listed([]));
+    discussionApi.create.mockImplementation(async input => input.mentionedSessionIds?.includes('outside-bot')
+      ? { kind: 'failed', errorCode: 'discussion_access_forbidden' } : createdInActivity(input));
+    const onPosted = vi.fn();
+    const { screen } = await mount({ onPosted });
+    const composer = () => screen.findByType(DiscussionComposer).props;
+    const ref = `session:${sessionId}`;
+    const tokenText = formatInlineReferenceTokenV1({ ref, label: 'Market Bot' });
+    const text = `Ask ${tokenText} to review the Task`;
+    await act(async () => composer().onChange({
+      ...composer().value, text,
+      mentions: [{ kind: MENTION_KIND_V1.session, ref, label: 'Market Bot', tokenText, start: 4, end: 4 + tokenText.length }],
+    }));
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects();
+    expect(discussionApi.create).toHaveBeenCalledOnce();
+    expect(discussionApi.create.mock.calls[0]?.[0].participants).toContainEqual(
+      expect.objectContaining({ kind: 'session', sessionId }),
+    );
+    if (sessionId === 'outside-bot') {
+      const recovery = expect(screen.getTextContent());
+      if (access === 'edit') recovery.toContain('session.collaboration.discussion.controls.taskChatCannotRead');
+      else recovery.not.toContain('session.collaboration.discussion.controls.taskChatCannotRead');
+      expect(composerInput(screen).props.value).toBe(text);
+      expect(onPosted).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync(`${ID}.first.dismiss`);
+      expect(composerInput(screen).props.value).toBe(text);
+    } else {
+      expect(onPosted).toHaveBeenCalledOnce();
+      expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
+    }
   });
 
   it.each(['task-teammate', 'outsider'])('leaves Task sharing to the Home when sending an Activity mention to %s', async accountId => {

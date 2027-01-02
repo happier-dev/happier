@@ -12,7 +12,18 @@ import { createSessionClientInteractionApi } from './sessionClientInteractionApi
 import { createSessionClientMaterializationRuntime } from '../lifecycle/createSessionClientMaterializationRuntime';
 import { createSessionClientRecoveryRuntime } from '../lifecycle/createSessionClientRecoveryRuntime';
 import { encodeBase64, encrypt } from '../../../encryption';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import {
+  HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
+  readHappierStructuredInputV1FromMeta,
+} from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import {
+  INTERNAL_TASK_SOURCE_V1,
+  projectInternalTaskObservationContentV1,
+  projectTriageDispatchContext,
+  TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+} from '@happier-dev/triage-protocol/v1';
+import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '../../../../../../../packages/plugins/document-previews/src/office/officeActionIds';
 import { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OfficeSelectionAttachmentValueSchema } from '../../../../../../../packages/plugins/document-previews/src/office/composer/officeSelectionAttachment';
 import { runPermissionModePromptLoop, type PermissionModePromptLoopTurnOperations } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -548,6 +559,59 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     await expect(legacy.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId: 'home-original' });
     expect(legacyDelivery.mock.calls[0]?.[0]).toMatchObject({ content: { type: 'text', text: 'Preserve this original' } });
     expect(legacyDelivery.mock.calls[0]?.[0]?.actionRequestAttributionV1).toBeUndefined();
+  });
+
+  it('delivers an editor’s prepared Task to the Session’s agent without reading the Task from its source', async () => {
+    const localId = 'fairmate-task-message';
+    const text = 'Here is the attached Task';
+    const task = { id: 'attached', state: 'unstarted' as const, title: 'The exact Task title',
+      notes: 'The exact Task notes\n\nFurther notes stay at the source' };
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id) };
+    const dispatchContext = projectTriageDispatchContext({ entryRef, ...projectInternalTaskObservationContentV1(task) });
+    const deliver = vi.fn<(message: UserMessage) => boolean>(() => true);
+    socketAckMock.mockResolvedValueOnce({
+      ok: true, didMaterialize: true, didWrite: true, localId, pendingCount: 0, pendingVersion: 2,
+      message: { id: 'bot-message', seq: 7, localId, messageRole: 'user',
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'fairmate',
+          sessionRelationship: 'sharedEditor' },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
+          meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: [{
+            v: 1, instanceId: 'task-attachment', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: 'attached-task',
+            value: { v: 1, entryRef, sourceInstance: { source: INTERNAL_TASK_SOURCE_V1,
+              sourceInstanceId: '00000000-0000-4000-8000-000000000001' } },
+            presentation: { label: 'Selected Task', typeLabel: 'Task', dispatchContext },
+          }] } } } },
+        createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true },
+      },
+    });
+    const api = createApi({
+      getServerIdentityId: () => 'authenticated-home',
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+    expect(deliver).toHaveBeenCalledOnce();
+    const [message] = deliver.mock.calls[0]!;
+    expect(message).toMatchObject({
+      actionRequestAttributionV1: { requester: { serverId: 'authenticated-home', accountId: 'fairmate' } },
+      content: { type: 'text', text },
+    });
+    if (message.content.type !== 'text') throw new Error('Expected the editor’s text');
+    const structuredInput = readHappierStructuredInputV1FromMeta(message.meta);
+    if (!structuredInput) throw new Error('Expected the editor’s Task attachment');
+    const prepared = await prepareSessionInputForProviderDispatch({
+      prompt: { text: message.content.text, localId, structuredInput },
+      transformedUserText: message.content.text, providerNativeCommand: false, localId,
+      signal: new AbortController().signal, services: { sessionId: 's1' },
+    });
+    const prompt = prepared.renderPrompt();
+    expect(prompt).toContain(text);
+    expect(prompt).toContain(task.title);
+    expect(prompt).toContain('The exact Task notes');
+    expect(prompt).not.toContain('Further notes stay at the source');
   });
 
   it('keeps two receipt-only claimed steers separate when the turn ends before delivery', async () => {

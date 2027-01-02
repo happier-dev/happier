@@ -1002,7 +1002,7 @@ function isSessionInfoSection(entry: UnknownRecord): entry is PluginUiSessionInf
     });
 }
 
-function normalizeComposerAttachmentEntriesById(
+export function normalizeComposerAttachmentEntriesById(
     entriesById: Readonly<Record<string, PluginProjectedComposerAttachmentEntryV1>> | undefined,
     previous?: PluginUiProjectionModel['composerAttachmentsById'],
     previousInput?: Readonly<Record<string, PluginProjectedComposerAttachmentEntryV1>>,

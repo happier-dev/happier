@@ -23,8 +23,9 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMEN
 
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createEnabledMachinePluginIntentReadFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { IModal } from '@/modal';
@@ -120,13 +121,14 @@ const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
 const loanAccountId = 'lent-account';
 const freshAccessToken = 'fresh-test-access';
 type Renewal = 'expiredLoan' | 'renewalRefused';
-type Scenario = Renewal | 'stopped' | 'away' | 'startRefused' | 'scoped' | 'full' | 'refused' | 'refusedFull' | 'own' | 'retry';
+type Scenario = Renewal | 'stopped' | 'away' | 'startRefused' | 'scoped' | 'full' | 'refused' | 'refusedFull' | 'own' | 'retry' | 'sharedWriter';
 type Boundary = Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>;
 type PendingRequest = { localId: string; requestedAction: { v: 1; kind: string }; content: { t: string; v: { meta: unknown } } };
 let scenario: Scenario;
 let boundaries: Boundary[] = [];
 let taskReads: (string | null)[] = [];
 let pendingRequests: PendingRequest[] = [];
+let pendingAuthors: (string | null)[] = [];
 let openRequests: (string | null)[] = [];
 let hostReady = true;
 let loan: Awaited<ReturnType<typeof lentCredential>> | undefined;
@@ -217,6 +219,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             } else {
                 deliveryEvents.push('message');
                 pendingRequests.push(request);
+                pendingAuthors.push(new Headers(init?.headers).get('authorization'));
             }
             return Response.json({ requestedAction: request.requestedAction, pending: { localId: request.localId } });
         }
@@ -241,6 +244,7 @@ afterEach(async () => {
     boundaries = [];
     taskReads = [];
     pendingRequests = [];
+    pendingAuthors = [];
     openRequests = [];
     hostReady = true;
     loan = undefined;
@@ -260,13 +264,20 @@ describe('Task attachments sent from the open Session composer', () => {
         scenario = target;
         const scope = runtime.accountScope;
         if (!scope) throw new Error('Expected the mounted Account');
+        const sharedWriter = target === 'sharedWriter';
         if (target === 'expiredLoan' || target === 'renewalRefused') {
             loan = await lentCredential(target);
+        }
+        if (loan || sharedWriter) {
             const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
                 await import('@/sync/domains/plugins/availability/projection');
             await ensureBundledPluginUiDeclarationsLoaded();
             replacePluginAccountAvailabilityProjection({ scope, snapshot: {
-                availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+                availabilityCursor: 1, materializations: [], snapshots: [],
+                intentReads: sharedWriter ? [{
+                    pluginId: TRIAGE_MANIFEST.id,
+                    response: createEnabledMachinePluginIntentReadFixture(PluginPortableReleaseManifestV1Schema.parse(TRIAGE_MANIFEST)),
+                }] : [],
             } });
         }
         const stopped = loan !== undefined || target === 'stopped' || target === 'away' || target === 'startRefused';
@@ -283,7 +294,7 @@ describe('Task attachments sent from the open Session composer', () => {
             ...(target === 'own' ? {} : { custodian: { accountId: 'lender', displayName: 'Lender' }, sharedMachineRole: 'use' as const }),
             ...(scoped ? { sessionStart: 'scoped' as const } : {}),
         };
-        boundaries = [
+        boundaries = sharedWriter ? [] : [
             await createExternalActionAccountHttpBoundary({ ...machine, actionId: 'action.spec.get',
                 execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
                     surface: 'ui', includeOutputSchema: false,
@@ -295,14 +306,15 @@ describe('Task attachments sent from the open Session composer', () => {
                     return { status: 'accepted', localId: input.localId };
                 } }),
         ];
-        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+        await publishMachineInventoryForTest(scope, sharedWriter ? [] : [createHydratedPlainMachineFixture({
             id: machineId, accountId,
             machine: { ...boundaries[0]!.machineProjection, access: boundaries[0]!.machine.access },
         })]);
         const session = createSessionFixture({
             id: sessionId, serverId: runtime.serverId, active: !stopped, activeAt: Date.now(),
             agentState: { controlledByUser: true }, pendingVersion: 2, pendingCount: 0,
-            metadata: { machineId, host: 'test-home', flavor: 'codex', path: '/repo', homeDir: '/repo',
+            ...(sharedWriter ? { access: createSessionAccessFixture('edit') } : {}),
+            metadata: { ...(sharedWriter ? {} : { machineId }), host: 'test-home', flavor: 'codex', path: '/repo', homeDir: '/repo',
                 version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION },
         });
         storage.getState().applySessions([session]);
@@ -414,7 +426,21 @@ describe('Task attachments sent from the open Session composer', () => {
             return;
         }
         const projection = /The exact Task title[\s\S]*The exact Task notes/;
-        if (scoped) {
+        if (sharedWriter) {
+            await vi.waitFor(() => expect(pendingRequests, observed()).toHaveLength(1), { timeout: 3500 });
+            expect(pendingAuthors).toEqual([`Bearer ${token}`]);
+            expect(taskReads).toEqual([`Bearer ${token}`]);
+            expect(pendingRequests[0]?.localId).toBeTruthy();
+            expect(pendingRequests[0]?.content).toMatchObject({ t: 'plain', v: { role: 'user', content: { type: 'text', text } } });
+            expect(readHappierStructuredInputV1FromMeta(pendingRequests[0]?.content.v.meta)
+                ?.composerAttachments).toEqual([
+                { ...attachment, presentation: { ...attachment.presentation, dispatchContext: expect.stringMatching(projection) } },
+            ]);
+            expect(openRequests).toEqual([]);
+            expect(actionRequests).toEqual([]);
+            expect(remoteSends).toEqual([]);
+            expect(prepareCalls).toEqual([]);
+        } else if (scoped) {
             await vi.waitFor(() => expect(pendingRequests, observed()).toHaveLength(1), { timeout: 3500 });
             expect(taskReads).toEqual([`Bearer ${token}`]);
             expect(prepareCalls).toHaveLength(1);
@@ -440,10 +466,12 @@ describe('Task attachments sent from the open Session composer', () => {
         }
         await vi.waitFor(() => expect(draft()?.composer.text.value ?? '', observed()).toBe(''), { timeout: 3500 });
         expect(showAlert).not.toHaveBeenCalled();
+        if (sharedWriter) expect(pendingRequests).toHaveLength(1);
         if (target === 'expiredLoan') expect(deliveryEvents).toEqual(['grant', 'start', 'task', 'message']);
     }
 
     it.each(['scoped', 'full', 'refused', 'refusedFull', 'own', 'retry'] as const)('sends an attached Task (%s)', sendAttachedTask);
+    it('sends one message and the writer’s Task to a shared Session without a visible Machine', () => sendAttachedTask('sharedWriter'));
     it('starts a stopped Session before reading and sending the attached Task', () => sendAttachedTask('stopped'));
     it('keeps the text and Task when the computer is away', () => sendAttachedTask('away'));
     it('keeps the text and Task when Home refuses the start', () => sendAttachedTask('startRefused'));

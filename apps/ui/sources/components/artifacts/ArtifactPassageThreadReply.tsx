@@ -118,7 +118,7 @@ function Reply(props: Readonly<{
             : mentionFailure.kind === 'approval_request_created' ? t('approvals.status.open') : t('session.collaboration.discussion.deliveryUnknown')}
             action={{ label: t('artifacts.browser.passage.openConversation'), onPress: props.onOpen }} /> : null}
         {mutation && (failed || unknown) ? <SurfaceStateCard size="line" kind="warning"
-            title={failed ? itemDiscussionSendRecoveryLabel(mutation, !guest && isPlainItemDiscussion(summary)) ?? discussionFailureLabel(mutation.errorCode) : t('session.collaboration.discussion.deliveryUnknown')}
+            title={failed ? itemDiscussionSendRecoveryLabel(mutation, { plainItemReply: !guest && isPlainItemDiscussion(summary) }) ?? discussionFailureLabel(mutation.errorCode) : t('session.collaboration.discussion.deliveryUnknown')}
             action={failed && mutation.recovery === 'dismiss'
                 ? { label: t('session.collaboration.discussion.dismiss'), onPress: dismissRefusal }
                 : { label: t('session.collaboration.discussion.retry'), onPress: () => { void repository.retry(mutation.localId); } }} /> : null}

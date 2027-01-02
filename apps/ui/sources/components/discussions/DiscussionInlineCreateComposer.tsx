@@ -84,7 +84,7 @@ export function DiscussionInlineCreateComposer(
         <View testID={needsPerson ? `${props.testID}.needsPerson` : `${props.testID}.sending`} style={styles.needsPerson}>
           {needsPerson ? <Text variant="meta" style={styles.needsPersonText}>
             {mutation.status === 'failed'
-              ? itemDiscussionSendRecoveryLabel(mutation) ?? discussionFailureLabel(mutation.errorCode)
+              ? itemDiscussionSendRecoveryLabel(mutation, props.anchor?.kind === 'task' ? { taskCommentServerId: binding.scope.serverId } : undefined) ?? discussionFailureLabel(mutation.errorCode)
               : mutation.status === 'approval_pending'
                 ? t('approvals.status.open')
                 : t('session.collaboration.discussion.deliveryUnknown')}

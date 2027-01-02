@@ -6,6 +6,9 @@ import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspa
 import { readSessionAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { storage } from '@/sync/domains/state/storageStore';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { hasSessionAgentInputAccess, isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { resolveWorkspaceFileResource } from '@/utils/url/openResource';
 import { useRouter } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
@@ -31,6 +34,8 @@ import type {
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -93,6 +98,7 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import {
     createPluginUiProjectedActionResolver,
     EMPTY_PLUGIN_UI_PROJECTION,
+    normalizeComposerAttachmentEntriesById,
     type PluginUiComposerAttachmentProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PopoverAnchor } from '@/components/ui/popover';
@@ -360,8 +366,34 @@ export function useComposerScopePluginPresentation(
     // applier reads that same resolver through a stable callback to retain its mount.
     const pluginProjectionRef = React.useRef(pluginProjection);
     pluginProjectionRef.current = pluginProjection;
-    const attachmentEntriesById = actionSnapshot && params.attachmentsEnabled
-        ? pluginProjection.composerAttachmentsById
+    // Shared Session input can send the writer's Task through their Account even
+    // when the destination does not disclose its Machine or its plugin catalog.
+    const accountLifetime = params.accountLifetime;
+    const sharedTaskAddress = params.attachmentsEnabled && !params.machineId && scopeIsCurrent
+        && exactSessionAddress && accountLifetime?.isCurrent()
+        && areServerProfileIdentifiersEquivalent(exactSessionAddress.serverId, accountLifetime.scope.serverId)
+        ? exactSessionAddress : null;
+    const canAttachSharedTask = storage(state => {
+        if (!sharedTaskAddress || !accountLifetime) return false;
+        const session = selectHomeQualifiedSession(state, sharedTaskAddress.sessionId, sharedTaskAddress.serverId, accountLifetime.scope.serverId);
+        return session !== null && isSessionAccessRecipient(session.access, session.accessLevel) && hasSessionAgentInputAccess(session);
+    });
+    const triageIdentity = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;
+    const sharedTaskReader = usePluginAccountAvailabilityReader(
+        canAttachSharedTask ? accountLifetime?.scope ?? null : null, triageIdentity.pluginId, { observeOnly: true },
+    );
+    const sharedTaskEntries = React.useMemo(() => {
+        const selection = sharedTaskReader?.readCurrentAccountExecution(triageIdentity.pluginId);
+        if (selection?.kind !== 'available') return null;
+        const definition = selection.manifest.contributes.composerAttachments?.find(entry => entry.id === triageIdentity.localId);
+        if (!definition) return null;
+        const id = buildQualifiedPluginContributionKey(triageIdentity);
+        return normalizeComposerAttachmentEntriesById({
+            [id]: { id, pluginId: triageIdentity.pluginId, identity: triageIdentity, definition, occurrenceId: selection.custodyId },
+        });
+    }, [sharedTaskReader, triageIdentity]);
+    const attachmentEntriesById = params.attachmentsEnabled
+        ? actionSnapshot ? pluginProjection.composerAttachmentsById : sharedTaskEntries
         : null;
     const composerControls = React.useMemo(() => {
         if (!actionSnapshot) return [];

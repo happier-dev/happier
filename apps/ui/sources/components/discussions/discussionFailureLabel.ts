@@ -4,6 +4,21 @@ import type { DiscussionRepositoryMutation } from '@/sync/ops/discussions/discus
 import { joinList } from '@/utils/text/joinList';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { storage } from '@/sync/domains/state/storageStore';
+import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+
+/** Whether the person may write in each of these chats, so that each can be sent the Task instead. */
+function canWriteInSessions(sessionIds: readonly string[], serverId: string): boolean {
+    const state = storage.getState();
+    return sessionIds.every(id => {
+        // A chat picked from the list that was never opened is known only as its list row.
+        const session = selectHomeQualifiedSession(state, id, serverId, serverId)
+            ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, id);
+        return session !== null && hasSessionAgentInputAccess(session);
+    });
+}
 
 export function isPlainItemDiscussion(summary: DiscussionOpenedSummaryV1 | null): boolean {
     return summary?.encryptionMode === 'plain' && !summary.publicReviewLinkV1
@@ -12,16 +27,20 @@ export function isPlainItemDiscussion(summary: DiscussionOpenedSummaryV1 | null)
 
 /** Use the item recovery copy for a refused, mode-pinned send or a reply to a plain item thread. */
 export function itemDiscussionSendRecoveryLabel(
-    mutation: Pick<DiscussionRepositoryMutation, 'status' | 'errorCode' | 'failureCause' | 'expectedItemEncryptionMode'>,
-    plainItemReply = false,
+    mutation: Pick<DiscussionRepositoryMutation, 'status' | 'errorCode' | 'failureCause' | 'expectedItemEncryptionMode' | 'mentionedSessionIds'>,
+    options?: { plainItemReply?: boolean; taskCommentServerId?: string },
 ): string | null {
-    if (mutation.status !== 'failed' || mutation.errorCode !== 'discussion_encryption_mode_mismatch'
-        || mutation.failureCause?.httpStatus !== 400) return null;
+    if (mutation.status !== 'failed') return null;
+    if (options?.taskCommentServerId && mutation.errorCode === 'discussion_access_forbidden'
+        && mutation.mentionedSessionIds?.length && canWriteInSessions(mutation.mentionedSessionIds, options.taskCommentServerId)) {
+        return t('session.collaboration.discussion.controls.taskChatCannotRead');
+    }
+    if (mutation.errorCode !== 'discussion_encryption_mode_mismatch' || mutation.failureCause?.httpStatus !== 400) return null;
     const { phase } = mutation.failureCause;
     if (phase === 'discussion.create' && mutation.expectedItemEncryptionMode) {
         return t('artifacts.browser.passage.commentModeChanged');
     }
-    if ((phase === 'discussion.reply' || phase === 'discussion.post') && plainItemReply) {
+    if ((phase === 'discussion.reply' || phase === 'discussion.post') && options?.plainItemReply) {
         return t('artifacts.browser.passage.replyModeChanged');
     }
     return null;

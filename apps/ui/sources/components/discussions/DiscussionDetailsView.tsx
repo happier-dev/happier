@@ -363,10 +363,10 @@ function discussionLifecycleFailureLabel(
     return resolveActionExecutionErrorMessage(outcome, discussionFailureLabel(outcome.errorCode), { safeToRetry: true });
 }
 
-function mutationStatusLabel(mutation: DiscussionRepositoryMutation, options?: { plainItemReply?: boolean; discussionInSession?: boolean }): string | null {
+function mutationStatusLabel(mutation: DiscussionRepositoryMutation, options?: { plainItemReply?: boolean; discussionInSession?: boolean; taskCommentServerId?: string }): string | null {
     if (mutation.status === 'observed_success') return null;
     if (mutation.status === 'outcome_unknown' || mutation.status === 'failed')
-        return itemDiscussionSendRecoveryLabel(mutation, options?.plainItemReply) ?? resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), {
+        return itemDiscussionSendRecoveryLabel(mutation, options) ?? resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), {
             discussionInSession: options?.discussionInSession,
             safeToRetry: true,
             outcomeUnknownMessage: discussionFailureLabel('outcome_unknown'),
@@ -636,7 +636,10 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
         onRemove: () => setDraftPassage(null),
     })] : NO_CONTEXT_ITEMS, [draftPassage, newRouter, setDraftPassage, sourceRefused]);
     const createFailure = mutation && !isTransientMutationStatus(mutation)
-        ? mutationStatusLabel(mutation, { discussionInSession: props.target.anchor?.kind === 'session' }) : null;
+        ? mutationStatusLabel(mutation, {
+            discussionInSession: props.target.anchor?.kind === 'session',
+            ...(props.target.anchor?.kind === 'task' ? { taskCommentServerId: props.scope.serverId } : {}),
+        }) : null;
     const createRetryable = mutation?.status === 'outcome_unknown'
         || (mutation?.status === 'failed' && mutation.recovery !== 'dismiss');
     if (accessRevoked) return { header: null, content: <SurfaceStateCard
@@ -2243,7 +2246,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const pendingMutation = item.message.localId === mutation?.localId ? mutation : null;
         const pendingMutationLabel = pendingMutation?.missingAccountIds
             ? missingParticipantsLabel(pendingMutation.missingAccountIds, resolveAccountLabel)
-            : pendingMutation && mutationStatusLabel(pendingMutation, { plainItemReply, discussionInSession: anchorSessionId !== null });
+            : pendingMutation && mutationStatusLabel(pendingMutation, {
+                plainItemReply, discussionInSession: anchorSessionId !== null,
+                ...(discussion?.anchor?.kind === 'task' ? { taskCommentServerId: props.scope.serverId } : {}),
+            });
         const parentMessage = item.message.replyTarget?.kind === 'message'
             ? messageById.get(item.message.replyTarget.messageId) : undefined;
         const quotedTask = item.message.replyTarget?.kind === 'task' ? taskSources.resolve(item.message.replyTarget.entry) : null;
