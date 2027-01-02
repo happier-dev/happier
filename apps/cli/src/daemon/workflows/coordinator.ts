@@ -358,6 +358,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     container?: WorkflowContainerProgressV1;
     containerResult?: WorkflowContainerResultSelectorV1;
   }>) => Promise<WorkflowCoordinatorInvocation>;
+  readonly hasAgentStepWorkCapacity?: boolean;
   admitAgentStep?: (fact: Readonly<{
     key: string;
     input?: WorkflowAuthoredInputV1;
@@ -514,6 +515,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<Readonly<{
   conversationWorkspace?: WorkflowConversationWorkspace;
+  freshSession?: true;
   freshSessionWorkspace?: WorkflowConversationWorkspace;
   poolWorkerStart?: WorkflowWorkspaceProgressV1['poolWorkerStart'];
   preparedStep?: unknown;
@@ -7116,7 +7118,15 @@ async function executeStepBlockOnTarget(
   const restartBeforeSpawn = existing?.reason === WORKFLOW_STEP_STOPPED_WITH_DAEMON
     && (!existing.execution
       || existing.execution.kind === 'action' && existing.execution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1);
+  const isOriginInput = conversationBinding.kind === 'origin_session';
+  // This fresh Session has a place, but neither a startup operation nor an
+  // input release was recorded. Continue preparation with its original identity.
+  const reservedBeforeSessionStartup = executionTarget.kind === 'session' && !isOriginInput
+    && existing?.lifecycle === 'admitting' && !existing.execution && existing.input?.renderedText === undefined
+    && (conversationBinding.kind === 'fresh' || conversationBinding.kind === 'shared'
+      || existing.recovery?.conversation === 'fresh_agent');
   const rejoining = existing !== undefined
+    && !reservedBeforeSessionStartup
     && existing.lifecycle !== 'pending'
     && existing.lifecycle !== 'waiting_for_capacity'
     && !heldBeforeOriginInput
@@ -7163,7 +7173,6 @@ async function executeStepBlockOnTarget(
     // and controls atomically with the admitting fact after all async work.
     admitted = intent;
   }
-  const isOriginInput = conversationBinding.kind === 'origin_session';
   const previousAttempt = admitted.previousAttemptRecordId
     ? await context.deps.store.readByLogicalInvocation(admitted.previousAttemptRecordId)
     : undefined;
@@ -7430,6 +7439,48 @@ async function executeStepBlockOnTarget(
         );
       }
     }
+    const boundedSessionStep = executionTarget.kind === 'session' && !isOriginInput && context.deps.store.hasAgentStepWorkCapacity;
+    let workspaceForAdmission: WorkflowWorkspaceProgressV1 | undefined;
+    const beforeInputAdmission = async (renderedText?: string) => {
+      await context.deps.waitForNewWorkAdmission?.(context.signal);
+      assertWorkflowAbortSignal(context);
+      if (!isOriginInput && (admitted.lifecycle === 'pending'
+        || admitted.lifecycle === 'waiting_for_capacity' && (boundedSessionStep || !admitted.workspace?.poolWorkerStart)
+        || admitted.lifecycle === 'admitting'
+        || boundedSessionStep && renderedText !== undefined && durableExecution?.kind === 'action'
+          && durableExecution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        || (admitted.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
+          && (admitted.execution.actionId === 'discussion.invite' || isInputAsk(admitted.execution))))) {
+        try {
+          const fact = { key, lifecycle: 'admitting' as const,
+            ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+            ...(renderedText !== undefined && admitted.input?.renderedText === undefined
+              ? { input: { ...authoredInput, renderedText } } : {}),
+          };
+          admitted = context.deps.store.admitAgentStep
+            ? await context.deps.store.admitAgentStep(fact, context.signal)
+            : await context.deps.store.commitFact(fact);
+        } catch (error) {
+          // A lost transition response is ambiguous. Do not dispatch on the
+          // strength of a subsequent read that merely says `admitting`.
+          try {
+            await reconcileAdmissionRefusal(context);
+          } catch (boundary) {
+            // The Session was being brought back when the Pause came. No input left yet, so
+            // Resume starts this step instead of looking for an input nobody sent.
+            if (boundary instanceof WorkflowControlBoundary && boundary.state === 'paused'
+              && admitted.lifecycle === 'admitting' && !durableExecution) {
+              admitted = await context.deps.store.commitFact({ key, lifecycle: 'pending' });
+            }
+            throw boundary;
+          }
+          throw error;
+        }
+      }
+      await context.deps.waitForNewWorkAdmission?.(context.signal);
+      assertWorkflowAbortSignal(context);
+    };
+    if (boundedSessionStep && preparedStep?.freshSession && !rejoining) await beforeInputAdmission();
     const defaultWorkspaceOwner = await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
     const sessionCreationKey = admitted.workspace?.sessionCreationKey ?? (preparedStep?.freshSessionWorkspace
       ? readWorkflowStepSessionCreationKey(context.runId, admitted.recordId) : undefined);
@@ -7467,7 +7518,7 @@ async function executeStepBlockOnTarget(
     const stepWorkspace: WorkflowWorkspaceProgressV1 = { ...invocation.workspace, descriptor: resolvedWorkspace,
       ...(preparedStep?.poolWorkerStart ? { poolWorkerStart: preparedStep.poolWorkerStart } : {}),
       ...(sessionCreationKey ? { sessionCreationKey } : {}) };
-    const workspaceForAdmission = workspaceResolution.publishWithAdmission ? stepWorkspace : undefined;
+    workspaceForAdmission = workspaceResolution.publishWithAdmission ? stepWorkspace : undefined;
     let execution: WorkflowStepExecutionResult;
     if (!admitted.execution && !rejoining) {
       assertWorkflowAbortSignal(context);
@@ -7540,43 +7591,7 @@ async function executeStepBlockOnTarget(
       ...(frame.item ? { item: frame.item } : {}),
       ...(frame.iteration ? { iteration: frame.iteration } : {}),
       onPoolCapacityWait,
-      beforeInputAdmission: async (renderedText) => {
-        await context.deps.waitForNewWorkAdmission?.(context.signal);
-        assertWorkflowAbortSignal(context);
-        if (!isOriginInput && (admitted.lifecycle === 'pending'
-          || admitted.lifecycle === 'waiting_for_capacity' && !admitted.workspace?.poolWorkerStart
-          || admitted.lifecycle === 'admitting'
-          || (admitted.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
-            && (admitted.execution.actionId === 'discussion.invite' || isInputAsk(admitted.execution))))) {
-          try {
-            const fact = { key, lifecycle: 'admitting' as const,
-              ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
-              ...(renderedText !== undefined && admitted.input?.renderedText === undefined
-                ? { input: { ...authoredInput, renderedText } } : {}),
-            };
-            admitted = context.deps.store.admitAgentStep
-              ? await context.deps.store.admitAgentStep(fact, context.signal)
-              : await context.deps.store.commitFact(fact);
-          } catch (error) {
-            // A lost transition response is ambiguous. Do not dispatch on the
-            // strength of a subsequent read that merely says `admitting`.
-            try {
-              await reconcileAdmissionRefusal(context);
-            } catch (boundary) {
-              // The Session was being brought back when the Pause came. No input left yet, so
-              // Resume starts this step instead of looking for an input nobody sent.
-              if (boundary instanceof WorkflowControlBoundary && boundary.state === 'paused'
-                && admitted.lifecycle === 'admitting' && !durableExecution) {
-                admitted = await context.deps.store.commitFact({ key, lifecycle: 'pending' });
-              }
-              throw boundary;
-            }
-            throw error;
-          }
-        }
-        await context.deps.waitForNewWorkAdmission?.(context.signal);
-        assertWorkflowAbortSignal(context);
-      },
+      beforeInputAdmission,
       onSessionReady: async (correspondence) => {
         durableExecution = correspondence;
         await context.deps.store.commitFact({ key, lifecycle: 'running', execution: correspondence });

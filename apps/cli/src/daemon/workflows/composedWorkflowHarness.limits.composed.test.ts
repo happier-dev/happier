@@ -1,5 +1,8 @@
 import './composedWorkflowHarnessCases.composed.testkit';
-import { currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionInputBoundary, step, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
+import { currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionInputBoundary, sessionReadiness, step, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
 import { describe, expect, it } from 'vitest';
 import { type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
@@ -84,8 +87,10 @@ describe('composed durable rows carry no fabricated defaults', () => {
     const storage = {
       execute: async (operation: WorkflowRunStorageTestkitOperation, options?: Readonly<{ signal?: AbortSignal }>) => {
         const response = await kit.execute(operation, options);
-        if (operation.operation === 'invocations.admit') {
-          lifecycles.push(...operation.invocations.flatMap(row => row.lifecycle ? [row.lifecycle] : []));
+        if (operation.operation === 'invocations.admit' && Array.isArray(operation.invocations)) {
+          for (const row of operation.invocations) {
+            if (typeof row?.lifecycle === 'string') lifecycles.push(row.lifecycle);
+          }
         }
         return response;
       },
@@ -151,4 +156,218 @@ describe('composed practical large Run without invented limits', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(sessionInput.enqueue).toHaveBeenCalledTimes(files.length);
   }, 120_000);
+});
+
+
+describe('admitted Run places', () => {
+  it('restarts an inputless fresh Session when its place was saved before startup', async () => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [step('fresh', { inputMode: 'none', document: { text: '', references: [], attachments: [] },
+        execution: { conversation: { kind: 'fresh' } } })],
+    };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, admitWorkPlaces: 1 });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const interrupted = new AbortController();
+    const launches: unknown[] = [];
+    sessionReadiness.start = request => {
+      launches.push(request);
+      return { type: 'success', sessionId: 'capacity-inputless', sessionCreationOutcome: {
+        disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+      } };
+    };
+    const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation, options?: { signal?: AbortSignal }) => {
+      const result = await kit.execute(operation, options);
+      if (operation.operation === 'invocations.fact' && operation.lifecycle === 'admitting'
+        && operation.invocationId === rowFor(kit, 'fresh')?.id) {
+        const interruption = new WorkflowRuntimeInterruption();
+        interrupted.abort(interruption);
+        throw interruption;
+      }
+      return result;
+    } };
+    const claim = { runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: currentness, acceptedEnvelope };
+    await expect(workflowDaemonProcess({ directory, storage })({ ...claim, signal: interrupted.signal }))
+      .rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    const reserved = rowFor(kit, 'fresh')!;
+    expect(reserved.lifecycle).toBe('admitting');
+    expect(openRowProgress(kit, reserved).execution).toBeUndefined();
+    expect(launches).toHaveLength(0);
+
+    await kit.execute({ operation: 'transition', runId, parentAttempt: 1, accountCurrentness: currentness,
+      expectedRevision: kit.run().revision, state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
+    const sessionInput = sessionInputBoundary();
+    await expect(workflowDaemonProcess({ directory, storage: kit, sessionInput })({
+      ...claim, attempt: 1, expectedRevision: kit.run().revision,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(launches).toHaveLength(1);
+    expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    expect(rowFor(kit, 'fresh')).toMatchObject({ id: reserved.id, lifecycle: 'completed' });
+  });
+
+  it.each(['release', 'restart', 'stop', 'pause', 'existing', 'worktree'] as const)(
+    'holds two of four Agent steps at capacity (%s)', async mode => {
+      const runId = randomUUID();
+      const directory = await projectDirectory();
+      const git = (args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' });
+      let baseRef: string | undefined;
+      if (mode === 'worktree') {
+        git(['init', '--initial-branch=main']);
+        git(['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow@example.test',
+          'commit', '--allow-empty', '-m', 'Initial version']);
+        baseRef = git(['rev-parse', 'HEAD']).trim();
+      }
+      const labels = ['first', 'second', 'third', 'fourth'];
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, inputs: [], defaults: retainedConversationDefaults(),
+        blocks: [{
+          kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes',
+          branches: labels.map(label => ({ id: `branch-${label}`, blocks: [step(label,
+            mode === 'existing' ? {} : { execution: { conversation: { kind: 'fresh' },
+              ...(baseRef ? { workspace: { kind: 'new_worktree', source: { kind: 'original' }, baseRef } } : {}),
+            } })] })),
+        }],
+      };
+      const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, admitWorkPlaces: 2 });
+      const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+      const launches: string[] = [];
+      const thirdLaunch = Promise.withResolvers<void>();
+      sessionReadiness.start = () => {
+        const sessionId = `capacity-child-${launches.length + 1}`;
+        launches.push(sessionId);
+        if (launches.length === 3) thirdLaunch.resolve();
+        return { type: 'success', sessionId, sessionCreationOutcome: {
+          disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+        } };
+      };
+      const waitingOrder: string[] = [];
+      const bothWaiting = Promise.withResolvers<void>();
+      const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation, options?: { signal?: AbortSignal }) => {
+        const reply = await kit.execute(operation, options);
+        if (operation.operation === 'invocations.fact' && operation.lifecycle === 'waiting_for_capacity') {
+          const label = labels.find(candidate => rowFor(kit, candidate)?.id === operation.invocationId);
+          if (label && !waitingOrder.includes(label)) waitingOrder.push(label);
+          if (waitingOrder.length === 2) bothWaiting.resolve();
+        }
+        return reply;
+      } };
+      const turns: string[] = [];
+      const observed: string[] = [];
+      let reopened = false;
+      const twoActive = Promise.withResolvers<void>();
+      const thirdActive = Promise.withResolvers<void>();
+      const fourthActive = Promise.withResolvers<void>();
+      const twoReopened = Promise.withResolvers<void>();
+      const releases = new Map(labels.map(label => [label, Promise.withResolvers<void>()]));
+      const sessionInput = sessionInputBoundary({}, { onObserve: async (label, signal) => {
+        if (reopened) {
+          observed.push(label);
+          if (observed.length === 2) twoReopened.resolve();
+        }
+        if (turns.length === 2) twoActive.resolve();
+        if (turns.length === 3) thirdActive.resolve();
+        if (turns.length === 4) fourthActive.resolve();
+        const release = releases.get(label)!;
+        if (!signal) return await release.promise;
+        const abort = Promise.withResolvers<void>();
+        const stop = () => abort.resolve();
+        signal.addEventListener('abort', stop, { once: true });
+        try {
+          if (!signal.aborted) await Promise.race([release.promise, abort.promise]);
+        } finally {
+          signal.removeEventListener('abort', stop);
+        }
+      } });
+      const observe = sessionInput.observe.getMockImplementation()!;
+      sessionInput.observe.mockImplementation(async request => {
+        const result = await observe(request);
+        return request.signal?.reason instanceof WorkflowRuntimeInterruption ? { ok: false, code: 'cancelled' } : result;
+      });
+      const enqueue = sessionInput.enqueue.getMockImplementation()!;
+      sessionInput.enqueue.mockImplementation(async request => {
+        const result = await enqueue(request);
+        turns.push(result.localId);
+        return result;
+      });
+      const coordinates = (signal: AbortSignal, attempt = 0) => workflowDaemonProcess({
+        directory, storage, sessionInput,
+      })({ runId, attempt, expectedRevision: kit.run().revision, accountCurrentness: currentness, acceptedEnvelope, signal });
+      const firstDaemon = new AbortController();
+      const secondDaemon = new AbortController();
+      let running = coordinates(firstDaemon.signal);
+      // Surface a terminal failure before the expected waiting or turn event.
+      const whileRunning = async (event: Promise<void>) => {
+        await Promise.race([event, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+      };
+      try {
+        await whileRunning(twoActive.promise);
+        await whileRunning(Promise.race([bothWaiting.promise, thirdLaunch.promise]));
+        expect(launches).toHaveLength(mode === 'existing' ? 0 : 2);
+        for (const label of waitingOrder) {
+          const row = rowFor(kit, label)!;
+          expect(row.lifecycle).toBe('waiting_for_capacity');
+          expect(openRowProgress(kit, row).execution).toBeUndefined();
+        }
+        if (mode === 'worktree') {
+          // The source checkout and the two working branches have worktrees.
+          expect(git(['worktree', 'list', '--porcelain']).match(/^worktree /gm)).toHaveLength(3);
+        }
+        if (mode === 'stop') {
+          kit.requestControl('cancel_requested');
+          firstDaemon.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+          await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+          expect(turns).toHaveLength(2);
+          expect(launches).toHaveLength(2);
+          return;
+        }
+        if (mode === 'pause') {
+          kit.requestControl('pause_requested');
+          for (const label of turns) releases.get(label)!.resolve();
+          await expect(running).resolves.toMatchObject({ state: 'paused' });
+          expect(turns).toHaveLength(2);
+          expect(launches).toHaveLength(2);
+          return;
+        }
+        if (mode === 'restart') {
+          firstDaemon.abort(new WorkflowRuntimeInterruption());
+          await expect(running).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+          const beforeRestart = labels.map(label => {
+            const row = rowFor(kit, label)!;
+            return { label, lifecycle: row.lifecycle, execution: openRowProgress(kit, row).execution?.kind };
+          });
+          expect(beforeRestart.filter(row => row.execution === 'session').map(row => row.lifecycle)).toEqual([
+            'running', 'running',
+          ]);
+          await kit.execute({ operation: 'transition', runId, parentAttempt: 1, accountCurrentness: currentness,
+            expectedRevision: kit.run().revision, state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
+          reopened = true;
+          running = coordinates(secondDaemon.signal, 1);
+          await whileRunning(twoReopened.promise);
+          expect(launches, JSON.stringify({ beforeRestart, turns, observed })).toHaveLength(2);
+          expect(observed.slice().sort()).toEqual(turns.slice().sort());
+          expect(waitingOrder.map(label => rowFor(kit, label)?.lifecycle)).toEqual([
+            'waiting_for_capacity', 'waiting_for_capacity',
+          ]);
+        }
+        releases.get(turns[0]!)!.resolve();
+        await whileRunning(thirdActive.promise);
+        expect(turns[2]).toBe(waitingOrder[0]);
+        if (mode !== 'existing') expect(launches).toHaveLength(3);
+        releases.get(turns[1]!)!.resolve();
+        await whileRunning(fourthActive.promise);
+        expect(turns.slice(2)).toEqual(waitingOrder);
+        expect(new Set(turns).size).toBe(4);
+        expect(launches).toHaveLength(mode === 'existing' ? 0 : 4);
+        for (const label of labels) releases.get(label)!.resolve();
+        await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+      } finally {
+        firstDaemon.abort(new WorkflowRuntimeInterruption());
+        secondDaemon.abort(new WorkflowRuntimeInterruption());
+        for (const release of releases.values()) release.resolve();
+        await running.catch(() => undefined);
+      }
+    },
+  );
 });

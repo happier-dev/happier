@@ -2207,7 +2207,9 @@ async function runSdkStreamUntilEof() {
         // Startup context can precede the test marker by several thousand characters.
         userTextPreview: promptText.slice(holdMarkerOffset, holdMarkerOffset + 800),
       });
-      await waitForRuntimeContinuityReleaseFile();
+      const capacityStep = /DAEMON_RUNTIME_CONTINUITY_HOLD_CAPACITY_STEP-([a-z]+)/.exec(promptText)?.[1];
+      await waitForRuntimeContinuityReleaseFile(capacityStep && runtimeContinuityReleaseFile
+        ? `${runtimeContinuityReleaseFile}.${capacityStep}` : runtimeContinuityReleaseFile);
     }
 
     // Long streaming run (P03-LONG-TRANSCRIPT): a prompt "lsl <rounds> <deltas> <deltaMs>" streams N rounds of

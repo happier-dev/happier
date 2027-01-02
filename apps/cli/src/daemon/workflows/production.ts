@@ -25,6 +25,7 @@ import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/w
 import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED, workflowWaitDateSettlementReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { isDiscussionInviteActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -35,7 +36,7 @@ import { WorkflowPaidWorkMonthV1Schema, workflowRunRevisionRecordIdV1, type Work
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import {
-  ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isSessionMessageApprovalActionV1, REVIEW_START_ACTION_ID_V1,
+  ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isSessionMessageApprovalActionV1, REVIEW_START_ACTION_ID_V1,
   SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
@@ -1822,14 +1823,21 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return remembered;
   }
 
+  get hasAgentStepWorkCapacity(): boolean {
+    return this.params.checkpoint.workCapacityShareV1 !== undefined;
+  }
+
   private updateAgentStepCapacity(record: WorkflowCoordinatorInvocation): void {
     if (record.blockKind !== 'step') return;
     const { execution, lifecycle, reason } = record;
     const origin = (execution?.kind === 'session' || execution?.kind === 'session_ready')
       && execution.sessionId === this.params.originSessionId;
+    const startup = execution?.kind === 'action' && (execution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      || execution.actionId === EXECUTION_RUN_START_ACTION_ID_V1 || isDiscussionInviteActionIdV1(execution.actionId));
     if (!origin && reason !== WORKFLOW_SESSION_QUOTA_WAIT_REASON
       && (lifecycle === 'admitting' || lifecycle === 'cancel_requested'
-        || lifecycle === 'running' && execution?.kind !== 'action')) {
+        || lifecycle === 'running' && (execution?.kind !== 'action' || startup)
+        || startup && (lifecycle === 'waiting_for_approval' || lifecycle === 'waiting_for_capacity' && record.poolCapacityWait))) {
       this.occupyingAgentSteps.add(record.key);
     } else if (this.occupyingAgentSteps.delete(record.key)) {
       this.wakeAgentStepCapacityWaiters();
@@ -1852,7 +1860,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (!this.capacityReconstructed) {
           // A reclaimed Run can have live siblings the frontier has yet to open.
           for (const cached of this.records.values()) this.updateAgentStepCapacity(cached);
-          await this.listByLifecycle({ runId: this.params.runId, lifecycles: ['admitting', 'running', 'cancel_requested'] });
+          await this.listByLifecycle({ runId: this.params.runId,
+            lifecycles: ['admitting', 'running', 'cancel_requested', 'waiting_for_approval', 'waiting_for_capacity'] });
           this.capacityReconstructed = true;
         }
         const share = this.params.checkpoint.workCapacityShareV1;
@@ -6279,10 +6288,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
           const preparedStep = await conversations.prepare(executionParams);
           const freshPlacement = preparedStep.freshSession ? await prepareFreshSessionPlacement(executionParams) : undefined;
-          if (freshPlacement) return { preparedStep, freshSessionWorkspace: freshPlacement.workspace,
+          if (freshPlacement) return { preparedStep, freshSession: true, freshSessionWorkspace: freshPlacement.workspace,
             ...(freshPlacement.poolWorkerStart ? { poolWorkerStart: freshPlacement.poolWorkerStart } : {}) };
           return {
             preparedStep,
+            ...(preparedStep.freshSession ? { freshSession: true as const } : {}),
             ...(preparedStep.existing
               ? {
                   conversationWorkspace: {

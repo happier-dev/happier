@@ -291,17 +291,34 @@ export async function sealDirectAccepted(input: Readonly<{
   authenticatedStarterV1?: NonNullable<WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
   projectMachineId?: string;
   scheduledBy?: { automationId: string; cause: AutomationRunCause };
+  admitWorkPlaces?: number;
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   readLaunchProfile?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile'];
 }>): Promise<string> {
   const runAuthorization = input.authorization ?? authorization;
+  const admitWorkPlaces = input.admitWorkPlaces;
   const acceptedMachineId = input.machineId ?? machineId;
   const runCrypto = input.runCrypto ?? { mode: 'plain' as const };
   const sealMode = runCrypto.mode === 'e2ee'
     ? { ...runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(3) } : runCrypto;
   const materialized = await materializeWorkflowAcceptedSnapshotV1({
     definition: input.definition,
-    admission: { kind: 'user' },
+    admission: admitWorkPlaces === undefined ? { kind: 'user' } : {
+      kind: 'agent', needsRunWorkCapacityAdmission: true,
+      admitRun: async ({ permissionCeiling }) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        { kind: 'workflow_run', facts: { machineId: acceptedMachineId, directory: input.directory, permissionMode: permissionCeiling } }, {
+          caller: { kind: 'originless', runId: input.runId, runDepth: 0 },
+          baseline: { machineId: acceptedMachineId, directory: input.directory },
+          ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: permissionCeiling,
+          workCapacityV1: { freePlaces: admitWorkPlaces, requestedPlaces: admitWorkPlaces },
+        }),
+      admitLeaf: async (leaf, { permissionCeiling }) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        { kind: 'workflow_run_leaf', leaf }, {
+          caller: { kind: 'originless', runId: input.runId, runDepth: 0 },
+          baseline: { machineId: acceptedMachineId, directory: input.directory },
+          ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: permissionCeiling,
+        }),
+    },
     effects: {
       resolveTargetAvailability: async () => true,
       ...(input.readWorkflowDefinition ? { readWorkflowDefinition: input.readWorkflowDefinition } : {}),
