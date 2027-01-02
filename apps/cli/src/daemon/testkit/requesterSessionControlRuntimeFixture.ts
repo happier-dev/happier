@@ -36,7 +36,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
   startup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'resolveSessionSpawnDirectTargetTransport' | 'resolveCurrentMachineExecutionOriginContext'>
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
-      'admissionDrain' | 'deviceLocalSecretStorage' | 'onHappySessionWebhook' | 'createRequesterSessionRuntimeContext'
+      'startupControl' | 'admissionDrain' | 'deviceLocalSecretStorage' | 'onHappySessionWebhook' | 'createRequesterSessionRuntimeContext'
       | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onDevicesRoleStopped' | 'machineRoles' | 'onBrowserStoragePurgeOwnerReady' | 'onLocalServicesRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
       | 'agentIsolation' | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'describeProviderForRequester' | 'resolveServerFeaturesSnapshot'
       | 'getConnectedServiceRefreshCoordinator' | 'getConnectedServiceQuotasCoordinator' | 'activatePurposeBindings' | 'activateSessionPurposeBindings'

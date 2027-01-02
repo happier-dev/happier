@@ -46,7 +46,7 @@ import {
 } from './agentRuntimeRunnerProtocol';
 import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { DIRECT_SIGN_IN_REFUSED_RESTART } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
-import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT, type RunnerAdmittedFacts } from './agentRuntimeDaemonServiceProtocol';
 import type {
     SessionModelTransitionProviderTargetAuthorizer,
 } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
@@ -270,6 +270,9 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
     let claimSessionId: string | null = null;
     let claimPromise: Promise<void> | null = null;
     let claimRetirementBound = false;
+    // The bootstrap belongs to the foreground claim. Invocation services are
+    // rebuilt on reopen, possibly against a daemon that never admitted this launch.
+    let retainedConfiguredAcpLaunch: Extract<RunnerAdmittedFacts, { kind: 'configured_acp_launch' }> | undefined;
     const requireClaimed = () => requireClaimedRunnerSource(claimed);
     const daemonTurnContributionsBridge:
         DaemonAgentRuntimeTurnContributionsBridge = Object.freeze({
@@ -287,7 +290,15 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
                 if (!bridge?.readAdmittedFacts) throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
                     message: 'Requester Session facts are unavailable' });
-                return await bridge.readAdmittedFacts(demand, signal);
+                if (demand.kind === 'configured_acp_launch' && retainedConfiguredAcpLaunch) {
+                    signal?.throwIfAborted();
+                    return retainedConfiguredAcpLaunch;
+                }
+                const facts = await bridge.readAdmittedFacts(demand, signal);
+                if (facts.kind === 'configured_acp_launch' && facts.definitionId === launch?.configuredAcp?.definitionId) {
+                    return retainedConfiguredAcpLaunch ??= facts;
+                }
+                return facts;
             },
             async releaseAdmittedFacts(demand, signal) {
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
