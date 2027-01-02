@@ -1663,6 +1663,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/features/payload/oauthProviderStatus': () => require('@happier-dev/protocol/features/payload/oauthProviderStatus'),
     '@happier-dev/protocol/features/payload/responseLimits': () => require('@happier-dev/protocol/features/payload/responseLimits'),
     '@happier-dev/protocol/features/serverEnabledBit': () => require('@happier-dev/protocol/features/serverEnabledBit'),
+    '@happier-dev/protocol/filesystem/isBinaryContent': () => require('@happier-dev/protocol/filesystem/isBinaryContent'),
     '@happier-dev/protocol/filesystem/portablePathSegment': () => require('@happier-dev/protocol/filesystem/portablePathSegment'),
     '@happier-dev/protocol/frameBridge/frameBridgeEnvelopeV1': () => require('@happier-dev/protocol/frameBridge/frameBridgeEnvelopeV1'),
     '@happier-dev/protocol/frameBridge/frameBridgeOrigin': () => require('@happier-dev/protocol/frameBridge/frameBridgeOrigin'),
