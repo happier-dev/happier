@@ -62,7 +62,7 @@ import { resolveToolInlineErrorDisplay } from '@/components/tools/shell/presenta
 import { PermissionAnswerOutcomeStatus, resolveStoppedToolCallLabel, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
-import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel, resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
+import { formatToolApprovalDecisionLabel, formatToolPermissionDecisionLabel, resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, selectToolResultApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { isRaisedQuestion, questionBodySaysItEnded } from '@/components/tools/renderers/workflow/askUserQuestionContent';
@@ -364,6 +364,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const showTaskRunningIndicator = isSubAgentTranscriptTool && !waitsForMessage;
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
     const actionFailure = resolveToolActionFailure(toolForRendering, statusKind);
+    const approvalDecisionLabel = statusKind === 'permission_blocked' && !toolForRendering.permission
+        ? formatToolApprovalDecisionLabel(toolForRendering, declinedApproval) : null;
     // A refusal is the product working as designed: its mark stays in the quiet ink, never the failure rose.
     const planAnswer = readOfferedPlanAnswer(toolForRendering);
     const isRefusal = actionFailure?.outcome === 'refused' || (planAnswer !== null && statusKind === 'permission_blocked')
@@ -397,7 +399,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             : statusKind === 'permission_blocked'
                 ? (
                     // Linked decisions use the request's vocabulary, like its card and detail page.
-                    (!toolForRendering.permission && declinedApproval ? formatApprovalStatusLabel(declinedApproval) : null)
+                    approvalDecisionLabel
                     ?? resolveToolPermissionTerminalErrorMessage({
                         compact: true,
                         tool: toolForRendering,
@@ -426,7 +428,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             label={terminalStatusSummary}
             reason={statusKind === 'error'}
             glyph={statusKind === 'stopped' || statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
-            tone={statusKind === 'stopped' || isRefusal || (statusKind === 'permission_blocked' && declinedApproval !== null) ? 'quiet' : 'danger'}
+            tone={statusKind === 'stopped' || isRefusal || approvalDecisionLabel !== null ? 'quiet' : 'danger'}
         />
     ) : null;
     const headerRunningIndicator = !headerTerminalStatus && showTaskRunningIndicator && toolForRendering.state === 'running'

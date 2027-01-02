@@ -23,7 +23,7 @@ import { resolveToolActionFailure } from '@/components/tools/shell/presentation/
 import { t } from '@/text';
 import { isToolCallOnOfflineMachine } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
-import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatToolApprovalDecisionLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { readTranscriptProjectCommandCall } from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
 import { ProjectCommandToolTimelineRowHeader } from './ProjectCommandToolTimelineRowHeader';
@@ -100,8 +100,10 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
 
     const statusKind = resolveToolStatusIndicatorKind(model.toolForRendering);
     const actionFailure = resolveToolActionFailure(model.toolForRendering, statusKind);
+    const approvalDecisionLabel = statusKind === 'permission_blocked' && !model.toolForRendering.permission
+        ? formatToolApprovalDecisionLabel(model.toolForRendering) : null;
     const isRefusal = actionFailure?.outcome === 'refused'
-        || formatToolPermissionDecisionLabel(model.toolForRendering.permission) !== null;
+        || approvalDecisionLabel !== null || formatToolPermissionDecisionLabel(model.toolForRendering.permission) !== null;
     const headerStatusText = collapsedDetailLevel === 'title' ? null : model.statusText;
     const { density, iconSize } = deriveToolTimelineDensity(collapsedDetailLevel);
     const icon = React.useMemo(() => {
@@ -120,7 +122,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             ? (resolveToolErrorSummary(model.toolForRendering) ?? t('common.error'))
             : statusKind === 'permission_blocked'
                 ? (
-                    resolveToolPermissionTerminalErrorMessage({
+                    approvalDecisionLabel ?? resolveToolPermissionTerminalErrorMessage({
                         compact: true,
                         tool: model.toolForRendering,
                         metadata: props.metadata,

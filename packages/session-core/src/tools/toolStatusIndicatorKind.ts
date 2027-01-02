@@ -1,4 +1,5 @@
 import type { ToolCall } from "../messages/index.js";
+import { readActionApprovalDeclineDisposition } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { isGenericSubAgentToolName, isNativeHelperStopUnconfirmedResult, isStoppedSubAgentToolResult, readSubAgentToolResultStatus } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
@@ -12,11 +13,15 @@ export type ToolStatusIndicatorKind =
     | 'none';
 
 /** How the person answered the Action approval that belongs to this call, when they declined it. */
-export type DeclinedApprovalDisposition = 'rejected' | 'canceled';
+export type DeclinedApprovalDisposition = NonNullable<ReturnType<typeof readActionApprovalDeclineDisposition>>;
 
-type ToolResultEnding = 'stopped' | 'failed' | null;
+type ToolResultEnding = 'stopped' | 'failed' | DeclinedApprovalDisposition | null;
 
-const resultEndingByResultRoot = new WeakMap<object, { ending: ToolResultEnding }>();
+const resultEndingByResultRoot = new WeakMap<object, {
+    toolName: ToolCall['name'];
+    input: ToolCall['input'];
+    ending: ToolResultEnding;
+}>();
 
 function parseStructuredResultText(value: string): unknown | null {
     const trimmed = value.trim();
@@ -74,32 +79,40 @@ function hasStructuredResultFailure(value: unknown, depth = 0): boolean {
     return false;
 }
 
-/** How the result itself says the call ended. A Happier Action that was canceled didn't fail. */
-function readToolResultEnding(tool: ToolCall): ToolResultEnding {
+function readUncachedToolResultEnding(tool: ToolCall): ToolResultEnding {
     const result = tool.result;
-    if (!result || typeof result !== 'object') {
-        if (typeof result === 'string' && readHappierActionToolFailure(tool.name, tool.input, result)?.code === 'cancelled') return 'stopped';
-        return hasStructuredResultFailure(result) ? 'failed' : null;
-    }
-
-    const cached = resultEndingByResultRoot.get(result);
-    if (cached !== undefined) return cached.ending;
+    const failure = readHappierActionToolFailure(tool.name, tool.input, result);
+    if (failure?.code === 'cancelled') return 'stopped';
+    if (failure) return readActionApprovalDeclineDisposition(failure.code) ?? 'failed';
 
     let hasFailure = false;
-    if (!Array.isArray(result)) {
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
         const record = result as Record<string, unknown>;
         const toolUseResult = record.tool_use_result;
         hasFailure = typeof toolUseResult === 'string'
             && toolUseResult.trim().toLowerCase().startsWith('error:');
     }
-    if (!hasFailure) hasFailure = hasStructuredResultFailure(result);
-    const actionFailure = readHappierActionToolFailure(tool.name, tool.input, result);
-    const ending = actionFailure?.code === 'cancelled' ? 'stopped' : hasFailure || actionFailure ? 'failed' : null;
+    return hasFailure || hasStructuredResultFailure(result) ? 'failed' : null;
+}
 
-    // Published tool results are immutable projections: updates replace the result root.
-    // Keying that root avoids reparsing unchanged output while letting obsolete payloads be collected.
-    resultEndingByResultRoot.set(result, { ending });
+function readToolResultEnding(tool: ToolCall): ToolResultEnding {
+    const result = tool.result;
+    if (typeof result === 'string') return readUncachedToolResultEnding(tool);
+    if (!result || typeof result !== 'object') return null;
+
+    const cached = resultEndingByResultRoot.get(result);
+    if (cached?.toolName === tool.name && cached.input === tool.input) return cached.ending;
+
+    // A published result root is immutable. Its Action interpretation also depends on the call identity.
+    const ending = readUncachedToolResultEnding(tool);
+    resultEndingByResultRoot.set(result, { toolName: tool.name, input: tool.input, ending });
     return ending;
+}
+
+/** The decision carried by a retained Happier Action result, even without the approval artifact. */
+export function readToolResultDeclinedApproval(tool: ToolCall): DeclinedApprovalDisposition | null {
+    const ending = readToolResultEnding(tool);
+    return ending === 'rejected' || ending === 'canceled' ? ending : null;
 }
 
 /** A native command can retain its decline even when the reader has no permission state. */
@@ -135,6 +148,7 @@ export function resolveToolStatusIndicatorKind(
     if (isGenericSubAgentToolName(tool.name) && tool.state === 'completed' && readSubAgentToolResultStatus(result) === 'unknown') return 'none';
     const ending = readToolResultEnding(tool);
     if (ending === 'stopped') return 'stopped';
+    if (ending === 'rejected' || ending === 'canceled') return 'permission_blocked';
     if (tool.state === 'error') return 'error';
     if (tool.state === 'unavailable') {
         return ending ? 'error' : 'none';

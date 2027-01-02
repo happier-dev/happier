@@ -1,3 +1,5 @@
+import { readActionApprovalDeclineDisposition } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readToolResultDeclinedApproval, type DeclinedApprovalDisposition } from '@happier-dev/session-core/tools';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequestV2StatusSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -39,9 +41,14 @@ export function formatApprovedWaitingNote(request: ApprovalRequest | TargetActio
 
 /** A person's decision keeps the request's vocabulary when projected into an Action result. */
 export function formatApprovalDecisionFailureLabel(code: string): string | null {
-    if (code === 'approval_rejected') return formatApprovalStatusLabel('rejected');
-    if (code === 'approval_canceled') return formatApprovalStatusLabel('canceled');
-    return null;
+    const disposition = readActionApprovalDeclineDisposition(code);
+    return disposition ? formatApprovalStatusLabel(disposition) : null;
+}
+
+/** Use the matched request or the decision retained by the Action result for a blocked tool. */
+export function formatToolApprovalDecisionLabel(tool: ToolCall, matchedApproval?: DeclinedApprovalDisposition | null): string | null {
+    const disposition = matchedApproval ?? readToolResultDeclinedApproval(tool);
+    return disposition ? formatApprovalStatusLabel(disposition) : null;
 }
 
 /** Shell permissions retain the same decision vocabulary as Action approvals. */

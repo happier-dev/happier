@@ -7,7 +7,11 @@ import { resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1, readOwnerAppRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { ToolCall } from '@happier-dev/session-core/messages';
+import type { Message, ToolCall } from '@happier-dev/session-core/messages';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { buildLoadedMessageRow } from '../navigation/buildTranscriptNavigationLoadedMessages';
+import { deriveTranscriptNavigationEntries } from '../navigation/deriveTranscriptNavigationEntries';
 
 const groupStatus = (params: Parameters<typeof resolveToolCallsGroupSummary>[0]) => resolveToolCallsGroupSummary(params).status;
 
@@ -171,6 +175,38 @@ describe('hidden tool group presentation', () => {
             .map((result, index) => createToolCallMessageFixture({ id: `refused-${index}`, tool: { ...base.tool,
                 name: 'mcp__happier__action_execute', state: 'completed', input: { actionId: 'action.invoke', input: {} }, result } }));
         expect(resolveToolCallsGroupSummary({ toolMessages })).toMatchObject({ status: 'refused', refused: 2, failed: 0 });
+    });
+
+    it.each([
+        ['plugin_action_current_intent_rejected', 'refused', 0],
+        ['plugin_action_unavailable', 'error', 1],
+    ] as const)('carries a retained native Action result (%s) into the group and the turn', (errorCode, status, failed) => {
+        const sessionId = 's1';
+        const prompt: Message = { kind: 'user-text', id: 'prompt', localId: null, seq: 1, createdAt: 1, text: 'Propose an edit' };
+        const decline = status === 'refused';
+        const error = decline ? 'The person declined. Nothing changed.' : 'The Action was unavailable.';
+        const result = { errorCode, error, effectAttempted: false,
+            details: { name: 'PluginError', code: errorCode, message: error, actionHandlerInvocation: 'notStarted' } };
+        const rawRows = [
+            { type: 'tool-call', callId: 'call', name: 'mcp__happier__action_execute',
+                input: { actionId: 'action.invoke', input: { action: { pluginId: 'happier.design', localId: 'proposals/create' }, input: {} } } },
+            { type: 'tool-result', callId: 'call', isError: true,
+                output: { content: [{ type: 'text', text: JSON.stringify(result) }], isError: true } },
+        ].map((data, index) => {
+            const seq = index + 2;
+            const row = normalizeRawMessage(String(seq), null, seq, { role: 'agent', content: { type: 'acp', agentId: 'claude', data } }, { seq });
+            if (!row) throw new Error('Expected a retained transcript row');
+            return row;
+        });
+        const message = reducer(createReducer(), rawRows).messages.find(row => row.kind === 'tool-call');
+        if (!message) throw new Error('Expected a replayed tool call');
+        expect.soft(resolveToolCallsGroupSummary({ toolMessages: [message], sessionId })).toMatchObject({
+            status, failed, refused: decline ? 1 : 0,
+            ...(decline ? { refusalLabel: formatApprovalStatusLabel('rejected') } : {}),
+        });
+        const [turn] = deriveTranscriptNavigationEntries({ sessionId, mode: 'all', remoteMessages: [], pins: [],
+            loadedMessages: [prompt, message].map(row => buildLoadedMessageRow(sessionId, row, undefined, undefined, undefined)) });
+        expect(turn?.facts).toMatchObject({ toolCount: 1, failedCount: failed, lastToolFailed: !decline });
     });
 
     it('summarises a group holding a call whose Action approval was declined as refused, not completed', () => {

@@ -36,11 +36,11 @@ import { SESSION_ROLE_NOT_SAVED_V1 } from '@happier-dev/protocol/prompts/roles/s
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
 import { lockedArtifactLine, presentArtifactWaitingForAccess } from '@/components/artifacts/presentLockedArtifact';
-import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
-import { isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode, readActionApprovalDeclineDisposition, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
@@ -1037,12 +1037,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
     if (teamAuthentication) return teamAuthentication;
     // A person's decline keeps the approval vocabulary the App already uses; a surface's own not-applied message still wins.
-    if (code === 'approval_rejected') return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel(code);
-    if (code === 'plugin_action_current_intent_rejected') {
-        return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel('approval_rejected');
-    }
-    if (code === 'approval_canceled') {
-        return options?.notAppliedMessage ?? t('voiceSurface.actionCanceled');
+    const approvalDisposition = readActionApprovalDeclineDisposition(code);
+    if (approvalDisposition) {
+        return options?.notAppliedMessage ?? (approvalDisposition === 'canceled' ? t('voiceSurface.actionCanceled') : formatApprovalStatusLabel(approvalDisposition));
     }
     if (isActionTurnedOffErrorCode(code)) {
         // Decode the owner's decision at the public failure boundary; presentation never resolves policy again.

@@ -8,6 +8,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { isPluginError } from '../plugins/errorPredicate.js';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '../plugins/errors.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionApprovalRequestCreatedResultV1.js';
 export { ActionApprovalRequestCreatedResultSchema, ActionApprovalRequestCreatedResultAnswerSchema, ActionApprovalRequestCreatedResultProtocolSchema,
   type ActionApprovalRequestCreatedResult } from './actionApprovalRequestCreatedResultV1.js';
@@ -484,13 +485,17 @@ export function createActionExecuteFailureError(
 
 /**
  * A present person (or their approver) answered an Action's confirmation or approval with "no":
- * `approval_rejected` is an explicit rejection, `approval_canceled` is the dialog or request being
- * withdrawn. Either way the Action did not run and nothing failed, so a caller that has no reason to
- * tell the two apart stays quiet. This is the one predicate over those codes; callers that present
- * the two differently (for example "rejected" versus "canceled" wording) still read the code itself.
+ * The Action did not run. Use the same disposition for built-in approval and a contributed
+ * Action's current-intent rejection.
  */
+export function readActionApprovalDeclineDisposition(code: unknown): 'rejected' | 'canceled' | null {
+  if (code === 'approval_rejected' || code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) return 'rejected';
+  if (code === 'approval_canceled') return 'canceled';
+  return null;
+}
+
 export function isActionApprovalDeclinedErrorCode(code: unknown): boolean {
-  return code === 'approval_rejected' || code === 'approval_canceled';
+  return readActionApprovalDeclineDisposition(code) !== null;
 }
 
 /**

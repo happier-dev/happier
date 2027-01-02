@@ -1,5 +1,6 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
+import { readToolResultDeclinedApproval } from '@happier-dev/session-core/tools';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -70,7 +71,9 @@ export function resolveToolCallOutcome(
   declinedApproval: DeclinedApprovalDisposition | null = null,
 ): ToolCallOutcome {
   const indicator = resolveToolStatusIndicatorKind(tool, declinedApproval);
-  const failure = indicator === 'error' ? resolveToolActionFailure(tool) : null;
+  // The Result section also shows the explanation carried by a retained Action decline.
+  const retainedDecline = indicator === 'permission_blocked' && readToolResultDeclinedApproval(tool) !== null;
+  const failure = indicator === 'error' || retainedDecline ? resolveToolActionFailure(tool) : null;
   if (failure) return { kind: 'failure', failure };
   if (indicator !== 'completed' || tool.result == null)
     return { kind: 'status', indicator };

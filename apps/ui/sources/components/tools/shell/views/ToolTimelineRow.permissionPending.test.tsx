@@ -695,18 +695,27 @@ describe('ToolTimelineRow (permission pending)', () => {
         expect(errorStatus?.props.accessibilityLabel).toBe('Filesystem unavailable');
     });
 
-    it.each(['rejected', 'canceled'] as const)('marks a completed call whose Action approval was %s with its quiet decision label', async (status) => {
-        const tool: any = {
-            id: 'tool-declined',
-            name: 'writeTextFile',
-            state: 'completed',
-            input: { path: './notes.txt', content: 'hello' },
-            createdAt: 1,
-            startedAt: 1,
-            completedAt: 2,
-            description: null,
-            result: null,
+    it.each([
+        { status: 'rejected', nativeResult: false },
+        { status: 'canceled', nativeResult: false },
+        { status: 'rejected', nativeResult: true },
+    ] as const)('marks a $status Action approval with a quiet decision label (native result: $nativeResult)', async ({ status, nativeResult }) => {
+        const refusal = {
+            errorCode: 'plugin_action_current_intent_rejected',
+            error: 'The person declined. Nothing changed.',
+            effectAttempted: false,
+            details: { name: 'PluginError', code: 'plugin_action_current_intent_rejected', actionHandlerInvocation: 'notStarted' },
         };
+        const tool = makeToolCall({
+            id: 'tool-declined',
+            name: nativeResult ? 'mcp__happier__action_execute' : 'writeTextFile',
+            state: nativeResult ? 'error' : 'completed',
+            input: nativeResult
+                ? { actionId: 'action.invoke', input: { action: { pluginId: 'happier.design', localId: 'proposals/create' }, input: {} } }
+                : { path: './notes.txt', content: 'hello' },
+            completedAt: 2,
+            result: nativeResult ? { isError: true, content: [{ type: 'text', text: JSON.stringify(refusal) }] } : null,
+        });
         const screen = await renderWithSessionTranscriptSource(
             <ToolTimelineRow
                 tool={tool}
@@ -731,6 +740,7 @@ describe('ToolTimelineRow (permission pending)', () => {
             />, createTestSessionTranscriptSource({ loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }),);
 
         // The request and tool retain the same decision, with no error treatment.
+        expect.soft(screen.findByTestId('tool-timeline-row-error')).toBeNull();
         expect(screen.findByTestId('tool-timeline-row-permission-blocked')?.props.accessibilityLabel).toBe(`approvals.status.${status}`);
         const decision = screen.tree.root.findAll(node => node.props.testID === 'tool-timeline-row-permission-blocked'
             && typeof node.props.tone === 'string')[0];

@@ -2,7 +2,7 @@ import type { ToolCallMessage } from '@happier-dev/session-core/messages';
 import { isNativeCommandDeclined } from '@happier-dev/session-core/tools';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
-import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, formatToolApprovalDecisionLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { resolveToolWriteRefusalMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
@@ -79,7 +79,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
         }
         if (kind === 'permission_blocked') {
             const decisionLabel = formatToolPermissionDecisionLabel(tool.permission)
-                ?? (isNativeCommandDeclined(tool.result) ? formatApprovalStatusLabel('rejected') : null);
+                ?? (isNativeCommandDeclined(tool.result) ? formatApprovalStatusLabel('rejected') : formatToolApprovalDecisionLabel(tool, declinedApproval));
             if (decisionLabel) {
                 refused += 1;
                 hasLabeledRefusal = true;
@@ -92,10 +92,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
             } else {
                 // A declined Action approval has no permission request: the Action was refused by the person.
                 refused += 1;
-                if (declinedApproval) {
-                    hasLabeledRefusal = true;
-                    refusalLabels.add(formatApprovalStatusLabel(declinedApproval));
-                } else refusalLabels.add(toolActionOutcomeLabel('refused'));
+                refusalLabels.add(toolActionOutcomeLabel('refused'));
             }
         }
     };
