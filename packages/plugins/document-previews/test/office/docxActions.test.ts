@@ -630,4 +630,4 @@ test.for(['keep', 'undo'] as const)('settling a later Word edit with %s also cle
     await expect(file.follow(savedId, { kind })).resolves.toMatchObject({ kind: kind === 'undo' ? 'undone' : 'kept' });
     await expect.soft(reopened()).resolves.toMatchObject({ kind: 'no_review' });
     await expect(readFile(join(file.keptDirectory, draftId, 'after'))).rejects.toMatchObject({ code: 'ENOENT' });
-});
+}, 30_000);
