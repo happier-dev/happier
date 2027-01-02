@@ -8951,14 +8951,14 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
     });
 
-    it('reuses the acknowledged first page when the first frame needs a Retry', async () => {
+    it.each(['action_failed', 'network_error'] as const)('reuses the acknowledged first page when the first frame needs a Retry after %s', async code => {
         const f = await studio({ blank: true, observeSaves: 'plain' });
         const run = f.executeAction.getMockImplementation()!;
         let refuseFrame = true;
         f.executeAction.mockImplementation(async (id, value, options) => {
             if (id === DESIGN_ACTION_IDS.frame && refuseFrame) {
                 refuseFrame = false;
-                throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+                throw new PluginError({ code, message: 'Save refused.' });
             }
             return run(id, value, options);
         });

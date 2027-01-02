@@ -2473,7 +2473,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const frameId = globalThis.crypto.randomUUID();
     let parentId = pageId;
     return enqueueReopeningMutation(async (refuse, snapshot) => {
-      if (parentId === null || !snapshot.nodes[parentId]) {
+      // A retry can still see the earlier scene after the first page was acknowledged.
+      if (parentId === null || (parentId === pageId && !snapshot.nodes[parentId])) {
         const saved = await sendPage(snapshot, refuse);
         if (!saved) {
           if (!repo) await reopen();
