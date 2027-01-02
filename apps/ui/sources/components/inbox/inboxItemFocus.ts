@@ -156,6 +156,10 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     if (source?.kind === 'host' && source.topic === 'notify_me' && source.open) {
         return createNotifyMeOpenRoute(source.open, serverId);
     }
+    // A number that is on no chart: its check is what there is to open, as its push does.
+    if (source?.kind === 'host' && source.topic === 'notify_me' && source.check) {
+        return buildNumberCheckHref({ ...source.check, serverId });
+    }
     if (source?.kind === 'host' && source.topic === 'shared_chart_check') {
         return createChartNoticeRoute(source.chartRef.artifactId, serverId);
     }

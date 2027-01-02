@@ -94,7 +94,8 @@ export type ViewCheckCopy = Readonly<{
     scriptGets: (params: Readonly<{ names: string; variable: string }>) => string;
     /** Under it, while scripts ask before they run for an Agent. */
     scriptAsks: string;
-    promptGets: string;
+    /** Without a chart for a number of a plugin, a statement or a script. */
+    promptGets: (params: Readonly<{ chart: boolean }>) => string;
     /** Stands where the Agent's words would be written. */
     promptThen: string;
     ownRunning: (params: Readonly<{ workflow: string }>) => string;

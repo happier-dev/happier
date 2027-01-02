@@ -27,7 +27,8 @@ const STATEMENTS: InputFieldOptionsState = { status: 'ready', nextCursor: 'more'
     'update stock set left_over = left_over - ? where product_id = ?',
     'select count(*) from visits where day = ?',
 ].map(label => ({ value: label, label })) };
-const STATEMENT: QualifiedCheckSource = { kind: 'qualified', machineId: 'specimen', binding: { action: READING.choice.action, inputs: { statementKey: 'orders-by-customer' },
+/** The duration of one statement, as the database plugin reads it. */
+export const STATEMENT: QualifiedCheckSource = { kind: 'qualified', machineId: 'specimen', binding: { action: READING.choice.action, inputs: { statementKey: 'orders-by-customer' },
     measure: 'specimen.mean_time', unit: 'ms', granularity: 'hour', subject: 'orders-by-customer', previousSampleInput: 'previousSample' } };
 const QUESTIONS: Readonly<Record<string, Readonly<{ question: string; about: string; state: InputFieldOptionsState }>>> = {
     'reading-connections': { question: 'Databases', about: COMPUTER, state: CONNECTIONS },

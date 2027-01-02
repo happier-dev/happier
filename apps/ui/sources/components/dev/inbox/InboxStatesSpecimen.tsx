@@ -35,7 +35,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'numberSealed' | 'numberShared' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'numberSealed' | 'numberShared' | 'numberCheck' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -164,13 +164,13 @@ function sharedNumberNotices(now: number, scope: ServerAccountScope | null) {
   ];
 }
 
-/** Notices of numbers as the Home stores them: two that crossed need the person, one that is back is an update. */
-function numberNotices(now: number, scope: ServerAccountScope | null) {
+/** Notices of numbers as the Home stores them: two that crossed need the person, one that is back is an update. `chartless` is one of a statement, which names its check and no chart. */
+function numberNotices(now: number, scope: ServerAccountScope | null, chartless = false) {
   const today = Math.floor(now / DAY) * DAY;
   // The day the last point stands for, as its chart dates it.
   const day = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(today - DAY);
   const notice = (id: string, title: string, body: string, values: readonly number[], at: number, limit?: WorkflowMetricNoticeCurveV1['limit'], type: 'blocked' | 'update' = 'blocked') => {
-    const source = { kind: 'host', topic: 'notify_me', actionRequestId: id, open: { kind: 'data_view', artifactId: `view-${id}`, revision: 1 },
+    const source = { kind: 'host', topic: 'notify_me', actionRequestId: id, ...(chartless ? {} : { open: { kind: 'data_view', artifactId: `view-${id}`, revision: 1 } }),
       ...(id === 'specimen-baskets' ? { check: INBOX_SPECIMEN_BASKETS_CHECK } : {}) } as const;
     const artifact = createAccountNoticeArtifactFixture({ id, createdAt: at, sourceServerId: scope?.serverId ?? SERVER,
       ...(scope ? { ownerAccountId: scope.accountId } : {}), header: { title, body, source, page: undefined, type },
@@ -179,6 +179,7 @@ function numberNotices(now: number, scope: ServerAccountScope | null) {
         pointIndex: values.length - 1, ...(limit ? { limit } : {}) } })) });
     return { artifact, header: artifact.header };
   };
+  if (chartless) return [notice('specimen-baskets', 'Orders by customer takes long', `412 on ${day}. You wanted to know above 250.`, [180, 176, 190, 184, 201, 178, 188, 412], now - 4 * 60 * MINUTE, { value: 250, side: 'above' })];
   return [
     notice('specimen-baskets', 'Fewer baskets are bought', `41 on ${day}. You wanted to know below 50.`, FELL, now - 4 * 60 * MINUTE, { value: 50, side: 'below' }),
     notice('specimen-signups', 'Newsletter signups', `12 on ${day}, unlike the days before it.`, [31, 28, 34, 30, 37, 12], now - 5 * 60 * MINUTE),
@@ -243,7 +244,7 @@ function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope |
       accountServerId: SERVER, notices: [], sessionsById: source.sessionsById,
     }));
   }
-  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'numberSealed' ? [sealedNumberNotice(now, scope)] : scene === 'numberShared' ? sharedNumberNotices(now, scope) : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
+  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'numberCheck' ? numberNotices(now, scope, true) : scene === 'numberSealed' ? [sealedNumberNotice(now, scope)] : scene === 'numberShared' ? sharedNumberNotices(now, scope) : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
   if (numbers.length > 0) {
     items.splice(0, items.length, ...buildInboxItems({ sessionPresentation, workGroups: [], workflowServerId: null,
       accountServerId: scope?.serverId ?? SERVER, notices: numbers }));
@@ -366,7 +367,7 @@ export function InboxStatesSpecimen(
   useMachineCauseNames(machineCause);
   const helpers = props.scene === 'helperQuestions' || props.scene === 'helperQuestionsOverview';
   const helpersNamed = useHelperQuestionRuns(helpers);
-  const needsYou = props.scene === 'number' || props.scene === 'numberSealed' || props.scene === 'way' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
+  const needsYou = props.scene === 'number' || props.scene === 'numberCheck' || props.scene === 'numberSealed' || props.scene === 'way' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
   if (props.detail && model.sharedCauses[0]) return <InboxCauseDetail cause={model.sharedCauses[0]} />;
   if (helpers && !helpersNamed) return null;
   // The same rows as a Project's Overview draws them, each on its own card.

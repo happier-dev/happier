@@ -37,7 +37,7 @@ import { t } from '@/text';
 
 import { DiscussionCheckSpecimen } from './DiscussionCheckSpecimen';
 import { EventCheckSpecimen } from './EventCheckSpecimen';
-import { PluginReadingSpecimen } from './PluginReadingSpecimen';
+import { PluginReadingSpecimen, STATEMENT } from './PluginReadingSpecimen';
 import { ScriptCheckSpecimen } from './ScriptCheckSpecimen';
 
 const DAY = 86_400_000;
@@ -62,6 +62,7 @@ const SCENES: Readonly<Record<string, CheckPreviewRead>> = {
     few: numbers([61, 47]),
     hours: numbers([70, 69, 68, 67, 66, 65, 64, 63], undefined, HOUR),
     first: numbers([]),
+    statement: { ...numbers(ORDERS, undefined, HOUR), source: STATEMENT },
     loading: { kind: 'loading', source: null, machineId: null, homeCanLook: false },
     table: { kind: 'no_numbers', source: SOURCE, machineId: null, homeCanLook: false },
     failed: { kind: 'failed', source: SOURCE, machineId: null, homeCanLook: false, message: null },
@@ -90,10 +91,13 @@ const ownLook = (state: MetricCheckLook['state']): MetricCheckLook => ({ state, 
 /** A script or a saved prompt that the check runs instead, one of them gone meanwhile. */
 const OWN_PROMPT = '018f768d-7a8a-7aa0-8d11-333333333333';
 const ALL_HANDED = { value: 'value', limit: 'limit', period: 'period', view: 'view' } as const;
-const ownResponse = (scene: string, name: string): CheckSavedResponse => scene.includes('-automation')
+/** `number…` and `page-number…`: what a plugin, a statement or a script counts, which no chart shows. */
+const isChartless = (scene: string) => scene.startsWith('number') || scene.startsWith('page-number');
+const CHARTLESS_HANDED = { value: 'value', limit: 'limit', period: 'period' } as const;
+const ownResponse = (scene: string, name: string, handed: typeof ALL_HANDED | typeof CHARTLESS_HANDED = ALL_HANDED): CheckSavedResponse => scene.includes('-automation')
     ? { kind: 'automation', automationId: 'specimen-weekly', crossingInputs: { currentOrders: 'value', day: 'period' } } : scene.includes('-script')
-    ? { kind: 'script', workspace: { serverId: 'specimen', workspaceId: 'shop', machineId: 'specimen', rootPath: '~/projects/shop' }, scriptName: 'orders:report', crossingInputs: ALL_HANDED }
-    : { kind: 'prompt', promptArtifactId: OWN_PROMPT, crossingInputs: ALL_HANDED, step: { ...createCheckLookStep(name, true), document: { text: '', references: [], attachments: [] },
+    ? { kind: 'script', workspace: { serverId: 'specimen', workspaceId: 'shop', machineId: 'specimen', rootPath: '~/projects/shop' }, scriptName: 'orders:report', crossingInputs: handed }
+    : { kind: 'prompt', promptArtifactId: OWN_PROMPT, crossingInputs: handed, step: { ...createCheckLookStep(name, true), document: { text: '', references: [], attachments: [] },
         ...(scene.endsWith('-no-agent') ? {} : { execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }) } };
 const isResponse = (scene: string) => scene.includes('-script') || scene.includes('-prompt') || scene.includes('-automation');
 
@@ -115,7 +119,7 @@ const ownReads = (gone: boolean): CheckOwnReads => ({
 /** One of a computer that runs a Workflow of the person's own. */
 const ownRecord = (scene: string, name: string): ReturnType<typeof lookRecord> => {
     const record = lookRecord(name);
-    if (isResponse(scene)) return { ...record, value: { ...record.value, investigation: { name, savedResponse: ownResponse(scene, name) } } };
+    if (isResponse(scene)) return { ...record, value: { ...record.value, investigation: { name, savedResponse: ownResponse(scene, name, isChartless(scene) ? CHARTLESS_HANDED : ALL_HANDED) } } };
     return { ...record, value: { ...record.value, investigation: { name, workflowRef: OWN_REF, inputs: scene === 'own-missing' ? {} : { heading: 'Orders this week' },
         crossingInputs: scene === 'own-missing' ? { limit: 'limit' } : { currentOrders: 'value', limit: 'limit', day: 'period' } } } };
 };
@@ -219,13 +223,13 @@ const HOME_OWN: HomeCheckLook = { saved: {} as never, set: HOME_CHECK_SET, machi
 function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: string }> & CustomModalInjectedProps) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const home = scene.startsWith('home');
-    const record = React.useMemo(() => scene === 'home-saved-telegram' ? HOME_TELEGRAM_CHECK : scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' ? lookRecord(name)
-        : scene.startsWith('own') && scene !== 'own-empty' ? ownRecord(scene, name)
-        : scene.startsWith('improve') ? improveRecord(name, scene === 'improve-visitors') : null, [scene, name]);
+    const record = React.useMemo(() => scene === 'home-saved-telegram' ? HOME_TELEGRAM_CHECK : scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' || scene === 'number-look' ? lookRecord(name)
+        : (scene.startsWith('own') && scene !== 'own-empty') || scene.startsWith('number-own') ? ownRecord(scene, name)
+        : scene.startsWith('improve') || scene === 'number-improve' ? improveRecord(name, scene === 'improve-visitors') : null, [scene, name]);
     const homeLook = React.useMemo(() => scene.startsWith('home-improve') ? HOME_IMPROVE(name, scene === 'home-improve-visitors') : scene.startsWith('home-look') ? HOME_LOOK(name) : isResponse(scene) && scene.startsWith('home') ? { saved: {} as never, set: HOME_CHECK_SET, machineId: 'specimen', step: null, savedResponse: ownResponse(scene, name) } : scene.startsWith('home-own') ? HOME_OWN : null, [scene, name]);
-    const reads = React.useMemo(() => scene.startsWith('own') || scene.startsWith('home-own') ? ownReads(scene.startsWith('own') && scene.endsWith('-gone')) : undefined, [scene]);
+    const reads = React.useMemo(() => scene.startsWith('own') || scene.startsWith('home-own') || scene.startsWith('number') ? ownReads(scene.startsWith('own') && scene.endsWith('-gone')) : undefined, [scene]);
     return <CheckForm {...modal} ownReads={reads} artifactId="specimen" name={name} record={record} lifetime={lifetime} onNew={() => {}} retry={() => {}}
-        homeLook={homeLook} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true, ...(scene === 'home-kept' ? { machineId: null } : {}) } : SCENES[scene] ?? SCENES.orders!} />;
+        homeLook={homeLook} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={isChartless(scene) ? SCENES.statement! : home ? { ...SCENES.orders!, homeCanLook: true, ...(scene === 'home-kept' ? { machineId: null } : {}) } : SCENES[scene] ?? SCENES.orders!} />;
 }
 
 const RETIRED_HOME_CHECK = { ...HOME_CHECK, rearm: {},
@@ -299,10 +303,16 @@ const notStarted = (scene: string) => scene === 'page-crossing-started' ? { resp
     } };
 const NEVER_RETIRES = { scope: { serverId: 'specimen', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 
-function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: string }>) {
+function NumberCheckSpecimen({ scene: shown, name }: Readonly<{ scene: string; name: string }>) {
+    const chartless = isChartless(shown);
+    const scene = shown.replace('page-number', 'page');
     const nowMs = React.useMemo(() => Date.now(), []);
     const [asked, setAsked] = React.useState<readonly MetricCheckReading[]>([]);
-    const row = React.useMemo(() => pageRow(scene, name, nowMs, asked), [scene, name, nowMs, asked]);
+    const row = React.useMemo(() => {
+        const row = pageRow(scene, name, nowMs, asked);
+        // Only a computer reads what no chart shows.
+        return chartless ? { ...row, metric: { ...row.metric, sourceKind: 'workflow_metric' as const, looker: 'computer' as const, destination: { kind: 'workflow_trigger' as const } } } : row;
+    }, [scene, chartless, name, nowMs, asked]);
     const toldAt = row.readings.flatMap(reading => readCrossingEnd(reading) ?? []);
     const [pressed, setPressed] = React.useState<number | null>(null);
     const crossing = pressed ?? (!scene.startsWith('page-crossing') ? null : CROSSING_LOOKS[scene] ? 0 : scene === 'page-crossing-newest' ? toldAt.at(-1)! : toldAt[0]!);
@@ -314,11 +324,12 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
         await new Promise<void>(resolve => { if (scene !== 'page-now-looking') setTimeout(resolve, 1_500); });
         setAsked([{ runId: 'asked', at: nowMs, value: { kind: 'available', value: 64 }, state: 'fine' }]);
     };
-    const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || isSealed(scene) ? null : HOME_CHECK;
+    const chartlessRecord = React.useMemo(() => lookRecord(name), [name]);
+    const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || isSealed(scene) ? null : chartless ? chartlessRecord : HOME_CHECK;
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ kind: 'stopped' as const }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
-        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} crossingLook={scene === 'page-crossing-own' ? ownLook('looked') : undefined} {...notStarted(scene)} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={onlySends(scene) ? PLACES : null} further={onlySends(scene) ? FURTHER : undefined} nowMs={nowMs}
-            lifetime={lifetime ?? NEVER_RETIRES} change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
+        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} crossingLook={scene === 'page-crossing-own' ? ownLook('looked') : undefined} {...notStarted(scene)} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={chartless ? null : name} looker={scene.startsWith('page-now') || chartless ? 'Studio Mac' : null} channelOptions={onlySends(scene) ? PLACES : null} further={onlySends(scene) ? FURTHER : undefined} nowMs={nowMs}
+            lifetime={lifetime ?? NEVER_RETIRES} change={chartless ? null : { artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={chartless ? null : () => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }
 

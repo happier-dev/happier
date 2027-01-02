@@ -199,6 +199,44 @@ it.each([
   expect(route).toContain(checkExists ? basketsCheckRoute : '/view-specimen-baskets?');
 }, 60_000);
 
+it('gives the number of a check without a chart the same card, and opens its check everywhere', async () => {
+  await home();
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="numberCheck" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  await waitForHomeGovernance(() => expect(drawnCurves(screen)).toHaveLength(1));
+  const [curve] = drawnCurves(screen);
+  expect(curve.points[curve.pointIndex].value).toBe(412);
+  expect(curve.limit).toEqual({ value: 250, side: 'above' });
+  await waitForHomeGovernance(() => expect(noticeButtons(screen, 'pause')).toHaveLength(1));
+  expect(noticeButtons(screen, 'change')).toHaveLength(1);
+  expect(noticeButtons(screen, 'ask')).toHaveLength(1);
+  const target = `${basketsCheckRoute}&crossing=${curve.points[curve.pointIndex].periodEnd}`;
+  const atCheck = (route: unknown) => {
+    const opened = new URL(String(route), 'https://app.test');
+    return `${opened.pathname}?automation=${opened.searchParams.get('automation')}&trigger=${opened.searchParams.get('trigger')}&crossing=${opened.searchParams.get('crossing')}`;
+  };
+  expect(atCheck(await openNoticeRow(screen, 'specimen-baskets'))).toBe(target);
+  routerPush.mockClear();
+  const press = screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-baskets.number.chart') && typeof node.props.onPress === 'function')[0]!;
+  await act(async () => { await press.props.onPress(); });
+  await waitForHomeGovernance(() => expect(atCheck(routerPush.mock.lastCall?.[0])).toBe(target));
+  const ask = () => screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-baskets.number.ask') && typeof node.props.onPress === 'function')[0];
+  await waitForHomeGovernance(() => expect(ask()!.props.disabled).toBeFalsy());
+  act(() => { ask()!.props.onPress(); });
+  const source: InvestigationSource = screen.root.findAllByType(InvestigationStart)[0]!.props.sources[0];
+  expect(source.evidence).toMatch(/Reported: 412 for .*\n.*Limit: above 250/s);
+  expect(source.evidence).toContain(`Check: ${basketsCheckRoute}`);
+  expect(source.evidence).not.toContain('Chart:');
+  // Once an Agent was asked there is only the check to open, and the card says so.
+  await act(async () => { registerInboxInvestigation(captureActiveServerAccountScopeLifetime()!.scope, 'asked-session', [source.itemKey!]); });
+  await waitForHomeGovernance(() => expect(noticeButtons(screen, 'open')).toHaveLength(1));
+  expect(screen.getTextContent()).toContain('Open the check');
+  expect(screen.getTextContent()).not.toContain('Open the chart');
+  routerPush.mockClear();
+  await screen.pressByTestIdAsync(noticeButtons(screen, 'open')[0]!);
+  await waitForHomeGovernance(() => expect(atCheck(routerPush.mock.lastCall?.[0])).toBe(target));
+}, 60_000);
+
 it('draws a number that is back within its limit under Updates', async () => {
   await home();
   const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="numberBack" /></ListPresentationProvider>);
@@ -235,7 +273,7 @@ it('shows somebody told by another person’s check its number and curve, and of
   const label = (id: string) => String(screen.root.findAll(node => String(node.props.testID ?? '').endsWith(`:${id}`)
     && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel);
   const period = (curve: typeof told) => new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })
-    .format(curve.points[curve.pointIndex].periodStart);
+    .format(curve.points[curve.pointIndex].periodEnd);
   await waitForHomeGovernance(() => expect(label('specimen-shared-told')).toContain('Orders told'));
   expect(label('specimen-shared-told')).toContain('A check on a shared chart noticed something');
   expect(label('specimen-shared-told')).toContain(`12 on ${period(told)}`);

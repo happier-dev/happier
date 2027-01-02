@@ -37,12 +37,14 @@ import { InvestigationStart } from '../investigation/InvestigationStart';
 const n = 'projects.deployments.monitoring.metric' as const;
 const ACCOUNT_CHECKS = { scope: 'account_all' } as const;
 
-/** A notice about a number: from a check of the person's own, or from somebody else's on a chart they both see. */
+/** A notice about a number: from a check of the person's own, with the chart it reads if it reads one, or from somebody else's on a chart they both see. */
 export function readNumberNoticeSource(header: AccountNoticeArtifactHeaderV1 | undefined) {
   const source = header?.source;
   if (source?.kind !== 'host') return null;
   if (source.topic === 'shared_chart_check') return { ownCheck: null, viewId: source.chartRef.artifactId };
-  return source.topic === 'notify_me' && source.open?.kind === 'data_view' ? { ownCheck: source, viewId: source.open.artifactId } : null;
+  if (source.topic !== 'notify_me') return null;
+  if (source.open) return source.open.kind === 'data_view' ? { ownCheck: source, viewId: source.open.artifactId } : null;
+  return source.check ? { ownCheck: source, viewId: null } : null;
 }
 
 /** This Home's own check behind a notice, once it is read; without it the notice still draws, only its check can't be changed here. */
@@ -97,26 +99,28 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   serverId: string;
   phone: boolean;
   opened: boolean;
-  /** The Inbox row and stored notice an Agent is asked about, with what the notice says and where its chart is. */
+  /** The Inbox row and stored notice an Agent is asked about, with what the notice says and where its chart or check is. */
   itemKey: string;
   noticeId: string;
   /** What its check sent it with; null for a notice no Run wrote. */
   actionRequestId: string | null;
   sentence: string;
   route: string;
+  /** False for a number of a plugin, a statement or a script: then everything here opens the check. */
+  hasChart: boolean;
   /** Somebody else's check told it: only the chart is this person's to open. */
   shared: boolean;
   /** An Agent already looks into it, or has: its head stands above the row, so nothing is left to ask here. */
   asked: boolean;
-  /** The notice's row. Its title leads to the check; without one to show here it opens the View. */
+  /** The notice's row. Its title leads to the check; without one to show here it opens the notice's page. */
   row: (onPress: () => void) => React.ReactNode;
   onOpenCheck: (route: string) => void;
   /** The notice's own menu, at the start of the card's last line. */
   menu?: React.ReactNode;
-  /** Opens the View. */
+  /** Opens the notice's page: the View its number is from. */
   onOpen: () => void;
 }>) {
-  const { onOpen, onOpenCheck, phone, testID } = props;
+  const { hasChart, onOpen, onOpenCheck, phone, testID } = props;
   const check = useNoticeCheck(props.checkIdentity, props.serverId);
   const [resuming, resume] = useHappyAction(async () => { if (check) await check.actions.resume(check.metric); });
   const metric = check?.metric;
@@ -131,19 +135,23 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   const { binding } = useServerCredentialAccountScopeBinding(askable ? props.serverId : null);
   const [asking, setAsking] = React.useState<Pick<React.ComponentProps<typeof InvestigationStart>, 'lifetime' | 'sources'> | null>(null);
   const endAsking = React.useCallback(() => setAsking(null), []);
+  const checkRoute = props.checkIdentity && (check || !hasChart) ? buildNumberCheckHref({ ...props.checkIdentity, serverId: props.serverId, crossing: toldAt }) : null;
+  const openCheck = checkRoute === null ? null : () => onOpenCheck(checkRoute);
   const ask = () => {
     if (!binding) return;
+    const route = hasChart ? props.route : checkRoute ?? props.route;
     const source: InvestigationSource = { kind: 'notice', id: props.itemKey, itemKey: props.itemKey, noticeId: props.noticeId, name: props.title,
-      evidence: writeCurveEvidence(props.sentence, props.curve, props.route), route: props.route };
+      evidence: writeCurveEvidence(props.sentence, props.curve, route, hasChart ? 'Chart' : 'Check'), route };
     setAsking({ lifetime: binding, sources: [source] });
   };
-  const checkRoute = check ? buildNumberCheckHref({ automationId: check.metric.automationId, triggerId: check.metric.triggerId, serverId: props.serverId, crossing: toldAt }) : null;
+  // What looks into a check of the Home stands on the check's page, chart or not.
+  const openInstead = (followsOnHome || !hasChart) && openCheck;
   return <InboxNumberCard headed>
-    {props.row(checkRoute === null ? onOpen : () => onOpenCheck(checkRoute))}
+    {props.row(openCheck ?? onOpen)}
     <InboxRowControls style={styles.root}>
       {/* One number makes no line. */}
       {props.curve.points.length > 1 ? (
-        <CheckToldChart testID={`${testID}.chart`} name={props.title} curve={props.curve} phone={phone} onPress={onOpen} />
+        <CheckToldChart testID={`${testID}.chart`} name={props.title} curve={props.curve} phone={phone} onPress={hasChart ? onOpen : openCheck ?? onOpen} />
       ) : null}
       {look ? <InboxNumberLook testID={testID} look={look} /> : null}
       <View style={styles.actions}>
@@ -154,9 +162,9 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
           loading={resuming} onPress={resume} />
           : check && pause && kind !== 'stopped' ? <RoundButton testID={`${testID}.pause`} size="small" display="inverted" title={t(`${n}.pause`)}
             onPress={(event) => showPauseMetricCheckSheet({ onPause: (until) => pause(check.metric, until), anchor: resolvePressTriggerAnchor(event) })} /> : null}
-        {look ? <RoundButton testID={`${testID}.see`} size="small" title={look.state === 'looked' ? metricCheckLookAction(look) : t(`${n}.openIt`)} onPress={() => onOpenCheck(look.route)} />
+        {look ? <RoundButton testID={`${testID}.see`} size="small" title={metricCheckLookAction(look)} onPress={() => onOpenCheck(look.route)} />
           : askable ? <RoundButton testID={`${testID}.ask`} size="small" title={t(`${n}.askWhy`)} disabled={!binding} loading={asking !== null} onPress={ask} />
-          : <RoundButton testID={`${testID}.open`} size="small" title={t(`${n}.openIt`)} onPress={followsOnHome && checkRoute !== null ? () => onOpenCheck(checkRoute) : onOpen} />}
+          : <RoundButton testID={`${testID}.open`} size="small" title={t(openInstead ? `${n}.openCheck` : `${n}.openIt`)} onPress={openInstead || onOpen} />}
       </View>
       {asking ? <InvestigationStart {...asking} onEnd={endAsking} /> : null}
     </InboxRowControls>

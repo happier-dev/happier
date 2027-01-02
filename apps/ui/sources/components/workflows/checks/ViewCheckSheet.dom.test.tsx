@@ -1317,6 +1317,7 @@ it.each([
     ['inbox-own', /Marketing report is done.*Orders fell on Tuesday/su],
     ['own-script', /orders:report.*It finds value, limit, period, view in/su], ['own-script-gone', /This script isn\u2019t in the Project/u],
     ['own-prompt', /Why did it drop\?.*The Agent also gets/su], ['own-prompt-gone', /This prompt isn\u2019t there any more/u],
+    ['number-own-prompt', /Why did it drop\?.*The Agent also gets the number, your limit and the day\./su], ['number-own-script', /orders:report.*It finds value, limit, period in/su],
     ['own-prompt-no-agent', /Choose the Agent that looks into it/u],
     ['own-automation', /What goes into its fields.*Orders now.*The number.*Limit.*Its saved value.*Day.*The day.*Chart.*Not set.*Starts when/su],
     ['home-own-automation', /Marketing report.*Orders now.*The number.*Limit.*Its saved value/su],

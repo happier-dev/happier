@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { buildScriptCheckMessage, buildScriptCheckWrite, readScriptCheck } from './scriptCheck';
-import { AT_ONCE, defaultCheckSchedule, renderCheckMessage } from './viewCheck';
+import { AT_ONCE, defaultCheckSchedule, readComputerCheck, renderCheckMessage } from './viewCheck';
 
 const source = { workspace: { serverId: 'home', workspaceId: 'checkout', machineId: 'source', rootPath: '/project' },
     name: 'benchmark', expectedReading: { measure: 'checkout time', unit: 'seconds', subject: 'checkout' } };
@@ -36,6 +36,7 @@ it('reopens a scheduled script check with missing-reading notices enabled', () =
     const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'check-1', revision: 1, enabled: true, health: 'available', target: write.target, project: write.project,
         triggers: [{ ...write.trigger, id: 'trigger-1', revision: 1, enabled: true, createdAt: 0, updatedAt: 0, nextRunAt: null, triggerDefinitionEnvelope: null }] });
     expect(readScriptCheck(set)?.value).toEqual(wanted);
+    expect(readComputerCheck(set)).toMatchObject({ machineId: 'worker', triggerId: 'trigger-1', value: wanted });
 });
 
 it('needs a selected computer before it can offer to start a Script check', () => {

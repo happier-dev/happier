@@ -223,7 +223,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const shared = viewNotice?.ownCheck === null;
     const numberScope = useActiveServerAccountScope(item.source.serverId, viewNotice !== null);
     // The Home can't name an encrypted Account's View in what it writes; this device can, so two alerts can be told apart.
-    const unnamedView = said ? undefined : viewNotice?.viewId;
+    const unnamedView = said ? undefined : viewNotice?.viewId ?? undefined;
     const [viewTitle] = useArtifactTitleProjections(numberScope, unnamedView === undefined ? NO_VIEWS : [unnamedView]);
     const fact = said ?? viewTitle;
     const curve = React.useMemo(() => onCard && noticeEntry
@@ -291,7 +291,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         <InboxRowControls style={styles.way}><WayToHelpNotice testID={`inbox.item.${item.key}.way`} entry={noticeEntry} serverId={item.source.serverId} titled /></InboxRowControls>
     </InboxNumberCard>;
     return curve && viewNotice !== null
-        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={shared ? fact ?? item.title : item.title} curve={curve} shared={shared} checkIdentity={viewNotice.ownCheck?.check}
+        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={shared ? fact ?? item.title : item.title} curve={curve} hasChart={viewNotice.viewId !== null} shared={shared} checkIdentity={viewNotice.ownCheck?.check}
             itemKey={item.key} noticeId={item.source.id} actionRequestId={viewNotice.ownCheck?.actionRequestId ?? null} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} opened={props.selected} menu={noticeMenu} onOpen={() => { void open(); }} />
         : row(open);

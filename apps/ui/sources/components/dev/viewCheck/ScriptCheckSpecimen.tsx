@@ -9,6 +9,7 @@ import { SessionGoalScriptReadingLine } from '@/components/sessions/workState/Se
 import { CheckScriptItem } from '@/components/workflows/checks/CheckScriptRows';
 import { CheckSourceGroup } from '@/components/workflows/checks/CheckSourceRows';
 import { ScriptCheckSheet } from '@/components/workflows/checks/ScriptCheckSheet';
+import { createCheckLookStep } from '@/components/workflows/checks/useCheckEdit';
 import { AT_ONCE, buildCheckMessage, defaultCheckSchedule, type ViewCheckValue } from '@/components/workflows/checks/viewCheck';
 import { VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -32,9 +33,12 @@ const SAVED = {
         triggers: [{ ...SCRIPT_WRITE.write.trigger, id: SCRIPT_TRIGGER_ID, revision: 1, createdAt: 0, updatedAt: 0, nextRunAt: null, triggerDefinitionEnvelope: null }] }),
     check: { source: SOURCE, machineId: 'specimen', triggerId: SCRIPT_TRIGGER_ID, value: SCRIPT_VALUE },
 } satisfies React.ComponentProps<typeof ScriptCheckSheet>['existing'];
+/** One that also asks an Agent about each crossing. */
+const SAVED_LOOK = { ...SAVED, check: { ...SAVED.check, value: { ...SCRIPT_VALUE, investigation: { name: KILN.measure, step: { ...createCheckLookStep(KILN.measure),
+    execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } } } } } satisfies React.ComponentProps<typeof ScriptCheckSheet>['existing'];
 const SCRIPTS = [{ name: 'kiln', last: 24 }, { name: 'shelf', last: null }];
 
-/** Dev-only: a number a project's script reports, chosen (`script-pick`, `-reading`, `-refused`, `-search`) and checked (`script`, `script-saved`). */
+/** Dev-only: a number a project's script reports, chosen (`script-pick`, `-reading`, `-refused`, `-search`) and checked (`script`, `script-saved`, `script-look`). */
 function Window({ scene, ...modal }: Readonly<{ scene: string }> & CustomModalInjectedProps) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const gutter = useFlowSheetGutterPx();
@@ -44,7 +48,7 @@ function Window({ scene, ...modal }: Readonly<{ scene: string }> & CustomModalIn
     const once = React.useMemo(() => ({ at: Date.now(), reading: { kind: 'value' as const, ...KILN, value: 24, coverage: 'complete' as const,
         period: { from: Date.now() - 60_000, to: Date.now() } } }), []);
     React.useEffect(() => { if (picks) setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: t(`${n}.pickTitle`) }); }, [picks, setChrome]);
-    if (!picks) return lifetime && <ScriptCheckSheet {...modal} source={SOURCE} existing={scene === 'script-saved' ? SAVED : undefined} once={once} lifetime={lifetime} />;
+    if (!picks) return lifetime && <ScriptCheckSheet {...modal} source={SOURCE} existing={scene === 'script-saved' ? SAVED : scene === 'script-look' ? SAVED_LOOK : undefined} once={once} lifetime={lifetime} />;
     const state = scene === 'script-pick-reading' ? { kind: 'reading' as const }
         : scene === 'script-pick-refused' ? { kind: 'problem' as const, reason: t('goalControl.conditions.scriptFailed') } : null;
     return <View style={{ paddingHorizontal: gutter, paddingBottom: gutter, gap: 12 }}>

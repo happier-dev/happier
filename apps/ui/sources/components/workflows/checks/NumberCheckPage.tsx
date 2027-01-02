@@ -75,7 +75,7 @@ import { useCheckResponseComputer, useNumberCheckInvestigation, type StartMetric
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { readHomeCheckHolds, useHomeCheckLook } from './homeCheckLook';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
-import { readCheckedViewId, readHomeCheckImproveSetup, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
+import { readCheckedViewId, readComputerCheck, readHomeCheckImproveSetup, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
 import { CheckMessagePreview } from './ViewCheckSheet';
 
 const m = 'projects.deployments.monitoring' as const;
@@ -126,7 +126,8 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const viewId = set ? readCheckedViewId(set) : null;
     const listed = React.useMemo(() => set && viewId
         ? readViewChecks([set], viewId, readListedHostedDataViewDelivery).find(check => check.triggerId === triggerId) ?? null : null, [set, viewId, triggerId]);
-    const record = useOpenedHomeCheck(listed, viewId ?? '', lifetime);
+    const charted = useOpenedHomeCheck(listed, viewId ?? '', lifetime);
+    const record = React.useMemo(() => set && viewId === null ? readComputerCheck(set) : charted, [set, viewId, charted]);
     const [viewTitle] = useArtifactTitleProjections(lifetime.scope, viewId ? [viewId] : [], viewId !== null, null, lifetime);
     const name = metric.name ?? viewTitle ?? null;
     // What a check of the Home starts stands in a Workflow of its own, which says whether that is something of the person's.
@@ -179,7 +180,7 @@ export function NumberCheckDetail(props: Readonly<{
     /** The crossing it is opened at, by the end of its period; null for the check as it stands. */
     crossing: number | null;
     onOpenCrossing: (crossing: number) => void;
-    /** What the window can show of it; null where the check was written elsewhere or can't be opened here. */
+    /** What the check says about itself; null where the check was written elsewhere or can't be opened here. */
     record: ViewCheckRecord | null;
     /** Who asks an Agent about the number, also where the check itself isn't changed here. */
     lifetime: ServerAccountScopeLifetime | null;
@@ -435,6 +436,7 @@ export function NumberCheckDetail(props: Readonly<{
             {facts.unit !== 'reading' ? <Item testID="number-check.counted" title={t('viewChecks.counted')} detail={t('viewChecks.countedValue', { unit: facts.unit })} {...pressable} /> : null}
             {kept && kept.atLeast !== null ? <Item testID="number-check.at-least" title={t('viewChecks.atLeast')} detail={formatCheckNumber(kept.atLeast)} {...pressable} /> : null}
             {kept ? <Item testID="number-check.again" title={t('viewChecks.again')} detail={t('viewChecks.againValue', { worse: kept.worse })} wrapDetail {...pressable} /> : null}
+            {kept?.noNumber ? <Item testID="number-check.no-number" title={t('viewChecks.noNumber')} detail={t('viewChecks.noNumberLine')} wrapDetail {...pressable} /> : null}
         </ItemGroup>}
         <ItemGroup surface="none" title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.healthCheckInfo')} testID="number-check.then"><View style={styles.then}>
             <Text variant="body" emphasis="semiBold" style={styles.thenTitle}>{t('viewChecks.then')}</Text>
@@ -512,7 +514,7 @@ function readRule(saved: ViewCheckRecord | null, unit: CheckUnit) {
     const { care } = saved.value;
     const own = saved.looker === 'computer' ? saved.value : null;
     const waits = care.readings > 1 ? { count: care.readings, unit } : null;
-    return { computer: own !== null, atLeast: care.atLeast, worse: care.secondLimit !== null, sendTo: saved.looker === 'home' ? readHomeSendTo(saved.value.telegram) : saved.value.sendTo, title: own?.title ?? null, message: own?.message ?? null,
+    return { computer: own !== null, atLeast: care.atLeast, worse: care.secondLimit !== null, noNumber: own?.notifyOnMissingUpdates === true, sendTo: saved.looker === 'home' ? readHomeSendTo(saved.value.telegram) : saved.value.sendTo, title: own?.title ?? null, message: own?.message ?? null,
         howLong: waits ? t('viewChecks.inARow', waits) : t('viewChecks.atOnce'), row: waits ? t('viewChecks.rowWords', waits) : null };
 }
 

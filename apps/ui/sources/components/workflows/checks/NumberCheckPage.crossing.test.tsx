@@ -7,6 +7,7 @@ import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automa
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckLocatorV1Schema, startHomeViewCheckResponsePathV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
@@ -21,6 +22,9 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+
+import { buildScriptCheckMessage, buildScriptCheckWrite } from './scriptCheck';
+import { AT_ONCE, defaultCheckSchedule } from './viewCheck';
 
 const DAY = 86_400_000;
 const AUTOMATION = 'orders-check';
@@ -59,7 +63,7 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
     beforePage?: (cursor: string) => Promise<void>;
     startResponse?: (input: unknown) => void;
     readRun?: (request: unknown) => Promise<Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>>;
-}>) {
+}>, withoutChart?: WorkflowDefinitionV1) {
     const home = createWorkflowAutomationHttpBoundary();
     for (const check of [{ automationId: AUTOMATION, triggerId: TRIGGER }, SAME_NAME]) {
         const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: check.automationId, revision: 1, triggerId: check.triggerId });
@@ -69,6 +73,7 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
                     series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
                 destination: { connectionId: '38ab58f5-3db7-4e56-8e55-741a57e2cc16', endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } } } }));
     }
+    if (withoutChart) home.rows.set(AUTOMATION, createWorkflowAutomationDetailFixture({ id: AUTOMATION, revision: 1, triggerId: TRIGGER, definition: withoutChart }));
     if (investigation) {
         const definition = createWorkflowAutomationDetailFixture({ id: INVESTIGATION, revision: 1 });
         const trigger = createWorkflowAutomationTriggerDetailFixture(INVESTIGATION, {
@@ -141,6 +146,23 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
     const curve = () => screen.root.findAll(node => node.props.testID === 'number-check.crossing.chart' && node.props.curve !== undefined)[0]?.props.curve;
     return { screen, pages, curve, refresh: () => screen.update(<NumberCheckPage />) };
 }
+
+it('shows the whole rule of a check whose number no chart shows', async () => {
+    const draft = buildScriptCheckWrite({ workspace: { serverId: 'home', workspaceId: 'shop', machineId: 'machine-1', rootPath: '/repo' }, name: 'count-orders',
+        expectedReading: { measure: 'orders', unit: 'orders', subject: 'shop' } }, {
+        side: 'below', limit: 10, title: 'Too few orders', sendTo: [], when: defaultCheckSchedule('day'), notifyOnMissingUpdates: true,
+        care: { ...AT_ONCE, readings: 2 }, message: buildScriptCheckMessage(value => `Only ${value} came in.`, 'Value'),
+    }, 'machine-1');
+    if (!draft.ready || draft.write.target?.kind !== 'inline') throw new Error('Expected a check of its own');
+    const { screen } = await open({}, undefined, draft.write.target.definition);
+    try {
+        const row = (id: string) => screen.findByTestId(`number-check.${id}`);
+        await waitForHomeGovernance(() => expect(row('how-long')).not.toBeNull());
+        for (const id of ['limit', 'looks', 'again', 'no-number']) expect(row(id), id).not.toBeNull();
+        expect(row('view')).toBeNull();
+        expect(screen.getTextContent()).toContain('When no number comes');
+    } finally { await screen.unmount(); }
+}, 90_000);
 
 it('opens at the crossing of an older alert, and at the newest one from that one’s alert', async () => {
     const older = await open({ crossing: String(A) });

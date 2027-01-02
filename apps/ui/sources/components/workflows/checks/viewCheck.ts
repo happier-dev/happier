@@ -546,7 +546,8 @@ export function readQualifiedCheckOperands(set: WorkflowTriggerSetV1) {
         .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : [])) } : undefined;
 }
 
-function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
+/** What a computer's check of a number says about itself, whichever chart, plugin or script the number comes from. */
+export function readComputerCheck(set: WorkflowTriggerSetV1): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const [, notice, followup] = set.target?.kind === 'inline' ? set.target.definition.blocks : [];
     const machineId = set.project?.machineId;
@@ -554,21 +555,26 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource)
     const when = readTriggerWhen(trigger);
     const { title, message } = notice.input;
     if (when?.kind !== 'schedule' || title?.kind !== 'literal' || typeof title.value !== 'string' || message?.kind !== 'text') return null;
-    const condition = notice.onlyWhen;
-    const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
-    const care = readCare(condition);
+    const { direction, threshold, notifyOnMissingUpdates = false } = notice.onlyWhen;
     const investigation = readCheckInvestigation(followup, notice.id, set.project);
-    const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
+    const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care: readCare(notice.onlyWhen), notifyOnMissingUpdates,
         ...(investigation ? { investigation } : {}),
         sendTo: readCheckNoticeDestinations(notice.input) };
+    return { kind: 'window', looker: 'computer', set, triggerId: trigger.id, value, machineId };
+}
+
+function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): ReturnType<typeof readComputerCheck> {
+    const record = readComputerCheck(set);
+    const notice = set.target?.kind === 'inline' ? set.target.definition.blocks[1] : undefined;
+    if (!record || notice?.kind !== 'action' || notice.onlyWhen?.kind !== 'threshold') return null;
+    const condition = notice.onlyWhen;
     // Anything this window can't show would be lost by its Save, so only an exact round trip opens here.
     // One saved before it could wait has no count of readings; that means one, and its Save writes it.
-    const rebuilt = buildViewCheckWrite(source, value, machineId, cooldownMs);
+    const rebuilt = buildViewCheckWrite(source, record.value, record.machineId, condition.cooldownMs);
     const target = set.target?.kind === 'inline' ? { ...set.target,
         definition: { ...set.target.definition, blocks: set.target.definition.blocks.map(block => block === notice
-            ? { ...notice, onlyWhen: normalizeCheckCondition(condition, care) } : block) } } : set.target;
-    return rebuilt.ready && target && sameStrictJsonValue(rebuilt.write.target, target)
-        ? { kind: 'window', looker: 'computer', set, triggerId: trigger.id, value, machineId } : null;
+            ? { ...notice, onlyWhen: normalizeCheckCondition(condition, record.value.care) } : block) } } : set.target;
+    return rebuilt.ready && target && sameStrictJsonValue(rebuilt.write.target, target) ? record : null;
 }
 
 /**

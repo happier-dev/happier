@@ -10,6 +10,7 @@ import { reviewTriageRouteV1 } from '@happier-dev/triage-protocol/v1';
 
 import { readAccountNoticeListItems } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createInboxItemRoute, createInboxNoticeListItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
 
 describe('Home-qualified Inbox focus', () => {
@@ -33,6 +34,16 @@ describe('Home-qualified Inbox focus', () => {
         const notice = { ...header, source: { kind: 'host', topic: 'notify_me', actionRequestId: 'request-1', open } } as const;
         const focus = { kind: 'notice', serverId: 'other-home', id: 'notice-1' } as const;
         expect(resolveInboxItemPageRoute(focus, { notice })).toBe(href);
+    });
+
+    it('opens a number that is on no chart at its check, and leaves every other own notice in the Inbox', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: { page: undefined } });
+        const focus = { kind: 'notice', serverId: 'other-home', id: 'notice-1' } as const;
+        const told = { kind: 'host', topic: 'notify_me', actionRequestId: 'request-1' } as const;
+        const check = AutomationTriggerReferenceV1Schema.parse({ automationId: 'statement', triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf' });
+        expect(resolveInboxItemPageRoute(focus, { notice: { ...header, source: { ...told, check } } }))
+            .toBe('/monitoring/check?automation=statement&trigger=c0aecc53-6cca-4a2d-b103-f3d0947abedf&serverId=other-home');
+        expect(resolveInboxItemPageRoute(focus, { notice: { ...header, source: told } })).toContain('/inbox?item=');
     });
 
     it.each(['noticed', 'recovered'] as const)('opens a shared Check %s notice on its Chart without a Run or value', event => {

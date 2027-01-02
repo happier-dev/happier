@@ -6,7 +6,7 @@ import { WorkflowTriggerAddRequestV1Schema, type WorkflowTriggerSetV1 } from '@h
 
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
-import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readHomeCheckImproveSetup, readViewCheckLimits, readViewChecks,
+import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readComputerCheck, readCheckGaps, readHomeCheckImproveSetup, readViewCheckLimits, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, suggestCheckSide, CHECK_LOOK_STEP_ID, type CheckSavedResponse, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
@@ -83,6 +83,7 @@ it('writes the selected chart and reopens its rule and delivery for the exact se
     } });
     const set = { ...saved(check), target: built.write.target, project: built.write.project };
     expect(readViewChecks([set], source)).toMatchObject([{ kind: 'window', looker: 'computer', value: check }]);
+    expect(readComputerCheck(set)).toMatchObject({ kind: 'window', looker: 'computer', machineId, value: check });
     expect(readViewChecks([set], { ...source, binding: { ...binding, granularity: 'day' } })).toEqual([]);
 });
 
