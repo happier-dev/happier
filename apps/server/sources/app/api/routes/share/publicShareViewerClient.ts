@@ -675,6 +675,7 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
 }
 
 export type PublicShareReviewResume = Readonly<{
+    admission: PublicShareViewerReview;
     draft: PublicShareReviewDraft;
     afterConsent: ReturnType<typeof createPublicShareReviewClient>['afterConsent'];
 }>;
@@ -870,7 +871,11 @@ function mountReviewPanel(
     layout.append(surface, panel);
     root.replaceChildren(head, layout);
     const { resume, onConsentRequired, ...clientOptions } = reviewOptions;
-    const client = resume ? resume.afterConsent(reviewed.open, encrypted) : createPublicShareReviewClient({
+    // Home omits the sealed review key while comments are off. Keep the prior
+    // opening for this review so its prepared writes survive until reopening.
+    const client = resume ? resume.afterConsent(
+        reviewed.open.commentMode === 'off' ? resume.admission.open : reviewed.open, encrypted,
+    ) : createPublicShareReviewClient({
         ...clientOptions,
         lookupId: reviewed.lookupId,
         guestSecret: reviewed.guestSecret,
@@ -883,7 +888,9 @@ function mountReviewPanel(
         client,
         review: reviewed.open,
         draft: resume?.draft,
-        onConsentRequired: draft => onConsentRequired?.(draft.then(settled => ({ draft: settled, afterConsent: client.afterConsent }))),
+        onConsentRequired: draft => onConsentRequired?.(draft.then(settled => ({
+            admission: resume?.admission ?? reviewed, draft: settled, afterConsent: client.afterConsent,
+        }))),
         encrypted,
         storage: reviewOptions.storage,
         signal: controller.signal,
@@ -965,13 +972,19 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         // Guest comments sit beside any Artifact surface (a sheet under it on phones) while the owner keeps them on.
         const { review: reviewed } = result;
         const { review: reviewOptions } = options;
-        const mountReviewedSurface = reviewed && reviewOptions && reviewed.open.commentMode !== 'off' ? (surface: HTMLElement) => {
+        const resume = reviewOptions?.resume;
+        const matchingResume = resume && reviewed
+            && resume.admission.lookupId === reviewed.lookupId
+            && resume.admission.fragmentSecret === reviewed.fragmentSecret
+            && resume.admission.guestSecret === reviewed.guestSecret ? resume : undefined;
+        const mountReviewedSurface = reviewed && reviewOptions && (reviewed.open.commentMode !== 'off' || matchingResume) ? (surface: HTMLElement) => {
             surface.setAttribute('data-artifact-viewer', '');
             const controller = new AbortController();
             const presentation: { controller: AbortController; dispose?: () => void } = { controller };
             artifactPresentations.set(root, presentation);
             const header = renderPublicShareHeader(document, title, result);
-            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller, result);
+            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed,
+                { ...reviewOptions, resume: matchingResume }, controller, result);
             return { controller, presentation, header, review };
         } : undefined;
         const renderText = () => result.publicPage ? renderPublicPage(document, result.publicPage, options.renderText) : result.text

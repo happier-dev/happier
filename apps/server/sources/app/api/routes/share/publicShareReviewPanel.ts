@@ -72,16 +72,17 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
 }>): ArtifactReviewLayerV1 {
     const document = panel.ownerDocument;
     const { client, signal } = input;
-    let review: PublicShareReviewOpenV1 | null = input.review;
+    const openedOff = input.review.commentMode === 'off';
+    let review: PublicShareReviewOpenV1 | null = openedOff || input.draft ? null : input.review;
     let comments: readonly PublicShareGuestComment[] = [];
     let nextBeforeSeq: number | null = null;
-    let loaded = false;
+    let loaded = openedOff;
     /** Home has answered with these rows; until then the list is unknown, not empty. */
     let listRead = false;
     let resume = input.draft;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
-    let picked: readonly PickedPin[] = input.draft?.picked ?? [];
+    let picked: readonly PickedPin[] = [];
     let rootDraftChanged = false;
     let editing = input.draft?.editing ?? null;
     const editDrafts = new Map(input.draft?.editDrafts);
@@ -91,7 +92,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let reacting: string | null = null;
     let writing: Promise<boolean> | null = null;
     let refreshing: Promise<void> | null = null;
-    let notice: string | { earlierPage: string } | null = null;
+    let notice: string | { earlierPage: string } | null = openedOff ? FAILURE_COPY.comments_disabled : null;
     let newestReadFailure: PanelFailure | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
     const albumSelectionListeners = new Set<(pins: readonly PublicShareReviewPin[]) => void>();
@@ -967,7 +968,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     for (const draft of input.draft?.withdrawnDrafts ?? []) showWithdrawnDraft(draft.kind, draft.text);
     render();
-    void refresh();
+    if (!openedOff) void refresh();
     document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') void refresh(); }, { signal });
 
     const pick = (pin: PublicShareReviewPin, label: string) => {

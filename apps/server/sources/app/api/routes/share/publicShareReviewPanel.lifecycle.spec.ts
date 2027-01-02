@@ -896,7 +896,10 @@ function clickButton(parent: ParentNode, label: string): void {
   button?.click();
 }
 
-async function mountServedReview(fetchComments: typeof globalThis.fetch) {
+async function mountServedReview(
+  fetchComments: typeof globalThis.fetch,
+  readReview: () => Parameters<typeof createPublicShareReviewClient>[0]["review"] = () => openReview,
+) {
   const origin = "https://viewer.example.test";
   const root = document.body.appendChild(document.createElement("main"));
   root.id = "public-share-viewer";
@@ -916,7 +919,7 @@ async function mountServedReview(fetchComments: typeof globalThis.fetch) {
     return Response.json({
       subject: { kind: "artifact", id: "artifact" }, encryptionMode: "plain", encryptedDataKey: null,
       keyDerivation: "fragment_v1", isConsentRequired: false, networkOff: false, messagesAccessToken: null,
-      review: openReview,
+      review: readReview(),
       content: { kind: "artifact", headerVersion: 1, bodyVersion: 1,
         header: encodePlainArtifactStoredContent({ title: "Shared page" }),
         body: encodePlainArtifactStoredContent({ body: "Shared text" }),
@@ -927,9 +930,15 @@ async function mountServedReview(fetchComments: typeof globalThis.fetch) {
   runInNewContext(await bundlePublicShareViewerForVm(), {
     document, location, fetch,
     URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array: NodeUint8Array, crypto: webcrypto,
-    atob, btoa, AbortController, Event, addEventListener: handlers.set.bind(handlers),
+    atob, btoa, AbortController, Event, NodeFilter, addEventListener: handlers.set.bind(handlers),
   }, { contextCodeGeneration: { strings: false, wasm: false } });
-  return root;
+  return {
+    root,
+    navigate(pathname: string, hash: string) {
+      Object.assign(location, { pathname, hash });
+      handlers.get("hashchange")?.();
+    },
+  };
 }
 
 function typeIn(parent: ParentNode, selector: string, value: string) {
@@ -941,6 +950,150 @@ function typeIn(parent: ParentNode, selector: string, value: string) {
 const replyEditor = 'textarea[data-comment-draft="reply"]';
 const sendReply = `${replyEditor} + div button[data-primary]`;
 const consentRequired = () => Response.json({ error: "consent_required", requiresConsent: true }, { status: 403 });
+
+it.each(["reopened for everyone", "reopened for yours and replies", "no interruption", "another link", "ended", "fresh off"] as const)(
+  "keeps the guest comment scoped when returning from consent (%s)", async journey => {
+    const commentField = 'textarea[aria-label="Comment"]';
+    const draft = "My unsent comment";
+    const original = { ...plainComment("original", "Original thread", 1), mine: false, author: "guest" };
+    const kept = plainComment("kept", "Guest's own thread", 2);
+    const newAudience = plainComment("admitted", "Currently admitted thread", 3);
+    const changedAudience = journey === "reopened for yours and replies";
+    const different = plainComment("different", "Different link thread", 3);
+    const posted = plainComment("posted", draft, 4);
+    const denied = Response.json({ error: "public_share_comments_disabled" }, { status: 403 });
+    let mode: "open" | "off" = journey === "fresh off" ? "off" : "open";
+    let visibility: "everyone" | "own_and_replies" = "everyone";
+    let needsConsent = false;
+    let ended = false;
+    let reads = 0;
+    const sent: string[] = [];
+    let accepted = 0;
+    const review = () => ({
+      ...openReview, commentMode: mode, commentVisibility: visibility,
+      email: changedAudience && mode !== "off" ? { mode: "plain" as const } : openReview.email,
+    });
+    const { root, navigate } = await mountServedReview(async (target, options) => {
+      const url = new URL(String(target));
+      const consent = url.searchParams.get("consent") === "true";
+      const post = options?.method === "POST";
+      if (post) sent.push(String(options.body));
+      else reads++;
+      if (needsConsent && !consent) return consentRequired();
+      if (ended) return new Response(null, { status: 404 });
+      if (mode === "off") return denied.clone();
+      if (post) {
+        accepted++;
+        return Response.json({ comment: posted });
+      }
+      const earlier = url.searchParams.has("beforeSeq");
+      const narrowed = visibility === "own_and_replies";
+      const rows = url.pathname.includes("/different/") ? [different]
+        : narrowed ? (earlier ? [kept] : [newAudience])
+        : changedAudience ? [kept, original] : [original];
+      return Response.json({
+        ...review(), nextBeforeSeq: narrowed && !earlier ? 3 : null,
+        comments: accepted && !earlier ? [posted, ...rows] : rows,
+      });
+    }, review);
+    const text = () => root.querySelector<HTMLTextAreaElement>(commentField)?.value;
+    const foreground = () => document.dispatchEvent(new Event("visibilitychange"));
+
+    if (journey === "fresh off") {
+      await vi.waitFor(() => expect(root.textContent).toContain("Shared text"));
+      foreground();
+      expect(reads).toBe(0);
+      expect(root.querySelector("[data-public-share-comments]")).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(root.textContent).toContain("Original thread"));
+    typeIn(root, 'input[autocomplete="name"]', "Guest");
+    typeIn(root, commentField, draft);
+    clickButton(threadFor(root, "Original thread"), "Reply");
+    typeIn(root, replyEditor, "An unsent reply");
+    if (changedAudience) {
+      typeIn(root, 'input[autocomplete="email"]', "guest@example.test");
+      const prose = root.querySelector("[data-public-share-prose]")!;
+      const range = document.createRange();
+      range.selectNodeContents(prose);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      prose.dispatchEvent(new Event("mouseup"));
+      clickButton(root, "Comment on selection");
+      selection.removeAllRanges();
+      expect(root.textContent).toContain('On "Shared text"');
+      clickButton(threadFor(root, "Guest's own thread"), "Reply");
+      typeIn(root, replyEditor, "Reply to my thread");
+      clickButton(threadFor(root, "Guest's own thread"), "Edit");
+      typeIn(root, 'textarea[data-comment-draft="edit"]', "Edit to my thread");
+    }
+
+    needsConsent = true;
+    clickButton(root, "Post");
+    await vi.waitFor(() => expect(root.textContent).toContain("Continue"));
+    expect(accepted).toBe(0);
+    expect(sent).toHaveLength(1);
+    if (journey !== "no interruption") mode = "off";
+    clickButton(root, "Continue");
+    await vi.waitFor(() => expect(root.textContent).toContain("Shared text"));
+
+    if (mode === "off") {
+      expect(text()).toBeUndefined();
+      expect(root.querySelector(replyEditor)).toBeNull();
+      expect(root.textContent).not.toContain("Original thread");
+      expect(sent).toHaveLength(1);
+      expect(accepted).toBe(0);
+      if (journey === "ended") {
+        ended = true;
+        foreground();
+        await vi.waitFor(() => expect(root.textContent).toContain("This link is no longer available."));
+        expect(text()).toBeUndefined();
+        return;
+      }
+      mode = "open";
+      if (journey === "another link") {
+        needsConsent = false;
+        navigate("/s/different", `#k=${"B".repeat(43)}`);
+      } else {
+        if (changedAudience) visibility = "own_and_replies";
+        foreground();
+      }
+    }
+
+    if (journey === "another link") {
+      await vi.waitFor(() => expect(root.textContent).toContain("Different link thread"));
+      expect(text()).toBe("");
+      expect(root.querySelector(replyEditor)).toBeNull();
+      expect(root.querySelector('[data-comment-draft="withdrawn-reply"]')).toBeNull();
+      expect(sent).toHaveLength(1);
+      return;
+    }
+    await vi.waitFor(() => expect(text()).toBe(draft));
+    if (changedAudience) {
+      expect(root.textContent).toContain("Currently admitted thread");
+      expect(root.textContent).not.toContain("Original thread");
+      expect(root.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe("Guest");
+      expect(root.querySelector<HTMLInputElement>('input[autocomplete="email"]')?.value).toBe("guest@example.test");
+      expect(root.textContent).toContain('On "Shared text"');
+      const own = root.querySelector('[data-comment-thread="kept"]');
+      expect(own?.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("Reply to my thread");
+      expect(own?.querySelector<HTMLTextAreaElement>('textarea[data-comment-draft="edit"]')?.value).toBe("Edit to my thread");
+      const withdrawn = root.querySelector<HTMLTextAreaElement>('textarea[data-comment-draft="withdrawn-reply"]');
+      expect(withdrawn?.value).toBe("An unsent reply");
+      expect(withdrawn?.readOnly).toBe(true);
+    } else {
+      expect(root.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("An unsent reply");
+    }
+    expect(sent).toHaveLength(1);
+    expect(accepted).toBe(0);
+    clickButton(root, "Post");
+    await vi.waitFor(() => expect(threadFor(root, draft).textContent).toContain(draft));
+    expect(text()).toBe("");
+    expect(accepted).toBe(1);
+    expect(sent).toEqual([sent[0], sent[0]]);
+  },
+);
 
 it.each(["read first", "write first", "newer draft", "write refused"] as const)(
   "settles an overlapping reply across paging and Continue (%s)", async order => {
@@ -967,7 +1120,7 @@ it.each(["read first", "write first", "newer draft", "write refused"] as const)(
         comments: consent ? [...(acknowledged ? [posted] : []), parent, previous] : [parent],
       });
     };
-    const root = await mountServedReview(fetch);
+    const { root } = await mountServedReview(fetch);
     await vi.waitFor(() => expect(root.textContent).toContain("Reply target"));
     typeIn(root, 'input[autocomplete="name"]', "Guest");
     clickButton(threadFor(root, "Reply target"), "Reply");
@@ -1021,7 +1174,7 @@ it("keeps copyable withdrawn drafts through Continue and respects Discard", asyn
     if (required && new URL(String(url)).searchParams.get("consent") !== "true") return consentRequired();
     return Response.json({ ...openReview, nextBeforeSeq: null, comments: rows });
   });
-  const root = await mountServedReview(fetch);
+  const { root } = await mountServedReview(fetch);
   await vi.waitFor(() => expect(root.textContent).toContain("Owned comment"));
   clickButton(threadFor(root, "Owned comment"), "Edit");
   typeIn(root, 'textarea[data-comment-draft="edit"]', "Copy my edit");
