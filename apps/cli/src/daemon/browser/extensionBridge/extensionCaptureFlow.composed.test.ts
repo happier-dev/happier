@@ -787,11 +787,20 @@ describe('toolbar element capture handoff', () => {
     browser?: 'chromium' | 'firefox';
     ack: { ok: boolean; errorCode?: string; error?: string; details?: unknown };
     repeat?: boolean;
+    reconnect?: 'explicit reconnect' | 'native port drop';
     openShadow?: 'confirm' | 'escape';
     activation?: 'Enter' | 'Space';
     dom?: { length: number; character: string; truncated: boolean; id?: string; selectorPath?: string; legacy?: boolean };
   }> = [
     { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true, activation: 'Enter' },
+    ...([
+      { browser: 'chromium', reconnect: 'explicit reconnect' },
+      { browser: 'firefox', reconnect: 'native port drop' },
+    ] as const).map(scenario => ({
+      ...scenario,
+      injection: 'normal' as const,
+      ack: { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' },
+    })),
     ...[
       { length: 8000, character: 'a', truncated: false, id: 'release_button-1', selectorPath: 'read-only=button#release_button-1' },
       { length: 8001, character: 'a', truncated: true, id: 'release:button', selectorPath: 'read-only=button' },
@@ -811,8 +820,16 @@ describe('toolbar element capture handoff', () => {
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
   ];
-  it.each(cases)('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation / $openShadow', async ({ ack, injection, browser, dom, repeat, activation, openShadow }) => {
+  it.each(cases)('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation / $openShadow / $reconnect', async ({ ack, injection, browser, dom, repeat, activation, openShadow, reconnect }) => {
     const mock = createMockChrome();
+    const replacement = createMockChrome();
+    const replacementSubmissions = () => replacement.postedNativeMessages
+      .map(message => message as { kind: string; requestId: string })
+      .filter(message => message.kind === 'capture_submit');
+    if (reconnect) {
+      replacement.nativePort.postMessage.mockImplementation(message => { replacement.postedNativeMessages.push(message); });
+      mock.chrome.runtime.connectNative.mockReturnValueOnce(mock.nativePort).mockReturnValue(replacement.nativePort);
+    }
     const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
     mock.tabs.set(tab.id, tab);
     mock.chrome.tabs.query.mockResolvedValue([tab]);
@@ -893,6 +910,7 @@ describe('toolbar element capture handoff', () => {
     });
     Object.assign(mock.chrome.tabs, { sendMessage: sendToPage });
     let popupListener: (message: unknown) => void = () => {};
+    let closeReopenedPopup = () => {};
     let closePopup = () => {};
     const close = vi.spyOn(window, 'close').mockImplementation(() => closePopup());
     vi.stubGlobal('chrome', { ...mock.chrome, runtime: { ...mock.chrome.runtime,
@@ -910,6 +928,14 @@ describe('toolbar element capture handoff', () => {
       document.getElementById('pickElementBtn')!.click();
       await vi.waitFor(() => expect(close, `Injection errors: ${injectionErrors.map(String).join('; ')}; executions: ${mock.chrome.scripting.executeScript.mock.calls.length}; feedback: ${document.getElementById('feedbackText')?.textContent}`).toHaveBeenCalledOnce());
       expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+      if (reconnect) {
+        closeReopenedPopup = mock.openPopup(() => {});
+        if (reconnect === 'explicit reconnect') await mock.sendPopupMessage({ kind: 'popup_disconnect' });
+        else mock.emitNativeDisconnect();
+        await expect(mock.sendPopupMessage({ kind: 'popup_connect' })).resolves.toMatchObject({ ok: true });
+        replacement.emitNativeMessage({ kind: 'bridge_ready', machineLabel: 'Reconnected browser test' });
+        expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(2);
+      }
       location.href = 'https://example.test/after-route-change';
       pageDocument.title = 'Changed page';
       if (activation) {
@@ -935,7 +961,11 @@ describe('toolbar element capture handoff', () => {
       } else {
         clickHoveredPageButton();
       }
-      if (injection === 'normal') {
+      if (reconnect) {
+        await vi.waitFor(() => expect(sendToPage.mock.calls.length + replacementSubmissions().length).toBeGreaterThan(0));
+        expect(replacementSubmissions()).toHaveLength(0);
+        expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+      } else if (injection === 'normal') {
         await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
           kind: 'capture_submit', destination: 'active_session', url: location.href, title: 'Changed page',
           payload: expect.objectContaining({ kind: 'element', text: 'Save changes', ...(openShadow ? { id: 'inside-shadow' } : {}) }),
@@ -977,7 +1007,19 @@ describe('toolbar element capture handoff', () => {
         } finally { bridge.dispose(); }
       }
       const dismiss = result.querySelector('button') as HTMLButtonElement;
-      if (repeat) {
+      if (reconnect) {
+        const freshPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
+        await vi.waitFor(() => expect(shadows).toHaveLength(2));
+        closeReopenedPopup();
+        clickHoveredPageButton();
+        await vi.waitFor(() => expect(replacementSubmissions()).toHaveLength(1));
+        replacement.emitNativeMessage({ kind: 'capture_ack', requestId: replacementSubmissions()[0]!.requestId, ok: true });
+        controller.disconnect();
+        await expect(freshPick).resolves.toEqual({ ok: true });
+        expect(sendToPage).toHaveBeenLastCalledWith(tab.id, expect.objectContaining({ kind: 'capture_result', result: { ok: true } }));
+        expect(shadows[1]?.querySelector('[role="status"]')?.textContent).toBe('Sent to Happier.');
+        expect(replacementSubmissions()).toHaveLength(1);
+      } else if (repeat) {
         const nextPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
         await vi.waitFor(() => expect(shadows).toHaveLength(2));
         dismiss.dispatchEvent(new pageWindow.MouseEvent('click', { bubbles: true, composed: true, cancelable: true }));
@@ -1013,6 +1055,52 @@ describe('toolbar element capture handoff', () => {
     } finally {
       vm.runInContext('globalThis.__happierCancelElementPick?.()', page);
       closePopup();
+      closeReopenedPopup();
+      controller.disconnect();
+    }
+  });
+
+  it.each([
+    { kind: 'popup_capture', mode: 'tab', submission: 'capture_submit' },
+    { kind: 'popup_capture', mode: 'console', submission: 'capture_submit' },
+    { kind: 'popup_capture', mode: 'console_errors', submission: 'capture_submit' },
+    { kind: 'popup_new_group', mode: undefined, submission: 'tab_handoff' },
+  ])('keeps $kind $mode on its original port while reading the active tab', async ({ kind, mode, submission }) => {
+    const mock = createMockChrome();
+    const replacement = createMockChrome();
+    mock.chrome.runtime.connectNative.mockReturnValueOnce(mock.nativePort).mockReturnValue(replacement.nativePort);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    try {
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      mock.emitNativeMessage({ kind: 'bridge_ready' });
+      const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
+      let returnActiveTab!: (tabs: (typeof tab)[]) => void;
+      mock.chrome.tabs.query.mockReturnValueOnce(new Promise(resolve => { returnActiveTab = resolve; }));
+      mock.chrome.scripting.executeScript.mockResolvedValue([{ result: { kind: mode, errors: [] } }]);
+      const pending = mock.sendPopupMessage({ kind, mode });
+      await mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      replacement.emitNativeMessage({ kind: 'bridge_ready' });
+      returnActiveTab([tab]);
+      const posted = () => replacement.postedNativeMessages.find(
+        message => (message as { kind: string }).kind === submission,
+      ) as { requestId: string } | undefined;
+      // Let a misrouted handoff finish at the process boundary too, so RED reports the result immediately.
+      const reply = vi.fn();
+      void pending.then(reply);
+      await vi.waitFor(() => expect(posted() ?? reply.mock.calls[0]).toBeDefined());
+      const request = posted();
+      if (request && submission === 'tab_handoff') {
+        replacement.emitNativeMessage({ kind: 'tab_handoff_ack', requestId: request.requestId, ok: true });
+      }
+      await expect(pending).resolves.toEqual({
+        ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.',
+      });
+      expect(posted()).toBeUndefined();
+      expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: submission }));
+    } finally {
       controller.disconnect();
     }
   });

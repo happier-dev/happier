@@ -1555,6 +1555,7 @@ export function createExtensionController(chromeApi) {
   async function captureActiveTab({ mode, destination, sessionId, newSideChat }) {
     const connection = connect();
     if (!connection.ok) return connection;
+    const originPort = nativePort;
     const activeTab = await readActiveTab().catch(() => undefined);
     if (!activeTab) {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
@@ -1613,7 +1614,7 @@ export function createExtensionController(chromeApi) {
 
       const resolvedDestination = destination || 'active_session';
       const resolvedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
-      return await submitPopupRequest({
+      return await submitPopupRequest(originPort, {
         kind: 'capture_submit',
         mode: isConsoleCapture ? 'console' : mode || 'tab',
         destination: resolvedDestination,
@@ -1641,8 +1642,8 @@ export function createExtensionController(chromeApi) {
     return `${kind}-${Date.now()}-${popupRequestSeq}`;
   }
 
-  async function submitPopupRequest(message, requestId = nextPopupRequestId(message.kind)) {
-    if (!nativePort) return daemonUnavailable;
+  async function submitPopupRequest(originPort, message, requestId = nextPopupRequestId(message.kind)) {
+    if (!originPort || nativePort !== originPort) return daemonUnavailable;
     const ackPromise = new Promise((resolve) => pendingPopupAcks.set(requestId, resolve));
     try {
       postToNativeHost({ ...message, requestId });
@@ -1657,11 +1658,12 @@ export function createExtensionController(chromeApi) {
     if (!supportsCdpAutomation || !connected) {
       return { ok: false, errorCode: 'adapter_unavailable', error: 'Connect a Chromium browser to Happier.' };
     }
+    const originPort = nativePort;
     const activeTab = await readActiveTab();
     if (!activeTab) {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
     }
-    return submitPopupRequest({
+    return submitPopupRequest(originPort, {
       kind: 'tab_handoff', tabId: activeTab.id, title: activeTab.title, url: activeTab.url,
       ...(typeof sessionId === 'string' && sessionId.trim() ? { sessionId: sessionId.trim() } : {}),
     });
