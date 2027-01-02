@@ -11,6 +11,7 @@ import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/s
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
 import { BaseModal } from '@/modal/components/BaseModal';
+import { PageModalPortal } from '@/modal/portal/PageModalPortal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -98,7 +99,7 @@ export function ArtifactHtmlBody(props: Readonly<{
 function OpenedPage(props: Readonly<{ name: string; onClose: () => void; children: (height: number) => React.ReactNode }>) {
     const [room, setRoom] = React.useState(0);
     const phone = useDeviceType() === 'phone';
-    return <BaseModal visible placement="fullscreen" scrollHost="body" showBackdrop={false} closeOnBackdrop={false} onClose={props.onClose}>
+    return <PageModalPortal><BaseModal visible placement="fullscreen" scrollHost="body" showBackdrop={false} closeOnBackdrop={false} onClose={props.onClose}>
         {/* The page's Side Chat launcher lies under this screen, so its head keeps no room for it. */}
         <SideChatLauncherReserveContext.Provider value={0}>
             <View style={styles.opened} testID="artifact:openedPage-screen">
@@ -108,7 +109,7 @@ function OpenedPage(props: Readonly<{ name: string; onClose: () => void; childre
                 <View style={styles.openedPage} onLayout={event => setRoom(event.nativeEvent.layout.height)}>{room > 0 ? props.children(room) : null}</View>
             </View>
         </SideChatLauncherReserveContext.Provider>
-    </BaseModal>;
+    </BaseModal></PageModalPortal>;
 }
 
 const styles = StyleSheet.create(theme => ({

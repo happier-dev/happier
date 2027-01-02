@@ -9,7 +9,9 @@ import { FileIcon } from '@/components/ui/media/FileIcon';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { presentMachineUnreachable } from '@/components/ui/surfaces/presentMachineUnreachable';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { BaseModal } from '@/modal/components/BaseModal';
+import { PageModalPortal } from '@/modal/portal/PageModalPortal';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -34,6 +36,7 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
     const deviceType = useDeviceType();
     // Kept until the document closes: another place on the page would load the editor again.
     const [phone] = React.useState(deviceType === 'phone');
+    const stateSize = useSurfaceStateCardSize();
     const { stage, editor } = props;
     // A slow server or line leaves the frame empty for a while: the page says "Opening" until something is in it.
     const [shown, setShown] = React.useState<ConnectedEditorLaunch | null>(null);
@@ -79,10 +82,13 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
         </View>
     );
     return phone
-        ? <BaseModal visible placement="fullscreen" motion="none" scrollHost="body" showBackdrop={false} closeOnBackdrop={false} onClose={props.onLeave}>
+        ? <PageModalPortal><BaseModal visible placement="fullscreen" motion="none" scrollHost="body" showBackdrop={false} closeOnBackdrop={false} onClose={props.onLeave}>
             {/* The page's Side Chat launcher lies under this screen, so its head keeps no room for it. */}
-            <SideChatLauncherReserveContext.Provider value={0}>{view}</SideChatLauncherReserveContext.Provider>
-        </BaseModal>
+            <SideChatLauncherReserveContext.Provider value={0}>
+                {/* On a phone it is drawn outside its page, so it takes the page's size for "Opening" along. */}
+                <SurfaceStateSizeProvider size={stateSize}>{view}</SurfaceStateSizeProvider>
+            </SideChatLauncherReserveContext.Provider>
+        </BaseModal></PageModalPortal>
         : view;
 }
 
