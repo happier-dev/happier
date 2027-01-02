@@ -217,8 +217,8 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     navigation.params = { id: 'report', ...Object.fromEntries(new URL(address, 'https://app').searchParams) };
     const titles: (string | null | undefined)[] = [];
     const publisher = { setTitle: (value: string | null | undefined) => { titles.push(value); }, setPageTitle: () => {} };
-    const screen = input.render ? await renderScreenWithHappierUi(input.render(serverId))
-        : await renderScreen(<NavigationTitleChromeProvider showsTitle={input.ownTitle !== true} publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>);
+    const screen = input.render ? await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}>{input.render(serverId)}</InjectedAuthProvider>)
+        : await renderScreen(<InjectedAuthProvider credentials={null}><NavigationTitleChromeProvider showsTitle={input.ownTitle !== true} publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider></InjectedAuthProvider>);
     return { screen, paths, serverId, connection, titles, otherHomeId: served.homes.other?.id };
 }
 

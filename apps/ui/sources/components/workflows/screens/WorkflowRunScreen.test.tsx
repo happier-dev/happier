@@ -927,6 +927,40 @@ it('makes a skill of the steps the person picks from a finished Run, and says wh
     } finally { show.mockRestore(); }
 });
 
+it('opens the setup of a returned Run with the existing skill capture only for its owner', async () => {
+    restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+    const { useSaveRunAsSkill } = await import('../run/useSaveRunAsSkill');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createWorkflowRunDetailActions } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+    const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+    const runScreen = await renderRunScreen({ run });
+    const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+    const detail = await createWorkflowRunDetailActions({ accountLifetime }).getRun(run.id);
+    await runScreen.unmount();
+
+    const result = { serverId: accountLifetime.scope.serverId, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: run.id } } } as const;
+    const sessionResult = { ...result, returned: { ...result.returned, by: { ...result.returned.by, kind: 'session' } } } as const;
+    let capture: ReturnType<typeof useSaveRunAsSkill> | undefined;
+    function ResultMenu({ ownerAccountId }: { ownerAccountId: string }) {
+        capture = useSaveRunAsSkill({ runId: run.id, finished: true, ownerAccountId, title: 'Release notes',
+            accountLifetime, acceptedContext: detail.acceptedContext, definition: detail.definition });
+        return <ModalProvider>{capture.panel}</ModalProvider>;
+    }
+    const screen = await renderScreen(<ResultMenu ownerAccountId={detail.run.ownerAccountId} />);
+    expect(capture?.readResultSetup(sessionResult)).toBeNull();
+    expect(capture?.readResultSetup(result)?.kind).toBe('skill');
+    await act(async () => { capture?.readResultSetup(result)?.open(); });
+    const step = 'discussion-pattern-capture-message:analyze';
+    await vi.waitFor(() => expect(screen.findByTestId(step)).not.toBeNull());
+    await screen.pressByTestIdAsync(step);
+    await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
+    await act(async () => { capture?.readResultSetup(result)?.open(); });
+    expect(screen.findByTestId(step)?.props.accessibilityState?.checked).toBe(true);
+    await screen.update(<ResultMenu ownerAccountId="somebody-else" />);
+    expect(capture?.readResultSetup(result)).toBeNull();
+    expect(screen.findByTestId(step)).toBeNull();
+});
+
 it('starts again from a finished Run: its setup as a Preset and its agents as a Crew, unsaved and without what was private', async () => {
     restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
     const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');

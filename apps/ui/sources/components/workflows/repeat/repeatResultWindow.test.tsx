@@ -1,17 +1,20 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionAccessFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -51,6 +54,8 @@ vi.mock('@/sync/api/automations/apiAutomations', async (importOriginal) => ({
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 await import('@/sync/syncEngine');
+const { router } = await import('expo-router');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -426,7 +431,7 @@ describe('the ways into it', () => {
         await screen.pressByTestIdAsync('repeat-result.save');
         expect(written()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { target: { definition: { blocks: [{ document: { text: PROMPT } }] } } } }]);
         await screen.unmount();
-        const page = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={{ ...own, provenance: { savedBy: { kind: 'agent', accountId: 'nora', sessionId: SESSION } } }} bodyVersion={1} serverId={serverId} />);
+        const page = await renderScreen(<AuthProvider initialCredentials={null}><UseResultAgainButton size="small" iconOnly={false} artifact={{ ...own, provenance: { savedBy: { kind: 'agent', accountId: 'nora', sessionId: SESSION } } }} bodyVersion={1} serverId={serverId} /></AuthProvider>);
         expect(page.findByTestId('artifact:use-again')).toBeTruthy();
     });
 
@@ -508,12 +513,123 @@ describe('the ways into it', () => {
         expect(screen.findByTestId('keep-as-bot.name')?.props.placeholder).toBe('Marketing report');
     });
 
-    it.each([
-        { chat: 'is a Bot already', of: { metadata: { path: '/shop', host: 'laptop', name: 'Marketing report', bot: { kind: 'bot' } } } },
-        { chat: 'belongs to somebody else', of: { accessLevel: 'edit' } },
-    ] satisfies { chat: string; of: Parameters<typeof createSessionFixture>[0] }[])('offers no Bot where the chat $chat', async ({ of }) => {
-        const screen = await openUseAgain(of);
+    it('offers no Bot where the chat belongs to somebody else', async () => {
+        const screen = await openUseAgain({ accessLevel: 'edit' });
         expect(screen.findByTestId('use-again.bot')).toBeNull();
+        expect(screen.findByTestId('use-again.bot-chat')).toBeNull();
+    });
+
+    const says = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =>
+        screen.findByTestId(testID)?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children) ?? [];
+
+    it('names the Bot the chat already is, and opens its chat', async () => {
+        const screen = await openUseAgain({ metadata: { path: '/shop', host: 'laptop', name: 'Marketing report', bot: { kind: 'bot' } } });
+        expect(screen.findByTestId('use-again.bot')).toBeNull();
+        expect(says(screen, 'use-again.bot-chat')).toContain('Marketing report');
+        vi.mocked(router.navigate).mockClear();
+        await screen.pressByTestIdAsync('use-again.bot-chat');
+        await waitForHomeGovernance(() => expect(JSON.stringify(vi.mocked(router.navigate).mock.calls[0]?.[0])).toContain(SESSION));
+    });
+
+    const offerWorkflows = async () => {
+        const { features } = createWorkflowActionHttpTransport({ fixtureResponse: async () => ({ ok: true, result: { definitions: [] } }), accountId: () => 'nora' });
+        tryWriteServerEnabledBitInPlace(features, 'bots', true);
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        await act(async () => {
+            getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { automations: true, workflows: true } });
+            await getServerFeaturesSnapshot({ serverId, force: true });
+        });
+    };
+    const FINISHED = { active: false, archivedAt: 1, latestTurnStatus: 'completed', encryptionMode: 'plain', ownerAccountId: 'nora', access: createSessionAccessFixture() } as const;
+    const kindShown = (screen: Awaited<ReturnType<typeof renderScreen>>, kind: string) => screen.findByTestId(`save-setup.as:${kind}`) !== null;
+
+    it('takes the name of a setup first, and hands it to the editor that saves it', async () => {
+        await offerWorkflows();
+        const screen = await openUseAgain(FINISHED);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.setup')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.setup');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('save-setup.name')).toBeTruthy());
+        expect(screen.findByTestId('save-setup.name')?.props.value).toBe('Marketing report');
+        expect(['template', 'workflow', 'skill'].filter(kind => kindShown(screen, kind))).toEqual(['template', 'workflow', 'skill']);
+        expect(says(screen, 'save-setup.paper')).toContain('Marketing report');
+        await act(async () => { screen.changeTextByTestId('save-setup.name', '  '); });
+        expect(screen.findByTestId('save-setup.continue')?.props.disabled).toBe(true);
+        await act(async () => { screen.changeTextByTestId('save-setup.name', 'Monthly marketing'); });
+        await screen.pressByTestIdAsync('save-setup.continue');
+        // It saves nothing itself: the Workflow's own panel stands there next, with that name.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('discussion-pattern-capture')).toBeTruthy());
+        expect(screen.findByTestId('save-setup.name')).toBeNull();
+        expect(written().map(call => call.actionId)).not.toContain('workflow.definition.create');
+    });
+
+    it('asks for no name where a template gets its own in the next step', async () => {
+        await offerWorkflows();
+        const screen = await openUseAgain(FINISHED);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.setup')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.setup');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('save-setup.name')).toBeTruthy());
+        await screen.pressByTestIdAsync('save-setup.as:template');
+        expect(screen.findByTestId('save-setup.name')?.props).toMatchObject({ value: '', editable: false });
+        expect(screen.findByTestId('save-setup.continue')?.props.disabled).not.toBe(true);
+        await screen.pressByTestIdAsync('save-setup.as:workflow');
+        expect(screen.findByTestId('save-setup.name')?.props.value).toBe('Marketing report');
+    });
+
+    const RUN = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
+    const openRunResult = async (change: { canEdit?: boolean; files?: boolean } = {}) => {
+        await offerWorkflows();
+        const target = readTarget();
+        if (target.kind !== 'inline') throw new Error('test needs an inline method');
+        const definition = { ...target.definition, blocks: target.definition.blocks.map(block => block.kind === 'step' && change.files
+            ? { ...block, document: { ...block.document, text: '@sales.csv', references: [{ kind: MENTION_KIND_V1.file, ref: 'file:sales.csv', token: '@sales.csv', label: 'sales.csv' }] } } : block) };
+        const run = WorkflowRunGetResultV1Schema.parse({
+            run: createWorkflowRunSummaryFixture({ id: RUN, state: 'succeeded', machineId: 'machine-1', ownerAccountId: 'nora', origin: { kind: 'direct', originSessionId: SESSION } }),
+            authoredDefinition: definition, definition, checkpoint: null, callerAccess: { canEdit: change.canEdit ?? true },
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, metadata: { title: 'Marketing numbers' },
+                machineId: 'machine-1', executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: 'machine-1', directory: '/shop', checkoutRootPath: '/shop' } },
+                origin: { kind: 'direct', originSessionId: SESSION }, materializedLeaves: [], frozenChildren: {} },
+        });
+        const answer = server.answer;
+        server.answer = call => call.actionId === 'workflow.run.get' ? run : answer(call);
+        const artifact: DecryptedArtifact = { ...ARTIFACT, provenance: { returned: { v: 1, at: 25, by: { kind: 'workflow_run', id: RUN, sessionId: SESSION } } } };
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={artifact} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        expect(server.calls.filter(call => call.actionId === 'workflow.run.get')).toHaveLength(0);
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(server.calls.filter(call => call.actionId === 'workflow.run.get')).toHaveLength(1));
+        return screen;
+    };
+
+    it.each([{ files: false, subtitle: 'repeatResult.sameSteps' }, { files: true, subtitle: 'repeatResult.sameStepsAndFiles' }])(
+        'repeats the Run that made it in the window its own page opens, and promises files only where it had some ($files)', async ({ files, subtitle }) => {
+            const screen = await openRunResult({ files });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.exact')).toBeTruthy());
+            expect(says(screen, 'use-again.exact')).toContain(subtitle);
+            vi.mocked(router.push).mockClear();
+            await screen.pressByTestIdAsync('use-again.exact');
+            await waitForHomeGovernance(() => expect(router.push).toHaveBeenCalled());
+            const href = String(vi.mocked(router.push).mock.calls[0]?.[0]);
+            expect(href).toContain(RUN);
+            expect(href).toContain('runAgain=1');
+        });
+
+    it('offers no exact repeat to somebody who may not run it again', async () => {
+        const screen = await openRunResult({ canEdit: false });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.setup')).toBeTruthy());
+        expect(screen.findByTestId('use-again.exact')).toBeNull();
+    });
+
+    it('saves what a Run did as a Skill without asking for a kind, and keeps its steps there after the menu closed', async () => {
+        const screen = await openRunResult();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.setup')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.setup');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('save-setup.name')).toBeTruthy());
+        expect(screen.findByTestId('save-setup.name')?.props.value).toBe('Marketing numbers');
+        expect(['template', 'workflow', 'skill'].filter(kind => kindShown(screen, kind))).toEqual([]);
+        await screen.pressByTestIdAsync('save-setup.continue');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('discussion-pattern-capture')).toBeTruthy());
+        expect(screen.findByTestId('use-again.setup')).toBeNull();
     });
 
     it('uses one Run read for the opened result and made-month choices', async () => {
@@ -548,6 +664,9 @@ describe('the ways into it', () => {
             iconOnly={false} artifact={artifact} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
         await screen.pressByTestIdAsync('artifact:use-again');
         await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.month')).toBeTruthy());
+        // The menu reads it while it is open; the window takes that reading.
+        await waitForHomeGovernance(() => expect(home.requestsFor(path)).toHaveLength(1));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
         await screen.pressByTestIdAsync('use-again.month');
         // Accept January from the Run, even though the Artifact title says February.
         await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.2025-11')).toBeTruthy());

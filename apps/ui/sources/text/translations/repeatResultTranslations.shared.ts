@@ -52,6 +52,30 @@ export type RepeatResultCopy = Readonly<{
     comesByItself: string;
     keepAsBot: string;
     keepAsBotBody: string;
+    /** The chat is a Bot, perhaps since before this result: its row opens that chat. */
+    botChatBody: string;
+    saveSetup: string;
+    saveSetupBody: string;
+    repeatExactly: string;
+    sameSteps: string;
+    sameStepsAndFiles: string;
+    /** "Save the setup": what the result is kept as, before the editor of that kind opens. */
+    setup: Readonly<{
+        title: string;
+        body: string;
+        reads: string;
+        name: string;
+        saveAs: string;
+        template: string;
+        templateBody: string;
+        workflow: string;
+        workflowBody: string;
+        skill: string;
+        skillBody: string;
+        noName: string;
+        namedNext: string;
+        gone: string;
+    }>;
     on: (params: Readonly<{ next: string }>) => string;
     whichMonth: string;
     whichMonthBody: string;

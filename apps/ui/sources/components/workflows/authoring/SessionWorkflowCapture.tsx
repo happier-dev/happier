@@ -36,6 +36,8 @@ export function SessionWorkflowCapture(props: Readonly<{
     sessionId: string;
     serverId: string;
     title: string;
+    /** The name already chosen for the Workflow; else it starts with the Session's. */
+    name?: string;
     accountLifetime: ServerAccountScopeLifetime;
     open: boolean;
     anchor?: PopoverAnchor;
@@ -50,8 +52,11 @@ export function SessionWorkflowCapture(props: Readonly<{
     const [choices, setChoices] = React.useState<Choices>(NO_CHOICES);
     const [reading, setReading] = React.useState<Reading | null>(null);
     const [outcome, setOutcome] = React.useState<Outcome | null>(null);
-    const [typedName, setTypedName] = React.useState<string | null>(null);
-    const name = (typedName ?? title).trim() || title;
+    const offeredName = props.name ?? title;
+    // What was typed belongs to the name it was typed over: a newly chosen one stands on its own.
+    const [typed, setTyped] = React.useState<Readonly<{ over: string; name: string }> | null>(null);
+    const shownName = typed?.over === offeredName ? typed.name : offeredName;
+    const name = shownName.trim() || offeredName;
     const latestName = React.useRef(name);
     latestName.current = name;
 
@@ -149,8 +154,8 @@ export function SessionWorkflowCapture(props: Readonly<{
                 privacy: t('workflows.start.capture.session.privacy'),
                 roleInput: t('workflows.start.capture.session.roleInput'),
             }}
-            name={typedName ?? title}
-            onNameChange={setTypedName}
+            name={shownName}
+            onNameChange={next => setTyped({ over: offeredName, name: next })}
             choices={reading ? null : {
                 groups,
                 chosen,

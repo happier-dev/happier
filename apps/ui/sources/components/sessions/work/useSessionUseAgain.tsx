@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
 import { projectSessionStartPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
 import { canSaveSkillFor, openSkillFromFinishedWork, type OpenSkillFromWork, type SkillFromWorkRefusal } from '@/components/settings/skills/add/openSkillFromFinishedWork';
 import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
@@ -34,9 +35,14 @@ import { useSessionCrewOffer } from './useSessionCrewOffer';
 export const SESSION_USE_AGAIN_MENU_ID = 'header.useAgain';
 const PRESET_ID = `${SESSION_USE_AGAIN_MENU_ID}.preset`;
 const CREW_ID = `${SESSION_USE_AGAIN_MENU_ID}.crew`;
-const WORKFLOW_ID = `${SESSION_USE_AGAIN_MENU_ID}.workflow`;
-const SKILL_ID = `${SESSION_USE_AGAIN_MENU_ID}.skill`;
-const BOT_TEMPLATE_ID = `${SESSION_USE_AGAIN_MENU_ID}.botTemplate`;
+const SETUP_ACTION_IDS = {
+    workflow: `${SESSION_USE_AGAIN_MENU_ID}.workflow`,
+    skill: `${SESSION_USE_AGAIN_MENU_ID}.skill`,
+    template: `${SESSION_USE_AGAIN_MENU_ID}.botTemplate`,
+} as const;
+
+export type SessionSetupKind = keyof typeof SETUP_ACTION_IDS;
+type ResultOrigin = Pick<ReturnedResultRow, 'serverId' | 'returned'>;
 
 const LazySessionWorkflowCapture = retryableLazy(async () => ({
     default: (await import('@/components/workflows/authoring/SessionWorkflowCapture')).SessionWorkflowCapture,
@@ -91,31 +97,45 @@ export function useSessionUseAgain(input: Readonly<{
         && areServerProfileIdentifiersEquivalent(activeServerId, serverId);
     const templateReady = accountLifetime !== null && serverId !== null;
     const captureKey = `${serverId ?? ''}\n${sessionId}`;
-    const [capture, setCapture] = React.useState<Readonly<{ key: string; kind: 'workflow' | 'skill' | 'botTemplate'; open: boolean; anchor?: PopoverAnchor }> | null>(null);
+    const [capture, setCapture] = React.useState<Readonly<{ key: string; kind: SessionSetupKind; open: boolean; anchor?: PopoverAnchor; /** The name somebody gave it before the editor opened. */ name?: string }> | null>(null);
     const closeCapture = React.useCallback(() => setCapture(current => current && { ...current, open: false }), []);
     const readName = () => {
         const shown = session ? getSessionName(session, serverId, { fallbackToWorkspace: false }) : '';
         return isUntitledSessionName(shown) ? null : shown;
     };
-    const openSkill: OpenSkillFromWork = useEventCallback(selectedMessages => {
+    const startSkill = (selectedMessages: Parameters<OpenSkillFromWork>[0], chosenName?: string) => {
         const goal = resolveEditableGoalItem(readSessionWorkStateSourceForDisplay(readSessionWorkStateSource(ownerMetadata)));
         return openSkillFromFinishedWork({
             // The name on screen, which is the first request while nobody has named the Session; never its folder.
-            title: readName(), goal: goal?.title, selectedMessages, lifetime: accountLifetime,
+            title: chosenName ?? readName(), goal: goal?.title, selectedMessages, lifetime: accountLifetime,
             push: href => router.push(href as Href),
         });
-    });
+    };
+    const openSkill: OpenSkillFromWork = useEventCallback(selectedMessages => startSkill(selectedMessages, capture?.name));
 
-    const readChoices = useEventCallback((): DropdownMenuItem[] => {
-        const row = (id: string, icon: IconName, title: string, subtitle: string, disabled = false): DropdownMenuItem => ({
-            id, testID: id, title, subtitle, disabled, icon: <Icon name={icon} size={16} color={iconColor} />,
-        });
-        const presetReady = own && serverId !== null && projectSessionStartPresetEditorSetup(session, serverId).status === 'ready';
+    const row = (id: string, icon: IconName, title: string, subtitle: string, disabled = false): DropdownMenuItem => ({
+        id, testID: id, title, subtitle, disabled, icon: <Icon name={icon} size={16} color={iconColor} />,
+    });
+    const readSetupChoices = (): ReadonlyArray<Readonly<{ kind: SessionSetupKind; item: DropdownMenuItem }>> => {
         const skillRefusal: SkillFromWorkRefusal | null = !isSessionAccessOwner(session?.access, session?.accessLevel) ? 'work_read_only'
             : canSaveSkillFor(accountLifetime) ? null : 'account_unavailable';
         // Archived work says nothing about being ready any more; its last turn still says whether it was finished.
         const finished = session !== null && (session.archivedAt != null ? session.latestTurnStatus === 'completed'
             : readSessionWorkStatusFacts(session, Date.now()).settled);
+        return [
+            ...(workflowOffered ? [{ kind: 'workflow' as const,
+                item: row(SETUP_ACTION_IDS.workflow, 'tree-structure', t('crews.useAgainWorkflow'), t('crews.useAgainWorkflowHint')) }] : []),
+            ...(own && finished ? [{ kind: 'skill' as const,
+                item: row(SETUP_ACTION_IDS.skill, 'book-open', t('crews.useAgainSkill'),
+                    loading ? t('common.loading') : skillRefusal ? t(`crews.skill.reasons.${skillRefusal}`) : t('crews.useAgainSkillHint'),
+                    loading || skillRefusal !== null) }] : []),
+            ...(own && botsEnabled && isSessionAccessOwner(session?.access, session?.accessLevel) ? [{ kind: 'template' as const,
+                item: row(SETUP_ACTION_IDS.template, BOTS_GLYPH, t('botTemplates.saveAs'),
+                    t(loading ? 'common.loading' : templateReady ? 'botTemplates.saveAsHint' : 'common.unavailable'), loading || !templateReady) }] : []),
+        ];
+    };
+    const readChoices = useEventCallback((): DropdownMenuItem[] => {
+        const presetReady = own && serverId !== null && projectSessionStartPresetEditorSetup(session, serverId).status === 'ready';
         return [
             ...(own ? [row(PRESET_ID, 'sliders-horizontal', t('crews.useAgainPreset'),
                 t(presetReady ? 'crews.useAgainPresetHint' : loading ? 'common.loading' : 'crews.useAgainPresetUnavailable'), !presetReady)] : []),
@@ -123,13 +143,7 @@ export function useSessionUseAgain(input: Readonly<{
                 ? t('crews.updateNamed', { name: startedFrom.crewName }) : t('crews.useAgainCrew'),
                 !startedFrom ? t('crews.useAgainCrewHint') : changed > 0 ? t('crews.changesSinceStart', { count: changed })
                     : t('crews.openNamed', { name: startedFrom.crewName }))] : []),
-            ...(workflowOffered ? [row(WORKFLOW_ID, 'tree-structure', t('crews.useAgainWorkflow'), t('crews.useAgainWorkflowHint'))] : []),
-            ...(own && finished ? [row(SKILL_ID, 'book-open', t('crews.useAgainSkill'),
-                loading ? t('common.loading') : skillRefusal ? t(`crews.skill.reasons.${skillRefusal}`) : t('crews.useAgainSkillHint'),
-                loading || skillRefusal !== null)] : []),
-            // How it is set up can be kept at any time, by whoever owns it.
-            ...(own && botsEnabled && isSessionAccessOwner(session?.access, session?.accessLevel) ? [row(BOT_TEMPLATE_ID, BOTS_GLYPH, t('botTemplates.saveAs'),
-                t(loading ? 'common.loading' : templateReady ? 'botTemplates.saveAsHint' : 'common.unavailable'), loading || !templateReady)] : []),
+            ...readSetupChoices().map(({ item }) => item),
         ];
     });
     const available = own || workflowOffered;
@@ -141,6 +155,29 @@ export function useSessionUseAgain(input: Readonly<{
         submenu: { items: [], readChoices },
     } : null, [available, iconColor, loadedForMenu, readChoices]);
 
+    const openCapture = (kind: SessionSetupKind, anchor?: PopoverAnchor, chosenName?: string) => {
+        if (kind === 'skill' && !workflowOffered) {
+            // Without Workflows, the name and goal are what a Skill starts from.
+            void startSkill([], chosenName).then(result => {
+                if (result.kind === 'unavailable') Modal.alert(t('crews.useAgainSkill'), t(`crews.skill.reasons.${result.reason}`));
+            });
+        } else {
+            setCapture({ key: captureKey, kind, open: true, anchor, name: chosenName });
+        }
+    };
+    /** What a result of this Session can be saved as now. Read while rendering, so it is no event callback. */
+    const readSetupKinds = (result: ResultOrigin): readonly SessionSetupKind[] => {
+        const { by } = result.returned;
+        if (by.kind !== 'session' || by.id !== sessionId || !areServerProfileIdentifiersEquivalent(result.serverId, serverId)
+            || accountLifetime?.isCurrent() !== true || session?.accessLevel === 'view') return [];
+        return readSetupChoices().filter(({ item }) => !item.disabled).map(({ kind }) => kind);
+    };
+    const openSetup = useEventCallback((result: ResultOrigin, kind: SessionSetupKind, anchor?: PopoverAnchor, chosenName?: string): boolean => {
+        if (!readSetupKinds(result).includes(kind)) return false;
+        openCapture(kind, anchor, chosenName);
+        return true;
+    });
+
     const select = useEventCallback((actionId: string, anchor?: PopoverAnchor): boolean => {
         if (actionId === PRESET_ID) {
             if (accountScope) router.push(newProfileFromSessionRoute(sessionId, accountScope) as Href);
@@ -148,29 +185,25 @@ export function useSessionUseAgain(input: Readonly<{
             if (changed > 0) input.openWork();
             else if (startedFrom) router.push({ pathname: crewRoute(startedFrom.crewId), params: { serverId } } as Href);
             else crewOffer?.saveAsNew();
-        } else if (actionId === WORKFLOW_ID) {
-            setCapture({ key: captureKey, kind: 'workflow', open: true, anchor });
-        } else if (actionId === SKILL_ID) {
-            // What a Session did is read by Workflows; without them its name and goal are what a Skill starts from.
-            if (workflowOffered) setCapture({ key: captureKey, kind: 'skill', open: true, anchor });
-            else void openSkill([]).then(result => {
-                if (result.kind === 'unavailable') Modal.alert(t('crews.useAgainSkill'), t(`crews.skill.reasons.${result.reason}`));
-            });
-        } else if (actionId === BOT_TEMPLATE_ID) {
-            setCapture({ key: captureKey, kind: 'botTemplate', open: true, anchor });
-        } else return false;
+        } else {
+            const setup = readSetupChoices().find(({ item }) => item.id === actionId);
+            if (!setup) return false;
+            if (!setup.item.disabled) openCapture(setup.kind, anchor);
+        }
         return true;
     });
+
     // Kept once opened, so closing it to look at the chat keeps what was chosen.
-    const panel = React.useMemo(() => capture?.key === captureKey && (workflowOffered || capture.kind === 'botTemplate') && accountLifetime !== null && serverId !== null ? (
+    const panel = React.useMemo(() => capture?.key === captureKey && (workflowOffered || capture.kind === 'template') && accountLifetime !== null && serverId !== null ? (
         <React.Suspense fallback={null}>
             {capture.kind === 'skill' ? <LazySessionSkillCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
                 accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} openSkill={openSkill} />
-                : capture.kind === 'botTemplate' ? <LazySessionBotTemplateCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
+                : capture.kind === 'template' ? <LazySessionBotTemplateCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
                     accountLifetime={accountLifetime} readable={workflowOffered} open={capture.open} anchor={capture.anchor} onClose={closeCapture} />
-                : <LazySessionWorkflowCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
+                : <LazySessionWorkflowCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name} name={capture.name}
                     accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} />}
         </React.Suspense>
     ) : null, [accountLifetime, capture, captureKey, closeCapture, name, openSkill, serverId, sessionId, workflowOffered]);
-    return { item, select, panel };
+    // Read on menu open. Keep the panel mounted beside the menu so closing the menu leaves the editor open.
+    return { item, select, panel, readSetupKinds, openSetup };
 }

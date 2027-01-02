@@ -16,7 +16,7 @@ import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -25,8 +25,9 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
-import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { encodeBase64 } from '@/encryption/base64';
@@ -109,7 +110,7 @@ const kept = (...starts: readonly number[]): WorkflowInvocationFilmV1 => ({ stat
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 
 /** The Home's stored Run and its file: the external system. Every parser, key and decision above it is the shipped one. */
-async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; indexedTimingOnly?: true }> = {}) {
+async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; succeeded?: true; indexedTimingOnly?: true }> = {}) {
     const mode = options.mode ?? 'plain';
     const definition = options.definition ?? suite;
     const secret = new Uint8Array(32).fill(24);
@@ -130,8 +131,8 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
         readWorkflowDefinition: async (ref) => ref.kind === 'artifact' ? { definition: test, sourceKey: ref.artifactId } : null,
         readActionContract: async (actionId) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) } });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-    const run = createWorkflowRunSummaryFixture({ id: RUN, ownerAccountId: OWNER, state: 'failed', workflowCustodyState: 'settled', origin: { kind: 'direct' },
-        errorCode: 'workflow_tests_failed', finishedAt: '2026-09-08T10:01:00.000Z' } as never);
+    const run = createWorkflowRunSummaryFixture({ id: RUN, ownerAccountId: OWNER, state: options.succeeded ? 'succeeded' : 'failed', workflowCustodyState: 'settled', origin: { kind: 'direct' },
+        ...(options.succeeded ? {} : { errorCode: 'workflow_tests_failed' }), finishedAt: '2026-09-08T10:01:00.000Z' } as never);
     const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...seal, accountId: OWNER, runId: RUN, acceptedSnapshot: accepted.snapshot });
     const time = (seconds: number) => new Date(Date.parse('2026-09-08T10:00:00.000Z') + seconds * 1000).toISOString();
     const stored = rows.map((row, position) => {
@@ -253,6 +254,41 @@ it.each(['plain', 'e2ee'] as const)('shows the film of a failed test from a %s R
 
     await close();
     expect(screen.findHostByTestId(STAGE)).toBeNull();
+});
+
+it('opens setup from a returned encrypted Run and keeps the selected step on reopen', async () => {
+    onTestFinished(withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame }));
+    const definition = createWorkflowDefinitionFixture({
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    });
+    const { screen: runScreen } = await openHome([
+        { id: ROOT, parent: null, block: '$root', kind: 'root', lifecycle: 'completed' },
+    ], { mode: 'e2ee', definition, succeeded: true });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { useWorkflowRunDetailRead } = await import('../run/useOpenedWorkflowRunDetail');
+    const { useSaveRunAsSkill } = await import('../run/useSaveRunAsSkill');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const result = { serverId: lifetime.scope.serverId, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: RUN } } } as const;
+    let readSetup: ReturnType<typeof useSaveRunAsSkill>['readResultSetup'] | undefined;
+    function ResultMenu() {
+        const { detail } = useWorkflowRunDetailRead(RUN, lifetime);
+        const capture = useSaveRunAsSkill({ runId: RUN, finished: detail?.run.state === 'succeeded',
+            ownerAccountId: detail?.run.ownerAccountId, title: 'Release notes', accountLifetime: lifetime,
+            acceptedContext: detail?.acceptedContext ?? null, definition: detail?.definition ?? null });
+        readSetup = capture.readResultSetup;
+        return capture.panel;
+    }
+    await runScreen.unmount();
+    const screen = await renderScreen(<ModalProvider><ResultMenu /></ModalProvider>);
+    await vi.waitFor(() => expect(readSetup?.(result)?.kind).toBe('skill'));
+    await act(async () => { expect(readSetup?.(result)?.open()).toBe(true); });
+    const step = 'discussion-pattern-capture-message:analyze';
+    await vi.waitFor(() => expect(screen.findByTestId(step)).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Analyze the repository');
+    await screen.pressByTestIdAsync(step);
+    await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
+    await act(async () => { expect(readSetup?.(result)?.open()).toBe(true); });
+    expect(screen.findByTestId(step)?.props.accessibilityState?.checked).toBe(true);
 });
 
 it('seeks to steps recorded with index timestamps only', async () => {

@@ -70,10 +70,10 @@ export function readRepeatSession(serverId: string, sessionId: string): RepeatRe
         messages: held ? readSessionMessagesSnapshot(sessionId, held.messageIdsOldestFirst, held.messagesById, held.messagesVersion, held.isLoaded) : [] };
 }
 
-/** The same for a window: also asks for a conversation this device hasn't opened, whose words it then waits for. */
+/** The same for a window: also asks for a conversation this device hasn't opened, whose words it then waits for. An empty id reads and asks for nothing. */
 export function useRepeatSessionReader(serverId: string, sessionId: string): () => RepeatResultSession {
     const loaded = useSessionTranscriptLoaded(sessionId);
-    React.useEffect(() => { sync.onSessionOpenRequested(sessionId, serverId); }, [serverId, sessionId]);
+    React.useEffect(() => { if (sessionId !== '') sync.onSessionOpenRequested(sessionId, serverId); }, [serverId, sessionId]);
     // A new reader once it is loaded: what was read from it is read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return React.useCallback(() => readRepeatSession(serverId, sessionId), [loaded, serverId, sessionId]);

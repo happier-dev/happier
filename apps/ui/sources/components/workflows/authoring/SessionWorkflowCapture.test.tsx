@@ -9,7 +9,9 @@ import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { encodeBase64 } from '@/encryption/base64';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 
 const router = vi.hoisted(() => ({ value: null as { spies: { push: ReturnType<typeof vi.fn> } } | null }));
@@ -70,9 +72,18 @@ beforeEach(async () => {
         return computer.answer(params);
     });
     router.value?.spies.push.mockClear();
-    serverId = await home.addHome({ serverUrl: 'https://capture.test', name: 'Capture', accountId: 'account-a' });
+    await connectCaptureHome();
+});
+afterEach(async () => { await standardCleanup(); await disconnectActiveServerConnection(); });
+
+async function connectCaptureHome(secret?: Uint8Array) {
+    serverId = await home.addHome({ serverUrl: 'https://capture.test', name: 'Capture', accountId: 'account-a',
+        ...(secret ? { accountEncryptionMode: 'e2ee', credentials: {
+            token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url'),
+        } } : {}) });
     home.answer(serverId, '/v1/auth/ping', { body: { success: true } });
-    home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    home.answer(serverId, '/v1/account/encryption/currentness', { body: secret
+        ? createLegacyAccountEncryptionCurrentnessFixture({ secret }) : createPlainAccountEncryptionCurrentnessFixture() });
     const { features } = createWorkflowActionHttpTransport({ fixtureResponse: async () => ({ ok: true, result: { definitions: [] } }), accountId: () => 'account-a' });
     home.answer(serverId, '/v1/features', { body: features });
     home.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -82,17 +93,46 @@ beforeEach(async () => {
     getStorage().setState({ profileScope: { serverId, accountId: 'account-a' }, settings: settingsDefaults });
     getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { automations: true, workflows: true } });
     await getServerFeaturesSnapshot({ serverId, force: true });
-});
-afterEach(async () => { await standardCleanup(); await disconnectActiveServerConnection(); });
+}
 
 /** The Session's ⋯ menu, as its header uses it: the row is pressed, then its panel stands beside it. */
-async function openSaveAsWorkflow({ inDestination = false } = {}) {
-    const session = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
+async function openSaveAsWorkflow({ inDestination = false, fromResult = false, secret }: {
+    inDestination?: boolean; fromResult?: boolean; secret?: Uint8Array;
+} = {}) {
+    if (secret) {
+        await disconnectActiveServerConnection();
+        await home.reset();
+        await connectCaptureHome(secret);
+    }
+    const fixture = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
         latestTurnStatus: 'completed',
         metadata: { path: '/work/app', host: 'devbox', machineId: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
-    const { session: own } = createPlainSessionByIdResponseFixture(session);
-    // Home names the owner on every Session row; the shared fixture leaves it out.
-    home.answer(serverId, `/v2/sessions/${SESSION_ID}`, { body: { session: { ...own, ownerAccountId: 'account-a' } } });
+    const { session: plain } = createPlainSessionByIdResponseFixture(fixture);
+    const address = `/v2/sessions/${SESSION_ID}`;
+    let session = fixture;
+    if (secret) {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { sync } = await import('@/sync/sync');
+        const encryption = await Encryption.create(secret);
+        const key = crypto.getRandomValues(new Uint8Array(32));
+        await encryption.initializeSessions(new Map([[SESSION_ID, key]]));
+        const cipher = encryption.getSessionEncryption(SESSION_ID);
+        if (!cipher) throw new Error('Expected the Session write key');
+        const { ownerMetadata: _ownerMetadata, ...row } = plain;
+        home.answer(serverId, address, { body: { session: { ...row, ownerAccountId: 'account-a',
+            encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+            metadata: await cipher.encryptRaw(fixture.metadata),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
+        } } });
+        await sync.ensureSessionVisibleForMessageRoute(SESSION_ID, { serverId, hydrateMessages: false, includeTurnsProjection: false });
+        const opened = getStorage().getState().sessions[SESSION_ID];
+        expect(opened?.encryptionMode).toBe('e2ee');
+        expect(opened?.metadata?.summary?.text).toBe('Release 3.0');
+        if (!opened) throw new Error('Expected the opened Session');
+        session = opened;
+    } else {
+        home.answer(serverId, address, { body: { session: { ...plain, ownerAccountId: 'account-a' } } });
+    }
     // The open Session is in the App's store; the pane beside it renders nothing before that.
     if (inDestination) getStorage().getState().applySessions([session]);
     const lifetime = captureActiveServerAccountScopeLifetime();
@@ -100,7 +140,7 @@ async function openSaveAsWorkflow({ inDestination = false } = {}) {
     let latest: ReturnType<typeof useSessionUseAgain> | undefined;
     function Header({ accessLevel, working }: Readonly<{ accessLevel?: 'view'; working?: boolean }>) {
         const shown = working ? { ...session, active: true, archivedAt: null, latestTurnStatus: 'in_progress' as const } : session;
-        latest = useSessionUseAgain({ sessionId: SESSION_ID, serverId, session: accessLevel ? { ...shown, accessLevel } : shown,
+        latest = useSessionUseAgain({ sessionId: SESSION_ID, serverId, session: accessLevel ? { ...shown, accessLevel, access: createSessionAccessFixture('view'), ownerMetadataView: null } : shown,
             accountScope: lifetime!.scope, accountLifetime: lifetime, iconColor: 'black', openWork: () => {} });
         return <>{latest.panel}</>;
     }
@@ -110,8 +150,18 @@ async function openSaveAsWorkflow({ inDestination = false } = {}) {
                 focused visible phone={false} navigation={router.value!.spies as never}>{children}</DestinationInstanceHost>
         </AppPaneProvider>}</ModalProvider></InjectedAuthProvider>;
     const screen = await renderScreen(<Header />, { wrapper });
+    const result = { serverId, returned: { v: 1, at: 1, by: { kind: 'session', id: SESSION_ID } } } as const;
+    const runResult = { ...result, returned: { ...result.returned, by: { ...result.returned.by, kind: 'workflow_run' } } } as const;
     const offered = () => latest?.item?.submenu?.readChoices?.().some(row => row.id === 'header.useAgain.workflow') === true;
-    const press = () => act(async () => { latest!.select('header.useAgain.workflow'); });
+    const press = () => act(async () => {
+        if (fromResult) {
+            expect(latest?.readSetupKinds(result)).toEqual(['workflow', 'skill']);
+            expect(latest?.readSetupKinds(runResult)).toEqual([]);
+            expect(latest?.openSetup(result, 'workflow')).toBe(true);
+        } else {
+            latest!.select('header.useAgain.workflow');
+        }
+    });
     const skill = {
         row: () => latest?.item?.submenu?.readChoices?.().find(row => row.id === 'header.useAgain.skill'),
         press: () => act(async () => { latest!.select('header.useAgain.skill'); }),
@@ -127,7 +177,9 @@ async function openSaveAsWorkflow({ inDestination = false } = {}) {
     const row = (id: string) => screen.findByTestId(`discussion-pattern-capture-message:${id}`);
     const editor = () => screen.findByTestId('discussion-pattern-capture-open-editor');
     const settled = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); });
-    return { screen, row, editor, settled, press, offered, skill, template, asViewer: () => screen.update(<Header accessLevel="view" />) };
+    return { screen, row, editor, settled, press, offered, skill, template,
+        readSetupKinds: () => latest?.readSetupKinds(result), openSetup: (kind: 'workflow', name?: string) => latest?.openSetup(result, kind, undefined, name),
+        asViewer: () => screen.update(<Header accessLevel="view" />) };
 }
 
 it('makes a workflow of what a Session did: choose, settle what is open, open the unsaved draft', async () => {
@@ -171,8 +223,9 @@ it('makes a workflow of what a Session did: choose, settle what is open, open th
     expect(screen.findByTestId('discussion-pattern-capture')).toBeNull();
 });
 
-it('asks for a piece at each run or leaves it out, and keeps the choice while the panel is closed', async () => {
-    const { screen, row, editor, settled, press } = await openSaveAsWorkflow();
+it.each(['plain', 'e2ee'] as const)('asks for a piece for a %s Session result and keeps the choice on reopen', async mode => {
+    const secret = mode === 'e2ee' ? crypto.getRandomValues(new Uint8Array(32)) : undefined;
+    const { screen, row, editor, settled, openSetup } = await openSaveAsWorkflow({ fromResult: true, secret });
     await settled(() => expect(row('plan:notes')).not.toBeNull());
     await screen.pressByTestIdAsync('discussion-pattern-capture-review');
     await settled(() => expect(editor()?.props.disabled).not.toBe(true));
@@ -182,8 +235,10 @@ it('asks for a piece at each run or leaves it out, and keeps the choice while th
 
     await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
     expect(screen.findByTestId('discussion-pattern-capture')).toBeNull();
-    await press();
+    // Opened again under a name chosen for the setup: what was chosen stays, and it takes that name.
+    await act(async () => { openSetup('workflow', 'Monthly release'); });
     await settled(() => expect(screen.findByTestId('discussion-pattern-capture-step-input:plan:notes')).not.toBeNull());
+    expect(screen.findByTestId('discussion-pattern-capture-name')?.props.value).toBe('Monthly release');
 
     // With nothing left to do there is no workflow, and the panel says what to change.
     await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:publish:header');
@@ -380,7 +435,7 @@ it('makes one private Bot template of the messages the person picks, and keeps t
 it('says when the work could not be read and reads it again, or that there is nothing yet', async () => {
     computer.answer.mockResolvedValueOnce({ ok: false, errorCode: 'execution_run_state_unavailable', error: 'execution_run_state_unavailable' })
         .mockResolvedValueOnce({ ok: true, result: { kind: 'session_sources', items: [] } });
-    const { screen, settled, offered, asViewer } = await openSaveAsWorkflow();
+    const { screen, settled, offered, asViewer, readSetupKinds, openSetup } = await openSaveAsWorkflow();
     await settled(() => expect(screen.findByTestId('discussion-pattern-capture-sources-failed')).not.toBeNull());
     await screen.pressByTestIdAsync('discussion-pattern-capture-sources-retry');
     await settled(() => expect(screen.findByTestId('discussion-pattern-capture-empty')).not.toBeNull());
@@ -388,6 +443,8 @@ it('says when the work could not be read and reads it again, or that there is no
     // Somebody who can only read the Session did none of its work.
     await asViewer();
     expect(offered()).toBe(false);
+    expect(readSetupKinds()).toEqual([]);
+    expect(openSetup('workflow')).toBe(false);
 });
 
 it.each([

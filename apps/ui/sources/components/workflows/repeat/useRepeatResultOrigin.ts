@@ -1,14 +1,21 @@
 import * as React from 'react';
 
 import { useReturnedResults, type ReturnedResultRow } from '@/components/results/useReturnedResults';
+import { useWorkflowRunDetailRead } from '@/components/workflows/run/useOpenedWorkflowRunDetail';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { findRepeatResultTurn, readRepeatMadeRunIds, readRepeatResultMonths, readRepeatRunPrompt, readRepeatTurnPrompt, type RepeatResultSession } from './repeatResult';
-import { readRepeatResultSources, type RepeatResultSource, type RepeatResultSourceRecord } from './repeatResultSources';
+import { readRepeatResultSources, type RepeatResultSource } from './repeatResultSources';
 
 export type RepeatResultOrigin = Readonly<{ sources: readonly RepeatResultSource[]; coveredMonth: string | null; prompt: string }>;
 const NO_MONTHS: readonly string[] = Object.freeze([]);
 const UNKNOWN: RepeatResultOrigin = Object.freeze({ sources: Object.freeze([]), coveredMonth: null, prompt: '' });
+
+/** The Run that made this result, in the background or in the conversation; null where nobody started one. */
+export function readRepeatResultRunId(row: ReturnedResultRow, session: RepeatResultSession): string | null {
+    const { by } = row.returned;
+    return by.kind === 'workflow_run' ? by.id : findRepeatResultTurn(row, session)?.workflowInvocation?.runId ?? null;
+}
 
 /**
  * What made this result, as its own record says it: the words, files and connections it was given, and the month it is about.
@@ -17,25 +24,17 @@ const UNKNOWN: RepeatResultOrigin = Object.freeze({ sources: Object.freeze([]), 
 export function useRepeatResultOrigin(row: ReturnedResultRow, readSession: () => RepeatResultSession): RepeatResultOrigin & Readonly<{ runId: string | null }> {
     const accountLifetime = useActiveServerAccountScopeLifetime();
     const { runId, held } = React.useMemo((): Readonly<{ runId: string | null; held: RepeatResultOrigin }> => {
-        const { by } = row.returned;
-        if (by.kind === 'workflow_run') return { runId: by.id, held: UNKNOWN };
         const session = readSession();
         const turn = findRepeatResultTurn(row, session);
-        return { runId: turn?.workflowInvocation?.runId ?? null,
+        return { runId: readRepeatResultRunId(row, session),
             held: turn ? { sources: readRepeatResultSources({ kind: 'session_turn', turn, messages: session.messages }), coveredMonth: null, prompt: readRepeatTurnPrompt(turn, session) } : UNKNOWN };
     }, [readSession, row]);
-    const [read, setRead] = React.useState<RepeatResultOrigin>(UNKNOWN);
-    React.useEffect(() => {
-        if (runId === null) return;
-        const asking = new AbortController();
-        createWorkflowRunDetailActions({ accountLifetime }).getRun(runId, asking.signal, { includeUsage: false }).then(run => {
-            if (asking.signal.aborted) return;
-            const record: RepeatResultSourceRecord = { kind: 'workflow_run', run };
-            setRead({ sources: readRepeatResultSources(record), coveredMonth: readRepeatResultMonths([run], [runId])[0] ?? null, prompt: readRepeatRunPrompt(run) });
-            // The window says less without it; making the next one doesn't need it.
-        }).catch(() => {});
-        return () => asking.abort();
-    }, [accountLifetime, runId]);
+    // The same read the Use again menu and the Run's own page keep. The window says less without it; making the next one doesn't need it.
+    const { detail } = useWorkflowRunDetailRead(runId, accountLifetime);
+    const read = React.useMemo((): RepeatResultOrigin => {
+        if (!detail || runId === null) return UNKNOWN;
+        return { sources: readRepeatResultSources({ kind: 'workflow_run', run: detail }), coveredMonth: readRepeatResultMonths([detail], [runId])[0] ?? null, prompt: readRepeatRunPrompt(detail) };
+    }, [detail, runId]);
     return { ...(runId === null ? held : read), runId };
 }
 
