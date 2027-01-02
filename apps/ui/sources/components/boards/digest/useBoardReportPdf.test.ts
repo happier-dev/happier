@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { freezePluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -181,6 +182,37 @@ describe('useBoardReportPdf', () => {
             widgets: [expect.objectContaining({ kind: 'snapshot' }), expect.objectContaining({ kind: 'failure', title: 'Widget 1' })],
         }) }]);
         expect(files.saveFileBytes).toHaveBeenCalledOnce();
+    });
+
+    it('sends one report for two displayed pages of a wide table', async () => {
+        const { renders, download } = await mount('plain');
+        const columns = Array.from({ length: 14 }, (_, column) => ({
+            label: `Field ${column}`,
+            field: { path: [String(column)], type: 'string' as const },
+        }));
+        const page = (pageIndex: number) => Array.from({ length: 60 }, (_, row) =>
+            Object.fromEntries(columns.map((_, column) => [
+                String(column),
+                column === 0 ? `Wide row ${pageIndex * 60 + row + 1} end`
+                    : 'Reviewed and approved for the quarterly operations report.'.repeat(8),
+            ])));
+        const table = {
+            kind: 'table' as const,
+            columns,
+            rows: [],
+            data: { kind: 'value' as const, value: page(0) },
+        };
+        await download(shown({
+            document: { version: 1, root: table },
+            frozenByPath: new Map([['root', freezePluginDeclarativeDataNodeV1({
+                ...table, data: { kind: 'value', value: [...page(0), ...page(1)] },
+            }, undefined)]]),
+        }));
+        expect(renders).toHaveLength(1);
+        const sent = JSON.stringify(renders[0]);
+        for (let row = 1; row <= 120; row += 1) {
+            expect(sent.match(new RegExp(`Wide row ${row} end`, 'gu'))).toHaveLength(1);
+        }
     });
 
     it('says so and sends nothing when the person may no longer read the source', async () => {

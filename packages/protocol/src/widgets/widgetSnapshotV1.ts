@@ -5,7 +5,7 @@ import { SessionSurfaceItemIdSchema } from '../sessions/board/ids.js';
 import { SessionBoardItemPlacementV1Schema } from '../sessions/board/layoutOperations.js';
 import { SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema, type SessionBoardItemUpsertInputV1 } from '../sessions/board/actions.js';
 import { WidgetSnapshotPreviewV1Schema } from '../sessions/board/declarative/snapshot.js';
-export { WidgetSnapshotDocumentV1Schema, WidgetSnapshotMetadataV1Schema, WidgetSnapshotPreviewV1Schema, projectWidgetSnapshotPreviewV1,
+export { WidgetSnapshotDocumentV1Schema, WidgetSnapshotMetadataV1Schema, WidgetSnapshotPreviewV1Schema, projectWidgetSnapshotPreviewV1, projectShownReportWidgetV1,
   type WidgetSnapshotDocumentV1, type WidgetSnapshotMetadataV1, type WidgetSnapshotPreviewV1 } from '../sessions/board/declarative/snapshot.js';
 
 export const WidgetSnapshotPostInputV1Schema = lazyZodSchema(() => z.strictObject({

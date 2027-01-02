@@ -15437,6 +15437,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+The unreleased 0.3 Board report render request accepts bounded table parts alongside
+the displayed snapshot. Home joins them for the PDF download. This closed request
+extension requires matching 0.3 App and Home builds for a continued table that
+exceeds one widget snapshot's bounds. Ordinary download requests and stored report
+Artifacts retain their existing formats. The 0.2 predecessor has no Board report
+render route.
+
 In unreleased 0.3, the daemon may populate the optional SDK field
 `PluginInvocationContext.requesterTurnId` from the admitted Turn of the
 authenticated calling Session. Approval replay uses the original admitted Turn.

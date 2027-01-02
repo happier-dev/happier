@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { isPluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
-import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, type ReportSnapshotRenderRequestV1 } from '@happier-dev/protocol/reports/reportRenderV1';
+import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, type ShownReportRenderRequestV1 } from '@happier-dev/protocol/reports/reportRenderV1';
 import type { BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { projectWidgetSnapshotPreviewV1, type WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets';
+import { projectShownReportWidgetV1 } from '@happier-dev/protocol/widgets/widgetSnapshotV1';
 
 import type { WidgetSnapshotCapture, WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { decodeBase64 } from '@/encryption/base64';
@@ -60,16 +61,21 @@ function untilThere(capture: WidgetSnapshotCaptureSlot, over: AbortSignal): Prom
 }
 
 /** The report a digest would send, from the numbers on screen. */
-function readShownReport(input: BoardReportPdfInput): BoardReportSnapshotV1 | null {
+function readShownReport(input: BoardReportPdfInput): ShownReportRenderRequestV1 | null {
     const asOf = new Date().toISOString();
-    const widgets = input.widgets.map(({ ref, title, capture }): BoardReportSnapshotV1['widgets'][number] => {
+    const tableParts: NonNullable<ShownReportRenderRequestV1['tableParts']> = [];
+    const widgets = input.widgets.map(({ ref, title, capture }, widgetIndex): BoardReportSnapshotV1['widgets'][number] => {
         const shown = capture?.capture();
-        const preview = shown?.readAuthorized && !hasUnreadData(shown)
-            ? projectWidgetSnapshotPreviewV1({ document: shown.document, frozenByPath: shown.frozenByPath, asOf, provenance: [] }) : null;
-        return preview ? { kind: 'snapshot', ref, title, preview } : { kind: 'failure', ref, title, errorCode: 'widget_definition_unavailable' };
+        const projected = shown?.readAuthorized && !hasUnreadData(shown)
+            ? projectShownReportWidgetV1({ document: shown.document, frozenByPath: shown.frozenByPath, asOf, provenance: [] }) : null;
+        if (!projected) return { kind: 'failure', ref, title, errorCode: 'widget_definition_unavailable' };
+        for (const { tableIndex, documents } of projected.tables) tableParts.push({ widgetIndex, tableIndex, documents: [...documents] });
+        return { kind: 'snapshot', ref, title, preview: projected.preview };
     });
     return widgets.some(widget => widget.kind === 'snapshot')
-        ? { v: 1, board: { id: input.boardId, name: input.name, revision: input.revision }, asOf, widgets } : null;
+        ? { shownSnapshot: { v: 1, board: { id: input.boardId, name: input.name, revision: input.revision }, asOf, widgets },
+            ...(tableParts.length ? { tableParts } : {}) }
+        : null;
 }
 
 /** Download what a Board or one of its widgets shows as a PDF, drawn by the Home's one report renderer. */
@@ -105,12 +111,12 @@ export function useBoardReportPdf(): Readonly<{
                 setWaitingFor(NOBODY);
                 if (!goOn) return;
             }
-            const shownSnapshot = readShownReport(input);
-            if (!shownSnapshot) return void Modal.alert(t('boards.digest.downloadPdf'), t('boards.digest.pdfEmpty'));
+            const request = readShownReport(input);
+            if (!request) return void Modal.alert(t('boards.digest.downloadPdf'), t('boards.digest.pdfEmpty'));
             const response = await createServerFetchForActiveServer()(REPORT_SNAPSHOT_RENDER_PATH_V1, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ shownSnapshot } satisfies ReportSnapshotRenderRequestV1),
+                body: JSON.stringify(request),
             });
             if (!response.ok) throw new Error(`report_pdf_${response.status}`);
             const file = ReportSnapshotRenderResponseV1Schema.parse(await response.json()).attachments.find(attachment => attachment.mime === 'application/pdf');

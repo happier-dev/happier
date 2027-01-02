@@ -7,7 +7,7 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import type { Fastify } from '@/app/api/types';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
-import { renderReportSnapshotHtml, type RenderedReportHtml } from './reportHtmlRenderer';
+import { renderReportSnapshotHtml, renderShownReportPdf, type RenderedReportHtml } from './reportHtmlRenderer';
 import { renderReportSnapshotArtifact } from './reportSnapshotArtifactRenderer';
 
 type ReportRenderArtifactRead =
@@ -33,7 +33,11 @@ export function registerReportRoutes(app: Fastify): void {
     },
   }, async (request, reply) => {
     // A person downloads the report their App shows. It is theirs already, so nothing is read or kept here.
-    if ('shownSnapshot' in request.body) return reply.send(reportAnswer(await renderReportSnapshotHtml(request.body.shownSnapshot, { pdfOnly: true })));
+    if ('shownSnapshot' in request.body) {
+      const rendered = await renderShownReportPdf(request.body);
+      if (!rendered) return reply.code(409).send({ error: 'report_snapshot_unavailable' });
+      return reply.send(reportAnswer(rendered));
+    }
     const { artifactId, oneTimeSnapshot, pdf } = request.body;
     const readInput = { actorAccountId: request.userId, artifactId,
       authentication: readSessionAccessAuthenticationFromRequest(request) };
