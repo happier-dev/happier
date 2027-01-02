@@ -129,9 +129,7 @@ it.each(['reject', 'abort', 'restart', 'stop during Create'] as const)('keeps on
                 },
             },
         } as unknown as StorageService;
-        const send = async (confirmed = false) => {
-            const previous = confirmed ? await tasks.execute('tasks.internal.read', { taskId: part.id }) : undefined;
-            const expectedVersion = previous && 'todo' in previous ? previous.todo.version : undefined;
+        const send = async () => {
             const lifetime = createPluginInvocationLifetime(signal.signal);
             const targetedContributions = createManifestTargetedContributionsService({
                 readCurrentDeclarations, subscribeToCatalogChanges: () => () => {},
@@ -175,16 +173,15 @@ it.each(['reject', 'abort', 'restart', 'stop during Create'] as const)('keeps on
             return Promise.resolve(copyTriageJobToTrackerV1({
                 v: 1, destination: { source, sourceInstanceId, kindId: 'issue' }, jobTaskId: task.id,
                 items: [task, part].map(({ id, title }) => ({ taskId: id, fields: { title } })),
-                ...(expectedVersion === undefined ? {} : { confirmMissingTasks: [{ taskId: part.id, expectedVersion }] }),
             }, {
                 plugin: triage, contribution, surface: 'ui', signal: lifetime.signal, invokedAtMs: 1,
                 ...{ authority: 'present_user' as const, agentCaller: false },
                 services: { ...createUnavailablePluginServices(), storage, targetedContributions, actions },
             })).finally(() => lifetime.complete());
         };
-        const decide = async (decision: 'reject' | 'approve' | 'abort' | 'restart' | 'stop during Create', confirmed = false) => {
+        const decide = async (decision: 'reject' | 'approve' | 'abort' | 'restart' | 'stop during Create') => {
             waiting = Promise.withResolvers<string>();
-            const copy = send(confirmed);
+            const copy = send();
             const artifactId = await Promise.race([
                 waiting.promise,
                 copy.then(value => { throw new Error(`Copy settled before the Ask: ${JSON.stringify(value)}`); }),
@@ -260,13 +257,18 @@ it.each(['reject', 'abort', 'restart', 'stop during Create'] as const)('keeps on
             expect(await tasks.executor.execute('tasks.internal.edit', refusal, agent))
                 .toMatchObject({ ok: false, errorCode: 'permission_denied' });
             expect(await tasks.execute('tasks.internal.read', { taskId: part.id })).toEqual(before);
+            expect(await send()).toMatchObject({ kind: 'copied', items: [{ taskId: task.id },
+                { taskId: part.id, outcome: { kind: 'unknown' } }] });
+            expect(artifacts.size).toBe(1);
+            expect(writes).toHaveLength(0);
+            return;
         }
         if (firstDecision === 'reject') {
             expect(first).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'refused', reason: 'task_already_linked' } },
                 { taskId: 'part-1', outcome: { kind: 'refused', reason: 'plugin_action_current_intent_rejected' } }] });
         }
         expect(writes).toHaveLength(0);
-        const made = await decide('approve', firstDecision === 'restart');
+        const made = await decide('approve');
         expect(made, JSON.stringify(made)).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'refused', reason: 'task_already_linked' } },
             { taskId: 'part-1', outcome: { kind: 'made', entryRef: { source, entryId: '1' }, url: expect.stringMatching(/^https:/) } }] });
         expect(await send()).toMatchObject({ kind: 'copied', items: [{ taskId: 'job-1', outcome: { kind: 'refused', reason: 'task_already_linked' } },
