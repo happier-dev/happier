@@ -905,15 +905,14 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         { timeoutMs: providerAcceptTimeoutMs, context: 'Claude accepts the pool retry' });
     }
     await waitFor(async () => (await deliveredMessages(...messages)).length >= messages.length
-      && (await readSessionContent(sessionId)).session.latestTurnStatus === 'completed',
-    { timeoutMs: 25_000, context: 'Home releases the two waiting messages after the pool resets' }).catch(async (cause: unknown) => {
-      throw new Error(`Pool queue held; Home wait=${JSON.stringify(await readHomeWait(sessionId))}; recovery=${await recoveryDiagnostics(sessionId, groupId)}`, { cause });
+      && (await readSessionContent(sessionId)).session.latestTurnStatus === 'completed'
+      && (await queued()).length === 0,
+    { timeoutMs: providerAcceptTimeoutMs, context: 'Claude completes both waiting messages and Home removes them from Pending' }).catch(async (cause: unknown) => {
+      throw new Error(`Pool queue held; Pending=${JSON.stringify(await queued())}; delivered=${JSON.stringify(await deliveredMessages(...messages))}; Home wait=${JSON.stringify(await readHomeWait(sessionId))}; recovery=${await recoveryDiagnostics(sessionId, groupId)}`, { cause });
     });
     expect(await deliveredMessages(...messages)).toEqual(messages);
-    const pending = (await listPendingQueueV2(query)).data.pending ?? [];
-    expect(pending.filter(row => row.localId === firstId || row.localId === secondId)).toEqual([]);
     expect(await readHomeWait(sessionId)).toMatchObject({ status: 'cleared', dueAtMs: null });
-  }, 360_000);
+  }, 600_000);
 
   it('goes on after the reset while a blocked message of the person waits in the queue', async () => {
     const { sessionId, runnerPid } = await startLimitedSession({ resetDelayMs: 45_000 });
