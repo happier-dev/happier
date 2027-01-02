@@ -5032,6 +5032,162 @@ it("asks an encrypted guest when their Agent's call needs what they saved in a p
 }, 180_000);
 
 
+it.each(['e2ee', 'plain'] as const)(
+  "projects the shared Project selection from a %s guest's Session birth",
+  async mode => {
+    const { decodeSessionStoredContent, withSessionContentSelect } = await import('../../../../server/sources/storage/sessionMachineStoredContent');
+    const { openSessionDataEncryptionKeyForReseal } = await import('@/api/client/openSessionDataEncryptionKey');
+    const { resolveSessionOwnerMetadataViewRead } = await import('../../../../ui/sources/sync/domains/session/readSessionOwnerMetadataView');
+    const { createProjectSourceInTx, updateProjectSourceInTx } = await import('../../../../server/sources/app/projects/sources/projectSourceService');
+    const { normalizeSessionAccessProjection } = await import('../../../../ui/sources/sync/engine/sessions/normalizeSessionAccessProjection');
+    const { readSessionLayout1OwnerMetadata, projectSessionLayout1OwnerMetadata } =
+      await import('../../../../ui/sources/sync/engine/sessions/readSessionLayout1OwnerProjection');
+    const { readSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+    const { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } = await import('@/session/metadata/sessionOwnerContentMaterial');
+    const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+
+    const fixture = await openHome();
+    const { home, serverId, features } = fixture;
+    const guest = await addGuest(fixture, mode, 'admin', mode === 'plain' ? 'full' : undefined);
+    const credentials: StoredCredentials = guest.secret
+      ? { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } }
+      : guest.credentials;
+    const shared = await inTx(tx => createProjectSourceInTx(tx, home.accountId, {
+      serverId: home.serverId, requestKey: randomUUID(), name: 'Shared Project',
+      audience: [{ principal: { kind: 'account', accountId: guest.accountId }, level: 'view' }],
+    }));
+    if (!shared.ok) throw new Error(JSON.stringify(shared));
+    const defaults = { settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' } } as const;
+    expect(await inTx(tx => updateProjectSourceInTx(tx, home.accountId, {
+      serverId: home.serverId, sourceId: shared.source.id, expectedRevision: shared.source.revision,
+      patch: { sessionDefaults: { expectedRevision: 'absent', defaults } },
+    }))).toMatchObject({ ok: true, sessionDefaults: { defaults } });
+    const sourceRef = { serverId: home.serverId, sourceId: shared.source.id };
+    const installed = createCliActionExecutorFromCredentials({ credentials: fixture.ownerCredentials, serverId,
+      serverApiUrl: home.baseUrl, serverIdentityId: home.serverId });
+    const daemonToken = home.daemonToken;
+    if (!daemonToken) throw new Error('Expected the enrolled computer sign-in');
+    const requestId = randomUUID();
+    const spawn = SessionSpawnNewMachineActionInputV2Schema.parse({ creationKey: requestId,
+      directory: mode === 'e2ee' ? { kind: 'path', path: home.baseDir } : { kind: 'managed' }, executionTarget: { serverId: home.serverId, machineId: home.machineId },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
+        permissionIntent: { value: null, updatedAtMs: 1 }, options: {} },
+      projectContext: { sourceRef }, organizationPlacement: { sectionId: null, tagIds: [] },
+    });
+    const invoke = async () => {
+      if (mode === 'e2ee') {
+        const daemon = await createS0DeploymentDaemonIngress({
+          home, readAgentIsolation: keepsNobodyApart, operationProtocolCapabilities: computerRuns,
+          configureRpc: async rpc => {
+            registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: rpc });
+            return [RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT];
+          },
+          createExternalActionExecutor: () => ({ ...installed, observeSessionBirth: async () => null, execute: async (actionId, input, context) => {
+            if (actionId !== 'session.spawn_new') return installed.execute(actionId, input, context);
+            const authorization = context?.externalActionExecutionAuthorization;
+            const authority = authorization && readRestrictedSessionHttpAuthority(authorization, daemonToken);
+            if (!authorization || !authority) throw new Error('Home did not authorize the guest start');
+            expect(authorization.binding.projectSessionDefaultsAdmission).toMatchObject({ sourceRef });
+            // Replace process launch with an on-computer metadata fixture. The encrypted owner envelope is sealed by
+            // the requester before dispatch and must reach the database unchanged by this adapter.
+            const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token: daemonToken,
+              metadata: createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' }) });
+            if (!birth) throw new Error('Home refused the restricted Session birth');
+            return completeSpawnActionResult({ type: 'success', sessionId: birth.sessionId, disposition: birth.created ? 'created' : 'rejoined',
+              executionTarget: { serverId: home.serverId, machineId: home.machineId }, organizationPlacement: birth.organizationPlacement,
+              initialInput: { status: 'notRequested' } });
+          } }),
+        });
+        fixture.cleanups.push(() => daemon.close());
+        return await createCliActionExecutorFromCredentials({
+          credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId,
+          readCredentials: async () => credentials, resolveServerFeaturesSnapshot: () => features,
+        }).execute('session.spawn_new', spawn, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+          actionRequestId: requestId });
+      }
+      const { ApiClient } = await import('@/api/api');
+      const { commitDaemonLaunchSession } = await import('@/daemon/spawn/commitDaemonLaunchSession');
+      const { readRequesterMachineAdmissionCurrent } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+      const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+      const attribution = { serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId };
+      const admission = await readRequesterMachineAdmissionCurrent({ credentials, attribution, serverHttpBaseUrl: home.baseUrl,
+        boundary: { machineId: home.machineId, daemonToken, isHomeCurrent: () => true,
+          getObservedServerIdentityId: () => home.serverId, readInstallation: readInstallationIdentityIfExistsSync } });
+      expect(admission).toMatchObject({ actorAccountId: guest.accountId, custodianAccountId: home.accountId, role: 'manage' });
+
+      // The Full Machine receives the ordinary CLI Action's creation recipe. Exercise the
+      // daemon's birth writer with that input and the guest's sign-in against the real Home.
+      if (!spawn.directory || !spawn.agentTarget || !spawn.projectContext) throw new Error('Expected the complete Project Start fixture');
+      const sessionCreationCorrespondence = buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'guest-plain-start', creationKey: requestId },
+        recipe: { execution: { machineId: home.machineId, directory: spawn.directory },
+          organization: { folderId: null, tagIds: [] }, agentTarget: spawn.agentTarget, projectContext: spawn.projectContext },
+      });
+      return await commitDaemonLaunchSession({ api: await ApiClient.create(credentials), credentials,
+        options: { directory: home.baseDir, directoryKind: 'managed',
+          sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag, sessionCreationCorrespondence },
+        directory: home.baseDir, localBirthMachineId: home.machineId, startingMachineId: null });
+    };
+    const result = await runWithServerHttpBaseUrl(home.baseUrl, invoke);
+    const rows = decodeSessionStoredContent(await db.session.findMany({ where: { accountId: guest.accountId },
+      select: withSessionContentSelect({ id: true, projectKey: true, workspaceId: true, metadata: true, ownerMetadata: true }),
+    }));
+    expect({ result, rows }, JSON.stringify({ result, refused: fixture.refused })).toMatchObject({ result: { ok: true }, rows: [{ projectKey: null, workspaceId: null }] });
+    const row = rows[0]!;
+    if (mode === 'e2ee') expect(row.id).toMatch(/^scoped-start-/);
+    const response = await axios.get(`${home.baseUrl}/v2/sessions/${row.id}`, {
+      headers: { Authorization: `Bearer ${credentials.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+    });
+    const record = SessionCurrentProjectionRecordV1Schema.parse(response.data.session);
+    expect(record.metadata).toBe(row.metadata);
+    expect(record.ownerMetadata).toEqual(JSON.parse(row.ownerMetadata ?? 'null'));
+    expect(record.ownerAccountId).toBe(guest.accountId);
+    const computerOwner = await axios.get(`${home.baseUrl}/v2/sessions/${row.id}`, {
+      headers: { Authorization: `Bearer ${home.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+      validateStatus: () => true,
+    });
+    if (computerOwner.status === 200) expect(computerOwner.data.session.ownerMetadata ?? null).toBeNull();
+    else expect([403, 404]).toContain(computerOwner.status);
+    if (mode === 'plain') {
+      expect(record.ownerMetadata).toMatchObject({
+        t: 'plain', v: { system: { sessionCreationCorrespondenceV1: { recipe: { projectContext: { sourceRef } } } } },
+      });
+      return;
+    }
+    expect(record.ownerMetadata?.t).toBe('encrypted');
+    const read = withSessionOwnerContentMaterial(credentials, resolveSessionOwnerContentReadScope(mode, record.ownerMetadata),
+      material => readSessionLayout1OwnerMetadata({
+        access: normalizeSessionAccessProjection(record, { allowLegacy: false }),
+        accountMode: mode, session: record, accountCurrentness: undefined, readAccountMaterial: () => material,
+        credentials: { token: credentials.token, ...(guest.secret ? { secret: encodeBase64(guest.secret, 'base64url') } : {}) },
+        ownerMetadataEnvelope: record.ownerMetadata,
+      }));
+    const key = await openSessionDataEncryptionKeyForReseal({ credential: credentials, session: record });
+    if (!key) throw new Error('Could not open the stored shared metadata');
+    const projection = projectSessionLayout1OwnerMetadata({ sharedMetadata: key.sharedMetadata, ownerMetadataRead: read });
+    key.dataKey.fill(0);
+    expect(projection.kind, JSON.stringify(read.kind === 'unavailable' ? read : null)).toBe('owner');
+    if (projection.kind !== 'owner') throw new Error('Expected the requester owner projection');
+    const view = resolveSessionOwnerMetadataViewRead({
+      metadataLayoutVersion: record.metadataLayoutVersion, ownerMetadataView: projection.ownerMetadataView,
+    });
+    if (view.kind !== 'available') throw new Error('Expected the available owner view');
+    const metadata = view.metadata;
+    expect(metadata).toMatchObject({ path: home.baseDir, machineId: home.machineId });
+    expect(metadata.workspaceId).toBeUndefined();
+    expect(metadata.projectId).toBeUndefined();
+    const correspondence = readSessionCreationCorrespondence(metadata);
+    const observed = { projection: view.kind, projectKey: row.projectKey, rowWorkspaceId: row.workspaceId,
+      workspaceId: metadata.workspaceId ?? null, projectId: metadata.projectId ?? null, path: metadata.path,
+      machineId: metadata.machineId, correspondence: correspondence ?? null, expectedSource: sourceRef };
+    expect(correspondence ?? null).toBeNull();
+    expect(key.sharedMetadata).not.toHaveProperty('work');
+    expect(metadata, JSON.stringify(observed)).toMatchObject({
+      work: { sessionStartProjectContextV1: { sourceRef } },
+    });
+  }, 180_000);
+
 it.each(['committed', 'never reached Home', 'ambiguous without a birth'] as const)(
   "recovers a guest's CLI start on the owner's computer after replacing the Home listener (%s)",
   async first => {

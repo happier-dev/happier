@@ -1,6 +1,5 @@
-import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, readSessionStartProjectContext } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1, WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -187,7 +186,7 @@ async function readAuthoredWorkStartPreferences(
     const metadata = readSessionOwnerMetadataView(session);
     const publishedProject = metadata && (session.projectKey || metadata.workspaceId || metadata.projectId);
     // The admitted start already names the Project while checkout publication is still pending.
-    const birthProject = publishedProject ? undefined : readSessionCreationCorrespondence(metadata)?.recipe.projectContext;
+    const birthProject = publishedProject ? undefined : readSessionStartProjectContext(metadata);
     const projectHomeAtBirth = birthProject?.projectRef?.serverId ?? birthProject?.sourceRef?.serverId;
     const linked = publishedProject || (projectHomeAtBirth && areServerProfileIdentifiersEquivalent(projectHomeAtBirth, scope.serverId));
     const lookup = (state: WorkStartCheckoutState) => {

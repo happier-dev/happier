@@ -3678,6 +3678,7 @@ async function prepareOriginalAccountAction(
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory,
             ...(restrictedStart?.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}), directory: sessionSpawnAdmission.directory,
             configuredAgent: restrictedStart?.startValues?.agent,
+            sessionStartProjectContext: sessionInput.data.projectContext,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
             initialWorkCapacityLimit: input.copiesSession?.workCapacityLimit,
             ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),

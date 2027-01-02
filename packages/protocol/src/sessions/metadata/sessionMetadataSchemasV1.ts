@@ -131,6 +131,7 @@ import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/age
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionWorkspaceLocationV1Schema } from './sessionWorkspaceLocationV1.js';
 import { SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema, type SessionStartSettingsV1 } from '../creation/sessionStartProvenanceV1.js';
+import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import { SessionCreationCorrespondenceV1Schema } from '../creation/sessionCreationCorrespondenceV1.js';
 import { SessionAttestedContextV1Schema } from '../creation/sessionAttestedContextV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../../machines/pools/v1.js';
@@ -1437,6 +1438,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   sessionRolesV1: z.optional(SessionRolesV1Schema),
   sessionStartProvenanceV1: z.optional(SessionStartProvenanceV1Schema),
   sessionStartSettingsV1: z.optional(SessionStartSettingsV1Schema),
+  sessionStartProjectContextV1: z.optional(ProjectSessionDefaultsContextSelectionV1Schema),
   authoringOriginV1: z.optional(PluginUiNewSessionSeedOriginV1Schema),
   sessionWorkStateV1: z.optional(SessionOwnerWorkStateV1Schema),
   sessionWorkflowActivityHeadlineV1: z.optional(z.strictObject({

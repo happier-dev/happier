@@ -1,6 +1,7 @@
 import { type Metadata } from '@happier-dev/session-core/state';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { SessionOwnerMetadataV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -84,6 +85,9 @@ const ownerStartProvenanceReadSchema = createStoredReadSchema(
 const ownerStartSettingsReadSchema = createStoredReadSchema(
   SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.sessionStartSettingsV1,
 );
+const ownerStartProjectContextReadSchema = createStoredReadSchema(
+  SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.sessionStartProjectContextV1,
+);
 
 function readMetadataView(value: unknown): SessionOwnerMetadataViewRead {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -132,6 +136,11 @@ export function readSessionOwnerMetadataViewPreferences(
 export function readSessionOwnerMetadataStartProvenance(metadata: unknown) {
   const parsed = ownerStartProvenanceReadSchema.safeParse(readOwnerWorkField(metadata, 'sessionStartProvenanceV1'));
   return parsed.success ? parsed.data ?? null : null;
+}
+
+export function readSessionStartProjectContext(metadata: unknown) {
+  return readSessionCreationCorrespondence(metadata)?.recipe.projectContext
+    ?? ownerStartProjectContextReadSchema.safeParse(readOwnerWorkField(metadata, 'sessionStartProjectContextV1')).data;
 }
 
 export function readSessionOwnerMetadataStartSettings(metadata: unknown) {

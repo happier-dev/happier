@@ -74,6 +74,21 @@ describe('Project Source metadata', () => {
   });
 });
 
+describe('Session start Project selection metadata', () => {
+  it('round-trips an admitted selection through the owner view and keeps it out of shared metadata', () => {
+    const selection = { sourceRef: { serverId: 'home', sourceId: 'source' } };
+    const metadata = { path: '/work', work: { sessionStartProjectContextV1: selection } };
+    const shared = projectSessionSharedMetadataV1({ metadata });
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { work: { sessionStartProjectContextV1: selection } } });
+    if (!owner.ok) throw new Error('Expected owner metadata');
+    const view = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+    expect(view).toMatchObject({ work: { sessionStartProjectContextV1: selection } });
+    expect(shared).not.toHaveProperty('work');
+    expect(projectSessionMetadataRetentionSourceV1('shared', view)).not.toHaveProperty('work');
+  });
+});
+
 describe('Session message collection metadata', () => {
   it('keeps the birth choice private even when a shared metadata writer retains unknown fields', () => {
     const raw = { v: 1, sessionMessageCollect: { afterMinutes: 5 }, futureSharedFact: true };

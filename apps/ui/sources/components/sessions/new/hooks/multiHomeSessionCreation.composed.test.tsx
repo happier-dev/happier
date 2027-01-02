@@ -7496,7 +7496,7 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
     });
 
-    it('saves shared Project choices on the first Send after a cold Session open', async () => {
+    it.each([200, 503])('waits for the cold Project list on a restricted first Send (HTTP %s)', async listStatus => {
         const { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, admitProjectAuthoringOrigin } =
             await import('@/components/projects/detail/projectRouteState');
         const { seedAndOpenNewSession } = await import('@/components/sessions/new/newSessionSeedComposer');
@@ -7508,9 +7508,9 @@ describe('multi-Home Session creation composition', () => {
         const { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } =
             await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-        const { buildSessionCreationCorrespondence, normalizeSessionCreationOrganizationPlacementV1, readSessionCreationCorrespondence } =
+        const { normalizeSessionCreationOrganizationPlacementV1 } =
             await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
-        const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { buildScopedSessionBirthMetadata } = await import('@happier-dev/agents/session/state/metadataWriters');
         const { resolveBundledAgentIdFromContributionIdentity } = await import('@happier-dev/agents');
         const { PROJECT_SOURCES_READ_BATCH_PATH_V1 } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
         const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
@@ -7536,6 +7536,7 @@ describe('multi-Home Session creation composition', () => {
         const releaseRows = createDeferred<void>();
         let holdRows = false;
         let heldListRequests = 0;
+        let pendingPosts = 0;
         let record: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> | undefined;
         sessionHttpBoundary = async (url, init) => {
             const target = new URL(url);
@@ -7552,6 +7553,7 @@ describe('multi-Home Session creation composition', () => {
                 if (holdRows) {
                     heldListRequests++;
                     await releaseRows.promise;
+                    if (listStatus === 503) return Response.json({}, { status: 503 });
                 }
                 return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout()] }));
             }
@@ -7580,7 +7582,9 @@ describe('multi-Home Session creation composition', () => {
             if (pathname === `/v1/sessions/${sessionId}/messages`) {
                 return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
             }
-            return pending.handle(target, init) ?? coreHttp(pathname);
+            const pendingResponse = pending.handle(target, init);
+            if (pendingResponse) pendingPosts++;
+            return pendingResponse ?? coreHttp(pathname);
         };
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('cold-shared-choices', {
             applyConnectionManager: true, beforeActivateHome: async home => { homeIdentity = home.serverIdentityId!; },
@@ -7589,39 +7593,28 @@ describe('multi-Home Session creation composition', () => {
         const draftId = crypto.randomUUID();
         const hook = await renderProductionCreateCaller({
             activeServerId: scope.serverId, targetServerId: scope.serverId, draftId,
-            onAdmittedSpawn: async ({ admittedInput, sessionCreationTag }) => {
+            onAdmittedSpawn: async ({ admittedInput }) => {
                 if (!admittedInput) throw new Error('Expected the receiving start admission');
                 expect(admittedInput.projectContext).toMatchObject({
                     projectRef: { projectKey: checkout().projectKey }, sourceRef: { sourceId: source.id },
                 });
-                const correspondence = buildSessionCreationCorrespondence({
-                    identity: { sessionCreationTag },
-                    recipe: {
-                        execution: { machineId: admittedInput.executionTarget.machineId, directory: admittedInput.directory },
-                        organization: normalizeSessionCreationOrganizationPlacementV1(admittedInput.organizationPlacement),
-                        agentTarget: admittedInput.agentTarget, projectContext: admittedInput.projectContext,
-                    },
+                const metadata = buildScopedSessionBirthMetadata(admittedInput.executionTarget.machineId, {
+                    ...admittedInput, directory: admittedInput.directory, sessionStartProjectContext: admittedInput.projectContext,
                 });
+                const path = 'path' in metadata ? metadata.path : undefined;
+                if (typeof path !== 'string') throw new Error('Expected the scoped birth path');
                 const agentId = resolveBundledAgentIdFromContributionIdentity(admittedInput.agentTarget.identity);
                 if (!agentId) throw new Error('Expected the bundled Agent from the start');
-                const metadata = buildCommittedLaunchMetadata({
-                    directory, options: {
-                        sessionCreationCorrespondence: correspondence,
-                        runtimeDescriptorV1: { v: 1, agentId, agent: {} },
-                    },
-                });
-                const { path, host } = metadata;
-                if (typeof path !== 'string' || typeof host !== 'string') throw new Error('Expected daemon launch path and host');
                 const now = Date.now();
                 record = SessionCurrentProjectionRecordV1Schema.parse({
                     ...createPlainSessionCurrentProjectionRecordFixture({
-                        id: sessionId, metadata: { ...metadata, path, host },
+                        id: sessionId, metadata: { ...metadata, path, host: '', runtimeDescriptorV1: { v: 1, agentId, agent: {} } },
                         active: false, activeAt: now, createdAt: now, updatedAt: now,
                     }),
                     ownerAccountId: scope.accountId, pendingVersion: 0, pendingCount: 0,
                 });
                 return { type: 'success', disposition: 'created', sessionId,
-                    executionTarget: admittedInput.executionTarget, organizationPlacement: correspondence.recipe.organization,
+                    executionTarget: admittedInput.executionTarget, organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(admittedInput.organizationPlacement),
                     initialInput: { status: 'notRequested' } };
             },
             beforeMount: async () => {
@@ -7650,7 +7643,10 @@ describe('multi-Home Session creation composition', () => {
         holdRows = true;
         storage.getState().clearProjectAccountRowsScope();
         storage.getState().activateProjectAccountRowsScope(scope);
-        const rows = sync!.refreshProjectAccountRows(undefined, { fresh: true });
+        const rows = sync!.refreshProjectAccountRows(undefined, { fresh: true }).then(
+            () => null,
+            (error: unknown) => error,
+        );
         try {
             await vi.waitFor(() => expect(heldListRequests).toBe(1));
             expect(await sync!.ensureSessionVisibleForMessageRoute(sessionId, {
@@ -7661,9 +7657,7 @@ describe('multi-Home Session creation composition', () => {
             expect(session.projectKey ?? null).toBeNull();
             expect(metadata?.workspaceId).toBeUndefined();
             expect(metadata?.projectId).toBeUndefined();
-            expect(readSessionCreationCorrespondence(metadata)?.recipe.projectContext).toMatchObject({
-                projectRef: { projectKey: checkout().projectKey }, sourceRef: { sourceId: source.id },
-            });
+            expect(metadata).toMatchObject({ machineId, path: directory });
             expect(readSessionCheckoutLookup(session, scope, storage.getState())).toBe('reading');
 
             const localId = 'cold-shared-project-send';
@@ -7681,13 +7675,26 @@ describe('multi-Home Session creation composition', () => {
             });
             const postedBeforeRows = pending.enqueued.has(localId);
             releaseRows.resolve();
-            await rows;
+            const listError = await rows;
+            if (listStatus === 503) expect(listError).toMatchObject({ name: 'RetryableServerResponseError' });
+            else expect(listError).toBeNull();
             const sent = await sending;
             expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success', persistence: 'pending', localId });
-            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {
-                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'project', saveAsTasks: 'always', saveAsTasksSource: 'project',
+            const expectedPreferences = listStatus === 200
+                ? { v: 1, bigWork: 'show_plan_first', bigWorkSource: 'project', saveAsTasks: 'always', saveAsTasksSource: 'project' }
+                : { v: 1, notices: [
+                    { id: 'coordinationBigWork', status: 'unavailable', source: 'project' },
+                    { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'project' },
+                ] };
+            expect({
+                postedBeforeRows,
+                pendingPosts,
+                pending: pending.enqueued.get(localId),
+            }).toMatchObject({
+                postedBeforeRows: false,
+                pendingPosts: 1,
+                pending: { content: { v: { meta: { workStartPreferencesV1: expectedPreferences } } } },
             });
-            expect(postedBeforeRows).toBe(false);
             expect(heldListRequests).toBe(1);
         } finally {
             releaseRows.resolve();

@@ -8,6 +8,7 @@ import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approva
 import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { retainAgentAccountStartSettingsV1, type AdmittedAgentAccountSettingsV1, type SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -507,7 +508,8 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         tellLeadWhenQuietAfterMs: _inheritedQuietInterval, sessionMessageCollect: _inheritedCollectionInterval,
         attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
         ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
-    const { sessionStartSettingsV1: _inheritedStartSettings, ...otherWork } = work ?? {};
+    const { sessionStartSettingsV1: _inheritedStartSettings, sessionStartProjectContextV1: _inheritedProjectContext,
+        ...otherWork } = work ?? {};
     const startSettings = retainAgentAccountStartSettingsV1(facts.startSettingsApplied, facts.agentAccountSettings);
     // Leaving out the upkeep is a choice for the start alone; the Session doesn't keep it.
     const { skipMemoryUpkeep: _upkeepChoice, ...identity } = facts.identity === undefined ? {} : SessionIdentityAdditionsV1Schema.parse(facts.identity);
@@ -570,9 +572,10 @@ export function buildScopedSessionBirthMetadata(
             profileId?: string | null;
             directory: SessionDirectoryIntentV1;
             configuredAgent?: Pick<AcpCatalogDefinitionV1, 'id' | 'title' | 'updatedAt'>;
+            sessionStartProjectContext?: ProjectSessionDefaultsContextSelectionV1;
         }>,
 ) {
-    const { directory, roleId, configuration, configuredAgent } = start;
+    const { directory, roleId, configuration, configuredAgent, sessionStartProjectContext } = start;
     const sessionRolesV1 = start.initialSessionRolesV1 ?? (roleId ? snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) : undefined);
     const modeId = start.agentModeId ?? configuration?.mode.value;
     // The other Machine keeps this person's work in their own private folder, also inside a Dev Container.
@@ -590,7 +593,12 @@ export function buildScopedSessionBirthMetadata(
             title: configuredAgent.title,
             updatedAt: configuredAgent.updatedAt,
         }) } : {}),
-        work: { ...birth.work, ...(sessionRolesV1 ? { sessionRolesV1 } : {}) },
+        work: {
+            ...birth.work,
+            ...(sessionRolesV1 ? { sessionRolesV1 } : {}),
+            ...(sessionStartProjectContext?.projectRef || sessionStartProjectContext?.sourceRef
+                ? { sessionStartProjectContextV1: sessionStartProjectContext } : {}),
+        },
     };
 }
 
