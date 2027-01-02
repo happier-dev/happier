@@ -1,5 +1,8 @@
 import * as React from 'react';
 
+import { useAppShellBottomInset } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
+
 import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 
 import { resolveWebVisualViewportKeyboardInset } from './resolveWebVisualViewportKeyboardInset';
@@ -117,12 +120,14 @@ function getServerKeyboardHeightSnapshot(): number {
     return 0;
 }
 
-export function useKeyboardHeight(): number {
-    return React.useSyncExternalStore(
+export function useKeyboardHeight(relativeTo: 'window' | 'layout' = 'window'): number {
+    const shellBottomInset = useAppShellBottomInset();
+    const height = React.useSyncExternalStore(
         subscribeWebKeyboardHeight,
         getWebKeyboardHeightSnapshot,
         getServerKeyboardHeightSnapshot,
     );
+    return resolveKeyboardHeightWithinScaffold(height, relativeTo === 'layout' ? shellBottomInset : 0);
 }
 
 function getKeyboardOpenSnapshot(): boolean {

@@ -10,7 +10,8 @@ vi.mock('expo-router', async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/discussions/nested' }).module);
 
 // The device's safe area is a platform boundary: a phone with a 62 pt status-bar inset.
-vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
+vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
   useChromeSafeAreaInsets: () => ({ top: 62, right: 0, bottom: 34, left: 0 }),
 }));
 

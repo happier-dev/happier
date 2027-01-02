@@ -12,7 +12,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Item } from '@/components/ui/lists/Item';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -104,7 +104,7 @@ function ConnectedPeoplePrompt(props: React.ComponentProps<ShareSheetHost['Conne
 export const SHARE_SHEET_HOST: ShareSheetHost = {
     usePresentation() {
         const phone = useDeviceType() === 'phone';
-        const { bottom } = useChromeSafeAreaInsets();
+        const { bottom } = useWindowSafeAreaInsets();
         // On a phone the sheet owns the window's bottom edge; its own footer reports as the card frame's does.
         const onFooterLayout = useBottomFooterReport(phone ? bottom : null);
         return { host: useSharePresentationHost(), phone, writeClipboard: useClipboardWrite(), onFooterLayout };

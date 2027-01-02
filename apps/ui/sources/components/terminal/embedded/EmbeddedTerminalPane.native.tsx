@@ -70,7 +70,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     const nativeRendererQuarantine = useTerminalNativeRendererQuarantine();
     const osFontScale = typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1;
     const fontMetrics = React.useMemo(() => resolveTerminalFontMetrics({ uiFontScale, osFontScale }), [osFontScale, uiFontScale]);
-    const keyboardBottomInset = useKeyboardHeight();
+    const keyboardBottomInset = useKeyboardHeight('layout');
     const webViewRef = props.terminalRef as React.MutableRefObject<XtermWebViewSurfaceHandle | null>;
     const byteStreamFeatureEnabled = useFeatureEnabled('terminal.transport.byteStream');
     const nativeFeatureEnabled = useFeatureEnabled('terminal.renderer.native');

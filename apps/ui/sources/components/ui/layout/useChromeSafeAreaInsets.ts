@@ -178,14 +178,51 @@ function resolveNativeSafeAreaInsets(
     return fallback;
 }
 
-function useWebChromeSafeAreaInsets(): EdgeInsets {
-    const insets = safeAreaContext.useSafeAreaInsets();
+const AppShellInsetsContext = React.createContext<Readonly<{
+    content: EdgeInsets;
+    window: EdgeInsets;
+}> | null>(null);
+
+export function AppShellSafeAreaProvider({ windowInsets, children }: Readonly<{
+    windowInsets: EdgeInsets | null;
+    children: React.ReactNode;
+}>) {
+    const providerInsets = safeAreaContext.useSafeAreaInsets();
+    const scope = React.useMemo(() => windowInsets ? {
+        window: windowInsets,
+        content: windowInsets.left || windowInsets.right
+            ? { top: 0, bottom: 0, left: windowInsets.left, right: windowInsets.right }
+            : ZERO_INSETS,
+    } : null, [windowInsets]);
+    const { top, bottom, left, right } = providerInsets;
+    const consumed = scope !== null;
+    const contentProviderInsets = React.useMemo(() => ({
+        top: 0, bottom: 0, left, right,
+    }), [left, right]);
+
+    return React.createElement(AppShellInsetsContext.Provider, { value: scope },
+        React.createElement(safeAreaContext.SafeAreaInsetsContext.Provider, {
+            value: consumed && (top || bottom) ? contentProviderInsets : providerInsets,
+        }, children),
+    );
+}
+
+/** Window-bottom distance already reserved by the App shell. */
+export function useAppShellBottomInset(): number {
+    return React.useContext(AppShellInsetsContext)?.window.bottom ?? 0;
+}
+
+function subscribeToNoInsets(): () => void {
+    return () => {};
+}
+
+function useWebChromeSafeAreaInsets(insets: EdgeInsets, override: EdgeInsets | undefined): EdgeInsets {
     const webFallback = React.useSyncExternalStore(
-        subscribeWebSafeAreaInsets,
-        getWebSafeAreaSnapshot,
+        override ? subscribeToNoInsets : subscribeWebSafeAreaInsets,
+        override ? getZeroInsets : getWebSafeAreaSnapshot,
         getZeroInsets,
     );
-    const { top, bottom, left, right } = mergeSafeAreaInsets(insets, webFallback);
+    const { top, bottom, left, right } = override ?? mergeSafeAreaInsets(insets, webFallback);
     return React.useMemo<EdgeInsets>(
         () => (top === 0 && bottom === 0 && left === 0 && right === 0 ? ZERO_INSETS : { top, bottom, left, right }),
         [top, bottom, left, right],
@@ -201,8 +238,7 @@ function readCurrentNativeViewportKey(): string {
     }
 }
 
-function useNativeChromeSafeAreaInsets(): EdgeInsets {
-    const insets = safeAreaContext.useSafeAreaInsets();
+function useNativeChromeSafeAreaInsets(insets: EdgeInsets, override: EdgeInsets | undefined): EdgeInsets {
     const nativeFallback = React.useMemo<EdgeInsets>(() => {
         const moduleShape = safeAreaContext as unknown as {
             initialWindowMetrics?: unknown;
@@ -233,7 +269,7 @@ function useNativeChromeSafeAreaInsets(): EdgeInsets {
         const right = typeof initial.right === 'number' ? initial.right : 0;
         return top === 0 && bottom === 0 && left === 0 && right === 0 ? ZERO_INSETS : { top, bottom, left, right };
     }, []);
-    const resolved = resolveNativeSafeAreaInsets(
+    const resolved = override ?? resolveNativeSafeAreaInsets(
         insets,
         nativeFallback,
         readCurrentNativeViewportKey(),
@@ -248,9 +284,26 @@ function useNativeChromeSafeAreaInsets(): EdgeInsets {
     );
 }
 
-export function useChromeSafeAreaInsets(): EdgeInsets {
-    const insets = Platform.OS === 'web'
-        ? useWebChromeSafeAreaInsets()
-        : useNativeChromeSafeAreaInsets();
+const usePlatformSafeAreaInsets = Platform.OS === 'web' ? useWebChromeSafeAreaInsets : useNativeChromeSafeAreaInsets;
+
+function useResolvedSafeAreaInsets(providerInsets: EdgeInsets, override: EdgeInsets | undefined): EdgeInsets {
+    const insets = usePlatformSafeAreaInsets(providerInsets, override);
     return resolveDesktopWindowContext().chrome === 'destination' ? ZERO_INSETS : insets;
+}
+
+/** Safe area still to be accounted for within the current layout. */
+export function useChromeSafeAreaInsets(): EdgeInsets {
+    const scope = React.useContext(AppShellInsetsContext);
+    return useResolvedSafeAreaInsets(safeAreaContext.useSafeAreaInsets(), scope?.content);
+}
+
+/** Insets for a surface positioned in window coordinates, even when opened from inside the shell. */
+export function useWindowSafeAreaInsets(source: 'resolved' | 'provider' = 'resolved'): EdgeInsets {
+    const scope = React.useContext(AppShellInsetsContext);
+    const providerInsets = safeAreaContext.useSafeAreaInsets();
+    // Standalone native routes can opt into their own provider's metrics. Inside the shell, the
+    // window geometry remains the shell's resolved measurement, including during provider transients.
+    const preserveProvider = source === 'provider' && scope === null;
+    const resolved = useResolvedSafeAreaInsets(providerInsets, preserveProvider ? providerInsets : scope?.window);
+    return preserveProvider ? providerInsets : resolved;
 }

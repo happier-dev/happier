@@ -3,7 +3,7 @@ import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 
 
 import Animated, { FadeOut } from 'react-native-reanimated';
 
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolvePetCompanionOverlayMetrics } from '@/components/pets/render/petCompanionDisplayMetrics';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
@@ -150,7 +150,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
     const orb = props.container === 'orb';
     // An Island at rest is only the open glance's anchor: it takes no room from the page.
     const drawn = orb || presentsVoiceCallStatus(voice) || readAloud.phase !== 'idle';
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
     const composerChromeTop = useSessionCockpitComposerChromeTop();

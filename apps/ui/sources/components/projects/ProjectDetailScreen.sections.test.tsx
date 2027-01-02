@@ -255,7 +255,8 @@ vi.mock('@/components/appShell/currentUiContext/CurrentUiContextCommands', () =>
 vi.mock('@/components/navigation/mobile/chrome/pageMenuActions', () => ({
     usePublishDetailPageMenuActions: () => {},
 }));
-vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
+vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
     useChromeSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 vi.mock('@/sync/domains/state/storage', async () => {

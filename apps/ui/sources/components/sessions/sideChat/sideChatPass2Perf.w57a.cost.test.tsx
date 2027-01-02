@@ -68,7 +68,8 @@ vi.mock("@/sync/store/hooks", async (importOriginal) => {
 vi.mock("@/components/sessions/presentation/sessionComposerPresentationTargets", () => ({
     useSideChatBodyTakenOver: () => false,
 }));
-vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", () => ({
+vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
     useChromeSafeAreaInsets: () => {
         const [, setTick] = React.useState(0);
         React.useEffect(() => {

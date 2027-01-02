@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { useModalContentViewport } from '@/modal/context/ModalBoundaryContext';
@@ -129,7 +129,7 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
     const modalViewport = useModalContentViewport();
     const { width, height } = useStoryWindow();
     const story = props.format === 'story' ? resolveStoryFrameSize({ width, height }) : null;
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const reducedMotion = useReducedMotionPreference();
 
     const isPhoneSheet = story ? story.fullBleed : width <= PHONE_BREAKPOINT;

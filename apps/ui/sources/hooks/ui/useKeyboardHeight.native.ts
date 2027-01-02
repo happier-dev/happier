@@ -2,6 +2,9 @@ import { Platform } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAppShellBottomInset } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
+
 /**
  * Passive settled keyboard-height signal for chrome visibility and non-frame-critical layout.
  *
@@ -30,8 +33,9 @@ export function useKeyboardOpen(): boolean {
         : Boolean(selected?.isVisible && selected.height > 0);
 }
 
-export function useKeyboardHeight(): number {
+export function useKeyboardHeight(relativeTo: 'window' | 'layout' = 'window'): number {
     const safeArea = useSafeAreaInsets();
+    const shellBottomInset = useAppShellBottomInset();
     const selected = useKeyboardState(selectVisibleKeyboardHeight) as
         | number
         | Readonly<{ isVisible: boolean; height: number }>;
@@ -43,6 +47,7 @@ export function useKeyboardHeight(): number {
 
     // `react-native-keyboard-controller`'s `height` includes the bottom inset on iOS.
     // Android edge-to-edge keyboard height does not include it, so subtracting would under-report.
-    const deduction = Platform.OS === 'ios' ? safeArea.bottom : 0;
-    return Math.max(0, visibleHeight - deduction);
+    const nativeDeduction = Platform.OS === 'ios' && shellBottomInset === 0 ? safeArea.bottom : 0;
+    const layoutDeduction = relativeTo === 'layout' ? shellBottomInset : 0;
+    return resolveKeyboardHeightWithinScaffold(visibleHeight, nativeDeduction + layoutDeduction);
 }

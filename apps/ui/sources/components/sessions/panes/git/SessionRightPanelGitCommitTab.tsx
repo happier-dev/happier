@@ -201,7 +201,7 @@ function resolveRepositoryName(rootPath: string | null | undefined): string | nu
 export const SessionRightPanelGitCommitTab = React.memo((props: SessionRightPanelGitCommitTabProps) => {
     const materialColor = useHappierMaterialColorResolver();
     const showCommitComposer = props.showCommitComposer !== false;
-    const keyboardBottomInset = useKeyboardHeight();
+    const keyboardBottomInset = useKeyboardHeight('layout');
     // Lab G1: the commit card names where it commits ("Commit to v0.3") and sums what is selected.
     const commitBranch = props.scmStatusFiles && !props.scmStatusFiles.detached ? props.scmStatusFiles.branch : null;
     const commitActionLabel = commitBranch

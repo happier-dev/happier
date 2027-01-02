@@ -120,8 +120,9 @@ vi.mock("@/utils/platform/responsive", async (importOriginal) => {
     };
 });
 
-vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", () => {
+vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", async (importOriginal) => {
     return {
+        ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
         useChromeSafeAreaInsets: () => React.useSyncExternalStore(
             (listener) => {
                 state.insetsListeners.add(listener);

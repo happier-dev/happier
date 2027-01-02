@@ -56,7 +56,8 @@ vi.mock("@/sync/store/hooks", () => {
 vi.mock("@/components/sessions/presentation/sessionComposerPresentationTargets", () => ({
     useSideChatBodyTakenOver: () => false,
 }));
-vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", () => ({
+vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
     useChromeSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 vi.mock("@/components/workspaceCockpit/session/SessionCockpitChromeRegistry", async importOriginal => ({

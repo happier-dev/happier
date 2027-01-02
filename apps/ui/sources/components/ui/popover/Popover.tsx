@@ -59,7 +59,7 @@ import {
 import { HappierControlsInTabOrderContext, resolveHappierPopoverPlacement } from '@happier-dev/plugin-ui/presentation';
 import { resolvePopoverSideMaxHeight } from './resolvePopoverHeightStyle';
 import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useAppShellBottomInset, useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { ModalCardFrame, resolveSheetEndInset } from '@/modal/components/card/ModalCardFrame';
 import { SHEET_GRABBER_ZONE_PX } from '@/modal/components/card/sheetDragDismiss';
@@ -639,7 +639,7 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     const overlayPortal = layerOverlayPortal ?? nearestOverlayPortal;
     const portalId = React.useId();
     const { width: windowWidth, height: windowHeight } = usePresentationWindowDimensions();
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const reportHeight = props.open ? props.onSheetHeightChange : undefined;
     React.useLayoutEffect(() => {
         if (reportHeight) return () => reportHeight(0);
@@ -1284,7 +1284,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     // treats it like the keyboard: as the bottom of the usable viewport (NATIVE-SWEEP L12: View options over the bar).
     const bottomChromeClearance = useSessionCockpitPageBottomClearance();
     // The status bar above a native screen: no popover runs under it (owner 19:16 item 01).
-    const safeAreaTop = useChromeSafeAreaInsets().top;
+    const safeAreaTop = useWindowSafeAreaInsets().top;
+    const safeAreaBottom = useAppShellBottomInset();
 
     const recompute = React.useCallback(async () => {
         if (!open) {
@@ -1540,11 +1541,6 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             const chromeOcclusion = anchorBottom > boundaryBottom - bottomChromeClearance
                 ? Math.max(0, boundaryBottom - anchorBottom)
                 : bottomChromeClearance;
-            const bottomOcclusion = Math.max(keyboardHeight, chromeOcclusion);
-            const unoccludedBoundary: WindowRect = {
-                ...boundaryRectBase,
-                height: Math.max(0, boundaryRectBase.height - bottomOcclusion),
-            };
             // A native portal root can reach past the screen (a paged pane's row of pages, a pane sliding away) and
             // under the status bar: the popover stays on the part the screen shows, below the top safe area. A phone
             // panel spans its boundary from the boundary's edge, so a root edge off the screen placed it out of
@@ -1560,13 +1556,23 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             }
             const boundaryRect: WindowRect = (() => {
                 const screenOrigin = portalRootNode ? portalRootWindowRect : { x: 0, y: 0 };
+                // A pane boundary may already end above the system bar. With a window origin,
+                // intersect it with the keyboard and bar bounds instead of deducting them from the pane.
+                const hasShellBottom = screenOrigin !== null && safeAreaBottom > 0;
+                const bottomOcclusion = hasShellBottom ? chromeOcclusion : Math.max(keyboardHeight, chromeOcclusion);
+                const unoccludedBoundary: WindowRect = {
+                    ...boundaryRectBase,
+                    height: Math.max(0, boundaryRectBase.height - bottomOcclusion),
+                };
                 if (!screenOrigin) return unoccludedBoundary;
                 const screenTop = safeAreaTop - screenOrigin.y;
                 const screenLeft = -screenOrigin.x;
+                const screenBottom = windowHeight - screenOrigin.y
+                    - (hasShellBottom ? Math.max(safeAreaBottom, keyboardHeight) : 0);
                 const left = Math.max(unoccludedBoundary.x, screenLeft);
                 const top = Math.max(unoccludedBoundary.y, screenTop);
                 const right = Math.min(unoccludedBoundary.x + unoccludedBoundary.width, screenLeft + windowWidth);
-                const bottom = Math.min(unoccludedBoundary.y + unoccludedBoundary.height, screenTop - safeAreaTop + windowHeight);
+                const bottom = Math.min(unoccludedBoundary.y + unoccludedBoundary.height, screenBottom);
                 return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
             })();
 
@@ -1786,7 +1792,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         } else {
             scheduleFrame(() => { void measureWithRetries(0); });
         }
-    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, facingPaneRef, gap, keyboardBottomInsetProp, maxHeightCap, maxHeightCapProp, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
+    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, facingPaneRef, gap, keyboardBottomInsetProp, maxHeightCap, maxHeightCapProp, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaBottom, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
 
     React.useLayoutEffect(() => {
         // Closing goes through it too: the next opening starts without a remembered place.

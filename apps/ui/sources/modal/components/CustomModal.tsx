@@ -20,7 +20,7 @@ import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPrefer
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { areChromeConfigsEqual, mergeChromeConfig, resolveCustomModalPresentation } from './customModalChrome';
 import { ModalCommands } from './ModalCommands';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
@@ -68,7 +68,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
         if (!stepBack?.disabled) stepBack?.onPress();
     });
     const onBack = stepBack ? goBack : undefined;
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const accessibilityLabel = config.accessibilityLabel
         ?? (typeof effectiveChrome?.title === 'string' ? effectiveChrome.title : undefined);
 

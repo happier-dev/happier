@@ -83,6 +83,38 @@ describe('the open glance and its container', () => {
     vi.restoreAllMocks();
   });
 
+  it('rests above the system bar when the shell around it already reserves that bar', async () => {
+    const platform = native.Platform.OS;
+    native.Platform.OS = 'web';
+    try {
+      const { AppShellSafeAreaProvider } = await import('@/components/ui/layout/useChromeSafeAreaInsets');
+      getStorage().setState(state => ({
+        settings: {
+          ...state.settings, experiments: true,
+          featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true },
+          voice: voiceSettingsParse({ providerId: 'local_conversation' }),
+        },
+        localSettings: { ...state.localSettings, voicePresenceContainer: 'orb' },
+      }));
+      const restingTop = async (windowInsets: Readonly<{ top: number; bottom: number; left: number; right: number }> | null) => {
+        screen = await renderScreen(<SessionCockpitChromeRegistryProvider><AppShellSafeAreaProvider windowInsets={windowInsets}>
+          <VoicePresenceAppShellMount /></AppShellSafeAreaProvider></SessionCockpitChromeRegistryProvider>);
+        await act(async () => {
+          screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
+        });
+        const [, , { transform }] = screen.findByTestId('voice-presence-float-body')!.props.style;
+        await screen.unmount();
+        screen = null;
+        return transform.find((step: object) => 'translateY' in step).translateY;
+      };
+      // The float is portalled over the whole window, outside the shell's own padding.
+      const plain = await restingTop(null);
+      expect(await restingTop({ top: 24, bottom: 60, left: 0, right: 0 })).toBe(plain - 60);
+    } finally {
+      native.Platform.OS = platform;
+    }
+  });
+
   it.each(['island', 'orb'] as const)('removes the yielded web %s controls from keyboard navigation until Glance closes', async (container) => {
     const platform = native.Platform.OS;
     native.Platform.OS = 'web';
@@ -276,7 +308,7 @@ describe('the open glance and its container', () => {
       await act(async () => {
         screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
       });
-      const frame = screen.findByTestId('voice-presence-float-body')!.props.style[0];
+      const frame = screen.findByTestId('voice-presence-float-body')!.props.style;
       await act(async () => {
         screen!.findByTestId('voice-presence-float-body')!.props.onLayout({ nativeEvent: { layout: { width: frame.width, height: frame.height } } });
       });
@@ -352,7 +384,7 @@ describe('the open glance and its container', () => {
     await act(async () => {
       screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
     });
-    const frame = screen.findByTestId('voice-presence-float-body')!.props.style[0];
+    const frame = screen.findByTestId('voice-presence-float-body')!.props.style;
     await act(async () => {
       screen!.findByTestId('voice-presence-float-body')!.props.onLayout({ nativeEvent: { layout: { width: frame.width, height: frame.height } } });
     });

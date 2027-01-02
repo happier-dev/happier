@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect } from 'react';
 import { View, Pressable, Animated, Platform, ScrollView, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAwareModalFrame } from '@/components/ui/keyboardAvoidance';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover';
 import { PopoverScrollSourceProvider } from '@/components/ui/popover/PopoverScrollSource';
 import { requireRadixDismissableLayer, requireRadixFocusScope } from '@/utils/web/radixCjs';
@@ -157,7 +157,7 @@ export function BaseModal({
         </PopoverScrollSourceProvider>
     );
     const scrimFrost = useFloatingScrimFrost();
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const [nativeViewportSize, setNativeViewportSize] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
     const onNativeViewportLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;

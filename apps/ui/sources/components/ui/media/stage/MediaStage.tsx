@@ -19,7 +19,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import {
@@ -535,7 +535,7 @@ function StagePhoneAnnotateDock(props: Readonly<{
   onRoom: (room: number) => void;
 }>) {
   const { theme } = useUnistyles();
-  const insets = useChromeSafeAreaInsets();
+  const insets = useWindowSafeAreaInsets();
   const keyboardHeight = useKeyboardHeight();
   const bottom = Math.max(insets.bottom, keyboardHeight) + theme.space.s16;
   const { onRoom } = props;
@@ -793,7 +793,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   const { theme } = useUnistyles();
   const gallery = useMediaStageGallery(props.items, props.initialIndex);
   const window = usePresentationWindowDimensions();
-  const insets = useChromeSafeAreaInsets();
+  const insets = useWindowSafeAreaInsets();
   const phone = useDeviceType() === 'phone';
   const reducedMotion = useReducedMotionPreference();
   const [phase, setPhase] = React.useState<Phase>('opening');
@@ -1151,7 +1151,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   const immersiveControl = !phone && isPicture(item);
 
 
-  const topInset = phone ? insets.top + theme.space.s6 : theme.space.s12;
+  const topInset = insets.top + (phone ? theme.space.s6 : theme.space.s12);
 
   // The stage's capsules and strip float over the pictures and pages it shows (arbitrary pixels), so the glass
   // takes the live-picture coat there: a white page under dark ink stays readable at the default.
@@ -1407,7 +1407,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
           <Animated.View
             entering={FadeIn.duration(motionTokens.overlay.panel.enterMs)}
             exiting={FadeOut.duration(reducedMotion ? motionTokens.overlay.panel.reducedMotionFadeMs : motionTokens.overlay.panel.exitMs)}
-            style={[stageStyles.stripDock, { bottom: phone ? insets.bottom + theme.space.s24 + TOP_BAR_HEIGHT + theme.space.s12 : theme.space.s16 }]}
+            style={[stageStyles.stripDock, { bottom: insets.bottom + (phone ? theme.space.s24 + TOP_BAR_HEIGHT + theme.space.s12 : theme.space.s16) }]}
             pointerEvents="box-none"
           >
             {phone ? (
@@ -1427,7 +1427,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
           </Animated.View>
         ) : null}
         {annotation && !phone ? (
-          <View style={[stageStyles.stripDock, { bottom: theme.space.s16 }]} pointerEvents="box-none">
+          <View style={[stageStyles.stripDock, { bottom: insets.bottom + theme.space.s16 }]} pointerEvents="box-none">
             <AnnotatorCaptionSlot annotator={annotation.annotator} surface="glass">
               <StageAnnotateCaption
                 title={item.title}

@@ -22,6 +22,8 @@ import { GlassRuntimeEnvironmentProvider } from '@/components/ui/glass/glassRunt
 import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMaterialSettings';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { StyleSheet, View } from 'react-native';
+import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 function ChromeLifetimeProbe() {
@@ -52,6 +54,34 @@ function alphaAt(leaf: ReactTestInstance, doc: Document) {
 }
 
 describe('real shell material planes', () => {
+    it('reserves the installed web App’s CSS safe area once', async () => {
+        const rawInsets = { top: 0, bottom: 0, left: 0, right: 0 };
+        const realComputedStyle = globalThis.getComputedStyle;
+        const computedStyle = vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((element, pseudo) => {
+            if (element instanceof HTMLElement && element.style.paddingTop === 'var(--happier-safe-area-top)') {
+                return { ...realComputedStyle(element, pseudo), paddingTop: '24px', paddingBottom: '60px', paddingLeft: '8px', paddingRight: '12px' };
+            }
+            return realComputedStyle(element, pseudo);
+        });
+        function Probe() {
+            return React.createElement('CssSafeAreaProbe', { chrome: useChromeSafeAreaInsets(), direct: useSafeAreaInsets() });
+        }
+        try {
+            const screen = await renderScreen(<SafeAreaInsetsContext.Provider value={rawInsets}>
+                <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={320}
+                    titleStrip={null} rail={null} column={null} peek={null}><Probe /></AppShellMaterialFrame>
+            </SafeAreaInsetsContext.Provider>);
+            try {
+                const frame = screen.findHostByTestId('desktop-main-content-drag-surface')!;
+                expect.soft(StyleSheet.flatten(frame.props.style)).toMatchObject({ paddingTop: 24, paddingBottom: 60 });
+                expect(screen.root.findByType('CssSafeAreaProbe').props).toMatchObject({
+                    chrome: { top: 0, bottom: 0, left: 8, right: 12 },
+                    direct: rawInsets,
+                });
+            } finally { await screen.unmount(); }
+        } finally { computedStyle.mockRestore(); }
+    });
+
     it('parks the document chrome without replacing its lifetime when the phone hides it', async () => {
         const frame = (wide: boolean) => <AppShellMaterialFrame showChrome={wide} dragEnabled={false}
             leftOffsetPx={0} sidebarWidth={320} titleStrip={<ChromeLifetimeProbe />} rail={null} column={null} peek={null}>

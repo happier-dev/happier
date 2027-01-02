@@ -5,7 +5,7 @@ import { useSessionCockpitComposerBottomChromeHeight } from '@/components/worksp
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useAppShellBottomInset, useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useKeyboardDismissOnTap } from './useKeyboardDismissOnTap';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
@@ -23,6 +23,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
     const safeArea = useChromeSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const bottomChromeHeight = useSessionCockpitComposerBottomChromeHeight();
+    const shellBottomInset = useAppShellBottomInset();
     const keyboardDismissOnTapHandlers = useKeyboardDismissOnTap();
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
@@ -41,7 +42,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
             mode="session"
             contentTestID="agent-content-scroll-region"
             composerTestID="agent-content-input-footer"
-            layoutBottomInset={bottomChromeHeight}
+            layoutBottomInset={shellBottomInset + bottomChromeHeight}
             safeAreaBottom={safeArea.bottom}
             headerHeight={headerHeight}
             contentProps={keyboardDismissOnTapHandlers}

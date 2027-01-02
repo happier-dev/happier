@@ -378,7 +378,8 @@ vi.doUnmock('@/sync/domains/state/storage');
 
 vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
-vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
+vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
     useChromeSafeAreaInsets: () => chromeSafeAreaInsetsState.value,
 }));
 

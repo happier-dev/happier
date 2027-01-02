@@ -2,7 +2,7 @@ import { useHeaderHeight } from '@/utils/platform/responsive';
 import type { EmbeddedComposerKeyboardLayout } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
 import { useSessionCockpitComposerBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useAppShellBottomInset, useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import * as React from 'react';
 import { View } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
@@ -24,6 +24,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
     const safeArea = useChromeSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const bottomChromeHeight = useSessionCockpitComposerBottomChromeHeight();
+    const shellBottomInset = useAppShellBottomInset();
     const keyboardDismissOnTapHandlers = useKeyboardDismissOnTap();
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
@@ -37,7 +38,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
             mode="session"
             contentTestID="agent-content-scroll-region"
             composerTestID="agent-content-input-footer"
-            layoutBottomInset={bottomChromeHeight}
+            layoutBottomInset={shellBottomInset + bottomChromeHeight}
             safeAreaBottom={safeArea.bottom}
             headerHeight={headerHeight}
             contentProps={keyboardDismissOnTapHandlers}

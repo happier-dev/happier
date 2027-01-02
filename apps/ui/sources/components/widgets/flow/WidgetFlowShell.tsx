@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { slideTransitionTokens } from '@/components/ui/motion/slideTransitionTokens';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -122,7 +122,7 @@ export function WidgetSheetShell(props: Readonly<{
     testID: string;
     children: React.ReactNode;
 }>): React.ReactElement | null {
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const { height: windowHeight } = useWindowDimensions();
     const layerPortal = useLayerOverlayPortal();
     const nearestPortal = useOverlayPortal();

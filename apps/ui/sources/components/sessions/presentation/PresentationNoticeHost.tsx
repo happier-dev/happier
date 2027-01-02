@@ -22,7 +22,7 @@ import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 import { useAppShellContentPane } from '@/components/navigation/shell/appShellContentPane';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
@@ -169,7 +169,7 @@ function PositionedNoticeStack(props: StackProps) {
     const { theme } = useUnistyles();
     const column = useAppShellColumn();
     const pane = useAppShellContentPane();
-    const safeArea = useChromeSafeAreaInsets();
+    const safeArea = useWindowSafeAreaInsets();
     const web = Platform.OS === 'web';
     const desktopPane = web && column.present ? pane : null;
     // A notice docks at the bottom of the window in every case, so it never covers a page's identity, and it floats above
@@ -262,9 +262,7 @@ function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; w
     const { dockExtent, footerExtent, transcriptRoom } = props;
     const reportTranscriptRoom = useReportSessionCockpitTranscriptBottomClearance(true);
     React.useLayoutEffect(() => { reportTranscriptRoom(transcriptRoom); }, [reportTranscriptRoom, transcriptRoom]);
-    // A page's list ends above the page's own bar, so it only keeps what reaches past that bar.
-    const pageRoom = Math.max(0, dockExtent - footerExtent);
-    React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(pageRoom); }, [pageRoom]);
+    React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(dockExtent, footerExtent); }, [dockExtent, footerExtent]);
     React.useLayoutEffect(() => () => publishPresentationNoticeDockExtent(0), []);
     // Once it has left, a waiting notice is not in the page at all; its measured height stays above.
     const { present } = useNoticePresence(props.visible);

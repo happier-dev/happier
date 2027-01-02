@@ -14,7 +14,7 @@ import { APP_SHELL_CONTENT_SHEET_TEST_ID } from './desktopChrome/desktopChromeMe
  * keyboard walk (`isHappierFocusVisible`): focus a webview or script places on it at launch stays hidden.
  * Shown, it stands at the top centre, clear of the window controls every desktop host draws at a corner.
  */
-export function AppShellSkipLink() {
+export function AppShellSkipLink({ topInset = 0 }: Readonly<{ topInset?: number }>) {
     const { theme } = useUnistyles();
     const [focused, setFocused] = React.useState(false);
     if (Platform.OS !== 'web') return null;
@@ -26,7 +26,7 @@ export function AppShellSkipLink() {
         }}
         style={focused ? {
             position: 'absolute',
-            top: theme.space.s8,
+            top: topInset + theme.space.s8,
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 4,

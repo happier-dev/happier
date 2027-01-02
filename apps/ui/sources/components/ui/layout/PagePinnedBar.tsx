@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { FloatingChromeClearedFrame } from './FloatingChromeClearedFrame';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useAppShellBottomInset, useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { FloatingChromeClearanceReservedContext, useFloatingChromeClearanceReservation } from '@/components/ui/layout/useFloatingChromeClearance';
 import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar, usePageBarOnScreen } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
@@ -57,7 +57,8 @@ export function PagePinnedBar({ appearance, edge, ...props }: PagePinnedBarProps
 function useReportPageBarReach(shown: boolean, belowPx: number) {
     const onScreen = usePageBarOnScreen(shown);
     const behindDialog = React.useContext(VisibleModalIdContext) !== null;
-    return useBottomFooterReport(onScreen && !behindDialog ? belowPx : null);
+    const shellBottomInset = useAppShellBottomInset();
+    return useBottomFooterReport(onScreen && !behindDialog ? belowPx + shellBottomInset : null);
 }
 
 function EmbeddedPinnedBar(props: Omit<PagePinnedBarProps, 'appearance' | 'edge'>) {

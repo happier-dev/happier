@@ -51,7 +51,8 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
-vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
+vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/layout/useChromeSafeAreaInsets')>(),
     useChromeSafeAreaInsets: () => ({ top: 0, bottom: safeAreaState.bottom, left: 0, right: 0 }),
 }));
 

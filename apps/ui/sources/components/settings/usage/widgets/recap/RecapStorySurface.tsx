@@ -10,7 +10,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-na
 import { StorySheetFrame, useStoryFrameSize } from '@/components/ui/storyDeck/StorySheetFrame';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -230,7 +230,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
     const { theme } = useUnistyles();
     const motion = useMotionPreferences();
     const size = useStoryFrameSize();
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const [index, setIndex] = React.useState(0);
     // The disclosure owns its open state; its height tells the frame to give the rows the whole body.
     const [valuesOpen, setValuesOpen] = React.useState(false);

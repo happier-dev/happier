@@ -5,7 +5,7 @@ import Animated from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useWheelZoom } from '@/components/ui/media/zoom/useWheelZoom';
 import { useZoomableViewport } from '@/components/ui/media/zoom/useZoomableViewport';
 import { Text } from '@/components/ui/text/Text';
@@ -23,7 +23,7 @@ export type MermaidViewerDiagram = Readonly<{
 const EMPTY_SIZE = { width: 0, height: 0 };
 
 export function MermaidViewerModal({ diagram, onClose }: CustomModalInjectedProps & Readonly<{ diagram: MermaidViewerDiagram }>) {
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const [viewport, setViewport] = React.useState<MermaidDiagramSize>(EMPTY_SIZE);
     const viewportRef = React.useRef<View>(null);
     const onLayout = React.useCallback(({ nativeEvent: { layout: { width, height } } }: LayoutChangeEvent) => {

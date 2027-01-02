@@ -92,12 +92,15 @@ export function readPresentationNotices(): readonly PresentationNotice[] {
 // How far the docked notices reach up from the window's bottom edge (0 while none shows). The host publishes it and the
 // page scroller reserves it, so a page's last content can scroll clear of the dock.
 let dockExtentPx = 0;
+let dockFooterExtentPx = 0;
 const dockListeners = new Set<() => void>();
 
-export function publishPresentationNoticeDockExtent(extentPx: number): void {
-    const next = Math.max(0, Math.ceil(extentPx));
-    if (next === dockExtentPx) return;
+export function publishPresentationNoticeDockExtent(extentPx: number, footerExtentPx = 0): void {
+    const next = Math.max(0, extentPx);
+    const footer = next > 0 ? footerExtentPx : 0;
+    if (next === dockExtentPx && footer === dockFooterExtentPx) return;
     dockExtentPx = next;
+    dockFooterExtentPx = footer;
     for (const listener of dockListeners) listener();
 }
 
@@ -108,10 +111,10 @@ function subscribeDockExtent(listener: () => void): () => void {
     };
 }
 
-const readDockExtent = () => dockExtentPx;
-
-export function usePresentationNoticeDockExtent(): number {
-    return useSyncExternalStore(subscribeDockExtent, readDockExtent, readDockExtent);
+export function usePresentationNoticeDockExtent(shellBottomInset: number): number {
+    // The list already ends above the shell strip, and above its own footer when one is present.
+    const readPageRoom = () => Math.max(0, Math.ceil(dockExtentPx - Math.max(shellBottomInset, dockFooterExtentPx)));
+    return useSyncExternalStore(subscribeDockExtent, readPageRoom, readPageRoom);
 }
 
 export function subscribePresentationNotices(listener: () => void): () => void {

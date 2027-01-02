@@ -26,6 +26,7 @@ import {
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
+import { useAppShellBottomInset } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PopoverScrollSourceProvider } from '@/components/ui/popover';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
@@ -260,7 +261,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
   // A card floating over the page (the docked New session composer) or the docked notices cover its bottom from the
   // page's own edge, bar included, so a page clears whichever reaches higher. A navigation column, a dialog or a menu's list is never under it.
-  const noticeDock = usePresentationNoticeDockExtent();
+  const noticeDock = usePresentationNoticeDockExtent(useAppShellBottomInset());
   const underFloatingCards = presentation === 'page' && !onNavigationPlane && !isInsideModalBoundary;
   const bottomChromeHeight = underFloatingCards ? Math.max(chromeClearance, floatingCover, noticeDock) : chromeClearance;
   const bottomRoom = useHeldBottomRoom(underFloatingCards ? Math.max(bottomChromeHeight, floatingReach) : bottomChromeHeight);

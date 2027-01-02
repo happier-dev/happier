@@ -10,7 +10,7 @@ import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidan
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useHeaderHeight } from '@/utils/platform/responsive';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useAppShellBottomInset, useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { DESKTOP_MAIN_CONTENT_DRAG_HEIGHT_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { SUBMENU_POPOVER_GAP_PX } from '@/components/ui/forms/dropdown/useSubmenuHoverIntent';
 import { AgentInputActionMenuSubmenuContext } from './agentInputActionMenuSubmenu';
@@ -103,7 +103,8 @@ export function useAgentInputPopoverLayout(input: Readonly<{
     const submenu = React.useContext(AgentInputActionMenuSubmenuContext) !== null;
     const retainedNativeKeyboardHeightRef = React.useRef(0);
     const { height: windowHeight, width: windowWidth } = useWindowDimensions();
-    const safeAreaTop = useChromeSafeAreaInsets().top;
+    const safeAreaTop = useWindowSafeAreaInsets().top;
+    const shellBottomInset = useAppShellBottomInset();
     const headerHeight = useHeaderHeight();
     const phone = isMobileLayoutWidth(windowWidth);
     const normalizedKeyboardHeight = Number.isFinite(keyboardHeight)
@@ -141,7 +142,7 @@ export function useAgentInputPopoverLayout(input: Readonly<{
             : normalizedKeyboardHeight > 0
                 ? normalizedKeyboardHeight
                 : composerKeyboardHeight > 0
-                    ? composerKeyboardHeight
+                    ? composerKeyboardHeight + shellBottomInset
                     : input.open
                         ? retainedNativeKeyboardHeightRef.current
                         : 0;

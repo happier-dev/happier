@@ -22,6 +22,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { HorizontalSafeAreaProvider, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { resolveSidebarInsetSplit } from '@/components/navigation/safeArea/horizontalSafeAreaGeometry';
+import { AppShellSafeAreaProvider, useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { AppShellSkipLink } from './AppShellSkipLink';
 
 /**
@@ -76,6 +77,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         flex: 1,
         position: 'relative',
+    },
+    systemBarPlane: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
     },
     body: {
         flexDirection: 'row',
@@ -242,6 +248,10 @@ export function AppShellMaterialFrame(props: Readonly<{
     const columnShown = props.column ? props.columnShown ?? true : false;
     const horizontalArea = useHorizontalSafeArea();
     const titlePadding = useHorizontalSafeAreaContentPadding();
+    const windowInsets = useWindowSafeAreaInsets();
+    const topBar = props.showChrome ? Math.max(0, windowInsets.top) : 0;
+    const bottomBar = props.showChrome ? Math.max(0, windowInsets.bottom) : 0;
+    const reservesSystemBars = topBar > 0 || bottomBar > 0;
     // The rail owns the leading window edge even while its neighbouring column is collapsed.
     const insetSplit = resolveSidebarInsetSplit(horizontalArea, { sidebarShown: Boolean(props.rail) });
     const { theme } = useUnistyles();
@@ -297,13 +307,18 @@ export function AppShellMaterialFrame(props: Readonly<{
     // react-native-web transition style keys; React Native's ViewStyle does not declare them.
     } as unknown as ViewStyle : null;
     return <RightPanelPlacementAvailabilityContext.Provider value={webChrome}>
+    <AppShellSafeAreaProvider windowInsets={reservesSystemBars ? windowInsets : null}>
     <DesktopMainContentDragSurface enabled={props.dragEnabled} leftOffsetPx={props.leftOffsetPx}
-        style={styles.root}>
+        style={reservesSystemBars ? [styles.root, { paddingTop: topBar, paddingBottom: bottomBar }] : styles.root}>
         {/* A skip link only where chrome stands before the page; the signed-out Welcome has nothing to skip. */}
-        {props.titleStrip || props.rail || props.column ? <AppShellSkipLink /> : null}
+        {props.titleStrip || props.rail || props.column ? <AppShellSkipLink topInset={topBar} /> : null}
         {/* The atmosphere's picture lies under every plane; route changes only change the content coat. */}
         <AtmosphereLayer sheetRadius={CONTENT_SHEET_RADIUS_PX} chrome={props.showChrome}
             resizing={props.columnResizeState?.dragging === true} />
+        {topBar > 0 ? <AppShellMaterialPlane {...chromeCoat} pointerEvents="none"
+            style={[styles.systemBarPlane, { top: 0, height: topBar }]} /> : null}
+        {bottomBar > 0 ? <AppShellMaterialPlane {...chromeCoat} pointerEvents="none"
+            style={[styles.systemBarPlane, { bottom: 0, height: bottomBar }]} /> : null}
         {props.titleStrip ? <AppShellMaterialPlane group="chrome" color={theme.colors.background.canvas} translucentColor={theme.colors.surface.selected} style={styles.chromePlane}>
             <RetainedPanelSurface isActive={props.showChrome}>
                 <View style={titlePadding} {...WEB_BANNER_LANDMARK}><AppShellTitleMoreHostProvider value={attachTitleMoreHost}>{props.titleStrip}</AppShellTitleMoreHostProvider></View>
@@ -367,5 +382,6 @@ export function AppShellMaterialFrame(props: Readonly<{
             </View> : null}
         </View>
     </DesktopMainContentDragSurface>
+    </AppShellSafeAreaProvider>
     </RightPanelPlacementAvailabilityContext.Provider>;
 }

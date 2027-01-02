@@ -17,7 +17,7 @@ import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -88,10 +88,10 @@ export function CommentWalk(props: CommentWalkProps): React.ReactElement | null 
 
 /** The page the walk stands on, over the one it was opened from. */
 function WalkStage(props: Readonly<{ children?: React.ReactNode }>) {
-    const insets = useChromeSafeAreaInsets();
+    const insets = useWindowSafeAreaInsets();
     const phone = useDeviceType() === 'phone';
     return <NavigationTitleChromeProvider showsTitle={false}>
-        <View style={[styles.stage, phone ? styles.phoneStage : null, { paddingTop: insets.top }]}>{props.children}</View>
+        <View style={[styles.stage, phone ? styles.phoneStage : null, { paddingTop: insets.top, ...(!phone && insets.bottom > 0 ? { paddingBottom: insets.bottom } : {}) }]}>{props.children}</View>
     </NavigationTitleChromeProvider>;
 }
 

@@ -73,7 +73,7 @@ const workspaceScmFileKeyExtractor = (file: Readonly<{ fullPath: string }>) => `
 export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceControlViewProps) => {
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
-    const keyboardBottomInset = useKeyboardHeight();
+    const keyboardBottomInset = useKeyboardHeight('layout');
     const copyFeedback = useHappierCopyFeedback();
     const [searchQuery, setSearchQuery] = React.useState('');
     const [requestedChangedFilesViewMode, setChangedFilesViewMode] = React.useState<ChangedFilesViewMode>('repository');

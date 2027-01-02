@@ -62,7 +62,7 @@ export function useResolveSessionCompanionPlacementForDensity(
     });
     const fontScale = useWindowFontScale();
     const insets = useSafeAreaInsets();
-    const keyboardHeightPx = useKeyboardHeight();
+    const keyboardHeightPx = useKeyboardHeight('layout');
     const cockpitBottomChromePx = useSessionCockpitBottomChromeHeight();
     const composerChromePx = useSessionCockpitComposerChromeHeight();
 

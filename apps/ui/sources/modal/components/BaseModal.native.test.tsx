@@ -68,7 +68,8 @@ vi.mock('react-native-safe-area-context', async () => {
 });
 
 // The native keyboard-controller is the system boundary; keep the modal's real keyboard policy.
-vi.mock('react-native-keyboard-controller', () => ({
+vi.mock('react-native-keyboard-controller', async (importOriginal) => ({
+    ...await importOriginal<typeof import('react-native-keyboard-controller')>(),
     KeyboardAvoidingView: (props: React.PropsWithChildren<Record<string, unknown>>) =>
         React.createElement('NativeKeyboardAvoidingView', props, props.children),
 }));

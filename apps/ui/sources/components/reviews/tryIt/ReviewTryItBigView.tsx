@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { createElementSlot, useElementSlot, useFillElementSlot, type ElementSlot } from '@/components/ui/layout/elementSlot';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useWindowSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { hideStageOrigin } from '@/components/ui/media/stage/hideStageOrigin';
 import { useRectFlip, type WindowFlightRect } from '@/components/ui/motion/rectFlight';
 import { rectFlipFrame } from '@/components/ui/motion/rectFlipGeometry';
@@ -103,7 +103,7 @@ function TryItBigView(props: TryItBigViewProps) {
   const { onLeaving, onLeft, playback, registerClose, seats } = props;
   const card = useElementSlot(props.slot);
   const actions = useElementSlot(props.actions);
-  const insets = useChromeSafeAreaInsets();
+  const insets = useWindowSafeAreaInsets();
   const phone = useDeviceType() === 'phone';
   const flip = useRectFlip({ initialProgress: 0, travelMs: GROW_MS });
   /** The picture on its way, placed where it lands. */
@@ -145,7 +145,7 @@ function TryItBigView(props: TryItBigViewProps) {
 
   const pageStyle = useAnimatedStyle(() => ({ opacity: flip.progress.value }), [flip.progress]);
   return <KeyboardShortcutContextBridge snapshot={props.keyboard}><View style={StyleSheet.absoluteFill}>
-    <Animated.View style={[StyleSheet.absoluteFill, styles.page, phone ? null : { paddingTop: insets.top }, pageStyle]}>
+    <Animated.View style={[StyleSheet.absoluteFill, styles.page, phone ? null : { paddingTop: insets.top, ...(insets.bottom > 0 ? { paddingBottom: insets.bottom } : {}) }, pageStyle]}>
       {phone ? <View style={StyleSheet.absoluteFill} onLayout={() => { void arrive(); }}>{card}</View> : <><View style={styles.head}>
         <IconButton variant="plain" iconName="x" testID="review-try-it:big:close" accessibilityLabel={t('common.close')} onPress={() => { void close(); }} />
         <Text variant="label" emphasis="semiBold" numberOfLines={1} accessibilityRole="header" style={styles.title}>{props.title}</Text>
