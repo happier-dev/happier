@@ -1549,6 +1549,14 @@ async function transcribeRecordedUtterance(
   return text;
 }
 
+function reportEmptyVoiceCapture(admission: LocalVoiceCaptureAdmission): void {
+  if (!isCaptureInputEnabled(admission, admission.captureAttempt)) return;
+  voiceConversationRuntimeMachine.setCaptureNotice({
+    controlSessionId: admission.captureAttempt.controlSessionId,
+    notice: createVoiceMachineError({ kind: 'provider_error', reason: 'empty_transcript' }),
+  });
+}
+
 async function deliverRecordedUtterance(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
@@ -1558,6 +1566,7 @@ async function deliverRecordedUtterance(
   handOffHeldInput?: () => Promise<boolean>,
   playbackInput?: 'stop_only' | 'submit',
   speechTurnSeq?: number,
+  speechAccepted = false,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   if (permissionResponse && await permissionResponse(text ?? '')) return;
@@ -1565,6 +1574,7 @@ async function deliverRecordedUtterance(
   if (!text) {
     transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
     await resumeNativeVoiceListening(admission, captureAttempt);
+    if (speechAccepted) reportEmptyVoiceCapture(admission);
     return;
   }
   const rearm = captureAttempt.handsFree && !handOffHeldInput
@@ -1688,7 +1698,7 @@ function beginRecordedUtterance(sessionId: string) {
       if (!canDeliver()) return;
       await deliverRecordedUtterance(admission, captureAttempt, text,
         prepareVoiceTextTurn({ sessionId, playbackController, voiceAgentSessions }),
-        permissionResponse, undefined, playbackInput, speechTurnSeq);
+        permissionResponse, undefined, playbackInput, speechTurnSeq, previewResult === 'confirmed');
     })().finally(() => {
       if (inFlight === operation) inFlight = null;
     });
@@ -1820,12 +1830,7 @@ async function stopSttAndSend(
       transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
       await resumeNativeVoiceListening(admission, captureAttempt);
     }
-    if (endpointDecision.reason === 'empty_transcript' && isCaptureInputEnabled(admission, admission.captureAttempt)) {
-      voiceConversationRuntimeMachine.setCaptureNotice({
-        controlSessionId: sessionId,
-        notice: createVoiceMachineError({ kind: 'provider_error', reason: endpointDecision.reason }),
-      });
-    }
+    if (endpointDecision.reason === 'empty_transcript') reportEmptyVoiceCapture(admission);
     return;
   }
 

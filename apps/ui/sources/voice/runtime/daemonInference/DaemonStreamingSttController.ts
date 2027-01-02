@@ -236,9 +236,11 @@ export function createDaemonStreamingSttController(
             switch (event.type) {
                 case 'partial': {
                     const interimText = event.text.trim();
-                    if (interimText) handle.transcript.interimText = interimText;
-                    const text = withCommittedPrefix(handle, interimText);
-                    if (text.length > 0) {
+                    const text = interimText
+                        ? withCommittedPrefix(handle, [handle.transcript.finalText, interimText].filter(Boolean).join(' '))
+                        : '';
+                    if (interimText) {
+                        handle.transcript.interimText = interimText;
                         sink.onPartial(text);
                     }
                     if (event.isEndpoint) {
@@ -252,9 +254,10 @@ export function createDaemonStreamingSttController(
                     // An endpoint closes the current interim. Its transcript commits a new segment.
                     const finalText = [handle.transcript.finalText, segment].filter(Boolean).join(' ');
                     handle.transcript = { finalText };
-                    if (segment) sink.onFinal(withCommittedPrefix(handle, finalText));
+                    const text = segment ? withCommittedPrefix(handle, finalText) : '';
+                    if (text) sink.onFinal(text);
                     sink.onEndpoint(mapEndpointReason(event.reason));
-                    signalEndpoint(handle, segment ? withCommittedPrefix(handle, segment) : '');
+                    signalEndpoint(handle, text);
                     break;
                 }
                 case 'final': {

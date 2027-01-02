@@ -1050,7 +1050,7 @@ describe('createLocalVoiceCaptureOwner', () => {
         const rejected = createDeferred<void>();
         const accepted = createDeferred<void>();
         let inFlight = true;
-        const submitted: string[] = [];
+        const admitted: string[] = [];
         let owner!: ReturnType<typeof createLocalVoiceCaptureOwner>;
         const onEndpointSignal = vi.fn((signal: TurnEndpointSignal) => {
             const decision = owner.resolveEndpointSignalAction({
@@ -1061,7 +1061,7 @@ describe('createLocalVoiceCaptureOwner', () => {
                 rejected.resolve();
                 return false;
             }
-            submitted.push(signal.transcript);
+            admitted.push(signal.transcript);
             accepted.resolve();
             return true;
         });
@@ -1070,16 +1070,16 @@ describe('createLocalVoiceCaptureOwner', () => {
         boundary.events = [{ type: 'endpoint', seq: 0, transcript: 'while settling', reason: 'vad' }];
         nativeAudio.emit();
         await rejected.promise;
-        expect(submitted).toEqual([]);
+        expect(admitted).toEqual([]);
         inFlight = false;
-        boundary.finalText = 'please brief me';
-        boundary.events = [{ type: 'endpoint', seq: 1, transcript: boundary.finalText, reason: 'vad' }];
+        boundary.finalText = 'while settling please brief me';
+        boundary.events = [{ type: 'endpoint', seq: 1, transcript: 'please brief me', reason: 'vad' }];
         nativeAudio.emit();
         await accepted.promise;
         nativeAudio.emit();
         await expect(owner.stopCapture({ provider: 'local_neural', sessionId: 'control-session' }))
-            .resolves.toMatchObject({ text: 'please brief me' });
-        expect(submitted).toEqual(['please brief me']);
+            .resolves.toMatchObject({ text: boundary.finalText });
+        expect(admitted).toEqual([boundary.finalText]);
         expect(onEndpointSignal).toHaveBeenCalledTimes(2);
         expect(boundary.start).toHaveBeenCalledOnce();
         await owner.stopSession();

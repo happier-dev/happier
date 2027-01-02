@@ -319,6 +319,28 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     expect(requests('cancel')).toHaveLength(0);
   });
 
+  it.each(['partial', 'endpoint'] as const)('keeps a prior negation in a %s endpoint signal', async type => {
+    const signalReceived = createDeferred<void>();
+    const onSignal = vi.fn((signal: { transcript: string }) => {
+      if (signal.transcript !== 'do not') signalReceived.resolve();
+      return false;
+    });
+    const runtime = controller(createTurnEndpointController({ onSignal }));
+    await runtime.start(startParams());
+    chunkEvents = [{ type: 'endpoint', seq: 0, transcript: 'do not', reason: 'vad' }];
+    emitPcm();
+    await vi.waitFor(() => expect(onSignal).toHaveBeenCalledWith(expect.objectContaining({ transcript: 'do not' })));
+
+    chunkEvents = [type === 'partial'
+      ? { type, seq: 1, text: 'continue', isEndpoint: true, confidence: null }
+      : { type, seq: 1, transcript: 'continue', reason: 'vad' }];
+    finishText = 'do not continue';
+    emitPcm();
+    await signalReceived.promise;
+    await expect(runtime.stop()).resolves.toEqual({ finalText: 'do not continue' });
+    expect(onSignal).toHaveBeenLastCalledWith(expect.objectContaining({ transcript: 'do not continue' }));
+  });
+
   it('delivers and applies a queued PCM chunk released by capture drain before finishing', async () => {
     chunkEvents = [{ type: 'final', seq: 0, text: 'drained words', language: 'en', modelPackId: 'stt-pack-1' }];
     const runtime = controller();

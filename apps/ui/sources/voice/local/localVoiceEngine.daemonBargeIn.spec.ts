@@ -351,7 +351,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         }
     });
 
-    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send', 'short request', 'negation then request', 'negation in first 200 ms', 'negation with cough', 'negation with echo', '480 ms reply', '480 ms protected head', '480 ms reply ends before preview', '480 ms pause', '480 ms stop sharing', 'recorded Hold'] as const)(
+    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send', 'short request', 'empty final after confirmed speech', 'negation then request', 'negation in first 200 ms', 'negation with cough', 'negation with echo', '480 ms reply', '480 ms protected head', '480 ms reply ends before preview', '480 ms pause', '480 ms stop sharing', 'recorded Hold'] as const)(
         'handles recorded microphone input over a Local reply (%s)', async (scenario) => {
             const bargeInEnabled = scenario !== 'disabled';
             const { context } = await prepareBrowserLocalVoice(scenario !== 'manual', false, true, bargeInEnabled);
@@ -365,6 +365,7 @@ describe('browser playback interrupted by daemon recognition', () => {
             let turn: Promise<void> | undefined;
             try {
                 const transcriptions: string[] = [];
+                const emptyFinal = scenario === 'empty final after confirmed speech';
                 const shortInput = scenario === '480 ms pause' ? 'Pause' : scenario === '480 ms stop sharing' ? 'Stop sharing' : 'No';
                 const prefixScenario = scenario.startsWith('negation ');
                 const startsInEchoGuard = scenario === 'negation in first 200 ms';
@@ -404,7 +405,8 @@ describe('browser playback interrupted by daemon recognition', () => {
                             for (let offset = 44; offset < wav.length; offset += 2) {
                                 samples.add(pcm.getInt16(offset, true));
                             }
-                            const text = scenario === 'echo' ? REPLY : scenario === 'backchannel' ? 'mhm' : scenario === 'cough' ? '' : scenario === 'short request' ? 'Open my settings page.'
+                            const text = emptyFinal ? (transcriptions.length ? '' : 'Open my settings page.')
+                                : scenario === 'echo' ? REPLY : scenario === 'backchannel' ? 'mhm' : scenario === 'cough' ? '' : scenario === 'short request' ? 'Open my settings page.'
                                 : prefixScenario ? samples.has(24575)
                                     ? samples.has(8192) ? 'Do not send it' : 'send it'
                                     : samples.has(8192) ? 'Do not' : scenario === 'negation with echo' ? REPLY : ''
@@ -506,6 +508,13 @@ describe('browser playback interrupted by daemon recognition', () => {
                         await vad.hear!(sample ? 1 : 0, new Float32Array(512).fill(sample));
                         await new Promise<void>(resolve => setImmediate(resolve));
                         if (onset + elapsed < 800) expect(source.stop).not.toHaveBeenCalled();
+                        if (elapsed === 1_600 && scenario === '480 ms reply') {
+                            expect(transcriptions).toEqual(['No']);
+                            const resumed = context.sources.at(-1);
+                            expect(resumed).not.toBe(source);
+                            expect(resumed?.start.mock.calls[0]?.[1]).toBeGreaterThan(0);
+                            expect(engine.getLocalVoiceState().error).toBeNull();
+                        }
                         if (scenario === '480 ms reply ends before preview' && elapsed === 512) {
                             expect(source.stop).not.toHaveBeenCalled();
                             source.onended?.();
@@ -531,7 +540,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                     }
                     return;
                 }
-                if (scenario === 'short request') {
+                if (scenario === 'short request' || emptyFinal) {
                     for (let elapsed = 32; elapsed <= 6_016; elapsed += 32) {
                         clock.mockReturnValue(now + 1000 + elapsed);
                         context.currentTime = (1000 + elapsed) / 1000;
@@ -543,6 +552,14 @@ describe('browser playback interrupted by daemon recognition', () => {
                     expect(transcriptions[0]).toBe('Open my settings page.');
                     expect(context.sources.at(-1), 'the recognised words stop the reply').toBe(source);
                     vi.useRealTimers();
+                    if (emptyFinal) {
+                        await vi.waitFor(() => expect(engine.getLocalVoiceState()).toMatchObject({
+                            status: 'recording', error: 'empty_transcript',
+                        }));
+                        expect(transcriptions).toEqual(['Open my settings page.', '']);
+                        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                        return;
+                    }
                     await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
                     expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
                         body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
@@ -662,6 +679,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                     resumed?.onended?.();
                     await turn;
                     expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    expect(engine.getLocalVoiceState().error).toBeNull();
                     expect(transcriptions).toEqual([scenario === 'cough' ? '' : scenario === 'echo' ? REPLY : 'mhm']);
                     return;
                 }
