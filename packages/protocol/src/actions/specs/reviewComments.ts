@@ -1,3 +1,4 @@
+import { projectSessionAllowedBatchOutcome, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, type ReviewCommentActionIdV1 } from '../../reviews/comments/actions.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
@@ -124,6 +125,10 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     returnsContent: 'none',
     sideEffectClass: isRead ? 'read' : 'write', changesAccount: false,
     outputSchema: ReviewCommentActionOutputSchemasV1[actionId],
+    ...(actionId === 'reviews.comments.bulkTransition' ? {
+      sessionAllowedOutcome: sessionAllowedReceipt(ReviewCommentActionOutputSchemasV1['reviews.comments.bulkTransition'], receipt =>
+        projectSessionAllowedBatchOutcome(receipt.updated.length, receipt.failed.length)),
+    } : {}),
     inputSchema: ReviewCommentActionInputSchemasV1[actionId],
     inputHints: { description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId], fields: actionId === 'reviews.comments.list'
       ? [{ path: 'allPages', title: 'Read all pages', widget: 'boolean' }] : [] },

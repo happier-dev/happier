@@ -1,3 +1,4 @@
+import { projectSessionOrganizationHistory } from './sessionOrganizationHistory.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -87,6 +88,7 @@ function createSessionOrganizationMoveActionSpecs() {
   placements: [], bindings: { mcpToolName: 'session_organization_pin_set' },
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
   inputSchema: SessionOrganizationPinSetInputSchema, outputSchema: SessionOrganizationBatchResponseV1Schema,
+  sessionAllowedOutcome: projectSessionOrganizationHistory,
   serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'pin' },
   inputHints: { description: 'Pin or unpin the selected Session in your own view.', fields: [
     { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },

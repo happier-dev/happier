@@ -13,6 +13,8 @@ import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { describeEditedReviewApplyChild, ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
+import { projectSessionSpawnedEffectV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { projectSessionMessageSentEffectV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
 import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../../reviews/reviewEngines.js';
@@ -127,6 +129,11 @@ function createReviewActionSpecs(): readonly [
     bindings: { mcpToolName: 'review_prepare_round', voiceClientToolName: 'review_prepare_round' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'prepare-round'], visibility: 'canonical' }] },
     inputSchema: ReviewPrepareRoundInputV1Schema, outputSchema: ReviewPreparedRoundV1Schema,
+    sessionAllowedOutcome(result) {
+      if (!result.ok) return undefined;
+      const output = ReviewPreparedRoundV1Schema.safeParse(result.result);
+      return output.success && !output.data.unchanged ? 'done' : undefined;
+    },
   } satisfies PreNormalizedActionSpec,
   {
     id: REVIEW_SETTLE_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
@@ -169,6 +176,7 @@ function createReviewActionSpecs(): readonly [
     inputSchema: ReviewListRequestV1Schema, outputSchema: ReviewListResponseV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
+    sessionAllowedOutcome: false,
     id: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, executionPlacement: 'machine', safety: 'safe', sideEffectClass: 'write', changesAccount: false,
     approval: { result: 'optional', flow: 'deferred' }, title: 'Start Review comparison',
     description: 'Replay the tester’s captured steps against the supplied base address.',
@@ -425,6 +433,12 @@ function createReviewActionSpecs(): readonly [
     executionPlacementForInput: input => readRecord(input).destination === undefined ? 'session' : 'account',
     title: 'Apply accepted review findings',
     sideEffectClass: 'external', changesAccount: false,
+    sessionAllowedOutcome(result) {
+      const value = result.ok ? ReviewFindingsApplyResultV1Schema.safeParse(result.result).data : undefined;
+      if (!value || value.status === 'unchanged' || value.status === 'prepared' || value.status === 'grouped') return;
+      if (value.status === 'spawned') return projectSessionSpawnedEffectV1(value.spawn);
+      return projectSessionMessageSentEffectV1(value);
+    },
     safety: 'safe',
     approvalPolicy: { agentDefaultForInput: input => {
       const apply = readRecord(input);

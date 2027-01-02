@@ -1,3 +1,4 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isPersonalSavedSecretReadActionIdV1, VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '../../account/settings/personalSavedSecretActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -22,6 +23,8 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
     ...(id === 'secrets.delete' ? { irreversible: true as const } : {}),
     sideEffectClass: read ? 'read' : 'write', changesAccount: !read, executionPlacement: 'account', placements: [], requiredAuthority: 'account_automation',
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
+    ...(id === 'secrets.export' ? { sessionAllowedOutcome: sessionAllowedReceipt(outputs['secrets.export'], receipt =>
+      projectSessionAllowedItems(receipt.results, item => item.status === 'exported' ? 'done' : undefined)) } : {}),
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') }, inputSchema: inputs[id], outputSchema: outputs[id], inputHints: {
       ...(description === undefined ? {} : { description }), fields: [
       { path: 'secretId', title: 'Saved Secret', widget: 'text' }, { path: 'name', title: 'Name', widget: 'text' },

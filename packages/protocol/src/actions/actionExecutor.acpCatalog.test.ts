@@ -186,6 +186,30 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
     ]);
   });
 
+  it('leaves ACP upsert previews out of Session Allow history', async () => {
+    const actionId = 'agents.acp.backends.upsert';
+    const sessionId = 'session-with-allow';
+    const store = createCatalogStore({ v: 2, backends: [] });
+    const recorded: string[] = [];
+    const executor = createExecutor({
+      ...store,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      readSessionApprovalConsents: async () => ({ sessionId,
+        rows: [{ actionId, audience: 'agent', mode: 'allowed' }],
+      }),
+    });
+    const result = await executor.execute(actionId, { backend: authored, dryRun: true }, {
+      surface: 'mcp', serverId: 'home', runtimeAccountId: 'owner',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { recorded.push(event.outcome); } },
+    });
+    expect(result).toMatchObject({ ok: true, allowedInSession: true, result: { dryRun: true } });
+    expect(store.read()).toEqual({ v: 2, backends: [] });
+    expect(recorded).toEqual([]);
+  });
+
   it('checks command existence on reachable machines and retains offline platform fit without writing the Account catalog', async () => {
     const store = createCatalogStore({ v: 2, backends: [] });
     const executor = createExecutor({ ...store, machinesList: async () => ({ items: [

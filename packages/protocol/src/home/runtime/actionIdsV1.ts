@@ -12,6 +12,10 @@ export const HOME_RUNTIME_ACTION_IDS_V1 = [
   'home.runtime.get', 'home.runtime.restart',
 ] as const;
 export type HomeRuntimeActionIdV1 = typeof HOME_RUNTIME_ACTION_IDS_V1[number];
+export function isHomeRuntimePathPresentationActionId(id: HomeRuntimeActionIdV1): boolean {
+  return id === 'relay.runtime.open_path' || id === 'relay.runtime.reveal_output';
+}
+
 export function isHomeRuntimeActionIdV1(value: string): value is HomeRuntimeActionIdV1 {
   return (HOME_RUNTIME_ACTION_IDS_V1 as readonly string[]).includes(value);
 }

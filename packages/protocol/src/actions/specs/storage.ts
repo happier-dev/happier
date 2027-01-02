@@ -1,3 +1,4 @@
+import { projectSessionAllowedBatchOutcome, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
 import { STORAGE_OPERATION_INPUT_FIELDS } from './storageInputHints.js';
@@ -101,6 +102,20 @@ type MachineStorageActionSpec<Id extends MachineStorageActionId> =
     outputSchema: (typeof MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS)[Id];
   };
 
+function projectStorageItemsHistory(
+  receipt: { outcomes: readonly { status: string }[] },
+) {
+  const applied = receipt.outcomes.filter(item =>
+    item.status === 'moved' || item.status === 'deleted' || item.status === 'restored').length;
+  return projectSessionAllowedBatchOutcome(applied, receipt.outcomes.length - applied);
+}
+const storageHistoryOutcomes = {
+  'machines.storage.trash.move': sessionAllowedReceipt(PileApplyResultV1Schema, projectStorageItemsHistory),
+  'machines.storage.deleteNow': sessionAllowedReceipt(PileApplyResultV1Schema, projectStorageItemsHistory),
+  'machines.storage.trash.empty': sessionAllowedReceipt(TrashEmptyResultV1Schema, projectStorageItemsHistory),
+  'machines.storage.trash.restore': sessionAllowedReceipt(TrashRestoreResultV1Schema, projectStorageItemsHistory),
+};
+
 function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_IDS[number]>([id, title, description, rpcMethod, sideEffectClass, safety, voiceArgs]:
   readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?], localization?: Readonly<{ titleKey: string }>): MachineStorageActionSpec<Id> {
   return {
@@ -133,6 +148,9 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
     surfaces: { ...surfaces, voice: id !== 'machines.storage.deleteNow' && id !== 'machines.storage.trash.empty', rpc: true },
     bindings: { rpcMethod, mcpToolName: id.replaceAll('.', '_') },
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS[id],
+    sessionAllowedOutcome: Object.hasOwn(storageHistoryOutcomes, id)
+      ? storageHistoryOutcomes[id as keyof typeof storageHistoryOutcomes]
+      : undefined,
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[MachineStorageActionId]>(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: id === 'machines.storage.deleteNow' ? ['machines', 'storage', 'delete-now'] : id.split('.'), visibility: 'canonical' as const }] },
     inputHints: { description, fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS[id]] },

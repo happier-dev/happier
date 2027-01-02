@@ -1,4 +1,6 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { deploymentVersionActionSpecsV1 } from './deploymentVersions.js';
+import { DeploymentTemplateInstantiateResultV1Schema, readDeploymentTemplateInstantiationPartialV1 } from '../../deployments/deploymentTemplateInstantiationV1.js';
 import { deploymentActionChangesAccount } from './deploymentAccountChanges.js';
 import { joinApprovalSentences, phrase } from './approvalPhrase.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
@@ -18,7 +20,7 @@ import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.j
 import { deploymentTeardownOperationReentryV1 } from '../operations/v1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './definition.js';
 import { createDeploymentDeployActionCompletionV1 } from '../actionCompletion.js';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, isDeploymentEnvironmentUpdateControllerPlacedInputV1, changesDeploymentEnvironmentPeopleV1, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, isDeploymentEnvironmentUpdateControllerPlacedInputV1, changesDeploymentEnvironmentPeopleV1, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentBrokerCredentialSetInputV1Schema, DeploymentBrokerCredentialSetResultV1Schema,
   DeploymentBrokerCredentialWithdrawInputV1Schema, DeploymentBrokerCredentialWithdrawResultV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { deploymentBindingSelectionNarrowing } from '../../deployments/deploymentBindingSelectionNarrowing.js';
@@ -645,6 +647,8 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   {
     ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, 'Turn on or off the maintenance page',
       undefined, 'Serve or stop serving a maintenance page on this Environment’s own-server Domains. When changing a Domain asks first, one question names them all. Each Domain returns its own result.'),
+    sessionAllowedOutcome: sessionAllowedReceipt(DeploymentActionOutputSchemasV1[deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1], receipt =>
+      receipt.ok ? projectSessionAllowedItems(receipt.outcomes, item => 'ok' in item && item.ok ? 'done' : undefined) : undefined),
     // This Action coordinates: the approval choice for changing a Domain decides whether it asks, once for all of them.
     safety: 'safe',
     approval: { result: 'none' },
@@ -688,7 +692,20 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   deploymentSpec(deploymentActionIds.DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, 'List accessible domains', '/v1/deployments/domains', 'Page through Domains visible to the caller across Environments on the selected Home.', true),
   deploymentSpec(deploymentActionIds.DEPLOYMENT_DATA_PAGE_ACTION_ID_V1, 'List accessible data services', '/v1/deployments/data-services', 'Page through data services visible to the caller on the selected Home, including linked managed services.', true),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, 'Prepare catalog app publishing', undefined, 'Prepare the captured Environment as a catalog App and return the material needed for the separate publication step.', true), returnsContent: 'none', requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, 'Install Store app', undefined, undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('template'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, 'Install Store app', undefined, undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('template'), requesterAccountContentDemandForInput: () => true,
+    sessionAllowedOutcome(result) {
+      if (!result.ok) return readDeploymentTemplateInstantiationPartialV1(result) ? 'partly' : undefined;
+      const output = DeploymentTemplateInstantiateResultV1Schema.safeParse(result.result);
+      if (!output.success) return undefined;
+      switch (output.data.kind) {
+        case 'applied':
+        case 'pullRequest': return 'done';
+        case 'partial': return 'partly';
+        case 'preview':
+        case 'reattached': return undefined;
+      }
+    },
+  },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, 'Move Environment to a repository', undefined, undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('move'), requesterAccountContentDemandForInput: () => true },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_PREPARE_ACTION_ID_V1, 'Ask an agent to prepare deployment', undefined, 'Ask an agent in the chosen Project checkout to prepare a deployment definition for the person to review.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_HEALTH_READ_ACTION_ID_V1, 'Read deployed service health', undefined, 'Read health evidence for the selected deployed service under the recorded runtime target.', true), requesterAccountContentDemandForInput: () => true },
@@ -702,6 +719,11 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, 'Read deployment database size', undefined, 'Read the size of the selected Environment database through its linked target.', true),
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, 'Create deployment environment', '/v1/deployments/environments', 'Review or save a new Environment. Supply its Project and definition, use copyFrom to duplicate a saved Environment (a repository definition with only a ref runs the copy on that branch or commit), or select an enrolled Preview template and pull request.'),
+    sessionAllowedOutcome(result) {
+      if (!result.ok) return undefined;
+      const output = DeploymentEnvironmentCreateResultV1Schema.safeParse(result.result);
+      return output.success && output.data.ok && !output.data.replayed ? 'done' : undefined;
+    },
     operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('create'),
     requesterAccountContentDemandForInput: input => readRecord(input).controllerMachineId !== null },
@@ -787,6 +809,10 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     requesterAccountContentDemandForInput: () => true },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1, 'Restart deployed service', undefined, 'Restart the deployed service through its current runtime target and record the outcome for the Environment.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, 'Restore deployment backup', undefined, 'Review or apply restoration of a selected backup snapshot into the specified destination. Review includes destination placement and effects on existing data.'),
+    sessionAllowedOutcome: sessionAllowedReceipt(DeploymentActionOutputSchemasV1[deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1], receipt => {
+      if (receipt.kind === 'restored') return receipt.verified ? 'done' : 'partly';
+      if (receipt.kind === 'outcome_unknown' || receipt.kind === 'recoveryRequired') return 'unknown';
+    }),
     projectObservationInput: redactObservationInputPaths('dataCheck'),
     projectObservationOutput: redactObservationInputPaths('evidence.dataCheck', 'evidence.input.dataCheck'),
     deploymentReadScope: createDeploymentReadScopeV1({ target: 'restore_receipt', requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
@@ -799,6 +825,10 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, 'List deployment backups', undefined, 'List restorable snapshots at the selected Environment backup destination.', true),
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, 'Back up deployment', undefined, 'Capture an on-demand backup using the saved destination and source policy for this Environment.'),
+    sessionAllowedOutcome: sessionAllowedReceipt(
+      DeploymentActionOutputSchemasV1[deploymentActionIds.DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1],
+      receipt => receipt.missingServices?.length ? 'partly' : 'done',
+    ),
     deploymentReadScope: createDeploymentReadScopeV1({}), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, 'Verify deployment backup', undefined, 'Verify a retained backup snapshot through its configured repository and return the verification result.', true),
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },

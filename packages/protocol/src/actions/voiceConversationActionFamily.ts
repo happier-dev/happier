@@ -1,6 +1,6 @@
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
-import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1, isVoiceWatchActionId } from './voiceConversationActionIdsV1.js';
+import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1, isVoiceBriefActionId, isVoiceSayActionId, isVoiceWatchActionId } from './voiceConversationActionIdsV1.js';
 export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -369,7 +369,7 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.history.search': { title: 'Search Voice History' }, 'ui.voice_global.history.load_older': { title: 'Load older Voice History' },
     'ui.voice_global.history.export': { title: 'Export Voice History' }, 'ui.voice_global.history.clear': { title: 'Clear Voice History' },
   }[id],
-  description: id === VOICE_WATCH_START_ACTION_ID_V1 ? VOICE_WATCH_DESCRIPTION : isVoiceWatchActionId(id) || id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
+  description: id === VOICE_WATCH_START_ACTION_ID_V1 ? VOICE_WATCH_DESCRIPTION : isVoiceWatchActionId(id) || isVoiceSayActionId(id) || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
     : 'Use the answering client’s existing Voice lifecycle, input, recovery and Inbox Brief owners. Mutations require the captured attempt identity; navigation cannot retarget them. Local Voice and host-tool realtime may decide pending requests when Voice agent can approve requests is enabled (the default); when off, a tap is required. Native Codex Realtime cannot decide: tap the request or switch to Local Voice. Confirm outcomes only from canonical request state.',
   safety: id === 'ui.voice_global.start' || id === 'ui.voice_global.recover' || id === 'ui.voice_global.hold_begin'
@@ -379,6 +379,7 @@ function createVoiceConversationActionSpecs() {
     || id === 'ui.voice_global.history.clear' || id === 'ui.voice_global.say.start'
     || id === 'ui.voice_global.brief.request' || id === 'ui.voice_global.brief.retry' ? 'danger' : 'safe',
   returnsContent: 'none',
+  ...(isVoiceBriefActionId(id) || isVoiceSayActionId(id) ? { sessionAllowedOutcome: false } : {}),
   sideEffectClass: id === 'ui.voice_global.get' || id === VOICE_WATCH_GET_ACTION_ID_V1 || id === 'ui.voice_global.conversations.list' || (isVoiceHistoryActionId(id) && id !== 'ui.voice_global.history.clear') ? 'read' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'client',
   ...(id === VOICE_CONVERSATION_LIST_ACTION_ID_V1 ? {
@@ -457,7 +458,7 @@ function createVoiceConversationActionSpecs() {
       { path: 'watchId', title: 'Listed watch ID', widget: 'text', required: true },
     ]
     : id === VOICE_WATCH_START_ACTION_ID_V1 ? [{ path: 'target', title: 'What to watch', description: 'A Session, a Run, a marked Computer region, or text in the shared Browser tab.', widget: 'json', required: true }]
-    : id.startsWith('ui.voice_global.brief.') ? [{ path: 'expectedAttemptId', title: 'Voice conversation', widget: 'text' }]
+    : isVoiceBriefActionId(id) ? [{ path: 'expectedAttemptId', title: 'Voice conversation', widget: 'text' }]
     : id === 'ui.voice_global.position.set' ? [
       { path: 'x', title: 'Horizontal position', widget: 'number', required: true },
       { path: 'y', title: 'Vertical position', widget: 'number', required: true },

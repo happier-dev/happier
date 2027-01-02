@@ -115,6 +115,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
   SHARED_SAVED_SECRET_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
     if (id === 'secrets.shared.repair') return {
       id, title: 'Finish sharing Saved Secret', description: 'Prepare owed key envelopes for the already-approved audience at the exact Saved Secret revision.',
+      sessionAllowedOutcome: false,
       safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client',
       approval: { result: 'required', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' }, placements: [],
       surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false },
@@ -188,6 +189,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
         ? [{ path: 'resourceId', title: 'Saved Secret', widget: 'text', required: true },
           { path: 'onlyIfUnshared', title: 'Leave it when it is still shared', widget: 'boolean' },
           { path: 'managedResourceDispositions', title: 'What happens to the hosted resources that use it', widget: 'json' }] : [] },
+      ...(id === 'secrets.shared.promote' ? { sessionAllowedOutcome: false as const } : {}),
       id, approval: READ_ACTIONS.has(id) ? { result: 'required' } : { result: 'required', flow: 'deferred' },
       ...(id === 'secrets.shared.delete' ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
       title: {

@@ -190,6 +190,7 @@ export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'computer.query': 'screen_capture',
     'computer.clipboard.read': 'clipboard',
   } as const,
+  sessionAllowedOutcomes: computerRecording.sessionAllowedOutcomes,
   confirmationFacts: computerRecording.confirmationFacts,
   // Reading another Machine's screen is covered; ending a recording is a Stop.
   agentMachineReach: { readsShowMachine: true, exceptions: {

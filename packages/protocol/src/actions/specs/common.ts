@@ -12,6 +12,7 @@ export type RuntimeActionSpecTextMap = Readonly<Partial<Record<RuntimeActionIdV1
 export type RuntimeActionSchemaMap = Readonly<Partial<Record<RuntimeActionIdV1, z.ZodMiniType>>>;
 
 export type RuntimeActionSpecFamily = Readonly<{
+  sessionAllowedOutcomes?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['sessionAllowedOutcome']>>>;
   returnsContent?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['returnsContent']>>>;
   originalExecution?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['originalExecution']>>>;
   confirmationFacts?: Readonly<Partial<Record<RuntimeActionIdV1, Pick<PreNormalizedActionSpec, 'confirmVerb' | 'irreversible'>>>>;

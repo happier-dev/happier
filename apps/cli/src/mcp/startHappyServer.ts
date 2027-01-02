@@ -108,6 +108,7 @@ export type HappyMcpSessionClient = {
     updateSessionKeyRuntimeAgentState?: import('@/api/session/sessionClient').ApiSessionClient['updateSessionKeyRuntimeAgentState'];
     enqueueRegisteredSessionStateFieldMutation?: import('@/api/session/sessionClient').ApiSessionClient['enqueueRegisteredSessionStateFieldMutation'];
     enqueueSessionEventCommitted?: import('@/api/session/sessionClient').ApiSessionClient['enqueueSessionEventCommitted'];
+    enqueueAgentMessageCommitted?: import('@/api/session/sessionClient').ApiSessionClient['enqueueAgentMessageCommitted'];
     getMetadataSnapshot?(): Metadata | null;
     readActiveExecutionRunCount?(): number | undefined;
     readWorkingManagedSessionCount?(signal?: AbortSignal): Promise<number | null>;

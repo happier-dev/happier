@@ -1,3 +1,5 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
+import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS } from '../actionIds.js';
@@ -6,6 +8,11 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
+function projectRelationshipCreated(result: ActionExecuteResult): 'done' | undefined {
+  if (!result.ok) return;
+  const settled = WorkspaceSyncRelationshipCreateResultV1Schema.safeParse(result.result);
+  if (settled.success && settled.data.created) return 'done';
+}
 
 function createWorkspaceSyncActionSpecs() {
   const controllerMachineRuntimeDemandForInput: NonNullable<PreNormalizedActionSpec['machineRuntimeDemandForInput']> = (input, context) => {
@@ -88,6 +95,7 @@ function createWorkspaceSyncActionSpecs() {
       ],
     },
     outputSchema: WorkspaceSyncRelationshipCreateResultV1Schema,
+    sessionAllowedOutcome: projectRelationshipCreated,
     inputSchema: WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1['workspace.sync.relationship.create'],
   } satisfies PreNormalizedActionSpec;
 
@@ -134,6 +142,14 @@ function createWorkspaceSyncActionSpecs() {
       ],
     },
     outputSchema: WorkspaceSyncConflictResolutionResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(WorkspaceSyncConflictResolutionResultV1Schema, receipt =>
+      projectSessionAllowedItems([
+        ...receipt.endpoints.map(item => item.status),
+        ...(receipt.preserved ?? []).map(item => item.outcome.status),
+      ], status => {
+        if (status === 'applied' || status === 'applied_paused' || status === 'preserved') return 'done';
+        if (status === 'unknown' || status === 'recovery_needed') return 'unknown';
+      })),
     inputSchema: WorkspaceSyncConflictResolveActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   relationshipCreate,
@@ -159,6 +175,7 @@ function createWorkspaceSyncActionSpecs() {
     },
     inputSchema: WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1['workspace.sync.relationship.replace'],
     outputSchema: WorkspaceSyncRelationshipCreateResultV1Schema,
+    sessionAllowedOutcome: projectRelationshipCreated,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'workspace.sync.relationship.disable', ...relationshipControlExecution, sideEffectClass: 'danger', changesAccount: true, approval: { result: 'required', flow: 'deferred' },
@@ -200,6 +217,8 @@ function createWorkspaceSyncActionSpecs() {
       { path: 'relationshipId', title: 'Linked folders id', widget: 'text', required: true },
     ] },
     outputSchema: WorkspaceSyncRelationshipFlushActionOutputV1Schema,
+    // The engine reports current status, which can be identical after a no-op sync.
+    sessionAllowedOutcome: false,
     inputSchema: WorkspaceSyncRelationshipFlushActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {

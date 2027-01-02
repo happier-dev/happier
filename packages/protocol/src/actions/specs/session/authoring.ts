@@ -3,6 +3,8 @@ import { containsStartThatChangesAccount } from '../accountChangingInput.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionAuthoringOpenV1Schema, SessionAuthoringOpenResultV1Schema } from '../../../plugins/ui/hostApiRequests.js';
 import { SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema } from '../../../sessions/messages/sessionInputHandoffV1.js';
+import { projectSessionMessageSentEffectV1 } from '../../../sessions/messages/sessionInputAdmission.js';
+import { projectSessionSpawnedEffectV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '../../actionIds.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
@@ -52,6 +54,11 @@ function createSessionAuthoringActionSpecs() {
       { path: 'idempotencyKey', title: 'Delivery intent key', widget: 'text', required: true },
     ] },
     inputSchema: SessionInputHandoffInputV1Schema, outputSchema: SessionInputHandoffResultV1Schema,
+    sessionAllowedOutcome(result) {
+      const receipt = result.ok ? SessionInputHandoffResultV1Schema.safeParse(result.result).data : undefined;
+      if (receipt?.kind === 'sendResult' && 'status' in receipt.result) return projectSessionMessageSentEffectV1(receipt.result);
+      if (receipt?.kind === 'creationResult') return projectSessionSpawnedEffectV1(receipt.result);
+    },
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

@@ -132,6 +132,55 @@ describe('desktop destination window Action', () => {
     expect(effects).toBe(2);
   });
 
+  it('records a locally continued Session-Allow Action once and leaves its child in the parent entry', async () => {
+    const actionId = 'workspace.tabs.close';
+    const childId = 'account.name.set';
+    const sessionId = 'session-one';
+    const rows: unknown[] = [];
+    let closed = false;
+    const names: (string | null)[] = [];
+    const actions = executor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: ['agent'] },
+        [childId]: { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      readSessionApprovalConsents: async () => ({ sessionId, rows: [
+        { actionId, audience: 'agent', mode: 'allowed' },
+        { actionId: childId, audience: 'agent', mode: 'allowed' },
+      ] }),
+      clientActionExecute: async request => {
+        await expect(request.executeChild(childId, { name: 'As child' }))
+          .resolves.toMatchObject({ ok: true, allowedInSession: true });
+        return request.execute();
+      },
+      homeDomainAction: async ({ input }) => {
+        const { name } = getActionSpec(childId).inputSchema.parse(input);
+        names.push(name);
+        return { name, firstName: name, lastName: null, timestamp: 1 };
+      },
+      workspaceAction: async () => {
+        closed = true;
+        return { ok: true };
+      },
+    });
+
+    const context = {
+      ...person, surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { rows.push(event); } },
+    } satisfies Parameters<typeof actions.execute>[2];
+    await expect(actions.execute(childId, { name: 'On its own' }, context))
+      .resolves.toMatchObject({ ok: true, allowedInSession: true });
+    await expect(actions.execute(actionId, { tabId: 'placed-session' }, context))
+      .resolves.toMatchObject({ ok: true, allowedInSession: true });
+    expect(closed).toBe(true);
+    expect(names).toEqual(['On its own', 'As child']);
+    expect(rows).toEqual([
+      expect.objectContaining({ actionId: childId, outcome: 'done' }),
+      expect.objectContaining({ actionId, outcome: 'done' }),
+    ]);
+  });
+
   it('carries the admitted caller and effective authority through native workspace close continuation', async () => {
     for (const caller of [
       { surface: 'ui' as const, actionCaller: { kind: 'host' as const } },

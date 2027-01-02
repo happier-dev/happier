@@ -48,6 +48,10 @@ function createSessionPendingEditActionSpecs() {
   bindings: { mcpToolName: 'session_pending_edit' },
   cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'edit'], visibility: 'canonical' }] },
   inputSchema: SessionPendingEditInputV1Schema, outputSchema: SessionPendingEditResultV1Schema,
+  sessionAllowedOutcome(result) {
+    const accepted = result.ok ? SessionPendingEditResultV1Schema.safeParse(result.result).data : undefined;
+    if (accepted) return accepted.settlement === 'complete' ? 'done' : 'partly';
+  },
   inputHints: { description: 'Change the content of a queued message.', fields: [
     { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
     { path: 'localId', title: 'Pending message local id', widget: 'text', required: true },

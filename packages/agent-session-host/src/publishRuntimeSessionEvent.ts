@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildAgentEventLocalId, isSessionAllowedActionEventLocalId, TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { getGeneratedSessionEventNoticePrefix } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import type { SessionTranscriptObservationProvenanceV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 import type { AgentTranscriptSessionEventPublicationResult } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -20,7 +20,25 @@ export async function publishRuntimeSessionEvent(params: Readonly<{
   return Object.freeze({ status: 'custodied' });
 }
 
-export async function commitRuntimeSessionEvent(params: Readonly<{
+/** Record an automatic Action settlement in the originating Session's committed transcript. */
+export async function commitSessionAllowedActionEvent(params: Readonly<{
+  session: RuntimeTranscriptProjectionSession;
+  agentId: string;
+  invocationId: string;
+  event: Extract<TranscriptRawAgentEventV1, { type: 'allowed-action' }>;
+}>): Promise<void> {
+  const { session, agentId, invocationId, event } = params;
+  await commitRuntimeSessionEventRecord({
+    session,
+    agentId,
+    localId: buildAgentEventLocalId(event.type, [invocationId]),
+    createdAt: event.settledAtMs,
+    awaitDelivery: false,
+    event,
+  });
+}
+
+type RuntimeSessionEventCommit = Readonly<{
   session: RuntimeTranscriptProjectionSession;
   agentId: string;
   localId: string;
@@ -32,7 +50,16 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
   admission?: CommittedTranscriptAdmission;
   awaitDelivery?: boolean;
   retainOnPersistenceFailure?: false;
-}>): Promise<Readonly<{ localId: string; committedSequence?: number }>> {
+}>;
+
+export async function commitRuntimeSessionEvent(params: RuntimeSessionEventCommit) {
+  if (params.event.type === 'allowed-action' || isSessionAllowedActionEventLocalId(params.localId)) {
+    throw new Error('Runtime Session event kind does not match local id');
+  }
+  return await commitRuntimeSessionEventRecord(params);
+}
+
+async function commitRuntimeSessionEventRecord(params: RuntimeSessionEventCommit): Promise<Readonly<{ localId: string; committedSequence?: number }>> {
   const event = TranscriptRawAgentEventV1Schema.parse(params.event);
   const localId = params.localId;
   if (localId.trim().length === 0) throw new Error('Runtime Session event local id must not be empty');

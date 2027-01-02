@@ -284,6 +284,13 @@ export const SessionSpawnNewActionResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionSpawnNewActionResultV1 = z.infer<typeof SessionSpawnNewActionResultV1Schema>;
 
+/** The creation receipt distinguishes a fresh Session from rejoining an existing one. */
+export function projectSessionSpawnedEffectV1(receipt: SessionSpawnNewActionResultV1): 'done' | 'partly' | 'unknown' | undefined {
+  if (receipt.type === 'success') return receipt.disposition === 'created' ? 'done' : undefined;
+  if (receipt.type === 'error' && 'sessionId' in receipt && receipt.sessionId) return 'partly';
+  if (receipt.type === 'pending' && receipt.outcome === 'unknown') return 'unknown';
+}
+
 export function projectSessionSpawnNewActionResultV1(result: SessionSpawnNewResultV1): SessionSpawnNewMachineActionResultV1 {
   if (result.type !== 'success') return result;
   return { ...result, organizationPlacement: {

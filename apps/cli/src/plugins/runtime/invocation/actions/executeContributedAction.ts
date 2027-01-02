@@ -1348,6 +1348,9 @@ export async function executeContributedAction(params: Readonly<{
       pluginId,
       localId: action.definition.id,
       input: validatedInput === null ? params.input : validatedInput.value,
+      ...(params.approvalContext?.sessionAllowedActionHistory ? { sessionAllowedActionTitle: () =>
+        `${resolvePluginLocalizedStringV2Text(action.definition.title)} · ${readPluginName(contributes, pluginId)}`,
+      } : {}),
       ...(params.approvedInputEdit ? { approvedInputEdit: params.approvedInputEdit } : {}),
       ...(params.approvedActionPreparation ? { approvedActionPreparation: params.approvedActionPreparation } : {}),
       ...(params.requiredReadOnly ? { requiredReadOnly: true as const } : {}),

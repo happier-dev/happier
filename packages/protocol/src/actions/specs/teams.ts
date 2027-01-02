@@ -74,6 +74,7 @@ import {
   TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,
   TEAM_UPDATE_ACTION_ID_V1,
 } from '../../teams/actionIdsV1.js';
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { TeamSetupBatchInputV1Schema, TeamSetupBatchResultV1Schema } from '../../teams/setupBatchV1.js';
 import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '../../teams/teamShareableResourceKindV1.js';
@@ -248,6 +249,7 @@ type TeamProvisioningActionRowInput = Readonly<{
   path: string;
   projectObservationInput?: PreNormalizedActionSpec['projectObservationInput'];
   projectObservationOutput?: PreNormalizedActionSpec['projectObservationOutput'];
+  sessionAllowedOutcome?: PreNormalizedActionSpec['sessionAllowedOutcome'];
   approvalResultCustody?: PreNormalizedActionSpec['approvalResultCustody'];
   approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
 }>;
@@ -743,6 +745,11 @@ function createTeamActionSpecs(): TeamActionSpecs {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false }, placements: [],
     cli: { commands: [], acceptsServerId: true, requiresServerId: true },
     inputSchema: TeamSetupBatchInputV1Schema, outputSchema: TeamSetupBatchResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamSetupBatchResultV1Schema, receipt => {
+      if (receipt.machine?.ok && 'operationId' in receipt.machine.result && !receipt.machineSettlement) {
+        return receipt.completed && receipt.repositories.length === 0 ? 'done' : 'partly';
+      }
+    }),
     approval: { flow: 'blocking', result: 'required' }, approvalPolicy: { uiConfirmation: 'policy', requesterAppReview: true },
     approvalPresentation: { summary: (value, context) => {
       const setup = TeamSetupBatchInputV1Schema.parse(value);
@@ -972,7 +979,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('limit', 'Page size', { widget: 'integer' })] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, approval: { result: 'required', flow: 'deferred' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, sessionAllowedOutcome: false, approval: { result: 'required', flow: 'deferred' },
     title: 'Stop a Team provider computer', description: 'Stop the computer and keep its files.',
     safety: 'danger', changesAccount: true, sideEffectClass: 'write',
     cliPath: ['teams', 'compute', 'machines', 'stop'], path: '/v1/teams/compute/machines/stop',
@@ -980,7 +987,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { fields: [TEAM_ID_FIELD, approvalField('managedId', 'Managed machine ID', { required: true })] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, approval: { result: 'required', flow: 'deferred' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, sessionAllowedOutcome: false, approval: { result: 'required', flow: 'deferred' },
     title: 'Delete a Team provider computer', description: 'Delete the computer from the provider, including its local files.',
     safety: 'danger', changesAccount: true, sideEffectClass: 'danger', irreversible: true,
     confirmVerb: { key: 'common.delete', fallback: 'Delete' },
@@ -1774,6 +1781,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/team-invitations/accept',
     inputSchema: TeamInvitationAcceptInputV1Schema,
     outputSchema: TeamInvitationAcceptResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamInvitationAcceptResultV1Schema, receipt =>
+      receipt.outcome === 'joined' ? 'done' : undefined),
     inputHints: { description: 'Accept the invitation and join the Team with your current Account.', fields: [
       { ...INVITATION_TOKEN_FIELD, requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'continuation' } } },
       approvalField('continuation.reference', 'Invitation continuation', { widget: 'secret' }),
@@ -1875,6 +1884,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     sdkMethod: 'teams.identity.connections.remove.execute',
   }),
   teamProvisioningActionRow({
+    sessionAllowedOutcome: false,
     id: 'teams.identity.connections.test.start', approval: {result: 'required'},
     approvalPolicy: { uiConfirmation: 'direct' },
     path: TEAM_IDENTITY_ACTION_PATHS_V1['teams.identity.connections.test.start'],

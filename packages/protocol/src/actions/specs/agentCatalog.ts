@@ -841,6 +841,12 @@ function createAcpBackendActionSpecs() {
       rpc: false,
     },
     outputSchema: AgentsAcpBackendsUpsertOutputV1Schema,
+    sessionAllowedOutcome(result) {
+      if (!result.ok || !result.allowedInSession) return undefined;
+      const answer = readRecord(result.result);
+      if (answer.dryRun === true) return undefined;
+      return readRecord(answer.cleanup).status === 'cleanup-pending' ? 'partly' : 'done';
+    },
     inputSchema: AgentsAcpBackendsUpsertInputV1Schema,
     approvalPresentation: { summary: () => null, projectInput: projectAcpBackendApprovalInput,
       inputSchema: AcpBackendApprovalInputSchema, retainInputOnSettlement: true },

@@ -119,7 +119,7 @@ const adoptStoreItem = {
 
 export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
   adoptStoreItem,
-  { ...publisherActionRow(homeDomainActionRow({ ...publication, approvalPresentation: newListingApproval, id: ids.publish, title: 'Publish to Store',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, approvalPresentation: newListingApproval, id: ids.publish, sessionAllowedOutcome: false, title: 'Publish to Store',
     description: 'Publish the reviewed plaintext payload and public byline to the selected Store.',
     inputHints: { description: 'Publish the reviewed content and public byline to the selected Store. The public copy is not encrypted.', fields: [], },
     cliPath: ['store', 'publish'], path: `${root}/listings`,
@@ -133,7 +133,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRepublishInputV1Schema.shape,
     })), outputSchema: CommunityIndexRepublishReceiptV1Schema }), CommunityIndexRepublishActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_publish_version' } },
-  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.updateMetadata, sessionAllowedOutcome: false, title: 'Edit Store listing',
     description: 'Update the public metadata of an existing listing.',
     inputHints: { description: 'Update the public metadata of an existing listing.', fields: [], },
     cliPath: ['store', 'listing', 'update-metadata'], path: listing, method: 'PATCH',
@@ -142,7 +142,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     }).check(z.refine(({ slug: _slug, ...patch }) => CommunityIndexMetadataPatchV1Schema.safeParse(patch).success))),
     outputSchema: CommunityIndexListingUpdateReceiptV1Schema }), CommunityIndexMetadataActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_update_metadata' } },
-  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.withdraw, title: 'Withdraw Store listing',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.withdraw, sessionAllowedOutcome: false, title: 'Withdraw Store listing',
     description: 'Withdraw an existing Community listing from discovery.', inputHints: { description: 'Withdraw an existing Community listing from discovery.', fields: [], }, cliPath: ['store', 'withdraw'],
     path: `${listing}/withdraw`, method: 'DELETE', inputSchema: CommunityIndexSlugParamsV1Schema,
     outputSchema: CommunityIndexListingUpdateReceiptV1Schema }), CommunityIndexListingActionInputV1Schema),

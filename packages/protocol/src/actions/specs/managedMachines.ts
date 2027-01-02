@@ -129,6 +129,7 @@ function createManagedMachineActionSpecs() {
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'machines_managed_exec' },
+    sessionAllowedOutcome: false,
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'managed', 'exec'], visibility: 'canonical' }] },
     inputHints: { title: managedMachineCopy[actionId][0], description: managedMachineCopy[actionId][1], fields: MANAGED_MACHINE_INPUT_FIELDS[actionId] },
     inputSchema: ManagedMachineActionInputSchemasV1[actionId],
@@ -249,6 +250,11 @@ function createManagedMachineActionSpecs() {
     ...(actionId === MANAGED_GET_ACTION_ID_V1 ? presetReadApprovalCustody : {}),
     ...(isMachineSetupOperationActionIdV1(actionId)
       ? { completion: machineSetupCompletion(actionId) } : {}),
+    // These receipts describe preparation and dispatch, before any Machine applies the change.
+    ...((actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+      || actionId === 'machines.setup.apply' || actionId === 'machines.setup.remove'
+      || actionId === 'machines.setup.updates.apply' || actionId === 'machines.setup.updates.rollout')
+      ? { sessionAllowedOutcome: false as const } : {}),
     ...(isManagedActionWithoutServerTransportV1(actionId) ? {} : {
       serverTransport: { method: 'POST' as const, path: managedMachineActionEndpointPathV1(actionId) },
     }),

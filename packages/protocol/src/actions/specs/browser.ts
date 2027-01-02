@@ -1,3 +1,4 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import { WorkflowBrowserSecretFillInputV1Schema } from '../../browser/automation/v1.js';
 import { phrase } from './approvalPhrase.js';
@@ -787,7 +788,16 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   inputSchemas: typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS;
   outputSchemas: typeof BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS;
   returnsContent: NonNullable<RuntimeActionSpecFamily['returnsContent']>;
+  sessionAllowedOutcomes: NonNullable<RuntimeActionSpecFamily['sessionAllowedOutcomes']>;
 }> = Object.freeze({
+  sessionAllowedOutcomes: {
+    ...browserRecording.sessionAllowedOutcomes,
+    'browser.profile.logins.import': sessionAllowedReceipt(BrowserProfileLoginsImportResultV1Schema, receipt =>
+      receipt.status === 'completed' ? projectSessionAllowedItems(receipt.records, item =>
+        item.status === 'imported' ? 'done' : item.code === 'import_unknown' ? 'unknown' : undefined) : undefined),
+    // The existing draft and a newly started draft share the same receipt.
+    'browser.context.annotation.start': false as const,
+  },
   returnsContent: {
     'browser.extensions.list': 'none',
     'browser.view.list': 'none',

@@ -2,8 +2,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { parseSshTarget, splitSshHostPort } from '../../ssh/sshTarget.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { REMOTE_HOST_ACTION_INPUT_SCHEMAS_V1 as inputs, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 as outputs, RemoteHostCredentialSelectionV1Schema,
+import { REMOTE_HOST_ACTION_INPUT_SCHEMAS_V1 as inputs, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 as outputs, RemoteHostCredentialSelectionV1Schema, RemoteHostSystemTaskOutputV1Schema,
   type RemoteHostActionIdV1 } from '../../remoteHosts/remoteHostActionsV1.js';
+import { projectSessionAllowedSystemTaskOutcome } from '../executor/sessionAllowedOutcome.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { ActionInputHints } from '../actionInputHints.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -76,6 +77,7 @@ function remoteHostSpec<Id extends RemoteHostActionIdV1>(id: Id, title: string, 
 }>): RemoteHostActionSpec<Id> {
   const liveOnly = id === 'remote_hosts.save' || id === 'remote_hosts.relay.configure' || id === 'remote_hosts.trusted_keys.remove'
     || id === 'remote_hosts.trusted_keys.clear' || id === 'remote_hosts.tunnel.stop';
+  const outputSchema = outputs[id];
   return {
     id, approvalPolicy: { uiConfirmation: options.read || id === 'remote_hosts.relay.restart' ? 'direct' : 'policy' }, approval: { result: 'required' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' : 'safe',
     ...({
@@ -104,7 +106,9 @@ function remoteHostSpec<Id extends RemoteHostActionIdV1>(id: Id, title: string, 
     requiredAuthority: 'account_automation', executionPlacement: options.client ? 'client' : 'account', placements: [],
     surfaces: { ui: true, cli: !options.client, agent: true, mcp: true, voice: false, rpc: !options.client },
     bindings: { mcpToolName: id.replaceAll('.', '_'), ...(!options.client ? { rpcMethod: id } : {}) },
-    inputSchema: inputs[id], outputSchema: outputs[id],
+    inputSchema: inputs[id], outputSchema,
+    ...(outputSchema === RemoteHostSystemTaskOutputV1Schema || outputSchema === outputs['remote_hosts.tunnel.stop']
+      ? { sessionAllowedOutcome: result => projectSessionAllowedSystemTaskOutcome(outputSchema, result) } : {}),
     projectObservationInput: projectRemoteHostObservation, projectObservationOutput: projectRemoteHostObservation,
     ...(id === 'remote_hosts.save' ? { approvalPresentation: {
       inputSchema: remoteHostSaveReviewSchema,

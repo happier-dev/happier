@@ -27,6 +27,7 @@ import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relat
 
 import type { HappyMcpSessionClient, HostedRunWaitOptions } from '@/mcp/startHappyServer';
 import { logger } from '@/ui/logger';
+import { createSessionAllowedActionHistory } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import type { Metadata } from '@/api/types';
 import type { RpcHandlerContext, RpcLocalActionContext } from '@/api/rpc/types';
 
@@ -1051,7 +1052,13 @@ function createHappierMcpToolRuntime(
     controlCommand: (...args) => readAdmittedAuthenticationHost().controlCommand(...args),
     observeQuota: (...args) => readAdmittedAuthenticationHost().observeQuota(...args),
   }));
-  const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
+  const sessionAllowedActionHistory = client.enqueueAgentMessageCommitted && createSessionAllowedActionHistory({
+    sessionId: client.sessionId,
+    enqueueAgentMessageCommitted: client.enqueueAgentMessageCommitted.bind(client),
+  }, true);
+  const accountExecutor = createSessionAccountActionExecutor({
+    base: localExecutor,
+    client, hasAccountAuthority: credentials !== null,
     ...(credentials ? { replyCredentials: credentials } : {}),
     sessionReader: opts?.sessionList ? 'list_and_targets' : sessionList ? 'list' : undefined,
     writeOwnSessionField: async (actionId, input, context) => {
@@ -1132,6 +1139,7 @@ function createHappierMcpToolRuntime(
       }
       const actionContext: ActionExecutorContext = {
         ...context,
+        ...(sessionAllowedActionHistory ? { sessionAllowedActionHistory } : {}),
         sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',
         workStartPreferencesV1: toolSurface === 'agent' && !client.getAgentStartRunCaller
           ? witness?.workStartPreferencesV1 : undefined,

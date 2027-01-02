@@ -184,6 +184,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.list'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     ...(id === 'artifact.public_link.join' ? {
+      sessionAllowedOutcome: false,
       approvalPolicy: { uiConfirmation: 'direct' as const },
       requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).openingSecret !== undefined,
     } : {}),

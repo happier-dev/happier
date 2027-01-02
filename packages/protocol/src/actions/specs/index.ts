@@ -74,6 +74,7 @@ function mergeRuntimeActionTextMaps<Text>(
   return Object.freeze(Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family) => readMap(family) ?? {})));
 }
 
+const RUNTIME_ACTION_SESSION_ALLOWED_OUTCOMES = mergeRuntimeActionTextMaps(family => family.sessionAllowedOutcomes);
 const RUNTIME_ACTION_TITLES = mergeRuntimeActionTextMaps((family) => family.titles);
 function readRuntimeActionAgentMachineReach(actionId: RuntimeActionIdV1, sideEffectClass: string) {
   const family = RUNTIME_ACTION_SPEC_FAMILIES.find((candidate) => Object.hasOwn(candidate.titles, actionId))?.agentMachineReach;
@@ -214,6 +215,7 @@ function createRuntimeActionSpecFor<
     executionPlacement: actionId === 'browser.workspace.open' || actionId === 'devices.simulator.input.orientation'
       ? 'client' : actionId === 'browser.recording.attachToComposer' ? 'session' : 'machine',
     title,
+    sessionAllowedOutcome: RUNTIME_ACTION_SESSION_ALLOWED_OUTCOMES[actionId],
     ...(typeof titleCopy === 'object' ? { titleKey: titleCopy.titleKey } : {}),
     ...(RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] ? { originalExecution: RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] } : {}),
     ...RUNTIME_ACTION_CONFIRMATION_FACTS[actionId],

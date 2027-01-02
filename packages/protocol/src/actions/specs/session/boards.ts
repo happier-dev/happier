@@ -8,6 +8,7 @@ import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '../../../sessions/board/
 import { describeSessionVisualApprovalSummary } from '../definition.js';
 import { describeWidgetActionApprovalSummary } from '../widgets.js';
 import { phrase } from '../approvalPhrase.js';
+import { projectSessionAllowedBoardOutcome } from './sessionBoardHistory.js';
 import { BoardItemRefV1Schema, WorkBoardWidgetIntentV1Schema, type WorkBoardIntentV1 } from '../../../boards/workBoardV1.js';
 import { widgetPageChangeNeedsReviewV1 } from '../../../widgets/widgetPageChangeV1.js';
 import type { ActionSpecProjectionMetadata, ApprovalPresentationContext, PreNormalizedActionSpec } from '../definition.js';
@@ -228,6 +229,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       ],
     },
     outputSchema: SESSION_BOARD_ACTION_OUTPUT_SCHEMAS_V1['session.board.item.upsert'],
+    sessionAllowedOutcome: projectSessionAllowedBoardOutcome,
     inputSchema: SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1['session.board.item.upsert'],
     cli: SESSION_BOARD_ITEM_UPSERT_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
@@ -265,6 +267,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       ],
     },
     outputSchema: SESSION_BOARD_ACTION_OUTPUT_SCHEMAS_V1['session.board.item.remove'],
+    sessionAllowedOutcome: projectSessionAllowedBoardOutcome,
     inputSchema: SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1['session.board.item.remove'],
     cli: SESSION_BOARD_ITEM_REMOVE_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
@@ -300,6 +303,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       ],
     },
     outputSchema: SESSION_BOARD_ACTION_OUTPUT_SCHEMAS_V1['session.board.layout.update'],
+    sessionAllowedOutcome: projectSessionAllowedBoardOutcome,
     inputSchema: SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1['session.board.layout.update'],
     cli: SESSION_BOARD_LAYOUT_UPDATE_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,

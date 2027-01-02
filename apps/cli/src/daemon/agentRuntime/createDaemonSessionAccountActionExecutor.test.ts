@@ -213,6 +213,54 @@ function createHarness(prepareExternalActionAuthorization?: Parameters<typeof cr
 }
 
 describe('daemon Session Account authority', () => {
+  it('keeps only the catalog title when the daemon settles a forwarded Session Allow', async () => {
+    const admittedSession = ownedSessionRecord();
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: admittedSession } });
+    const inputSecret = 'fixture-daemon-forwarded-secret';
+    const actionId = 'account.name.set';
+    const names: (string | null)[] = [];
+    type DaemonOptions = Parameters<typeof createDaemonSessionAccountActionExecutor>[0];
+    type StageTranscriptMessage = NonNullable<DaemonOptions['daemonSessionMutationCustody']>['stageTranscriptMessage'];
+    const stages: Parameters<StageTranscriptMessage>[0][] = [];
+    const execute = createDaemonSessionAccountActionExecutor({
+      serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token',
+      ...plainSessionAdmission('alice-daemon-token'),
+      daemonSessionMutationCustody: {
+        async stageTranscriptMessage(row) {
+          stages.push(row);
+          return { persisted: true, delivered: false };
+        },
+      },
+      createExecutor: () => createActionExecutor({
+        readActionsSettings: () => normalizeActionsSettingsV1({
+          v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+        }),
+        readSessionApprovalConsents: async () => ({ sessionId: 'bob-session', rows: [
+          { actionId, audience: 'agent', mode: 'allowed' },
+        ] }),
+        homeDomainAction: async ({ input }) => {
+          const { name } = getActionSpec(actionId).inputSchema.parse(input);
+          names.push(name);
+          return { name, firstName: name, lastName: null, timestamp: 1 };
+        },
+      }),
+    });
+    const toolCallId = `caller-tool-${inputSecret}`;
+    const result = await execute({ ...operation, actionId, toolCallId, input: { name: inputSecret } },
+      { sessionId: 'bob-session', isCurrent: async () => true });
+    expect(result).toMatchObject({ ok: true, allowedInSession: true });
+    expect(names).toEqual([inputSecret]);
+    expect(stages).toHaveLength(1);
+    expect(stages[0]).toMatchObject({
+      sessionId: 'bob-session', admittedSession: { id: admittedSession.id, encryptionMode: 'plain' },
+      localId: expect.stringMatching(/^allowed-action:[0-9a-f-]{36}$/), messageRole: 'event', awaitDelivery: false,
+      payload: { role: 'agent', content: { type: 'acp', data: { type: 'event', data: {
+        type: 'allowed-action', actionId, title: 'Set your name', outcome: 'done',
+      } } } },
+    });
+    expect(JSON.stringify(stages[0])).not.toContain(inputSecret);
+  });
+
   function controllerWorkspaceFixture() {
     const token = 'controller-agent-token';
     const machineId = 'controller-machine';

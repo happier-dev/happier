@@ -61,11 +61,27 @@ describe('action operation canonical execution observer', () => {
     const runner = createActionOperationRunner({ store, generateOperationId: () => 'completed-operation',
       resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation! }) });
     const result = { ok: true, result: { completed: true }, allowedInSession: true } as const;
-    const request = { actionId: spec.id, scope, requestId: 'original-approval', input: {}, execute: async () => result };
-    expect(await runner.observe(request)).toEqual(result);
+    const recorded: Array<{ operationId: string; settledAtMs: number }> = [];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const request = { actionId: spec.id, scope, requestId: 'original-approval', input: {},
+      execute: async ({ operationAcceptance }: Parameters<Parameters<typeof runner.observe>[0]['execute']>[0]) => {
+        operationAcceptance?.onSessionAllowedActionSettled?.(async entry => { recorded.push(entry); });
+        operationAcceptance?.accept({ status: 'accepted', operationId: 'completed-operation', machineId: scope.machineId });
+        await pending;
+        return result;
+      },
+    };
+    try {
+      expect(await runner.observe(request)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(recorded).toEqual([]);
+    } finally { finish(); }
+    const replay = { ...request, response: 'terminal' as const, execute: async () => { throw new Error('Already completed'); } };
+    expect(await runner.observe(replay)).toEqual(result);
     const retained = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(store.get(scope, 'completed-operation'))));
     expect(readActionOperationTerminalResultV1(retained)).toEqual(result);
-    expect(await runner.observe({ ...request, execute: async () => { throw new Error('Already completed'); } })).toEqual(result);
+    expect(await runner.observe(replay)).toEqual(result);
+    expect(recorded).toEqual([{ operationId: 'completed-operation', settledAtMs: retained.settledAt, succeeded: true }]);
   });
 
   it.each(['returned', 'thrown'] as const)('retains a managed child refusal through the %s failure carrier and current reader', async carrier => {

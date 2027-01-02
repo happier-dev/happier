@@ -1,3 +1,4 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from './executor/sessionAllowedOutcome.js';
 import { lazyActionSpecArray, lazyActionSpecRecord } from './lazyActionSpecValue.js';
 import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '../sessions/awareness/presentationV1.js';
 import { APP_SHELL_ACTION_IDS, INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from './appShellActionIdsV1.js';
@@ -497,6 +498,8 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'mark-all-read'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.mark_all_read'], outputSchema: AppShellActionOutputSchemas['inbox.mark_all_read'],
+    sessionAllowedOutcome: sessionAllowedReceipt(AppShellActionOutputSchemas['inbox.mark_all_read'], receipt =>
+      projectSessionAllowedItems(receipt.results, item => item.status === 'succeeded' ? 'done' : undefined)),
     inputHints: { description: 'Mark the current Inbox items read. Approvals and mentions still need their own response.', fields: [{ path: 'targets', title: 'Inbox snapshot', widget: 'json', required: true }] },
   },
   {

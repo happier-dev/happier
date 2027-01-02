@@ -134,7 +134,7 @@ export async function prepareServiceAdoptionForHost(request: Parameters<NonNulla
                                 const current = await host.readEnvironment({ environmentId: existing.environmentId, context });
                                 if (!sameBindingIntent(current.content.bindings, input.bindings)) return failure('deployment_conflict');
                             }
-                            return { ok: true, result: { kind: 'adopted', ...existing } };
+                            return { ok: true, result: { kind: 'adopted', ...existing, changed: false } };
                         }
                         prepared = createdInput.input;
                     }

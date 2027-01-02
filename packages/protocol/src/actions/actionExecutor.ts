@@ -127,7 +127,7 @@ import { dispatchCode } from './executor/code.js';
 import { projectSessionSpawnStartV1, type SessionStartDocumentsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 import { openCrewStartDocumentsV1 } from '../sessions/crews/openCrewStartDocumentsV1.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../prompts/roles/sessionRolesSnapshot.js';
-import type { CoreInvocation, CoreOptions, PreparedCoreAdmission, PrivatePrepareResult, ActionHomeEquivalence, DispatchFacts, DiscussionPublicationPolicy } from './executor/coreInvocation.js';
+import { admitSessionAllowedActionHistory, omitChildSessionAllowedActionHistory, publishSettledSessionAllowedAction, type CoreInvocation, type CoreOptions, type PreparedCoreAdmission, type PrivatePrepareResult, type ActionHomeEquivalence, type AdmittedSessionAllowedAction, type DispatchFacts, type DiscussionPublicationPolicy } from './executor/coreInvocation.js';
 import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateReviewFactsEqualV1, projectDeploymentTemplateInstantiationResultV1 } from '../deployments/deploymentTemplateInstantiationV1.js';
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
@@ -509,6 +509,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import type { ActionDefinitionSummaryV1 } from './actionDefinitionV1.js';
+import { projectSessionAllowedOutcome } from './executor/sessionAllowedOutcome.js';
 import { AgentInventoryProbeInputSchema, DetachedExecutionRunSendInputSchema, ExecutionRunPermissionRespondInputSchema, SessionListActionInputV1Schema, SessionModelSetInputSchema, SessionSendMessageInputSchema, SessionTargetsResolveInputV1Schema, evaluateApiTokenActionDiscoveryV1, findActionSpec, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, listActionSpecs, isActionSpecSurfacedOn, isPluginActionCallerPolicySatisfied, type ActionRequiredAuthority, type ActionSpec, type PublicActionResultById } from './actionSpecs.js';
 import {
   SESSION_LIST_AWARENESS_UNSUPPORTED_ERROR_CODE,
@@ -4288,6 +4289,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     legacyMetadataLabel?: string,
     options?: CoreOptions,
   ): Promise<ActionExecuteResult | PrivatePrepareResult> => {
+    const originalToolInput = options?.sessionAllowedToolInput ?? input;
+    let parentOwnsSessionAllowHistory = false;
+    const childHistory = (caller: ActionExecutorContext) => parentOwnsSessionAllowHistory
+      ? omitChildSessionAllowedActionHistory(caller) : caller;
     // Child positions belong to this parent invocation, including its local
     // and routed branches. Count per Action so a completed grant/read on retry
     // cannot shift another Action's slots. Nested parents extend the same path.
@@ -4334,7 +4339,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
         deliveredApprovalArtifactId: _parentDeliveredApproval,
         admittedProjectActionPlacement: _parentProjectActionPlacement, ...caller } = inheritedCaller;
-      const childCaller = childSessionContext(childId, childInput, caller);
+      const childCaller = childSessionContext(childId, childInput,
+        hostInternal ? omitChildSessionAllowedActionHistory(caller) : childHistory(caller));
       const parentRequestId = normalizeId(childCaller.actionRequestId);
       const childRequestId = continuationSourceId ?? (parentRequestId ? nextChildRequestId(childId, parentRequestId) : undefined);
       let derivedContext: SecondOpinionChildContext = { ...childCaller,
@@ -6726,7 +6732,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1
           && (readRecord(input).file !== undefined || readRecord(input).scope !== undefined))
           ? { askStored: true as const } : {}) } : {};
+    const sessionAllowedAction = approvalRouting.allowedInSession && hookableEffect && spec.sessionAllowedOutcome !== false
+      ? existingAdmission ? existingAdmission.sessionAllowedAction : admitSessionAllowedActionHistory(ctx, admittedInput, history =>
+        history.describeToolInput && ctx.approvalOrigin?.kind === 'transcript_tool_call'
+          && ctx.approvalOrigin.sessionId === history.sessionId
+          ? buildApprovalPreviewSummary(spec, originalToolInput) : spec.title, deps.randomUUID)
+      : undefined;
+    parentOwnsSessionAllowHistory = sessionAllowedAction !== undefined;
+    if (parentOwnsSessionAllowHistory) ctx = omitChildSessionAllowedActionHistory(ctx);
     const admittedSessionAllow = { ...(approvalRouting.allowedInSession ? { allowedInSession: true as const } : {}),
+      ...(sessionAllowedAction ? { sessionAllowedAction } : {}),
       ...(approvalRouting.receiverApprovalRequired ? { receiverApprovalRequired: true as const } : {}) };
     const retainPreparedAdmission = (input: unknown, context: ActionExecutorContext): PreparedCoreAdmission => ({
       actionId, input, context,
@@ -7310,6 +7325,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...existingAdmission,
         actionId, input: admittedInput, context: ctx,
         allowedInSession: approvalRouting.allowedInSession,
+        sessionAllowedAction,
         ...(reviewEngineAdmission ? { reviewEngineAdmission } : {}),
         ...(sessionReadSetFailures ? { sessionReadSetFailures } : {}),
         ...(contextualSafety ? { safety: contextualSafety } : {}),
@@ -7345,10 +7361,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const repositoryTemplateApply = actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
         && readRecord(admittedInput).mode === 'apply' && readRecord(readRecord(admittedInput).destination).kind === 'repositoryPullRequest';
       // Catalog Create owns its terminal result through first Deploy, including when the requester loses the reply.
+      const noteSessionAllowDispatch = (history: AdmittedSessionAllowedAction | undefined) => {
+        if (approvalRouting.allowedInSession) options?.onSessionAllowDispatch?.(history);
+      };
       if (executeAdmittedAction && !existingAdmission?.admittedExecutionContinued
         && !(startActionOperation && (repositoryTemplateApply || catalogCreateApply))) {
+        noteSessionAllowDispatch(sessionAllowedAction);
         return await executeAdmittedAction({ actionId, input: admittedInput, context: ctx,
           execute: (executionContext, target) => {
+            // The local continuation owns terminal history when it performs this same Action.
+            noteSessionAllowDispatch(undefined);
             const originalContext = target ? { ...executionContext, admittedMachineTarget: {
               machineId: target.machineId, ...(target.serverId === undefined ? {} : { serverId: target.serverId }),
             } } : executionContext;
@@ -7397,7 +7419,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : resolveActionExecutionPlacementForInput(spec, admittedInput, ctx.actionCaller, ctx.surface ?? 'ui');
       // The requester has settled saved choices and any Ask. Route its original
       // Action before a native port transforms the admitted input into an RPC payload.
-      if (approvalRouting.allowedInSession) options?.onSessionAllowDispatch?.();
+      noteSessionAllowDispatch(sessionAllowedAction);
       if (executionPlacement === 'machine' && ctx.surface === 'cli' && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
         && !ctx.externalActionExecutionAuthorization
         && spec.originalExecution?.requesterCredentials === 'none') {
@@ -7439,13 +7461,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             plan: hostReviewedChildren, policies: childPolicies,
             ...(reviewAdmitted ? { reviewAdmitted: true as const } : {}),
           } } : {}),
-          execute: () => executeCoreTerminal(actionId, admittedInput, context, true, legacyMetadataLabel,
-            { ...dispatchAdmission, context, clientExecutionContinued: true },
-            options?.approvalReplay === true, undefined, options?.sessionTargetLeaf === true),
+          execute: () => {
+            noteSessionAllowDispatch(undefined);
+            return executeCoreTerminal(actionId, admittedInput, context, true, legacyMetadataLabel,
+              { ...dispatchAdmission, context, clientExecutionContinued: true },
+              options?.approvalReplay === true, undefined, options?.sessionTargetLeaf === true);
+          },
           // The child is the caller's own new invocation: ordinary admission and
           // approval policy, never the parent's bypass, consent or request identity.
           executeChild: (childId, childInput, targetMachineId) => {
-            const { actionRequestId: parentRequestId, ...caller } = ordinaryChildContext(context);
+            const { actionRequestId: parentRequestId, ...caller } = childHistory(ordinaryChildContext(context));
             const setupRead = isWorkflowObservationSetupChildActionV1(actionId, childId);
             const pinnedContributedAction = isPinnedCurrentUiContributedChildActionV1(actionId, childId, context.sideChatUiRouteV1);
             if (targetMachineId !== undefined || pinnedContributedAction) {
@@ -7515,7 +7540,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if ((actionId === 'settings.get' || actionId === 'settings.set') && deps.settingsDeclarationAction
             && !('reversal' in readRecord(admittedInput))) {
             return completeActionResult(await deps.settingsDeclarationAction({ actionId, input: admittedInput, context: ctx,
-              executeOwnerAction: request => executeInvocation(request.actionId, request.input, { ...request.context, bypassApprovals: false }),
+              executeOwnerAction: request => executeInvocation(request.actionId, request.input, { ...childHistory(request.context), bypassApprovals: false }),
             }));
           }
         }
@@ -8985,9 +9010,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!validated.success) {
           return invalidActionOutputFailure(validated.success ? undefined : validated.error);
         }
-        return validated.kind === 'failure'
-          ? validated.data as Extract<ActionExecuteResult, Readonly<{ ok: false }>>
-          : { ok: true, result: { ...validated.data,
+        if (validated.kind === 'failure') return validated.data as Extract<ActionExecuteResult, Readonly<{ ok: false }>>;
+        return { ok: true, result: { ...validated.data,
               // Transport recovery stays bound to the issued local profile. A
               // successful public acknowledgement uses the already-proved Home
               // identity so another device can resolve it without our profile.
@@ -9486,7 +9510,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           executeOwnerAction: request => executeTeamChild
             ? executeChild(request.actionId, request.input, request.context, false, (id, input, child) =>
               executeTeamChild(id, input, { actionRequestId: child.actionRequestId, signal: child.signal }))
-            : executeInvocation(request.actionId, request.input, { ...request.context, bypassApprovals: false }),
+            : executeInvocation(request.actionId, request.input, { ...childHistory(request.context), bypassApprovals: false }),
         });
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
@@ -10165,7 +10189,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const result = await deps.invokeContributedAction({
             action: { pluginId: GITHUB_STAR_PLUGIN_ID_V1, localId: GITHUB_STAR_CONTRIBUTION_IDS_V1[actionId] },
             input: expectedLogin ? { expectedLogin } : {},
-            context: ctx,
+            context: childHistory(ctx),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           if (!result.ok && (
@@ -12216,6 +12240,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
     let settlementContext = context;
     let allowedInSession: true | undefined;
+    let sessionAllowedAction: AdmittedSessionAllowedAction | undefined;
     let observing = true;
     const recordOperationCredentialUse = (use: ActionOperationCredentialUseV1) => {
       if (!observing) return;
@@ -12237,7 +12262,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(sessionTargetLeaf ? { sessionTargetLeaf: true } : {}),
           ...(approvedApiTokenExecution ? { approvedApiTokenExecution } : {}),
           onAutomationAdmission: admitted => { settlementContext = admitted; },
-          onSessionAllowDispatch: () => { allowedInSession = true; },
+          onSessionAllowDispatch: admission => { allowedInSession = true; sessionAllowedAction = admission; },
           ...(homeEquivalence ? { sameHome: homeEquivalence } : {}) },
       );
       if ('kind' in result) {
@@ -12255,6 +12280,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && !(getActionSpec(actionId).operation && ActionOperationAcceptedResultSchema.safeParse(output.result).success)
         ? { ...output, allowedInSession } : output;
       const settled = await (settlementContext?.actionAutomationAdmission?.settle(completed, settlementContext) ?? completed);
+      if (sessionAllowedAction && !isDeferredApprovalResult(settled)) {
+        const spec = getActionSpec(actionId);
+        const acceptedOperation = settled.ok && spec.operation && ActionOperationAcceptedResultSchema.safeParse(settled.result).success;
+        try {
+          const outcome = acceptedOperation ? undefined : projectSessionAllowedOutcome(spec, settled);
+          if (outcome) await publishSettledSessionAllowedAction(sessionAllowedAction, actionId, outcome, settled.ok,
+            context?.operationAcceptance);
+        } catch { /* History projection cannot replace the Action's result. */ }
+      }
       return operationCredentialUses.length ? { ...settled, operationCredentialUses } : settled;
     } finally {
       observing = false;
@@ -12291,6 +12325,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     reviewRunRpcCarrier?: true,
     sameHome?: ActionHomeEquivalence,
   ): Promise<PrivatePrepareResult> => {
+    const originalToolInput = input;
     const normalizedContext = normalizeActionCallerContext(context ?? {});
     if (!normalizedContext) return settlePrepareResult(actionId, {
       ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
@@ -12394,6 +12429,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         false,
         undefined,
         { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, workflowSessionScope: inheritedWorkflowSessionScope,
+          sessionAllowedToolInput: originalToolInput,
           onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
           ...preparationOptions,
           sameHome,
@@ -12508,6 +12544,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       true,
       undefined,
       { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, admittedInputSchema: semanticInputSchema,
+        sessionAllowedToolInput: originalToolInput,
         workflowSessionScope: inheritedWorkflowSessionScope,
         onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
         ...preparationOptions,

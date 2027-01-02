@@ -9,7 +9,7 @@ import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusErro
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
-import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
+import { commitSessionAllowedActionEvent, publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import type { TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 import { prepareCommittedAgentMessageViaPort } from '../../transcript/commitMessages';
 import { prepareSessionEventMessageViaPort, type SessionClientTranscriptSendPort } from '../../transcript/sendMessages';
@@ -230,6 +230,10 @@ describe('runtime session client durable mutation outbox', () => {
         { name: 'blocked draft', event: {
             type: 'terminal-composer-draft-blocked', reason: 'idle_draft_guard', stateAtMs: 123, message: 'Clear the terminal draft.',
         } },
+        { name: 'Session Allow effect', event: {
+            type: 'allowed-action', v: 1, actionId: 'notifications.notify_me',
+            title: 'Notify me', settledAtMs: 100, outcome: 'done',
+        } },
     ] satisfies Array<{ name: string; event: TranscriptRawAgentEventV1 | null }>)(
         'keeps one encrypted $name when a successor retries after Home loses the answer', async ({ event }) => {
         const started = createDeferred();
@@ -266,29 +270,41 @@ describe('runtime session client durable mutation outbox', () => {
         const enqueue = (
             prepared: Pick<Awaited<ReturnType<typeof prepareCommittedAgentMessageViaPort>>, 'localId' | 'payload' | 'messageRole'>,
             provenance: Parameters<typeof createTranscriptMessageAppendMutation>[0]['provenance'],
+            awaitDelivery?: boolean,
         ) => first.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId, localId: prepared.localId, content: prepared.payload, messageRole: prepared.messageRole,
             createdAt: 100, provenance,
-        }));
+        }), { awaitDelivery });
+        const session = {
+            sessionId,
+            enqueueAgentMessageCommitted: async (provider, body, options) => enqueue(
+                await prepareCommittedAgentMessageViaPort(port, provider, body, options), options.provenance, options.awaitDelivery,
+            ),
+        } satisfies RuntimeTranscriptProjectionSession;
+        const invocationId = '0471a1e2-e024-43d6-b174-404cdab744c2';
         const stage = async () => {
-            if (event) {
-                expect(await publishRuntimeSessionEvent({ session: {
-                    sessionId,
-                    enqueueAgentMessageCommitted: async (provider, body, options) => enqueue(
-                        await prepareCommittedAgentMessageViaPort(port, provider, body, options), options.provenance,
-                    ),
-                }, agentId: 'claude', event })).toEqual({ status: 'custodied' });
+            if (event?.type === 'allowed-action') {
+                await commitSessionAllowedActionEvent({ session, agentId: 'claude', invocationId, event });
+            } else if (event) {
+                expect(await publishRuntimeSessionEvent({ session, agentId: 'claude', event })).toEqual({ status: 'custodied' });
             } else {
                 const prepared = prepareSessionEventMessageViaPort(port, { type: 'message', message: 'A runtime notice' });
                 expect(await enqueue(prepared, { kind: 'non_dependent', source: 'background' }))
                     .toMatchObject({ persisted: true, delivered: false });
             }
         };
-        const pending = stage();
+        let custodied = false;
+        const pending = stage().then(() => { custodied = true; });
         const successorAck = vi.fn(async (_event: string, input: unknown) => observe(input));
         let successor: ReturnType<typeof createRuntimeSessionClientDurableMutationOutbox> | undefined;
         try {
-            await Promise.race([started.promise, pending]);
+            if (event?.type === 'allowed-action') {
+                await started.promise;
+                // Home's acknowledgement is still unavailable even though the encrypted row is durable.
+                await vi.waitFor(() => expect(custodied).toBe(true));
+            } else {
+                await Promise.race([started.promise, pending]);
+            }
             expect(rows.size).toBe(1);
             const row = rows.entries().next().value;
             if (!row) throw new Error('Expected the encrypted notice at Home');
@@ -303,7 +319,11 @@ describe('runtime session client durable mutation outbox', () => {
             expect(successorAck).toHaveBeenCalledExactlyOnceWith(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
                 expect.objectContaining({ localId, content, messageRole: 'event' }));
             expect([...rows]).toEqual([[localId, content]]);
-            expect(localId).toMatch(/^session-notice:/);
+            if (event?.type === 'allowed-action') {
+                expect(localId).toBe(`allowed-action:${invocationId}`);
+            } else {
+                expect(localId).toMatch(/^session-notice:/);
+            }
         } finally {
             lateAck.resolve(null);
             await first.close();

@@ -1,3 +1,4 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from './executor/sessionAllowedOutcome.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
@@ -257,6 +258,9 @@ function createThemeActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
+    ...(id === THEME_ACTION_IDS.undo ? { sessionAllowedOutcome: false } : {}),
+    ...(id === THEME_ACTION_IDS.install ? { sessionAllowedOutcome: sessionAllowedReceipt(ThemeInstallResultSchema, receipt =>
+      projectSessionAllowedItems(receipt.faces, item => item.status === 'saved' ? 'done' : undefined)) } : {}),
     inputSchema: ThemeActionInputSchemas[id], outputSchema: ThemeActionOutputSchemas[id], inputHints: { description: themeActionCopy[id][1], fields: [] },
   }));
 }

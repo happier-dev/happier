@@ -105,6 +105,7 @@ function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionI
   }
 }
 function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, rpcMethod: string, read = false, personDescription?: string): MachineTerminalSpec<TId> {
+  const writesInput = rpcMethod === RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT;
   return {
     id: actionId, approval: isMachineTerminalOpenOrRestartActionIdV1(actionId) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
     ...(actionId === 'machines.terminal.close' ? { confirmVerb: { key: 'common.close', fallback: 'Close' } }
@@ -113,7 +114,7 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
     // Action. Interactive observation/control remains a present-person effect.
     // Listing and reading only read the requester's own terminals: a person's app press never confirms them
     // (opening a Machine page lists its terminals).
-    approvalPolicy: read ? {} : { uiConfirmation: actionId === 'machines.terminal.open' || actionId === 'machines.terminal.write' ? 'direct' : 'policy' }, title,
+    approvalPolicy: read ? {} : { uiConfirmation: actionId === 'machines.terminal.open' || writesInput ? 'direct' : 'policy' }, title,
     // The terminal key is how the daemon finds its terminal and its size is the client's pane; people know the terminal by its folder and Machine.
     approvalPresentation: { summary: (input: unknown, context?: ApprovalPresentationContext) => describeMachineTerminalApprovalSummary(actionId, input, context),
       technicalInputPaths: ['terminalKey', 'cols', 'rows'] },
@@ -139,7 +140,8 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
     bindings: { rpcMethod, mcpToolName: actionId.replaceAll('.', '_'), voiceClientToolName: actionId.replaceAll('.', '_') },
     cli: { acceptsServerId: true, commands: [{ path: actionId.split('.'), visibility: 'canonical' }] },
     inputSchema: MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[actionId], outputSchema: MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS[actionId],
-    ...(actionId === 'machines.terminal.read' || actionId === 'machines.terminal.write'
+    ...(writesInput ? { sessionAllowedOutcome: false } : {}),
+    ...(actionId === 'machines.terminal.read' || writesInput
       ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS)[MachineTerminalActionId]>(MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[actionId], input => input.serverId),
     inputHints: { description: personDescription, fields: [
@@ -160,7 +162,7 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
         { path: 'byteOffset', title: 'Byte offset', widget: 'text' as const, required: true },
         { path: 'maxBytes', title: 'Maximum bytes', widget: 'text' as const },
         { path: 'maxFrames', title: 'Maximum frames', widget: 'text' as const },
-      ] : actionId === 'machines.terminal.write' ? [
+      ] : writesInput ? [
         { path: 'event', title: 'Typed terminal input', widget: 'json' as const, required: true },
       ] : []),
     ] },

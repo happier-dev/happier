@@ -62,6 +62,7 @@ type HomeDomainActionRowInput<
   wireInputSchema?: z.ZodMiniType;
   outputSchema: TOutputSchema;
   outputFailures?: PreNormalizedActionSpec['outputFailures'];
+  sessionAllowedOutcome?: PreNormalizedActionSpec['sessionAllowedOutcome'];
   /**
    * The REST verb this row travels on. POST is the default because the Home
    * families are intent-shaped; the directory family is resource-shaped and
@@ -179,6 +180,7 @@ export function homeDomainActionRow<
     inputHints: spec.inputHints ?? { fields: [] },
     inputSchema: spec.inputSchema,
     outputSchema: spec.outputSchema,
+    ...(spec.sessionAllowedOutcome === undefined ? {} : { sessionAllowedOutcome: spec.sessionAllowedOutcome }),
     ...(spec.outputFailures ? { outputFailures: spec.outputFailures } : {}),
     ...(spec.projectObservationInput ? { projectObservationInput: spec.projectObservationInput } : {}),
     ...(spec.projectObservationOutput ? { projectObservationOutput: spec.projectObservationOutput } : {}),

@@ -16,6 +16,7 @@ import {
   type WidgetDefinitionActionIdV1,
 } from '../../widgets/definitionActionsV1.js';
 import { WidgetSnapshotPostInputV1Schema, WidgetSnapshotPostOutputV1Schema } from '../../widgets/widgetSnapshotV1.js';
+import { projectSessionAllowedBoardOutcome } from './session/sessionBoardHistory.js';
 import { readBuiltinWidgetDescriptorV1 } from '../../widgets/builtinWidgetDescriptorV1.js';
 import { WidgetDefinitionRefV1Schema } from '../../widgets/widgetInstanceV1.js';
 import { WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1, WidgetLayoutFragmentActionInputSchemasV1, WidgetLayoutFragmentActionOutputSchemasV1,
@@ -370,6 +371,8 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
     ...(id === 'widgets.area.layout.delete' ? { confirmVerb: {
       key: 'actionPresentation.titles.widgets_area_layout_delete', fallback: 'Delete view',
     } } : {}),
+    ...(id === 'widgets.area.layout.reset' || id === 'widgets.area.layout.undo'
+      ? { sessionAllowedOutcome: false as const } : {}),
     approval: { result: 'required' }, title: WIDGET_INSTANCE_ACTION_COPY[id][0], ...WIDGET_INSTANCE_ACTION_COPY[id][2], description: id === 'widgets.area.layout.reset'
       ? 'Reset a Public profile preset or another host-declared area layout immediately and return a guarded Undo for the acknowledged change. Public profile presets include Minimal, Data-rich, Story and Night owl; the layout stays private until reviewed Publish or Apply.'
       : id === 'widgets.area.layout.undo'
@@ -483,6 +486,7 @@ export const WIDGET_SNAPSHOT_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   inputSchema: WidgetSnapshotPostInputV1Schema, outputSchema: WidgetSnapshotPostOutputV1Schema,
+  sessionAllowedOutcome: projectSessionAllowedBoardOutcome,
   inputHints: { description: 'Put a frozen copy of what a widget shows now on a session board, for everyone who can see that session.', fields: [
     surfaceField, { path: 'sessionId', title: 'Target Session id', widget: 'text', description: 'Optional assertion; must match the Session Board surface owner.' },
     { path: 'itemId', title: 'Snapshot item id', widget: 'text', required: true },

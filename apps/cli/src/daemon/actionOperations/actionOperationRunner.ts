@@ -407,6 +407,7 @@ export function createActionOperationRunner(deps: Readonly<{
         if (update.progress) updateProgress(update.progress);
       };
       let releaseRequesterOperation: (() => Promise<void>) | undefined;
+      let publishSessionAllowedAction: ((settlement: { operationId: string; settledAtMs: number; succeeded: boolean }) => Promise<void>) | undefined;
       const result = Promise.resolve().then(async (): Promise<ActionExecuteResult> => {
         try {
           let setupAcceptanceError: ProjectOpenReceiptPersistenceError | undefined;
@@ -431,6 +432,7 @@ export function createActionOperationRunner(deps: Readonly<{
               setupRestartJournalAccess = journalAccess;
             } } : {}),
             operationAcceptance: { operationId, actionId: action.actionId,
+              onSessionAllowedActionSettled: publish => { publishSessionAllowedAction = publish; },
               ...(request.actor !== undefined ? { actor: request.actor } : {}),
               originRunId: deps.store.get(request.scope, operationId)?.originRunId,
               ...(action.actionId === 'session.spawn_new' ? {
@@ -767,6 +769,13 @@ export function createActionOperationRunner(deps: Readonly<{
           }
           throw error;
         } finally {
+          if (publishSessionAllowedAction) {
+            const terminal = deps.store.get(request.scope, operationId);
+            if (terminal?.settledAt !== undefined && (terminal.state === 'succeeded' || terminal.state === 'failed')) {
+              await publishSessionAllowedAction({ operationId, settledAtMs: terminal.settledAt,
+                succeeded: terminal.state === 'succeeded' }).catch(() => undefined);
+            }
+          }
           const continuationResult = request.readCreationContinuationResult?.();
           if (continuationResult) deps.store.retainCreationContinuationResult(request.scope, operationId, continuationResult);
           // An indeterminate Move retains an observation, not an executing

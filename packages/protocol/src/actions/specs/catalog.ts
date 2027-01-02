@@ -283,7 +283,7 @@ function createActionOptionsActionSpecs() {
     inputSchema: ActionOptionsResolveInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'action.invoke', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'action.invoke', sessionAllowedOutcome: false, executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Run a plugin action',
     description: 'Invoke one currently available contributed Action through the canonical host dispatcher. If the result is `denied`, the person declined the confirmation: report that and do not invoke it again unless they ask.',
     sideEffectClass: 'external', changesAccount: false,

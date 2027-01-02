@@ -1,3 +1,4 @@
+import { projectSessionAllowedBatchOutcome, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ConnectedAccountPublicOAuthScopesV1Schema } from '../../features/payload/capabilities/connectedServicesCapabilities.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
@@ -9,7 +10,7 @@ import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ValueRefV1 } from '../../valueRefs/valueRefV1.js';
 import { parseMcpServerImportV1, type ImportedMcpServerDraftV1 } from '../../mcp/servers/import/parseMcpServerImportV1.js';
-import { prepareDetectedMcpServerImportV1 } from '../../mcp/servers/import/mcpServerImportV1.js';
+import { McpImportCommitV1Schema, prepareDetectedMcpServerImportV1 } from '../../mcp/servers/import/mcpServerImportV1.js';
 import { ReachRulesChangeV1Schema, DEFAULT_CREATE_REACH_CHANGE_V1 as defaultMcpWhere } from '../../reach/reachRulesChangeV1.js';
 import { McpRemoteUrlV1Schema } from '../../mcp/remoteUrlV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryItemsV1.js';
@@ -227,6 +228,9 @@ function mcpSpec<TId extends McpServerActionIdV1>(id: TId, title: string, summar
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   };
 }
+const projectMcpImportHistory = sessionAllowedReceipt(McpImportCommitV1Schema, receipt =>
+  projectSessionAllowedBatchOutcome(receipt.serverIds.length, receipt.duplicates.length));
+
 function createMcpServerActionSpecsV1() {
   return [
   { ...mcpSpec('mcp.servers.signIn.start', 'Sign in to MCP server',
@@ -321,9 +325,9 @@ function createMcpServerActionSpecsV1() {
         directory: input.directory, machineId: input.machineId }; },
       commands: [{ path: ['mcp', 'servers', 'test'], positionals: ['itemId'], visibility: 'canonical' as const }] } },
   { ...mcpSpec('mcp.servers.import', 'Import MCP servers',
-    'Review a config or install link and choose every named value before adding its servers.', { danger: true, direct: true, configuresMachine: true }), approvalInputCustody: 'live_only' as const },
+    'Review a config or install link and choose every named value before adding its servers.', { danger: true, direct: true, configuresMachine: true }), sessionAllowedOutcome: projectMcpImportHistory, approvalInputCustody: 'live_only' as const },
   { ...mcpSpec('mcp.found.adopt', 'Add a found MCP server',
-    'Add a machine configuration after choosing its environment and header values.', { danger: true, direct: true, configuresMachine: true }), approvalInputCustody: 'live_only' as const },
+    'Add a machine configuration after choosing its environment and header values.', { danger: true, direct: true, configuresMachine: true }), sessionAllowedOutcome: projectMcpImportHistory, approvalInputCustody: 'live_only' as const },
   { ...mcpSpec('mcp.found.list', 'Detect MCP servers on a machine',
     'Look for MCP servers already set up for the agents on a machine.', { read: true, machine: true }),
     returnsContent: 'none',

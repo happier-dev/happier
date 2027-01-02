@@ -1,3 +1,4 @@
+import { sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import { goalChangesAccount, startChangesAccount } from '../accountChangingInput.js';
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
@@ -7,7 +8,7 @@ import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApprova
 import { phrase } from '../approvalPhrase.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { ManagedSessionDirectoryIntentV1Schema, SessionDirectoryPathIntentV1Schema } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, projectSessionSpawnedEffectV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -506,6 +507,8 @@ function createSessionLifecycleActionSpecs() {
       ],
     },
     outputSchema: CheckpointCodeRollbackResultSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(CheckpointCodeRollbackResultSchema, receipt =>
+      receipt.status === 'applied' && receipt.changedPaths?.length ? (receipt.skippedPaths?.length ? 'partly' : 'done') : undefined),
     inputSchema: CheckpointCodeRollbackActionRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -563,6 +566,13 @@ function createSessionLifecycleActionSpecs() {
       ],
     },
     outputSchema: SessionHandoffActionResultV1Schema,
+    sessionAllowedOutcome(result) {
+      if (!result.ok) return;
+      const settled = SessionHandoffActionResultV1Schema.safeParse(result.result);
+      if (settled.success && settled.data.status.status === 'completed') {
+        return settled.data.warning ? 'partly' : 'done';
+      }
+    },
     inputSchema: SessionHandoffInputSchema,
     surfaceBindings: {
       api: { inputSchema: SessionHandoffPublicInputSchema },
@@ -654,6 +664,8 @@ function createSessionLifecycleActionSpecs() {
       ],
     },
     outputSchema: SessionHandoffPrepareTargetResumeResponseSchema,
+    // The target job resumes asynchronously.
+    sessionAllowedOutcome: false,
     inputSchema: SessionHandoffPrepareTargetResumeRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -936,6 +948,10 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     cli: { commands: [], inputSchema: SessionSpawnNewTerminalInputSchema, wholeInputSchema: SessionSpawnNewTerminalInputSchema,
       signedWholeInputSchema: SessionSpawnNewSignedTerminalInputSchema },
     outputSchema: SessionSpawnNewActionResultV1Schema,
+    sessionAllowedOutcome(result) {
+      const receipt = result.ok ? SessionSpawnNewActionResultV1Schema.safeParse(result.result).data : undefined;
+      if (receipt) return projectSessionSpawnedEffectV1(receipt);
+    },
     inputSchema: SessionSpawnNewInputSchema,
     invocationServerIdForInput: actionInputServerId(SessionSpawnNewMachineActionInputV2Schema, input => input.executionTarget?.serverId),
   } satisfies PreNormalizedActionSpec,

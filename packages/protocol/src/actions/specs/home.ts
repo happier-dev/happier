@@ -1,3 +1,5 @@
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
+import { projectAccountErasureHistory } from '../accountErasureHistory.js';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import { lazyActionSpecArray, type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import {
@@ -475,7 +477,7 @@ function createHomeComputeActionSpecs() {
     inputSchema: HomeComputeMachinesListInputV1Schema, outputSchema: HomeComputeMachinesListResultV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.compute.machines.stop', approval: { result: 'required' },
+    id: 'home.compute.machines.stop', sessionAllowedOutcome: false, approval: { result: 'required' },
     title: 'Stop a Home computer', description: 'Stop one computer this Home pays for. Its files stay and its person can start it again.',
     inputHints: { description: 'Stop this computer now. Its files stay and its person can start it again.', fields: [
       approvalField('managedId', 'Computer ID', { required: true }),
@@ -538,7 +540,7 @@ function createHomeOperationsActionSpecs() {
     inputSchema: HomeBillingResetGrantInputV1Schema, outputSchema: HomeBillingResetGrantResultV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.billing.reset.token.issue', approval: {result: 'required'},
+    id: 'home.billing.reset.token.issue', sessionAllowedOutcome: false, approval: {result: 'required'},
     title: 'Issue Usage Reset Token', description: 'Issue a reset token for one person to redeem.',
     inputHints: { description: 'Issue a reset token for one person to redeem.', fields: [], },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
@@ -649,6 +651,7 @@ function createHomeOperationsActionSpecs() {
     path: '/v1/home/accounts/delete',
     inputSchema: HomeAccountDeleteInputV1Schema,
     outputSchema: HomeAccountDeleteResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(HomeAccountDeleteResultV1Schema, projectAccountErasureHistory),
     accountAuthorityRetirementStatuses: ['deleted', 'disabled_pending_completion'],
     inputHints: { description: 'Delete the selected Account from this Home.', fields: [ACCOUNT_ID_FIELD] },
     approvalPresentation: {

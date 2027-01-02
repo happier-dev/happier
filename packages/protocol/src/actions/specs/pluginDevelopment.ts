@@ -592,6 +592,19 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       },
     } : {}),
     outputSchema: PluginDevLoopActionOutputSchemas[actionId],
+    ...(PluginDevLoopActionOutputSchemas[actionId] === PluginDevLoopActionOutputSchema ? {
+      sessionAllowedOutcome(result) {
+        if (!result.ok) return;
+        const settled = PluginDevLoopOrdinaryActionOutputSchema.safeParse(result.result);
+        if (!settled.success || !settled.data.ok || settled.data.dryRun === true) return;
+        if (settled.data.kind === 'plugins_install') {
+          return settled.data.outcome === 'applied' && settled.data.alreadyInstalled !== true ? 'done' : undefined;
+        }
+        // These successful diagnostic commands report the state of a plugin.
+        if (settled.data.kind === 'plugins_doctor' || settled.data.kind === 'plugins_dev_typecheck' || settled.data.kind === 'plugins_dev_test') return;
+        if (settled.data.outcome !== 'failed') return 'done';
+      },
+    } : {}),
     inputSchema,
     inputHints: { description: personDescriptions[actionId], fields: PLUGIN_DEVELOPMENT_INPUT_FIELDS[actionId] },
   };

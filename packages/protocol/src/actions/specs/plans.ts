@@ -202,7 +202,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     ] },
   }),
   homeDomainActionRow({
-    id: MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+    id: MACHINE_MAINTENANCE_SET_ACTION_ID_V1, sessionAllowedOutcome: false,
     title: 'Set Machine maintenance policy',
     description: 'Set when a Machine may maintain itself (days, start, end, time zone) and whether security updates, restarts and Happier updates run automatically inside that window. "ask" and "off" never run by themselves.',
     approval: { result: 'required' },
@@ -329,6 +329,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     ] },
   }),
   {
+    sessionAllowedOutcome: false,
     id: TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1,
     title: 'Open Team billing portal',
     description: 'Open a Team owner’s billing session in their browser.',
@@ -344,6 +345,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     title: 'Open Team checkout',
     description: 'Open the Team owner’s paid seats checkout in a connected browser or desktop app.',
@@ -396,7 +398,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { description: 'Spend one available personal reset for the current UTC month.', fields: [{ path: 'grantId', title: 'Reset', widget: 'text', required: true }] },
   }),
   {
-    id: CUSTOMER_REFERRAL_LINK_ACTION_ID,
+    id: CUSTOMER_REFERRAL_LINK_ACTION_ID, sessionAllowedOutcome: false,
     title: 'Get your referral link',
     description: 'Get the shareable link this Home issues for your Account.',
     executionPlacement: 'account',
@@ -414,7 +416,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     outputSchema: CustomerReferralLinkV1Schema,
   },
   {
-    id: CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
+    id: CUSTOMER_REFERRAL_CLAIM_ACTION_ID, sessionAllowedOutcome: false,
     title: 'Apply a referral code',
     description: 'Apply a verified referral code for your first eligible purchase.',
     executionPlacement: 'account',
@@ -433,6 +435,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { fields: [{ path: 'referralCode', title: 'Referral code', widget: 'text', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     title: 'Open checkout',
     description: 'Open checkout for an offer in a connected Happier app.',
@@ -508,6 +511,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { title: 'Cancel billed plan', fields: [{ path: 'subscriptionId', title: 'Subscription', widget: 'text', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: BILLING_MANAGE_OPEN_ACTION_ID_V1,
     title: 'Manage billing',
     description: 'Open the billing provider’s email-code portal on this device. The result never carries the portal URL. Refuses with billing_portal_customer_not_found when the provider has no signed-in portal for this Account.',
@@ -568,6 +572,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     ] },
   },
   {
+    sessionAllowedOutcome: false,
     id: SUPPORTER_CODE_APPLY_ACTION_ID_V1,
     title: 'Apply supporter code',
     description: 'Apply a supporter code on this device. Agents never take the code.',

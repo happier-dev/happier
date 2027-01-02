@@ -11,10 +11,13 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '../../../sessions/follow/sessionManagerV1.js';
 import { projectPublicLinkCreationObservation, resolvePublicLinkCreationPlacement } from '../artifacts.js';
 import { SessionIdRequiredInputSchema } from '../common.js';
+import { sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
 
 function createSessionAccessActionSpecs() {
+  const projectEncryptionPreparation = sessionAllowedReceipt(SessionAccessEncryptionPrepareResultV1Schema,
+    receipt => receipt.status === 'complete' && receipt.preparedCount > 0 ? 'done' : undefined);
   const removePublicLinkSummary = 'Turn off a session\'s public link. People who have it can no longer open the session.';
   const createPublicLinkSummary = 'Make a link that lets anyone who has it read a session.';
   const teamContextSummary = 'Set or clear the primary Team. Existing grants stay in place, and the selected Team gains access if its policy requires it.';
@@ -85,6 +88,7 @@ function createSessionAccessActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Prepare this Session’s existing encrypted audience on the answering client. This does not grant access.', fields: [] },
     inputSchema: SessionAccessEncryptionPrepareInputV1Schema, outputSchema: SessionAccessEncryptionPrepareResultV1Schema,
+    sessionAllowedOutcome: projectEncryptionPreparation,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.access.encryption.reprepare', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
@@ -95,11 +99,13 @@ function createSessionAccessActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Re-seal this Session’s current key for one existing recipient on the answering client.', fields: [] },
     inputSchema: SessionAccessEncryptionReprepareInputV1Schema, outputSchema: SessionAccessEncryptionPrepareResultV1Schema,
+    sessionAllowedOutcome: projectEncryptionPreparation,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.access.layout.update', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
     confirmVerb: { key: 'common.update', fallback: 'Update' },
     title: 'Update historical Session sharing layout',
+    sessionAllowedOutcome: false,
     safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'account_automation', executionPlacement: 'client',
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'access', 'layout', 'update'], visibility: 'canonical' }] },
     placements: [], bindings: { mcpToolName: 'session_access_layout_update' },

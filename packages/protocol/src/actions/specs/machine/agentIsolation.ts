@@ -70,6 +70,8 @@ function createMachineAgentIsolationActionSpecs() {
     prompting: { agentGuidance: 'Call machines.agentIsolation.preview first. Submit its exact policy, metadata version and plan digest. Changed effects require a fresh review; never silently approve new roots.' },
     bindings: { rpcMethod: 'machines.agentIsolation.set', mcpToolName: 'machines_agent_isolation_set', voiceClientToolName: 'setMachineAgentIsolation' },
     inputSchema: MachineAgentIsolationSetInputV1Schema, outputSchema: MachineAgentIsolationSetResultV1Schema,
+    // This response reports admission of a provisioning job.
+    sessionAllowedOutcome: false,
     approvalPresentation: { summary: () => null,
       technicalInputPaths: ['expectedMetadataVersion', 'expectedPolicy', 'expectedPlanDigest'] },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'agent-isolation', 'set'], visibility: 'canonical' }] },

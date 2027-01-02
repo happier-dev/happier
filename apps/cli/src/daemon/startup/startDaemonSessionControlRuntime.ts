@@ -14994,6 +14994,7 @@ export async function startDaemonSessionControlRuntime(
             token: credentials.token,
             credentials,
             requesterRuntime,
+            daemonSessionMutationCustody: requesterRuntime ? requesterRuntime.daemonSessionMutationCustody : params.daemonSessionMutationCustody,
             startLimits: scopedStart?.limits,
             startApprovalProfile: scopedStart?.startValues?.approvalProfile,
             followedApprovalProfile: scopedStart ? tracked?.followedApprovalProfile : undefined,

@@ -199,6 +199,8 @@ function createPluginSessionHookManagementActionSpecsV1() {
     sideEffectClass: 'write', changesAccount: true,
     projectObservationInput: redactObservationInputPaths('installPreview'),
     outputSchema: PluginSessionHookInstallResponseV1Schema,
+    // Existing and newly changed installations can return the same state.
+    sessionAllowedOutcome: false,
     inputSchema: PluginSessionHookInstallActionInputV1Schema,
     inputHints: { fields: PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS },
   },
@@ -234,6 +236,8 @@ function createPluginSessionHookManagementActionSpecsV1() {
     },
     sideEffectClass: 'write', changesAccount: true,
     outputSchema: PluginSessionHookToggleResponseV1Schema,
+    // Existing and newly changed installations can return the same state.
+    sessionAllowedOutcome: false,
     inputSchema: PluginSessionHookInstallationMutationActionInputV1Schema,
     inputHints: { fields: PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS },
   },
@@ -269,6 +273,8 @@ function createPluginSessionHookManagementActionSpecsV1() {
     },
     sideEffectClass: 'write', changesAccount: true,
     outputSchema: PluginSessionHookToggleResponseV1Schema,
+    // Existing and newly changed installations can return the same state.
+    sessionAllowedOutcome: false,
     inputSchema: PluginSessionHookInstallationMutationActionInputV1Schema,
     inputHints: { fields: PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS },
   },
@@ -305,6 +311,11 @@ function createPluginSessionHookManagementActionSpecsV1() {
     },
     sideEffectClass: 'danger', changesAccount: true,
     outputSchema: PluginSessionHookUninstallResponseV1Schema,
+    sessionAllowedOutcome(result) {
+      if (!result.ok) return;
+      const settled = PluginSessionHookUninstallResponseV1Schema.safeParse(result.result);
+      if (settled.success && settled.data.ok) return 'done';
+    },
     inputSchema: PluginSessionHookInstallationMutationActionInputV1Schema,
     inputHints: { fields: PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS },
   },

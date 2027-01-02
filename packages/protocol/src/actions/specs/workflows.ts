@@ -346,7 +346,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       } : {}),
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     ...(actionId === 'workflow.run.cancel' ? { allowsUnreadSettings: true as const } : {}),
-    ...(actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 ? { requiredAuthority: 'account_automation' as const } : {}),
+    ...(actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 ? { requiredAuthority: 'account_automation' as const, sessionAllowedOutcome: false as const } : {}),
     executionPlacement: actionId === 'workflow.run.start' || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? 'machine' : 'account',
     ...(actionId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 ? {
       sessionTarget: { field: 'session.sessionId', cardinality: 'one' },

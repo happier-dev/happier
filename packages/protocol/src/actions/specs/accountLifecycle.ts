@@ -1,3 +1,5 @@
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
+import { projectAccountErasureHistory } from '../accountErasureHistory.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import { ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS as inputs, ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS as outputs } from '../accountLifecycleActionFamily.js';
@@ -37,14 +39,17 @@ export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec
     safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'account_credentials_forget_all' },
     inputHints: { description: 'Remove every Home and sign-in-service credential stored on this device.', fields: [...common.inputHints.fields,
       { path: 'scope', title: 'All credentials on this device', widget: 'text', required: true }] },
-    inputSchema: inputs['account.credentials.forgetAll'], outputSchema: outputs['account.credentials.forgetAll'] },
+    inputSchema: inputs['account.credentials.forgetAll'], outputSchema: outputs['account.credentials.forgetAll'],
+    sessionAllowedOutcome: sessionAllowedReceipt(outputs['account.credentials.forgetAll'], receipt =>
+      receipt.status === 'forgotten' ? (receipt.unconfirmedServerIds?.length ? 'partly' : 'done') : undefined) },
   { ...common, id: 'account.delete', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, title: 'Delete your Account on this Home',
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
     accountAuthorityRetirementStatuses: ['deleted', 'deleted_cleanup_pending', 'disabled_pending_completion'],
     description: 'Permanently erase your Account on this Home, reviewing retained resources before removing its local credentials.',
     inputHints: { ...common.inputHints, description: 'Permanently erase your Account on this Home after reviewing retained resources.', },
     safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'account_delete' },
-    inputSchema: inputs['account.delete'], outputSchema: outputs['account.delete'] },
+    inputSchema: inputs['account.delete'], outputSchema: outputs['account.delete'],
+    sessionAllowedOutcome: sessionAllowedReceipt(outputs['account.delete'], projectAccountErasureHistory) },
   { ...common, id: ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, approval: { result: 'required' },
     approvalPolicy: { uiConfirmation: 'policy' }, irreversible: true,
     accountAuthorityRetirementStatuses: ['rotated'], title: 'Replace recovery key',

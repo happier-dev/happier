@@ -1,3 +1,4 @@
+import { projectSessionAllowedBatchOutcome, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { MACHINE_PROCESS_INPUT_FIELDS } from './machineProcessesInputHints.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './machineProcessesActionIdsV1.js';
@@ -80,12 +81,18 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
       ...MACHINE_PROCESS_INPUT_FIELDS[id],
     ] },
     ...(id === 'machines.processes.stop' || id === 'machines.processes.kill' ? {
+      sessionAllowedOutcome: sessionAllowedReceipt(MachineProcessesActionResultV1Schema, receipt => {
+        const ended = receipt.outcomes.filter(item => item.outcome === 'ended').length;
+        return projectSessionAllowedBatchOutcome(ended, receipt.outcomes.length - ended);
+      }),
       approvalPresentation: { retainInputOnSettlement: true },
       approvalNarrowing: subsetNarrowing({ path: 'targets', key: item => typeof item.ref === 'string' ? item.ref : '',
         refreshable: ['expect'], ...(id === 'machines.processes.kill' ? { reducible: ['tree'] } : {}) }),
   } : id === 'machines.processes.check' ? {
     approvalNarrowing: refsNarrowing,
   } : id === 'machines.processes.leftBehind.cleanUp' ? {
+      sessionAllowedOutcome: sessionAllowedReceipt(MachineProcessesCleanUpResultV1Schema, receipt =>
+        projectSessionAllowedBatchOutcome(receipt.ended.length, receipt.skipped.length)),
       approvalNarrowing: cleanUpNarrowing,
       approvalPresentation: {
         summary: () => 'Clean up left-behind processes. This cleanup does not provide Start again.',

@@ -424,7 +424,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_CREATE_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.post', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'discussion.post', sessionAllowedOutcome: false, executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
     approvalNarrowing: {
       narrow(original, choice) {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(original);
@@ -583,7 +583,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_READ_STATE_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.reply', executionPlacement: 'account',
+    id: 'discussion.reply', sessionAllowedOutcome: false, executionPlacement: 'account',
     approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedReplyWithoutSessions }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Reply in a discussion',
     description: 'Reply to one committed message in this Discussion through the same admitted message writer. A reply to an Agent-produced message can address that participant and start a turn, subject to its answer policy and current delivery admission. Replying grants no source access or additional authority. Attachment leaves accept attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine and the same verified upload as discussion.post.',

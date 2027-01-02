@@ -190,6 +190,65 @@ it('lets the resolved declaration distinguish a plugin read from a write in an o
   } finally { await fixture.dispose(); }
 });
 
+it('records each executed write admitted by a Session Allow under the contributed Action identity', async () => {
+  const pluginId = 'example.allowed-history';
+  const sessionId = 'requester-session';
+  const settings = normalizeActionsSettingsV1(undefined);
+  const common = { scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' },
+    dangerLevel: 'writesRemote', confirmation: { title: 'Update value?' } } as const;
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: {
+    schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Value tools',
+    engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+    contributes: { actions: [
+      { ...common, id: 'save', title: 'Save value', readOnly: { op: 'eq', path: 'mode', value: 'preview' } },
+      { ...common, id: 'reset', title: 'Reset value' },
+      { ...common, id: 'refuse', title: 'Refuse update' },
+    ] },
+  }, files: { 'daemon.mjs': `export function activate(api) {
+    let value = 'original';
+    api.actions.register('save', async input => ({ value: input.mode === 'preview' ? value : value = 'saved' }));
+    api.actions.register('reset', async () => ({ value: value = 'reset' }));
+    api.actions.register('refuse', async () => { throw new Error('Refused by fixture'); });
+  }` } }], runtimeOptions: {
+    scopedActionRuntime: { credentials: null, actionsSettingsProvider: { getActionsSettings: () => settings } },
+    resolveCurrentMachineId: () => 'machine',
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }),
+  } });
+  try {
+    const qualified = (localId: string) => formatQualifiedPluginActionId({ pluginId, localId });
+    const consents = { sessionId, rows: ['save', 'reset', 'refuse'].map(localId => ({
+      actionId: qualified(localId), audience: 'agent' as const, mode: 'allowed' as const,
+    })) };
+    const invokeContributedAction = createCommittedContributedActionInvoker({
+      acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => settings,
+      readSessionApprovalConsents: async () => consents, invokeContributedAction,
+    });
+    const rows: unknown[] = [];
+    const context: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'home', actionsSettings: settings,
+      sessionApprovalConsents: consents,
+      actionRequestAttributionV1: { requestRef: 'requester-turn', requester: { serverId: 'home', accountId: 'requester' },
+        persona: { serverId: 'home', sessionId }, origin: null },
+      sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { rows.push(event); } },
+    };
+    const direct = (localId: string, input = {}) => invokeContributedAction({ action: { pluginId, localId }, input, context });
+    expect(await direct('save', { mode: 'preview' })).toMatchObject({ ok: true, result: { value: 'original' } });
+    expect(rows).toEqual([]);
+    expect(await direct('save', { mode: 'write' })).toMatchObject({ ok: true, result: { value: 'saved' }, allowedInSession: true });
+    expect(await direct('refuse')).toMatchObject({ ok: false });
+    expect(await executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId, localId: 'reset' }, input: {} }, context))
+      .toMatchObject({ ok: true, result: { value: 'reset' } });
+    expect(rows).toMatchObject([
+      { type: 'allowed-action', actionId: qualified('save'), title: 'Save value · Value tools', outcome: 'done' },
+      { type: 'allowed-action', actionId: qualified('reset'), title: 'Reset value · Value tools', outcome: 'done' },
+    ]);
+  } finally { await fixture.dispose(); }
+});
+
 it.each([
   { profileSource: 'outside Workflow default', accountOverride: false },
   { profileSource: 'explicit Session profile', accountOverride: false },

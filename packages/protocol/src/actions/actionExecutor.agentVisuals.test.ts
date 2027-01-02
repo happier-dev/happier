@@ -8,6 +8,7 @@ import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessio
 import { withSessionSurfaceItemPersonV1 } from '../sessions/board/itemFromAnotherPersonV1.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from './actionSettings.js';
+import { getActionSpec } from './actionSpecs.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 
 import { createWorkBoardArtifactPortV1 } from '../boards/workBoardArtifactV1.js';
@@ -116,6 +117,46 @@ function harness(initialSetting: unknown = 'allowed', extraDeps: Partial<ActionE
 }
 
 describe('agent visuals through canonical Action admission', () => {
+  it.each([
+    { outcome: 'created', describeToolInput: true },
+    { outcome: 'created', describeToolInput: undefined },
+    { outcome: 'unchanged', describeToolInput: true },
+  ] as const)('records a Session-Allow effect once in its originating Session ($outcome, $describeToolInput)', async ({ outcome, describeToolInput }) => {
+    const history: unknown[] = [];
+    const rawTitle = 'Release notes - fixture secret';
+    const amount = outcome === 'created' ? 1 : 0;
+    const host = harness('allowed', {
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
+        'session.board.item.upsert': { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      readSessionApprovalConsents: async () => ({ sessionId: 'session', rows: [
+        { actionId: 'session.board.item.upsert', audience: 'agent', mode: 'allowed' },
+      ] }),
+      sessionBoardAction: async () => ({ v: 1, serverId: 'home', sessionId: 'other', itemDestination: 'transcript',
+        destination: null, result: { operation: 'upsert_item', itemId: 'visual', outcome, itemRevision: revision } }),
+    });
+    const result = await host.executor.execute('session.board.item.upsert', { sessionId: 'other',
+      itemId: 'visual', expectedItemRevision: outcome === 'created' ? null : revision, item: { ...note, title: rawTitle } }, {
+      ...context,
+      approvalOrigin: { kind: 'transcript_tool_call', sessionId: 'session', toolCallId: 'tool-call' },
+      sessionAllowedActionHistory: {
+        sessionId: 'session',
+        describeToolInput,
+        commit: async (invocationId, event) => { history.push({ invocationId, event }); },
+      },
+    });
+    expect(result).toMatchObject({ ok: true, allowedInSession: true, result: { result: { outcome } } });
+    expect(host.approvals).toHaveLength(0);
+    expect(history).toHaveLength(amount);
+    if (outcome === 'created') expect(history[0]).toMatchObject({
+      invocationId: expect.any(String),
+      event: { type: 'allowed-action', v: 1, actionId: 'session.board.item.upsert',
+        title: describeToolInput ? expect.stringContaining(rawTitle) : getActionSpec('session.board.item.upsert').title,
+        outcome: 'done' },
+    });
+    if (!describeToolInput) expect(JSON.stringify(history)).not.toContain('fixture secret');
+  });
+
   it.each(['default', 'explicit'] as const)('honors the host-owned %s policy for an Agent Note and replays an explicit Ask exactly once', async policy => {
     // The live Session host holds its current policy outside invocation context.
     // Use the real resolver, not a stubbed approval verdict.

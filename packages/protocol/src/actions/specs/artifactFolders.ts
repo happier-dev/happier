@@ -61,6 +61,7 @@ const SHARED_ARTIFACT_FOLDER_ACTION_SPECS_V1 = lazyActionSpecArray(() =>
         ? `${operation.description} Choose ${ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1.join(', ')}.`
         : operation.description,
       approval: { result: read ? 'none' : 'required' },
+      sessionAllowedOutcome: false,
       ...(read ? {} : { approvalPolicy: { uiConfirmation: 'direct' } }),
       safety: operation.prepared ? 'danger' : 'safe', sideEffectClass: read ? 'read' : 'write', changesAccount: !read,
       requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],

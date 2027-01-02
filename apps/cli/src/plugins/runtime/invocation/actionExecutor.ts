@@ -666,7 +666,8 @@ export function createTargetActionExecutor(deps: Readonly<{
             result = failed('plugin_action_execution_failed', error);
           }
           const settled = await finish(result);
-          return settled.status === 'executed' && allowedInSession ? { ...settled, allowedInSession: true } : settled;
+          return settled.status === 'executed' && allowedInSession && !requestedCurrentIntent
+            ? { ...settled, allowedInSession: true } : settled;
         })();
         return runPromise;
       };

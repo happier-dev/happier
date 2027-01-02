@@ -478,6 +478,10 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'localServices.publicPreview.status': { agentDefault: 'egress' },
     'localServices.publicPreview.copyUrl': { agentDefault: 'egress' },
   },
+  sessionAllowedOutcomes: {
+    'localServices.launcher.history.clear': false,
+    'localServices.publicPreview.copyUrl': false,
+  },
   observationOutputs: {
     'localServices.preview.openOrCreate': projectPreviewObservationOutput,
     'localServices.preview.status': projectPreviewObservationOutput,

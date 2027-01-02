@@ -1292,6 +1292,43 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionSendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('records a new Session-Allow send once when the owner reuses the accepted input', async () => {
+    const actionId = 'session.message.send';
+    const sessionId = 's1';
+    const rows: unknown[] = [];
+    const acceptedLocalIds = new Set<string>();
+    const executor = createExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      readSessionApprovalConsents: async () => ({ sessionId, rows: [
+        { actionId, audience: 'agent', mode: 'allowed' },
+      ] }),
+      sessionSendMessage: async ({ localId }) => {
+        if (!localId) throw new Error('Missing input identity');
+        const status = acceptedLocalIds.has(localId) ? 'alreadyAccepted' : 'accepted';
+        acceptedLocalIds.add(localId);
+        return { status, localId };
+      },
+    });
+    const input = { sessionId, message: 'Continue' };
+    const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
+    const context: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', runtimeAccountId: 'account', serverId: 'home',
+      defaultSessionId: sessionId, actionCaller: caller, actionRequestId: 'message-one',
+      agentStartContext: messageAgentStartContext(caller), callerPermissionMode: 'yolo',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn-1', via: 'action' },
+      sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { rows.push(event); } },
+    };
+
+    const first = await executor.execute(actionId, input, context);
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true, allowedInSession: true, result: { status: 'accepted' } });
+    await expect(executor.execute(actionId, input, context))
+      .resolves.toMatchObject({ ok: true, allowedInSession: true, result: { status: 'alreadyAccepted' } });
+    expect(rows).toEqual([expect.objectContaining({ actionId, outcome: 'done' })]);
+  });
+
   it('reuses the Action request identity for generic Session send admission retries', async () => {
     for (const surface of ['ui', 'agent'] as const) {
       expect(listActionSpecsForCatalogSurface({ surface }).map(spec => spec.id)).toContain('session.message.send');

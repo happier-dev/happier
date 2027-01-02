@@ -62,7 +62,7 @@ export type UsageActionSpecs = readonly [
 
 function createUsageActionSpecs(): UsageActionSpecs {
   return [
-  { ...common, id: USAGE_HISTORY_ACTION_IDS.read, approval: { result: 'none' }, title: 'Read Usage history',
+  { ...common, id: USAGE_HISTORY_ACTION_IDS.read, sessionAllowedOutcome: false, approval: { result: 'none' }, title: 'Read Usage history',
     sideEffectClass: 'write', executionPlacement: 'client',
     description: 'Explicitly read missing Session facts for a selected Usage window, observe its progress, or cancel its admitted local read. Derived facts persist through the Session content owner.',
     bindings: { mcpToolName: 'usage_history_read' }, inputSchema: UsageHistoryReadInputSchema, outputSchema: UsageHistoryReadStateSchema,

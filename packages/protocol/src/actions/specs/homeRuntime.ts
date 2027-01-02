@@ -1,7 +1,9 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { HOME_RUNTIME_ACTION_IDS_V1, HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1 as inputs,
-  HOME_RUNTIME_ACTION_OUTPUT_SCHEMAS_V1 as outputs } from '../../home/runtime/actionsV1.js';
+  HOME_RUNTIME_ACTION_OUTPUT_SCHEMAS_V1 as outputs, HomeRuntimeSystemTaskOutputV1Schema, HomeRuntimeRestartOutputV1Schema } from '../../home/runtime/actionsV1.js';
+import { isHomeRuntimePathPresentationActionId } from '../../home/runtime/actionIdsV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { projectSessionAllowedSystemTaskOutcome } from '../executor/sessionAllowedOutcome.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { stripBrowserDiagnosticUrlValues } from '../../browser/diagnostics/egress/url.js';
 import { projectRelayAccessConfigV1 } from '../../system/tasks/relayAccessConfigV1.js';
@@ -50,6 +52,7 @@ function createHomeRuntimeActionSpecsV1() {
   return HOME_RUNTIME_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
   const read = reads.has(id);
   const danger = !read && !presentation.has(id);
+  const outputSchema = outputs[id];
   return {
     id, approval: { result: 'required' }, title: homeRuntimeActionCopy[id][0], ...homeRuntimeActionCopy[id][2], description: 'Use the addressed Home or answering client’s existing runtime and SystemTask owner.',
     ...(id === 'home.runtime.restart' || id === 'relay.runtime.restart'
@@ -63,7 +66,10 @@ function createHomeRuntimeActionSpecsV1() {
     ...(id === 'home.runtime.restart' ? {
       cli: { commands: [{ path: id.split('.').map(segment => segment.replaceAll('_', '-')), visibility: 'canonical' as const }], acceptsServerId: true },
     } : {}),
-    inputSchema: inputs[id], outputSchema: outputs[id],
+    inputSchema: inputs[id], outputSchema,
+    ...(isHomeRuntimePathPresentationActionId(id) ? { sessionAllowedOutcome: false }
+      : outputSchema === HomeRuntimeSystemTaskOutputV1Schema || outputSchema === HomeRuntimeRestartOutputV1Schema
+        ? { sessionAllowedOutcome: result => projectSessionAllowedSystemTaskOutcome(outputSchema, result) } : {}),
     inputHints: { description: homeRuntimeActionCopy[id][1], fields: [
       ...(id === 'home.runtime.restart' ? [{ path: 'machineId', title: 'Machine', widget: 'text' as const, required: true }] : []),
       ...(id === 'relay.runtime.personal_home.relocate' ? [
@@ -80,7 +86,7 @@ function createHomeRuntimeActionSpecsV1() {
         { path: 'config', title: 'Access selection', widget: 'json' as const, required: true },
         { path: 'upstreamUrl', title: 'Upstream URL', widget: 'url' as const },
       ] : []),
-      ...(id === 'relay.runtime.open_path' || id === 'relay.runtime.reveal_output' ? [{ path: 'path', title: 'Path', widget: 'text' as const, required: true }] : []),
+      ...(isHomeRuntimePathPresentationActionId(id) ? [{ path: 'path', title: 'Path', widget: 'text' as const, required: true }] : []),
       ...(id === 'relay.runtime.task.cancel' ? [{ path: 'taskId', title: 'Local task', widget: 'text' as const, required: true }] : []),
     ] },
     ...(id === 'relay.access.configure' ? { approvalInputCustody: 'live_only', projectObservationInput: projectRelayAccessInput } : {}),

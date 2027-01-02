@@ -1,3 +1,4 @@
+import { projectSessionAllowedBatchOutcome, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { createRecordingResultSchemas } from '../../recording/results.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -12,6 +13,9 @@ function byId<const I extends Record<Operation, string>, const V extends Record<
     readonly [K in Operation as I[K]]: V[K];
   };
 }
+
+const projectRecordingCleanupHistory = sessionAllowedReceipt(DaemonBrowserRecordingCleanupResultV1Schema, receipt =>
+  projectSessionAllowedBatchOutcome(receipt.discardedRecordingIds.length, receipt.failedRecordingIds.length));
 
 export function createRecordingActionSpecFamily<const I extends Record<Operation, string>,
   const Inputs extends Record<Operation, z.ZodMiniType>, R extends z.ZodMiniType>(input: {
@@ -29,6 +33,7 @@ export function createRecordingActionSpecFamily<const I extends Record<Operation
       cleanupExpired: DaemonBrowserRecordingCleanupResultV1Schema,
       attachToComposer: RecordingAttachResultV1Schema,
     }),
+    sessionAllowedOutcomes: { [input.ids.cleanupExpired]: projectRecordingCleanupHistory },
     titles: byId(input.ids, {
       start: `Start ${input.subject} recording`, stop: `Stop ${input.subject} recording`, cancel: `Cancel ${input.subject} recording`,
       status: `Get ${input.subject} recording status`, list: `List ${input.subject} recordings for ${input.subject === 'browser' ? 'view' : 'target'}`,

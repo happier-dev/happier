@@ -86,6 +86,7 @@ export const SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 = [
     sideEffectClass: 'write', changesAccount: false, safety: 'danger', approval: { result: 'required' },
     bindings: { rpcMethod: SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[1], mcpToolName: 'session_workspace_return_apply' },
     inputSchema: SessionWorkspaceReturnApplyInputV1Schema, outputSchema: SessionWorkspaceReturnApplyResultV1Schema,
+    sessionAllowedOutcome: false, // Conflicts and applied paths need a per-item outcome.
     inputHints: { description: 'Bring selected reviewed file changes to the host, keeping host conflicts unless explicitly replaced from the review.', fields: [...common.inputHints.fields,
       { path: 'returnId', title: 'Reviewed return id', widget: 'text', required: true },
       { path: 'paths', title: 'Selected reviewed paths', widget: 'json', required: true },

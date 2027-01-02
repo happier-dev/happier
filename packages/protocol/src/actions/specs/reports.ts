@@ -41,5 +41,6 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     ] },
     inputSchema: ReportsBoardDigestInputV1Schema,
     outputSchema: lazyZodSchema(() => z.union([ReportsBoardDigestResultV1Schema, ReportsBoardDigestEstimateResultV1Schema])),
+    sessionAllowedOutcome: false,
   } satisfies PreNormalizedActionSpec,
 ] as const));

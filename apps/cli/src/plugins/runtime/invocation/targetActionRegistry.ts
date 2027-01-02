@@ -1,3 +1,4 @@
+import { admitSessionAllowedActionHistory, omitChildSessionAllowedActionHistory, publishSettledSessionAllowedAction, type AdmittedSessionAllowedAction } from '@happier-dev/protocol/actions/executor/coreInvocation';
 import { withActionFailureDiagnostic, carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { randomUUID } from 'node:crypto';
 import { CHANNELS_PLUGIN_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
@@ -273,6 +274,8 @@ export type InvokeTargetActionParams = Readonly<{
     startedBy?: import('@happier-dev/protocol').WorkflowRunStartedByV1;
     /** Host-private external API authority; never projected into plugin context. */
     externalActionContext?: PluginExternalActionContext;
+    /** Catalog title from the admitted contribution and its plugin. Never derived from forwarded input. */
+    sessionAllowedActionTitle?: () => string;
     /** Original host-admitted source, distinct from immediate plugin capability identity. */
     approvalContext?: import('@happier-dev/protocol').ActionExecutorContext & Readonly<{
         machineAdmission?: Pick<SocketRpcMachineAdmissionContextV1, 'actorAccountId' | 'machineId' | 'installationId'>;
@@ -1434,6 +1437,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let approvedCollections: PluginInvocationServicesSeed['approvedCollections'];
             let approvedResult: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['approvedResult'];
             let sessionConsentInstruction: string | undefined;
+            let sessionAllowedAction: AdmittedSessionAllowedAction | undefined;
             let actionPreparation = invocation.approvedActionPreparation;
             const lifetime = createPluginInvocationLifetime(AbortSignal.any([
                 registryController.signal,
@@ -1963,6 +1967,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         }
                         handlerInput = edited;
                     }
+                    const historyTitle = invocation.sessionAllowedActionTitle;
+                    if (args.allowedInSession && !preparedInput.isReadOnly && historyTitle) {
+                        sessionAllowedAction = admitSessionAllowedActionHistory(invocation.approvalContext, handlerInput.input, historyTitle);
+                    }
                     const recordOperationCredentialUse = args.recordOperationCredentialUse;
                     return await invokeHandler(
                         current,
@@ -1970,12 +1978,14 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         Object.freeze({
                             ...invocation,
                             ...(args.authorizeWorkspaceWrite ? { authorizeWorkspaceWrite: args.authorizeWorkspaceWrite } : {}),
-                            ...(recordOperationCredentialUse ? { approvalContext: {
-                                ...invocation.approvalContext,
-                                recordOperationCredentialUse: (use: ActionOperationCredentialUseV1) => {
+                            ...(recordOperationCredentialUse || sessionAllowedAction ? { approvalContext: {
+                                ...(sessionAllowedAction
+                                    ? omitChildSessionAllowedActionHistory(invocation.approvalContext ?? {})
+                                    : invocation.approvalContext),
+                                ...(recordOperationCredentialUse ? { recordOperationCredentialUse: (use: ActionOperationCredentialUseV1) => {
                                     recordOperationCredentialUse(use);
                                     invocation.approvalContext?.recordOperationCredentialUse?.(use);
-                                },
+                                } } : {}),
                             } } : {}),
                             ...(operationProgress ? { operationProgress } : {}),
                             ...(operationAcceptance ? { operationAcceptance } : {}),
@@ -2115,6 +2125,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         let retainObservation = false;
                         try {
                             const result = await settleAutomation(await prepared.run());
+                            if (sessionAllowedAction && result.status === 'executed' && result.allowedInSession) {
+                                await publishSettledSessionAllowedAction(sessionAllowedAction, qualifiedActionId, 'done', true, operationAcceptance);
+                            }
                             retainObservation = Boolean(invocation.readObservation
                                 && result.status === 'executed' && !lifetime.signal.aborted);
                             if (retainObservation) {

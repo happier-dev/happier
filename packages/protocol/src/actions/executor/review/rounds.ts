@@ -474,7 +474,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const review = await records.read(reviewId, inv.ctx.signal);
       const round = readSettledImproveSourceRoundV1(review, caller);
       if (!round?.comparisonId || !improvePlacement) return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
-      return { ok: true, result: { reviewRound: { reviewId, roundOrdinal: round.ordinal } } };
+      return { ok: true, result: { reviewRound: { reviewId, roundOrdinal: round.ordinal }, unchanged: true } };
     }
     if (input.afterCorrection || input.previousCorrection) {
       if (caller?.kind !== 'workflowRun' || !improve) {

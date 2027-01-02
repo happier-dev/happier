@@ -5,7 +5,8 @@ import { z } from '../zodRuntimePolicy.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { redactObservationInputPaths } from './specs/observationRedaction.js';
 import { WebhookNotificationChannelV1Schema } from '../account/settings/notificationChannels.js';
-import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS, isAccountNotificationConfigurationActionId, NOTIFICATION_CONFIGURATION_ACTION_IDS, SAVED_HEALTH_ALERT_TEST_ACTION_ID,
+import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS, isAccountNotificationConfigurationActionId,
+  isNotificationPermissionRequestActionId, NOTIFICATION_CONFIGURATION_ACTION_IDS, NOTIFICATION_SOUND_PREVIEW_ACTION_ID, SAVED_HEALTH_ALERT_TEST_ACTION_ID,
   WEBHOOK_NOTIFICATION_TEST_ACTION_ID } from './notificationConfigurationActionIds.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -69,7 +70,7 @@ export const NotificationConfigurationActionInputSchemas = {
   'notifications.webhooks.signingSecret.set': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ChannelTargetSchema, { secret: z.string().check(z.minLength(1)) }))),
   'notifications.webhooks.signingSecret.clear': ChannelTargetSchema,
   [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: z.strictObject({ patch: ExpoPushPatchSchema }),
-  'notifications.sounds.preview': z.strictObject({}),
+  [NOTIFICATION_SOUND_PREVIEW_ACTION_ID]: z.strictObject({}),
   'notifications.push.test': z.strictObject({ tokenId: ChannelIdSchema }),
   'notifications.desktop.permission.read': z.strictObject({}),
   'notifications.desktop.permission.request': z.strictObject({}),
@@ -98,7 +99,7 @@ export const NotificationConfigurationActionOutputSchemas = {
   'notifications.webhooks.signingSecret.set': MutationOutputSchema,
   'notifications.webhooks.signingSecret.clear': MutationOutputSchema,
   [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: MutationOutputSchema,
-  'notifications.sounds.preview': z.strictObject({ notificationId: ChannelIdSchema }),
+  [NOTIFICATION_SOUND_PREVIEW_ACTION_ID]: z.strictObject({ notificationId: ChannelIdSchema }),
   'notifications.push.test': PushNotificationTestResultSchema,
   'notifications.desktop.permission.read': z.strictObject({ status: z.enum(['granted', 'notGranted']) }),
   'notifications.desktop.permission.request': z.strictObject({ status: z.enum(['granted', 'notGranted']) }),
@@ -125,7 +126,7 @@ const notificationActionCopy = {
   'notifications.webhooks.signingSecret.set': ['Set notification webhook signing secret', 'Set or replace the secret used to sign notifications sent to this webhook.'],
   'notifications.webhooks.signingSecret.clear': ['Clear notification webhook signing secret', 'Remove the signing secret from this webhook configuration.'],
   [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: ['Configure built-in push notifications', 'Change built-in push delivery and shared attention preferences, including what happens on Machines.'],
-  'notifications.sounds.preview': ['Preview notification sound', 'Play this Account’s notification sound on this device using its current sound preferences.', { titleKey: 'settingsNotifications.sounds.previewTitle' }],
+  [NOTIFICATION_SOUND_PREVIEW_ACTION_ID]: ['Preview notification sound', 'Play this Account’s notification sound on this device using its current sound preferences.', { titleKey: 'settingsNotifications.sounds.previewTitle' }],
   'notifications.push.test': ['Send a remote push test', 'Send a test to a registered device and see whether the push service accepted it.'],
   'notifications.desktop.permission.read': ['Read desktop notification permission', 'See whether the operating system allows notifications on this desktop.'],
   'notifications.desktop.permission.request': ['Request desktop notification permission', 'Ask the operating system to allow desktop notifications.'],
@@ -149,11 +150,13 @@ function createNotificationConfigurationActionSpecs() {
     [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: { confirmVerb: { key: 'common.update', fallback: 'Update' } },
     'notifications.push.tokens.remove': { confirmVerb: { key: 'common.remove', fallback: 'Remove' } },
   } as Partial<Record<typeof id, Pick<PreNormalizedActionSpec, 'confirmVerb' | 'irreversible'>>>)[id],
+  ...(isNotificationPermissionRequestActionId(id) || id === NOTIFICATION_SOUND_PREVIEW_ACTION_ID
+    ? { sessionAllowedOutcome: false } : {}),
   id, approvalPolicy: { uiConfirmation: id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush ? 'direct' : 'policy',
     ...(id === SAVED_HEALTH_ALERT_TEST_ACTION_ID || id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID
       ? { agentDefault: 'authority' as const, requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] as const }
       // The system asks the person itself.
-      : id === 'notifications.desktop.permission.request' || id === 'notifications.push.permission.request'
+      : isNotificationPermissionRequestActionId(id)
       ? { agentDefault: 'authority' as const, requiredSurfaces: ['agent', 'plugin', 'api'] as const, directSurfaces: ['mcp'] as const } : {}),
   }, approval: { result: 'required' }, title: notificationActionCopy[id][0], ...notificationActionCopy[id][2],
   description: id === SAVED_HEALTH_ALERT_TEST_ACTION_ID
@@ -162,14 +165,14 @@ function createNotificationConfigurationActionSpecs() {
     ? 'Configure the built-in push channel, including its Machines topic. Save changes to shared attention preferences with the channel in one operation. Topic and preview delivery still follow Account privacy rules.'
     : id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID ? 'Send one fixed diagnostic payload to a configured channel through the Account daemon’s existing signed webhook delivery. Reports receiver acceptance, refusal or unreachability. Does not change notification preferences or validate automatic delivery policy. Ask first by default; retry only on another invocation.'
     : id === 'notifications.push.test' ? 'Submit one fixed diagnostic notification to an addressed push registration on the captured Account Home using its ordinary remote push transport. Service acceptance does not confirm phone receipt or display and does not validate mute, quiet-hour or enrollment policy.'
-    : id === 'notifications.sounds.preview' ? 'Preview the captured Account sound preset using this device’s current sound preference: a bundled sound on desktop, or a local notification on native mobile clients. Desktop playback follows operating-system volume and mute.'
+    : id === NOTIFICATION_SOUND_PREVIEW_ACTION_ID ? 'Preview the captured Account sound preset using this device’s current sound preference: a bundled sound on desktop, or a local notification on native mobile clients. Desktop playback follows operating-system volume and mute.'
     : id.startsWith('notifications.desktop.') ? 'Read or request this desktop’s operating-system notification permission. Agents and plugins ask first by default; the OS still owns the permission decision.'
     : id.startsWith('notifications.push.tokens.') ? 'Read or remove the addressed captured Account push registration. Native token material is resolved privately and is never an Action operand or receipt.'
     : id === 'notifications.push.register' ? 'Run the existing device-wide push reconciler for all locally credentialed Homes. Reconciled means the recovery attempt settled; unsupported, denied and unreachable registrations retain the reconciler’s existing skip behavior.'
     : id.startsWith('notifications.push.permission.') ? 'Read or request this device’s native push permission through the existing OS access and priming flow. The local_notifications purpose requests device permission independently of remote push consent without changing that consent. Agents and plugins ask first by default; the OS still owns the permission decision.'
     : 'Configure notification webhooks through the captured Account notification catalog. Signing secret values are write-only.',
   safety: id === 'notifications.webhooks.list' || id === 'notifications.push.tokens.list' || id.startsWith('notifications.desktop.')
-    || id.startsWith('notifications.push.permission.') || id === 'notifications.push.register' || id === 'notifications.sounds.preview'
+    || id.startsWith('notifications.push.permission.') || id === 'notifications.push.register' || id === NOTIFICATION_SOUND_PREVIEW_ACTION_ID
     || id === 'notifications.push.test' || id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush ? 'safe' : 'danger',
   ...(id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush ? {
     safetyForInput: (input: unknown) => {
@@ -180,8 +183,8 @@ function createNotificationConfigurationActionSpecs() {
   } : {}),
   sideEffectClass: id === 'notifications.webhooks.list' || id === 'notifications.push.tokens.list' || id === 'notifications.desktop.permission.read'
     || id === 'notifications.push.permission.read' ? 'read'
-    : id === 'notifications.desktop.permission.request' || id === 'notifications.push.permission.request' || id === 'notifications.push.register'
-      || id === 'notifications.sounds.preview' || id === 'notifications.push.test' || id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush
+    : isNotificationPermissionRequestActionId(id) || id === 'notifications.push.register'
+      || id === NOTIFICATION_SOUND_PREVIEW_ACTION_ID || id === 'notifications.push.test' || id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush
       || id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? 'write' : 'danger',
   changesAccount: id !== 'notifications.webhooks.list' && id !== 'notifications.push.tokens.list' && id !== 'notifications.desktop.permission.read'
     && id !== 'notifications.push.permission.read',

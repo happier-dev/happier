@@ -7,7 +7,7 @@ import { API_TOKEN_FULL_GRANT_V1, AccountApiTokensCreateActionOutputV1Schema } f
 import type { TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 import { SESSION_MESSAGE_INVOCATION_SIDECAR_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { SessionEventMessage } from '../../sessionMessageTypes';
-import { commitRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
+import { commitRuntimeSessionEvent, commitSessionAllowedActionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { prepareSessionEventMessageViaPort } from './sendMessages';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
@@ -17,6 +17,7 @@ import {
 } from './commitMessages';
 import { buildDurableOutboundSessionMessagePayload, buildOutboundSessionMessagePayload } from '../transport/outboundSessionMessagePayload';
 import { restoreSessionToolOutputBodyV1, SessionToolOutputBodyV1Schema } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '../transport/transcriptSecretRedaction';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 
 const TOOL_SOURCE = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
@@ -338,6 +339,40 @@ describe('commitMessages', () => {
     // acceptance owner; its database/authorization checks stay in server suites.
     expect(stored).toEqual({ messageRole: 'event', sidechainId: null,
       transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } });
+  });
+
+  it('writes one encrypted event identity for an allowed Action, masking the title before sealing', async () => {
+    const crypto = { mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' } } as const;
+    const port = { ...createTranscriptSendPort(), buildDurableOutboundSessionMessagePayload:
+      (input: Parameters<typeof buildDurableOutboundSessionMessagePayload>[1]) => buildDurableOutboundSessionMessagePayload(crypto, input) };
+    const rows = new Map<string, { messageRole: string; content: unknown }>();
+    const session = {
+      sessionId: port.sessionId,
+      enqueueAgentMessageCommitted: async (provider, body, options) => {
+        const prepared = await prepareCommittedAgentMessageViaPort(port, provider, body, options);
+        if (typeof prepared.payload !== 'string') throw new Error('Expected encrypted Session history');
+        rows.set(prepared.localId, { messageRole: prepared.messageRole,
+          content: openSessionStoredContent({ ...crypto, content: { t: 'encrypted', c: prepared.payload } }) });
+        return { persisted: true, delivered: true };
+      },
+    } satisfies RuntimeTranscriptProjectionSession;
+    const secret = 'fixture-branch-secret';
+    const release = registerTranscriptSecret(secret);
+    const invocationId = '0471a1e2-e024-43d6-b174-404cdab744c2';
+    const event = { type: 'allowed-action', v: 1, actionId: 'session.board.item.upsert',
+      title: `Update item release-${secret}`, settledAtMs: 42, outcome: 'done' } as const;
+    try {
+      await commitSessionAllowedActionEvent({ session, agentId: 'codex', invocationId, event });
+      await commitSessionAllowedActionEvent({ session, agentId: 'codex', invocationId, event });
+      const localId = `allowed-action:${invocationId}`;
+      expect([...rows.keys()]).toEqual([localId]);
+      expect(rows.get(localId)).toMatchObject({ messageRole: 'event', content: {
+        role: 'agent', content: { type: 'acp', agentId: 'codex', data: { id: localId, type: 'event',
+          data: { ...event, title: `Update item release-${TRANSCRIPT_SECRET_REDACTED}` } } },
+      } });
+    } finally {
+      release();
+    }
   });
 
   it('binds an acknowledged surface identity to its completed encrypted tool result before sealing', async () => {

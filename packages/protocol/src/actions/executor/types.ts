@@ -736,6 +736,12 @@ export type RetainWorkflowBrowserRules = (
 ) => void;
 
 export type ActionExecutorContext = Readonly<{
+  /** Sender-owned transcript custody. Only the Session runner can describe its tool input. */
+  sessionAllowedActionHistory?: Readonly<{
+    sessionId: string;
+    describeToolInput?: true;
+    commit: (invocationId: string, event: import('./coreInvocation.js').SessionAllowedActionEvent) => Promise<void>;
+  }>;
   /** Host-local proof from the requester installation's opened private answer. */
   verifiedRunSecretAnswer?: true;
   /** Host-local signal from the source Session's explicit Stop for this send. */
@@ -857,6 +863,8 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local ordinary child ingress retained by a mounted command. Never Action/RPC input or an admission bypass. */
   executeOrdinaryChildAction?: (actionId: ActionId, input: unknown,
     options?: Pick<ActionExecutorContext, 'signal' | 'externalActionTarget' | 'serverId' | 'expectedAccountId' | 'actionRequestId'> & Readonly<{
+      /** The outer Action owns the Session Allow history for this invocation chain. Host-only. */
+      omitSessionAllowedActionHistory?: true;
       /** Keep a mounted engine's private delivery ports; the parent executor still derives ordinary child admission. */
       execute?: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
       /** The child's immediate Account plugin caller, carried in its envelope for Home to bind at issuance. */
@@ -1083,6 +1091,8 @@ export type ActionExecutorContext = Readonly<{
      * With a time, it waits that long at most for the launch to end; without, it reads what is known now. */
     observeSessionBirth?(observe: (launchEndTimeoutMs?: number) => Promise<SessionSpawnNewResultV1 | null>): void;
     accept(result: unknown): void;
+    /** Publish the admitted Session-Allow effect only after the operation settles. */
+    onSessionAllowedActionSettled?(publish: (settlement: import('./coreInvocation.js').SessionAllowedActionSettlement) => Promise<void>): void;
     /** Project and release the reply once, for the original caller only. */
     acceptInitialResult?(project: () => unknown): void;
   }>;

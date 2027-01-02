@@ -1,3 +1,4 @@
+import { projectSessionAllowedBatchOutcome, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -24,7 +25,7 @@ function row<
   const TInputSchema extends z.ZodMiniType,
   const TOutputSchema extends z.ZodMiniType,
 >(spec: Parameters<typeof homeDomainActionRow<TActionId, TInputSchema, TOutputSchema>>[0] &
-  Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput'>) {
+  Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput' | 'sessionAllowedOutcome'>) {
   const declared = homeDomainActionRow(spec);
   const voice = spec.id.startsWith('session.tags.') || isSessionSectionActionIdV1(spec.id);
   const toolName = spec.id.replaceAll('.', '_');
@@ -32,6 +33,7 @@ function row<
   // row's broad registry type also permits unrelated surface-schema overrides;
   // those are not authored by these resource rows.
   return { id: spec.id, approval: spec.approval, title: declared.title, description: declared.description,
+    ...(spec.sessionAllowedOutcome === undefined ? {} : { sessionAllowedOutcome: spec.sessionAllowedOutcome }),
     ...(spec.irreversible === undefined ? {} : { irreversible: spec.irreversible }),
     ...(spec.approvalPolicy ? { approvalPolicy: spec.approvalPolicy } : {}),
     safety: spec.safety, sideEffectClass: spec.sideEffectClass,
@@ -77,6 +79,8 @@ function createSessionOrganizationResourceActionSpecs() {
     inputHints: { description: 'Remove the folder and move its direct child folders and assignments up one level.', fields: [{ path: 'folderId', title: 'Folder ID', prompt: 'Use session.folders.list on the selected Home to find the folder.', widget: 'text', required: true }] },
     safety: 'safe', sideEffectClass: 'external', changesAccount: true, method: 'DELETE', path: '/v2/session-organization/folders/:folderId', cliPath: ['session', 'folders', 'delete'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsDeleteResultV1Schema) }),
   row({ id: 'session.folders.archive', approval: {result: 'none'}, irreversible: true, approvalPolicy: { uiConfirmation: 'direct' },
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionSectionsArchiveResultV1Schema, receipt =>
+      projectSessionAllowedBatchOutcome(receipt.archivedSessionIds.length, receipt.failures.length, receipt.unknownSessionIds.length)),
     title: 'Archive Sessions in folder', description: 'Archive sessions in this folder and its descendants, including unloaded sessions.',
     inputHints: { description: 'Archive sessions in this folder and its descendants, including unloaded sessions.', fields: [], },
     safety: 'safe', sideEffectClass: 'external', changesAccount: true, method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'folders', 'archive'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsArchiveResultV1Schema) }),

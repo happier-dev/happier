@@ -131,7 +131,7 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
         } : {}),
       },
       ...(id === 'identity.providers.test.start'
-        ? { projectObservationOutput: () => ({ redacted: true }) }
+        ? { sessionAllowedOutcome: false as const, projectObservationOutput: () => ({ redacted: true }) }
         : {}),
       ...(id === 'identity.providers.test.consume'
         ? { projectObservationInput: redactObservationInputPaths('resultHandle') }

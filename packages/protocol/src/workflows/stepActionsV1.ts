@@ -112,7 +112,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     ] },
   },
   {
-    id: 'machines.command.run', approval: {result: 'required'}, titleKey: "workflows.actionTitles.runCommand", title: 'Run a command',
+    id: 'machines.command.run', sessionAllowedOutcome: false, approval: {result: 'required'}, titleKey: "workflows.actionTitles.runCommand", title: 'Run a command',
     description: 'Run literal shell syntax on the selected Machine in its project workspace. Dynamic values belong in JSON stdin or env. Retains exit code, stdout and stderr.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, requiredAuthority: 'account_automation',
     executionPlacement: 'machine', placements: [],

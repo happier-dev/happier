@@ -387,6 +387,8 @@ function createInternalTaskActionSpecs() {
     ' For each key, first declare its name in their private Project setup (projects.setup.set with intent.kind set to addVariableNames) so the key reaches the work, including new checkouts, without a commit.' +
     ' Ask with session_needs_you_raise from a Session in the Project where the work will run. Name the Task or phase in task and the key in projectSecret. Never ask for a key’s value in chat.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskCreateInputSchema, outputSchema: InternalTaskCreateOutputSchema,
+    // An applied result may be a reused task without any new write.
+    sessionAllowedOutcome: false,
     inputHints: { description: 'Create a personal task or add tasks from a structured plan. Each Task may include one concrete way to see that it works in howTested.', fields: [
       { path: 'fields', title: 'Task fields', widget: 'json' },
       { path: 'plan', title: 'Plan', widget: 'json' },

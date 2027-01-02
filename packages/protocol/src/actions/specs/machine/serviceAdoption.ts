@@ -5,6 +5,7 @@ import { MachineServiceAdoptInputV1Schema, MachineServiceAdoptResultV1Schema } f
 export * from '../../../local/services/adoptionV1.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
+import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { actionInputServerId } from '../definition.js';
 import { declareDeploymentPreparationScopeV1 } from '../deploymentPreparationScope.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../../../local/services/actionIdsV1.js';
@@ -20,6 +21,13 @@ function createMachineServiceAdoptionActionSpecs() {
   originalExecution: { terminalRoot: 'host', daemonIngressSurfaces: ['cli', 'ui'] },
   requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
+  sessionAllowedOutcome(result) {
+    const output = MachineServiceAdoptResultV1Schema.safeParse(result.ok ? result.result : result.details).data;
+    if (output?.kind === 'adopted') return output.changed === false ? undefined : 'done';
+    if (output?.kind !== 'partial') return;
+    if (output.environmentId) return 'partly';
+    return isActionOutcomeUnknownErrorCodeV1(output.errorCode) ? 'unknown' : undefined;
+  },
   operationReentry: snapshot => readCommittedServiceAdoptionContinuationV1(snapshot)
     || (snapshot.state === 'running' && MachineServiceAdoptResultV1Schema.safeParse(snapshot.result).data?.kind === 'partial')
     ? 'reinvoke'

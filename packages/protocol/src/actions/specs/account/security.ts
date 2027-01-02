@@ -1,3 +1,4 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   AccountIdentityConnectActionInputV1Schema,
@@ -215,6 +216,8 @@ function createAccountSecurityActionSpecs() {
     surfaces: { ui: true, voice: false, mcp: true, cli: false, agent: true, rpc: false },
     inputSchema: AccountEncryptionAutomationTemplatesRecoverInputV1Schema,
     outputSchema: AccountEncryptionAutomationTemplatesRecoverResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(AccountEncryptionAutomationTemplatesRecoverResultV1Schema, receipt =>
+      projectSessionAllowedItems(receipt.templates, item => item.status === 'recovered' ? 'done' : undefined)),
     inputHints: { title: 'Recover older automation templates', fields: [] },
   } satisfies PreNormalizedActionSpec,
   {

@@ -12,7 +12,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { commitSessionStoredMessage } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { sealSessionMessageContent, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionEncryptionContextFromCredentials, sealSessionMessageContent, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
 import { fingerprintGoalConditionFields } from '@/agent/runtime/registry/pluginMetadataDurability';
@@ -71,6 +71,9 @@ export type DaemonSessionMutationCustody = Readonly<{
     payload: Readonly<Record<string, unknown>>;
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
+    awaitDelivery?: false;
+    /** Exact owner row captured by the Session Action admission with these credentials. */
+    admittedSession?: RawSessionRecord;
   }>): Promise<StagedTranscriptMessage>;
   bindRecoveredJournals(sessionIds: readonly string[]): Promise<Readonly<{
     boundSessionIds: readonly string[];
@@ -250,6 +253,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     messageRole: 'user' | 'agent' | 'event';
     content: SessionStoredMessageContent;
     observedAt?: number;
+    awaitDelivery?: false;
   }>): Promise<StagedTranscriptMessage> {
     if (isSessionTranscriptKeptOutsideHomeV1(input.rawSession.currentStorageState, input.rawSession.externalLinkedRuntimeBound)) {
       return { skipped: true };
@@ -262,12 +266,20 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
       createdAt: input.observedAt,
       updatedAt: input.observedAt,
       provenance: { kind: 'non_dependent', source: 'background' },
-    }));
+    }), { awaitDelivery: input.awaitDelivery });
     if (!result.persisted) throw new Error('daemon_session_mutation_journal_admission_failed');
     return { persisted: true, delivered: result.delivered };
   }
 
-  async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal }: Readonly<{
+  async function openAdmittedTranscriptTarget(rawSession: RawSessionRecord) {
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials: params.credentials });
+    const target = { ok: true as const, sessionId: rawSession.id, rawSession };
+    if (mode === 'plain') return { ...target, mode, ctx: null };
+    const ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession);
+    return ctx ? { ...target, mode, ctx } : { ok: false as const, code: 'encryption_material_unavailable' as const };
+  }
+
+  async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal, awaitDelivery, admittedSession }: Readonly<{
     sessionId: string;
     localId: string;
     payload: Readonly<Record<string, unknown>> | null;
@@ -275,6 +287,8 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     observedAt?: number;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
     awaitUsageLimitDeliverySignal?: AbortSignal;
+    awaitDelivery?: false;
+    admittedSession?: RawSessionRecord;
   }>): Promise<StagedTranscriptMessage> {
       if (closed) throw new Error('daemon_session_mutation_custody_closed');
       const sessionId = rawSessionId.trim();
@@ -282,11 +296,17 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
       if (!sessionId || !localId) {
         throw new DaemonSessionMutationAdmissionError('session_unavailable');
       }
-      const resolved = await (params.resolveSessionTransportContext ?? resolveSessionTransportContext)({ reason: 'session-control',
-        credentials: params.credentials,
-        idOrPrefix: sessionId,
-        exact: true,
-      });
+      if (admittedSession && (admittedSession.id !== sessionId || admittedSession.encryptionMode === undefined
+        || readSessionAccessProjectionRoleV1(admittedSession) !== 'owner')) {
+        throw new DaemonSessionMutationAdmissionError('session_unavailable');
+      }
+      const resolved = admittedSession
+        ? await openAdmittedTranscriptTarget(admittedSession)
+        : await (params.resolveSessionTransportContext ?? resolveSessionTransportContext)({ reason: 'session-control',
+          credentials: params.credentials,
+          idOrPrefix: sessionId,
+          exact: true,
+        });
       if (!resolved.ok) {
         if (resolved.code === 'encryption_material_unavailable') {
           throw new AccountEncryptionMaterialUnavailableError();
@@ -314,7 +334,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         });
       }
       if (!content) return { persisted: true, delivered: true };
-      return await enqueueTranscriptMessage(custody, { rawSession: resolved.rawSession, sessionId, localId, messageRole, content, observedAt });
+      return await enqueueTranscriptMessage(custody, { rawSession: resolved.rawSession, sessionId, localId, messageRole, content, observedAt, awaitDelivery });
   }
 
   const flushStopHold = async (sessionId: string): Promise<boolean> => {

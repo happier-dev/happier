@@ -27,7 +27,7 @@ const PersonalHomeInput = lazyZodSchema(() => z.strictObject({
   runtimeTarget: z.optional(RuntimeTarget), purpose: PersonalHomePurpose,
 }));
 const Unavailable = lazyZodSchema(() => z.strictObject({ status: z.literal('unavailable'), reason: Id }));
-const Started = lazyZodSchema(() => z.union([
+export const HomeRuntimeSystemTaskOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('task_started'), taskId: Id }),
   z.strictObject({ status: z.literal('completed'), taskId: Id, result: SystemTaskResultSchema }),
   z.strictObject({ status: z.literal('outcome_unknown'), taskId: z.optional(Id) }), Unavailable,
@@ -90,13 +90,13 @@ export const HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1 = {
   'home.runtime.restart': HomeRuntimeRestartInputV1Schema,
 } as const;
 export const HOME_RUNTIME_ACTION_OUTPUT_SCHEMAS_V1 = {
-  'relay.access.status': Started, 'relay.access.configure': Started, 'relay.access.disable': Started,
-  'relay.runtime.status': Started, 'relay.runtime.install_or_update': Started,
-  'relay.runtime.start': Started, 'relay.runtime.stop': Started, 'relay.runtime.restart': Started, 'relay.runtime.uninstall': Started,
-  'relay.runtime.personal_home.inspect': Started, 'relay.runtime.personal_home.backup': Started,
-  'relay.runtime.personal_home.verify_backup': Started, 'relay.runtime.personal_home.restore': Started,
-  'relay.runtime.personal_home.recover_restore': Started, 'relay.runtime.personal_home.erase': Started,
-  'relay.runtime.personal_home.claim': Started, 'relay.runtime.personal_home.relocate': Started,
+  'relay.access.status': HomeRuntimeSystemTaskOutputV1Schema, 'relay.access.configure': HomeRuntimeSystemTaskOutputV1Schema, 'relay.access.disable': HomeRuntimeSystemTaskOutputV1Schema,
+  'relay.runtime.status': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.install_or_update': HomeRuntimeSystemTaskOutputV1Schema,
+  'relay.runtime.start': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.stop': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.restart': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.uninstall': HomeRuntimeSystemTaskOutputV1Schema,
+  'relay.runtime.personal_home.inspect': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.personal_home.backup': HomeRuntimeSystemTaskOutputV1Schema,
+  'relay.runtime.personal_home.verify_backup': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.personal_home.restore': HomeRuntimeSystemTaskOutputV1Schema,
+  'relay.runtime.personal_home.recover_restore': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.personal_home.erase': HomeRuntimeSystemTaskOutputV1Schema,
+  'relay.runtime.personal_home.claim': HomeRuntimeSystemTaskOutputV1Schema, 'relay.runtime.personal_home.relocate': HomeRuntimeSystemTaskOutputV1Schema,
   'relay.runtime.personal_home.choose_archive': Picked, 'relay.runtime.personal_home.choose_backup_destination': Picked,
   'relay.runtime.open_path': Completed, 'relay.runtime.reveal_output': Completed,
   'relay.runtime.task.cancel': lazyZodSchema(() => z.union([

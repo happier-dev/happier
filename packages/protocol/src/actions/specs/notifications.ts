@@ -45,6 +45,7 @@ function createNotificationDeliveryActionSpecs() {
     },
     inputSchema: NotificationsNotifyMeInputV1Schema,
     outputSchema: NotificationsNotifyMeResultV1Schema,
+    sessionAllowedOutcome: false,
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

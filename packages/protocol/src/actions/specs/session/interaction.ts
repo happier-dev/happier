@@ -1,3 +1,4 @@
+import { projectSessionOrganizationHistory } from '../../sessionOrganizationHistory.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
@@ -412,6 +413,7 @@ function createSessionInteractionActionSpecs() {
     },
     inputSchema: SessionAttentionSetInputV1Schema,
     outputSchema: SessionAttentionSetResultV1Schema,
+    sessionAllowedOutcome: projectSessionOrganizationHistory,
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'attentionStanding' },
   } satisfies PreNormalizedActionSpec,
   {
@@ -718,6 +720,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.control.switch', approval: { result: 'optional', flow: 'deferred' },
+    sessionAllowedOutcome: false,
     title: 'Switch Session control',
     description: 'Switch between local terminal and remote control through the active Session terminal owner.',
     safety: 'safe',

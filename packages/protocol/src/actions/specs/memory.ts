@@ -176,7 +176,7 @@ function createMemoryActionSpecs() {
     inputHints: { description: 'See whether memory is ready and how much has been indexed on this Machine.', title: 'Read memory index status', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'memory.clear_index', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'none'}, title: 'Clear memory index',
+    id: 'memory.clear_index', sessionAllowedOutcome: false, approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'none'}, title: 'Clear memory index',
     confirmVerb: { key: 'common.reset', fallback: 'Reset' },
     description: 'Clear the machine-local derived memory index. Agent calls require approval by default.',
     sideEffectClass: 'danger', changesAccount: false, safety: 'danger', executionPlacement: 'machine', placements: [],

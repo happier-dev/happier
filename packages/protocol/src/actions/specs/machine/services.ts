@@ -1,3 +1,4 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import { ActionFailureCauseV1Schema } from '../../actionExecutionResult.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -206,6 +207,9 @@ function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: str
     toolExposure: { agent: 'discoverable_only' }, surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     bindings: { rpcMethod: rpcMethods[id], mcpToolName: id.replaceAll('.', '_') },
     inputSchema: MACHINE_SERVICE_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS[id],
+    ...(id === 'machines.services.watch' ? { sessionAllowedOutcome: sessionAllowedReceipt(MachineServiceWatchResultV1Schema, receipt =>
+      receipt.kind === 'selection' ? projectSessionAllowedItems(receipt.outcomes, item => item.result.kind === 'applied' ? 'done' : undefined)
+        : receipt.kind === 'applied' ? 'done' : undefined) } : {}),
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_SERVICE_ACTION_INPUT_SCHEMAS)[MachineServiceActionId]>(MACHINE_SERVICE_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
     inputHints: { description: personDescription, fields: [
@@ -251,6 +255,7 @@ function createMachineServiceActionSpecs() {
   toolExposure: { agent: 'discoverable_only' },
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { mcpToolName: 'machines_services_exec', rpcMethod: RPC_METHODS.MACHINES_SERVICE_EXEC },
+  sessionAllowedOutcome: false,
   inputSchema: MachineServiceExecInputV1Schema, outputSchema: MachineServiceExecResultV1Schema,
   projectObservationOutput: projectMachineServiceCommandObservation,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'exec'], visibility: 'canonical' }] },

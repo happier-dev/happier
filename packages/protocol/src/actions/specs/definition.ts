@@ -9,6 +9,8 @@ import { ActionAutomationPrimarySubjectV1Schema } from '../actionDefinitionV1.js
 import { ActionPromptingSchema, ActionReturnsContentV1Schema } from '../metadata.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ApprovalNarrowing } from '../../approvals/approvalNarrowing.js';
+import type { ActionExecuteResult } from '../actionExecutionResult.js';
+import type { SessionAllowedActionEvent } from '../executor/coreInvocation.js';
 import type { ActionCompletionDeclaration } from '../actionCompletion.js';
 import { AutomationSubjectKindV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { ActionOperationDeclarationV1Schema, ActionOperationReentryPolicyV1Schema } from '../operations/v1.js';
@@ -355,6 +357,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   sessionTarget: z.optional(ActionSessionTargetDeclarationV1Schema),
   outputSchema: z.optional(ZodSchemaLike),
   /** Explicit domain refusal branches; other negative observations remain successful data. */
+  /** Omit for an ordinary effect, use false for ambiguous success, or project the owner's typed outcome. */
+  sessionAllowedOutcome: z.optional(z.union([z.literal(false),
+    z.custom<(result: ActionExecuteResult) => SessionAllowedActionEvent['outcome'] | undefined>(value => typeof value === 'function'),
+  ])),
   outputFailures: z.optional(z.readonly(z.array(z.discriminatedUnion('discriminant', [
     z.strictObject({ discriminant: z.literal('ok'), value: z.literal(false), codeField: z.enum(['code', 'reason', 'errorCode', 'status']) }),
     z.strictObject({ discriminant: z.literal('status'), value: z.literal('error'), codeField: z.literal('errorCode') }),
@@ -817,6 +823,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   bindings?: ParsedActionSpec['bindings'];
   surfaceBindings?: ParsedActionSpec['surfaceBindings'];
   outputSchema?: ParsedActionSpec['outputSchema'];
+  sessionAllowedOutcome?: ParsedActionSpec['sessionAllowedOutcome'];
   outputFailures?: ParsedActionSpec['outputFailures'];
   completion?: ParsedActionSpec['completion'];
   secretInputPaths?: ParsedActionSpec['secretInputPaths'];

@@ -1,3 +1,5 @@
+import { projectSessionAllowedItems, sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
+import { projectSessionOrganizationHistory } from '../../sessionOrganizationHistory.js';
 import { goalChangesAccount } from '../accountChangingInput.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionModelTransitionResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
@@ -205,6 +207,8 @@ function createSessionStateActionSpecs() {
     ] },
     inputSchema: lazyZodSchema(() => z.extend(SessionCoordinatorEnableInputV1Schema, { sessionId: SessionTargetV1Schema })),
     outputSchema: SessionCoordinatorEnableResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionCoordinatorEnableResultV1Schema, receipt =>
+      projectSessionAllowedItems(receipt.effects, item => item.status === 'accepted' ? 'done' : undefined)),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'coordinator', 'enable'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -489,7 +493,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     // Home's own record of the Session; nothing runs on its Machine.
-    id: 'session.archive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
+    id: 'session.archive', sessionAllowedOutcome: false, executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     titleKey: "sessionInfo.archiveSession",
@@ -549,6 +553,7 @@ function createSessionStateActionSpecs() {
     serverTransport: { method: 'DELETE', path: '/v1/sessions/:sessionId' },
     inputSchema: SessionDeleteInputSchema,
     outputSchema: SessionDeleteResultSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionDeleteResultSchema, receipt => receipt.filesNotRemoved ? 'partly' : 'done'),
     inputHints: { description: 'Use sessionId for a session, or machineId and runId for stopped detached conversation history.', title: 'Delete a session', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
       { path: 'skipCleanup', title: 'Remove without cleanup', widget: 'boolean' },
@@ -571,6 +576,9 @@ function createSessionStateActionSpecs() {
     },
     inputSchema: lazyZodSchema(() => SessionSectionSetInputV1Schema),
     outputSchema: lazyZodSchema(() => SessionSectionSetResultV1Schema),
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionSectionSetResultV1Schema, receipt => 'results' in receipt
+      ? projectSessionAllowedItems(receipt.results, item => item.ok && item.folderId !== item.previousFolderId ? 'done' : undefined)
+      : receipt.folderId !== receipt.previousFolderId ? 'done' : undefined),
     inputHints: { description: 'Move sessions to a folder, or clear their folder assignment.', title: 'Assign session folder', fields: [
       { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
       { path: 'folderId', title: 'Folder id, or null to clear', widget: 'text', required: true },
@@ -597,6 +605,7 @@ function createSessionStateActionSpecs() {
       }),
     ])),
     outputSchema: SessionOrganizationBatchResponseV1Schema,
+    sessionAllowedOutcome: projectSessionOrganizationHistory,
     inputHints: { description: 'Choose the tags on sessions.', title: 'Assign session tags', fields: [
       { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
       { path: 'tagIds', title: 'Replacement tag ids', widget: 'textarea' },
@@ -622,7 +631,7 @@ function createSessionStateActionSpecs() {
     cli: { commands: [{ path: ['session', 'space-membership', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.unarchive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
+    id: 'session.unarchive', sessionAllowedOutcome: false, executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Unarchive Session',

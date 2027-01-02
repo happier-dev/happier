@@ -800,6 +800,7 @@ export function registerSessionClientRuntimeHandlers(
                     rpcHandlerManager: params.rpcHandlerManager,
                     updateMetadata: (updater) => parentSessionForTools.updateMetadata(updater),
                     enqueueSessionEventCommitted: (...args) => parentSessionForTools.enqueueSessionEventCommitted(...args),
+                    enqueueAgentMessageCommitted: (...args) => params.enqueueAgentMessageCommitted(...args),
                     getMetadataSnapshot: () => parentSessionForTools.getMetadataSnapshot(),
                     getBackendTarget: () => parentSessionForTools.getBackendTarget?.() ?? null,
                     ...(admittedSkills && readAdmittedFacts ? {

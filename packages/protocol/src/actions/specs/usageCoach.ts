@@ -106,6 +106,7 @@ export const USAGE_COACH_ACTION_SPECS: readonly UsageCoachActionSpec[] = lazyAct
         inputHints: { ...common.inputHints, description: 'Apply the supported fix for a Usage Coach finding after checking that it is still current.', },
         bindings: { mcpToolName: 'usage_coach_apply' }, inputSchema: UsageCoachApplyInputSchema, outputSchema: UsageCoachApplyResultSchema },
     { ...common, ...apiAccountPlacement, id: USAGE_COACH_UNDO_ACTION_ID, title: 'Undo a Coach remedy',
+        sessionAllowedOutcome: false,
         // Restore of MCP access asks under the Undo invocation, before the rules Action receives the effect.
         safetyForInput: raw => readRecord(readRecord(raw).reversal).kind === 'mcp_binding' ? 'danger' : undefined,
         description: 'Restore an exact captured owner value under its atomic conditional mutation and captured Home/Account authority. Incompatible intervening writes refuse restoration even when the original finding is no longer reported.',

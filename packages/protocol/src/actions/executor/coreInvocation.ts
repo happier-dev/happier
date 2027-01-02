@@ -1,3 +1,4 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { type ActionId } from '../actionIds.js';
 import type { ActionExecutorContext, ActionPreparedInvocation, ActionPrepareOptions, ActionPrepareResult } from './types.js';
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
@@ -11,6 +12,65 @@ import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
 import type { SessionVisualAdmissionV1 } from './sessionVisualAdmission.js';
 import type { WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
+
+export type SessionAllowedActionSettlement = Readonly<{
+  operationId: string;
+  settledAtMs: number;
+  succeeded: boolean;
+}>;
+
+export type SessionAllowedActionEvent = Extract<
+  import('../../sessions/messages/transcriptRawRecordV1.js').TranscriptRawAgentEventV1, { type: 'allowed-action' }
+>;
+
+export type AdmittedSessionAllowedAction = Readonly<{
+  invocationId: string;
+  title: string;
+  commit: NonNullable<ActionExecutorContext['sessionAllowedActionHistory']>['commit'];
+}>;
+
+/** Capture history custody only after the caller's Session Allow admitted the effect. */
+export function admitSessionAllowedActionHistory(
+  context: ActionExecutorContext | undefined,
+  input: unknown,
+  title: (history: NonNullable<ActionExecutorContext['sessionAllowedActionHistory']>) => string,
+  createId: () => string = () => globalThis.crypto.randomUUID(),
+): AdmittedSessionAllowedAction | undefined {
+  const history = context?.sessionAllowedActionHistory;
+  if (!history || history.sessionId !== context?.sessionApprovalConsents?.sessionId || readRecord(input).dryRun === true) return undefined;
+  try {
+    return { invocationId: createId(), title: title(history), commit: history.commit };
+  } catch { return undefined; }
+}
+
+/** Keep the outer Action's history ownership across an in-process or daemon-routed child. */
+export function omitChildSessionAllowedActionHistory(context: ActionExecutorContext): ActionExecutorContext {
+  const executeChild = context.executeOrdinaryChildAction;
+  return {
+    ...context,
+    sessionAllowedActionHistory: undefined,
+    ...(executeChild ? { executeOrdinaryChildAction: (id, input, options) =>
+      executeChild(id, input, { ...options, omitSessionAllowedActionHistory: true }) } : {}),
+  };
+}
+
+/** A continued operation owns its terminal time and identity. History never changes the Action result. */
+export async function publishSettledSessionAllowedAction(
+  admission: AdmittedSessionAllowedAction,
+  actionId: string,
+  outcome: SessionAllowedActionEvent['outcome'],
+  succeeded: boolean,
+  operation?: ActionExecutorContext['operationAcceptance'],
+): Promise<void> {
+  const publish = async ({ operationId, settledAtMs, succeeded }: SessionAllowedActionSettlement) => {
+    if (outcome === 'done' && !succeeded) return;
+    try {
+      await admission.commit(operationId, { type: 'allowed-action', v: 1, actionId, title: admission.title, settledAtMs, outcome });
+    } catch { /* History publication must preserve the already settled Action result. */ }
+  };
+  if (operation?.actionId === actionId) operation.onSessionAllowedActionSettled?.(publish);
+  else await publish({ operationId: admission.invocationId, settledAtMs: Date.now(), succeeded });
+}
 
 /** Invocation-local policy read by the executor, never caller-authored or persisted. */
 export type DiscussionPublicationPolicy = Readonly<{
@@ -35,6 +95,7 @@ export type PreparedCoreAdmission = Readonly<{
     askStored?: true;
     /** The Session's saved Allow answered this invocation's Ask at admission. */
     allowedInSession?: true;
+    sessionAllowedAction?: AdmittedSessionAllowedAction;
     receiverApprovalRequired?: true;
     /** Selected native Review profile facts, shared by policy and dispatch. */
     reviewEngineAdmission?: import('./review/engineAdmission.js').ReviewEngineAdmissionV1;
@@ -117,7 +178,8 @@ export type CoreOptions = Pick<ActionPrepareOptions, 'reviewOnly' | 'retainSessi
       /** Private Home binding from the already-verified approval replay owner. */
       sameHome?: ActionHomeEquivalence;
       onAutomationAdmission?: (context: ActionExecutorContext) => void;
-      onSessionAllowDispatch?: () => void;
+      onSessionAllowDispatch?: (admission?: AdmittedSessionAllowedAction) => void;
+      sessionAllowedToolInput?: unknown;
       onEffectDispatch?: () => void;
     }>;
 

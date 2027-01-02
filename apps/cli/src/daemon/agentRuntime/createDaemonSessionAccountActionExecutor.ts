@@ -53,6 +53,9 @@ import { bindAdmittedApprovalProfile, createActionSettingsProvider, createSnapsh
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createSessionAllowedActionHistory } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
+import { buildAcpTranscriptAgentEnvelope } from '@happier-dev/agent-session-host/transcriptPort';
+import type { DaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
@@ -171,6 +174,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   machineId?: string;
   /** This Session belongs to another Account than this Machine's owner. */
   anotherAccountSession?: boolean;
+  /** History uses the requester's Session custody, bound by the authenticated host. */
+  daemonSessionMutationCustody?: Pick<DaemonSessionMutationCustody, 'stageTranscriptMessage'>;
   /** Content-free observations from the startup requester-runtime binding. */
   initialStartDiagnostic?: ActionStartDiagnosticV1;
   createExecutor: (getCurrentTurnWorkDepth: (turnId?: string) => number | undefined,
@@ -207,15 +212,15 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         scopeKey: params.credentials ? resolveAccountSettingsScopeKey(params.credentials) : null,
       }));
   const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
-    pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {
-    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId, pluginInvocation);
+    pluginInvocation?: ChildPluginInvocation, omitSessionAllowedActionHistory?: true): Promise<ActionExecuteResult> => {
+    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId, pluginInvocation, omitSessionAllowedActionHistory);
     return operation.actionId === ACTION_INVOKE_ACTION_ID_V1
       ? withSessionActionConsentRead({ token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl,
         sessionId: authority.sessionId, requestId: operation.requestId }, run)
       : run();
   };
   const executeOperation = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
-    pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {
+    pluginInvocation?: ChildPluginInvocation, omitSessionAllowedActionHistory?: true): Promise<ActionExecuteResult> => {
     const elapsedSubphasesMs: Partial<Record<ActionStartPhaseV1, number>> = {};
     const recordPhase = params.machineId
       ? createExternalActionStartDiagnosticRecorder(operation.actionId, operation.requestId, params.machineId)
@@ -459,8 +464,36 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const sideChatUiRoute = storedUiRoute === undefined ? null : SideChatCurrentUiRouteV1Schema.parse(storedUiRoute);
     const sessionStartContext = await readRunSessionStartContext(operation, authority.sessionId,
       params.anotherAccountSession ? undefined : readAccountIdFromToken(params.token) ?? undefined);
+    const admittedSession = admitted.sessionOwnerRead?.session;
+    const custody = params.daemonSessionMutationCustody;
+    const sessionAllowedActionHistory = !omitSessionAllowedActionHistory && custody && admittedSession && createSessionAllowedActionHistory({
+      sessionId: admittedSession.id,
+      enqueueAgentMessageCommitted: async (provider, body, options) => {
+        const { localId } = options;
+        if (!localId) throw new Error('Session Allow history id is missing');
+        const staged = await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => custody.stageTranscriptMessage({
+          sessionId: admittedSession.id,
+          admittedSession,
+          localId,
+          messageRole: 'event',
+          payload: buildAcpTranscriptAgentEnvelope({ provider, body, meta: options.meta ?? {} }),
+          observedAt: options.createdAt,
+          awaitDelivery: false,
+        }));
+        return 'skipped' in staged ? { persisted: false, delivered: false } : staged;
+      },
+    });
+    const executeChild = (actionId: ActionId, input: SessionActionOperation['input'],
+      options: NonNullable<Parameters<NonNullable<ActionExecutorContext['executeOrdinaryChildAction']>>[2]>,
+      requestId: string, observationSetup?: true, targetMachineId?: string, childPlugin?: ChildPluginInvocation) =>
+      execute({ kind: 'action.execute', actionId, input, requestId, witness: operation.witness,
+        ...(operation.surface ? { surface: operation.surface } : {}),
+        ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
+      options.signal ? { ...authority, signal: options.signal } : authority,
+      observationSetup, targetMachineId, childPlugin, omitSessionAllowedActionHistory ?? options.omitSessionAllowedActionHistory);
     let context: ActionExecutorContext = {
       recordActionStartDiagnostic,
+      ...(sessionAllowedActionHistory ? { sessionAllowedActionHistory } : {}),
       ...sessionStartContext,
       surface: operationSurface, authority: 'account_automation', serverId: params.serverId,
       runtimeAccountId: readAccountIdFromToken(params.token) ?? undefined,
@@ -955,11 +988,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           if (actionId !== ACTION_INVOKE_ACTION_ID_V1 || !parsed.success || !options?.actionRequestId || target?.kind !== 'machine') {
             return Promise.resolve({ ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
           }
-          return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
-            witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
-          options.signal ? { ...authority, signal: options.signal } : authority, undefined, target.machineId,
-          options.pluginInvocation);
+          return executeChild(actionId, parsed.data, options, options.actionRequestId, undefined, target.machineId, options.pluginInvocation);
         },
       } : {}),
       ...(operation.actionId === SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 ? {
@@ -968,10 +997,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           if (actionId !== WORKFLOW_RUN_EDIT_ACTION_ID_V1 || !parsed.success || !options?.actionRequestId) {
             return Promise.resolve({ ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
           }
-          return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
-            witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
-          options.signal ? { ...authority, signal: options.signal } : authority);
+          return executeChild(actionId, parsed.data, options, options.actionRequestId);
         },
       } : {}),
       ...(operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 ? {
@@ -982,10 +1008,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             return Promise.resolve({ ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
           }
           // Each installed operation uses its own Machine proof and the original Session witness.
-          return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
-            witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
-          options.signal ? { ...authority, signal: options.signal } : authority, undefined, target.machineId);
+          return executeChild(actionId, parsed.data, options, options.actionRequestId, undefined, target.machineId);
         },
       } : {}),
       ...(operation.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftSave || readsUsageAppCalls
@@ -1011,10 +1034,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             return Promise.resolve({ ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
           }
           // The child keeps the Session witness and receives its own exact Home proof.
-          return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
-            witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
-          options.signal ? { ...authority, signal: options.signal } : authority, setupRead || costsTarget ? true : undefined, costsTarget ?? pinnedTarget);
+          return executeChild(actionId, parsed.data, options, options.actionRequestId,
+            setupRead || costsTarget ? true : undefined, costsTarget ?? pinnedTarget);
         },
       } : {}),
       ...(external?.verifyMachineAdmissionCurrent ? {

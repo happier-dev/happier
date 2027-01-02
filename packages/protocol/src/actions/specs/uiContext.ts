@@ -183,6 +183,7 @@ function createUiContextActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'account.home_continuation.invoke', executionPlacement: 'client', approval: {result: 'required'},
+    sessionAllowedOutcome: false,
     title: 'Continue Home connection',
     description: 'Request an exact mounted authenticated Account continuation: choose a Home, retry, refresh, stop waiting, relink or open the enrolled Home. A human in that Account decides; key, credential and QR acquisition remain human-only.',
     requiredAuthority: 'present_user', safety: 'safe', sideEffectClass: 'write', placements: [],

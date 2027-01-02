@@ -61,6 +61,14 @@ import { ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, ScmReviewedMa
 import { ScmCommitPlanAcceptInputSchema, ScmCommitPlanControlInputSchema, ScmCommitPlanIncludeHookChangesInputSchema } from '../scm/diffSummaryCommitPlan.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../rpc/methods.js';
 import * as scm from '../scm/index.js';
+import { ScmOperationOutcomeSchema } from '../scm/operationOutcome.js';
+import {
+  hasSessionAllowedOutcomeBlocker,
+  projectDefaultSessionAllowedOutcome,
+  projectSessionAllowedBatchOutcome,
+  readSessionAllowedOutcomeDeclaration,
+  sessionAllowedReceipt,
+} from './executor/sessionAllowedOutcome.js';
 import { ScmNativeOperationRefusalSchema } from '../scm/operationError.js';
 import * as branches from '../scm/branches.js';
 import * as stash from '../scm/stash.js';
@@ -117,7 +125,7 @@ export type ScmActionSpecDefinition<
 > = Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema'> & Readonly<{
   id: TId;
   inputSchema: TInput;
-  outputSchema: TOutput | z.ZodMiniUnion<[typeof ScmNativeOperationRefusalSchema, TOutput]>;
+  outputSchema: TOutput | z.ZodMiniUnion<readonly [typeof ScmNativeOperationRefusalSchema, TOutput]>;
   /**
    * Works only on the local repository at the input's folder, with Git alone, so it can run as the OS user who
    * owns that folder. `read` (status, history, diffs, file content) may also run as a requesting person with Can
@@ -164,9 +172,31 @@ function defineScmActionSpec<
   TOutput extends z.ZodMiniType,
 >(
   spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput },
+  projectSucceeded: (receipt: Readonly<Record<string, unknown>>) => 'done' | 'partly' | undefined = () => 'done',
 ): ScmActionSpecDefinition<TId, TInput, TOutput> {
   const voice = spec.surfaceBindings?.voice;
+  // A native refusal can happen before the operation-specific output exists.
+  const outputSchema = spec.localRepository || spec.hostingCredentials
+    ? lazyZodSchema(() => z.union([ScmNativeOperationRefusalSchema, spec.outputSchema]))
+    : spec.outputSchema;
   return { executionPlacement: 'machine', ...spec,
+    ...(spec.sideEffectClass !== 'read' && spec.sessionAllowedOutcome === undefined ? {
+      sessionAllowedOutcome(result) {
+        const declaration = readSessionAllowedOutcomeDeclaration(outputSchema);
+        if (!declaration.structured.has('outcome')) {
+          return projectDefaultSessionAllowedOutcome({ outputSchema }, result);
+        }
+        const value = readRecord(result.ok ? result.result : result.details);
+        const outcome = ScmOperationOutcomeSchema.safeParse(value.outcome).data?.kind;
+        switch (outcome) {
+          case 'succeeded':
+            return result.ok && !hasSessionAllowedOutcomeBlocker(declaration.flags, value) ? projectSucceeded(value) : undefined;
+          case 'effect_applied_with_warning': return 'partly';
+          case 'outcome_unknown': return 'unknown';
+          default: return undefined;
+        }
+      },
+    } : {}),
     ...(spec.sideEffectClass !== 'read' ? { approvalPresentation: {
       ...spec.approvalPresentation,
       technicalInputPaths: [
@@ -177,11 +207,7 @@ function defineScmActionSpec<
     } } : {}),
     // `surfaces.voice` alone decides. A call finds these by search; commit, push and discard are said so often that they have their own tool.
     ...(spec.surfaces.voice && !spec.bindings?.voiceClientToolName ? { bindings: { ...spec.bindings, voiceActionById: 'mounted_client' as const } } : {}),
-    // The native owner may refuse before Git runs: operation-specific result fields
-    // (publication evidence, per-file results) do not exist at that boundary.
-    outputSchema: spec.localRepository || spec.hostingCredentials
-      ? lazyZodSchema(() => z.union([ScmNativeOperationRefusalSchema, spec.outputSchema]))
-      : spec.outputSchema,
+    outputSchema,
     // A call without a Session of its own names the one that is meant. The host then runs Git in that Session's folder.
     ...(spec.surfaces.voice && !spec.sessionTarget && (spec.bindings?.voiceActionById || !spec.bindings?.voiceClientToolName) ? { surfaceBindings: { ...spec.surfaceBindings, voice: {
       ...voice,
@@ -1512,7 +1538,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
         { path: 'draft', title: 'Draft', widget: 'boolean' },
       ],
     },
-  }),
+  }, receipt => receipt.result === 'created' ? 'done' : undefined),
   defineScmActionSpec({
     id: 'scm.pullRequest.openCompose', approval: {result: 'required'},
     title: 'Open pull-request compose URL',
@@ -1718,6 +1744,9 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
         },
       ],
     },
+  }, receipt => {
+    if (!receipt.composeUrl) return 'done';
+    if (receipt.commitSha) return 'partly';
   }),
 ] as const);
 
@@ -2013,7 +2042,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
         { path: 'pushCurrentBranch', title: 'Push current branch', widget: 'boolean' },
       ],
     },
-  }),
+  }, receipt => receipt.pushed === false ? 'partly' : 'done'),
   defineScmActionSpec({
     id: 'scm.diffSummary.capture', returnsContent: 'files', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
@@ -2145,6 +2174,11 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     bindings: { rpcMethod: 'scm.diffSummary.result.clear', sdkMethod: 'scm.diffSummary.result.clear', mcpToolName: 'scm_diff_summary_result_clear', voiceClientToolName: 'clearScmDiffSummaryResults' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultClearInputSchema, outputSchema: ScmDiffSummaryResultClearResponseSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(ScmDiffSummaryResultClearResponseSchema, receipt => {
+      if (!receipt.success) return;
+      const deletedWithCleanupFailure = receipt.failures.filter(failure => 'resultDeleted' in failure).length;
+      return projectSessionAllowedBatchOutcome(receipt.deleted.length + deletedWithCleanupFailure, receipt.failures.length);
+    }),
     examples: { voice: { argsExample: '{"results":[{"cwd":"/repo","resultId":"saved-result","expectedRevision":1,"comparisonId":"saved-comparison"}]}' } },
     inputHints: { description: 'Delete the chosen explanations and their edits. Reviewed marks clear only when no saved result remains for that comparison.', title: 'Clear selected saved change explanations', fields: [
       { path: 'results', title: 'Exact saved result revisions', widget: 'json', required: true },

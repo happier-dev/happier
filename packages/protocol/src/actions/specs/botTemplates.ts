@@ -3,12 +3,14 @@ import { isBotTemplatePluginReadActionIdV1 } from '../../bots/templates/botTempl
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1,
   BotTemplateAuthoredDraftInputV1Schema, BotTemplateInstantiateAgentAuthoringInputV1Schema,
   type BotTemplateActionIdV1 } from '../../bots/templates/botTemplateActionSchemasV1.js';
+import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { BotTemplateSetupReviewSelectionsV1Schema, projectBotTemplateSetupSelectionsForReviewV1 } from '../../bots/templates/templateSetupSelectionsV1.js';
 import { projectSessionSpawnNewObservationInput, SessionSpawnNewInputHints } from './session/lifecycle.js';
 import { withoutClientActionInput } from '../clientActionInput.js';
+import { projectSessionSpawnedEffectV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 
 function projectRecipientInput(id: 'template.instantiate' | 'template.updates.apply', value: unknown): unknown {
@@ -54,6 +56,7 @@ const personDescriptions: Record<BotTemplateActionIdV1, string> = {
 
 export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & Readonly<{ requiredAuthority: 'account_automation' }>)[] =
   lazyActionSpecArray(() => BOT_TEMPLATE_ACTION_IDS_V1.map((id: BotTemplateActionIdV1) => ({
+    ...(id === 'template.draft' ? { sessionAllowedOutcome: false as const } : {}),
     id, title: id === 'template.draft' ? 'Draft Bot template' : id === 'template.release' ? 'Release Bot template'
       : id === 'template.preview' ? 'Preview Bot template' : id === 'template.export_file' ? 'Download template skill file'
         : id === 'template.instantiate' ? 'Make my own Bot' : id === 'template.updates.diff' ? 'Review Bot template update'
@@ -75,6 +78,12 @@ export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & R
       || id === 'template.updates.diff' || id === 'template.updates.apply' ? {
         requesterAccountContentDemandForInput: () => true,
       } : {}),
+    ...(id === 'template.instantiate' ? {
+      sessionAllowedOutcome: (result: ActionExecuteResult) => {
+        const receipt = result.ok ? BotTemplateActionOutputSchemasV1['template.instantiate'].safeParse(result.result).data : undefined;
+        if (receipt) return projectSessionSpawnedEffectV1(receipt);
+      },
+    } : {}),
     approval: { result: 'required' }, safety: id === 'template.release' || id === 'template.instantiate' || id === 'template.updates.apply' ? 'danger' : 'safe',
     approvalPolicy: { uiConfirmation: 'direct' },
     ...(id === 'template.instantiate' || id === 'template.updates.apply' ? {

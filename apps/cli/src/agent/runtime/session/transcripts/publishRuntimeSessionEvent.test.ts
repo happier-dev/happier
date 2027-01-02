@@ -3,6 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { commitRuntimeSessionEvent, publishRuntimeSessionEvent } from './publishRuntimeSessionEvent';
 
 describe('publishRuntimeSessionEvent', () => {
+  it('refuses to publish a Session Allowed Action under a generic event identity', async () => {
+    const enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: false }));
+    await expect(publishRuntimeSessionEvent({
+      session: { sessionId: 'session', enqueueAgentMessageCommitted },
+      agentId: 'codex',
+      event: { type: 'allowed-action', v: 1, actionId: 'session.board.item.upsert',
+        title: 'Update item', settledAtMs: 42, outcome: 'done' },
+    })).rejects.toThrow('Runtime Session event kind does not match local id');
+    expect(enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+  });
   it('returns custody only after the canonical durable transcript enqueue persists the event', async () => {
     const enqueueAgentMessageCommitted = vi
       .fn()

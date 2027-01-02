@@ -1,3 +1,4 @@
+import { projectWorkspaceFileEditHistory } from '../workspaceFileEditHistory.js';
 import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -40,6 +41,7 @@ function createWorkspaceFileActionSpecs() {
     inputHints: { description: 'Run a shell command in the Session’s managed workspace. See its exit status and the end of its output.', fields: [], },
     sideEffectClass: 'danger', changesAccount: false, safety: 'danger', placements: [],
     workspaceWrite: true,
+    sessionAllowedOutcome: false,
     bindings: { mcpToolName: 'workspace_files_exec', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: true },
     approvalPresentation: { codeInputPaths: ['command'] },
@@ -103,6 +105,7 @@ function createWorkspaceFileActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkspaceFilesReplaceActionInputSchema,
     outputSchema: WorkspaceFilesReplaceActionOutputSchema,
+    sessionAllowedOutcome: projectWorkspaceFileEditHistory,
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputHints: { description: 'Apply the reviewed text replacement or undo it if the files still match the reviewed versions.', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },

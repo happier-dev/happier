@@ -362,6 +362,7 @@ function createMachineConnectionActionSpecs() {
     ] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.daemon.stop', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Stop machine daemon',
     description: 'Stop the daemon on this machine through its existing stop RPC.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'machine', placements: [],
@@ -451,6 +452,7 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'Clear the saved replacement for the selected Machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.add.local.start', approval: { result: 'required' }, title: 'Set up this computer',
     description: 'Set up or repair the answering desktop computer on its focused signed-in Home. Native setup inputs and Account-move consent remain private to that App.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
@@ -462,6 +464,7 @@ function createMachineConnectionActionSpecs() {
       { path: 'purpose', title: 'Relay repair only', widget: 'text' }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.add.local.cancel', approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority', directSurfaces: ['mcp'] }, title: 'Cancel this computer setup',
     description: 'Cancel a retained local enrollment, relay repair, or command-line change. Omit taskId to cancel a pending Add setup start.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
@@ -471,6 +474,7 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'Cancel a retained local enrollment, relay repair, or command-line change. Omit taskId to cancel a pending Add setup start.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text' }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.add.ssh.start', approval: {result: 'required'}, title: 'Add machine over SSH',
     description: 'Start SSH setup on the focused signed-in Home using a target or saved host. Credentials stay in private task custody or are resolved from the captured saved host; they are never Action arguments.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
@@ -487,18 +491,21 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'See the current state and prompt for the SSH setup.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.add.ssh.respond', approval: {result: 'required'}, title: 'Answer SSH setup prompt', description: 'Answer the exact current SSH setup prompt; trust and service changes are never accepted implicitly.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_ssh_respond' }, inputSchema: MachineAddSshRespondInputSchema, outputSchema: MachineAddSshTaskOutputSchema,
     inputHints: { description: 'Respond to the current prompt while setting up a Machine over SSH.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text', required: true }, { path: 'answer', title: 'Prompt answer', widget: 'json', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.add.ssh.cancel', approval: {result: 'required'}, title: 'Cancel SSH machine setup', description: 'Cancel the retained SSH task through its existing system-task owner. Omit taskId to cancel its pending native start.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_ssh_cancel' }, inputSchema: MachineAddSshCancelInputSchema, outputSchema: MachineAddSshCancelOutputSchema,
     inputHints: { description: 'Request cancellation of the current or pending SSH setup.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text' }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'homes.reconnect', approval: { result: 'required' }, title: 'Retry the focused Home connection',
     description: 'Retry the current Home through its existing connection recovery owner. This does not switch device focus to another Home.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
@@ -506,7 +513,7 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'Retry the connection to the current Home while keeping it selected.', fields: [{ path: 'serverId', title: 'Focused Home ID', widget: 'text', required: true }] },
   },
   {
-    id: 'homes.connect', approval: { result: 'required' }, title: 'Connect a Home by address',
+    id: 'homes.connect', sessionAllowedOutcome: false, approval: { result: 'required' }, title: 'Connect a Home by address',
     description: 'Check and save a Home address, returning the canonical connection outcome. Device focus stays with the current Home.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
     bindings: { mcpToolName: 'homes_connect' }, inputSchema: HomeConnectInputSchema, outputSchema: HomeConnectOutputSchema,
@@ -612,6 +619,7 @@ function createMachineConnectionActionSpecs() {
       { path: 'pairId', title: 'Pairing reference', widget: 'text', required: true }] },
   },
   {
+    sessionAllowedOutcome: false,
     id: 'machines.managed.bootstrap.respond', approval: { result: 'required' }, title: 'Answer managed machine installation prompt',
     description: 'Answer the current installation question for one managed machine through an answering client. The current resource, controller, task and exact question are rechecked before delivery.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },

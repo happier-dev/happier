@@ -565,6 +565,7 @@ function createSessionPendingActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pending.markHandled', approval: { result: 'required' }, approvalPresentation: { technicalInputPaths: ['localId'] }, title: 'Mark pending delivery handled',
+    sessionAllowedOutcome: false,
     description: 'Resolve historical uncertain input you have confirmed was handled, without sending it again.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, executionPlacement: 'account',
     approvalPolicy: { uiConfirmation: 'policy', rpcConfirmation: true }, placements: ['pending_messages'],
@@ -579,6 +580,7 @@ function createSessionPendingActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pending.dismiss', approval: { result: 'required' }, approvalPresentation: { technicalInputPaths: ['localId'] }, title: 'Dismiss uncertain pending delivery',
+    sessionAllowedOutcome: false,
     description: 'Set aside a pending message that may not have been delivered, without sending it again.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, executionPlacement: 'account',
     approvalPolicy: { uiConfirmation: 'policy', rpcConfirmation: true }, placements: ['pending_messages'],

@@ -33,6 +33,28 @@ describe('Notify me Action', () => {
     }
   });
 
+  it.each([0, 1, 2])('omits the history entry after delivery to %i counted channels', async deliveredChannels => {
+    const actionId = 'notifications.notify_me';
+    const sessionId = 'session-one';
+    const recorded: string[] = [];
+    const executor = createActionExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      readSessionApprovalConsents: async () => ({ sessionId, rows: [
+        { actionId, audience: 'agent', mode: 'allowed' },
+      ] }),
+      notificationsNotifyMe: async () => ({ attemptedChannels: 2, deliveredChannels }),
+    });
+    const result = await executor.execute(actionId, { message: 'Finished' }, {
+      surface: 'mcp', serverId: 'home', runtimeAccountId: 'owner',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { recorded.push(event.outcome); } },
+    });
+    expect(result).toMatchObject({ ok: true, allowedInSession: true, result: { deliveredChannels } });
+    expect(recorded).toHaveLength(0);
+  });
+
   it('resolves Send-to choices for UI authoring and still honors the Action policy', async () => {
     const options = [{ value: 'builtin:expo_push', label: 'Push notifications' }];
     const input = { actionId: 'notifications.notify_me', fieldPath: 'channels', draftInput: {} };

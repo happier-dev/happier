@@ -34,6 +34,7 @@ function createCommandPaletteActionSpecs() {
   },
   {
     id: 'ui.command_palette.invoke', approval: {result: 'required'}, title: 'Invoke a command palette entry',
+    sessionAllowedOutcome: false,
     description: 'Invoke an available command by its catalog id on the current client. Commands keep their existing navigation and Action policy.',
     safety: 'safe', sideEffectClass: 'external', executionPlacement: 'client',
     placements: [], surfaces,

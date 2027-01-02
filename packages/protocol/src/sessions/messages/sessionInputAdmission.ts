@@ -1482,6 +1482,15 @@ export const SessionMessageSendResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionMessageSendResultV1 = z.infer<typeof SessionMessageSendResultV1Schema>;
 
+/** The send receipt establishes delivery separately from starting the receiving Session. */
+export function projectSessionMessageSentEffectV1(receipt: SessionMessageSendResultV1): 'done' | 'partly' | 'unknown' | undefined {
+  if (receipt.status === 'accepted') return 'startFailure' in receipt ? 'partly' : 'done';
+  if (receipt.status === 'outcomeUnknown') return 'unknown';
+  if (receipt.status === 'failed' && receipt.code === 'resume_failed' && receipt.admissionResult.status === 'accepted') {
+    return 'partly';
+  }
+}
+
 export function projectSessionMessageTurnFailureV1(
   failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
   localId: string,

@@ -8,7 +8,7 @@ import type { PreNormalizedActionSpec } from './definition.js';
 function createModelFavoriteActionSpecs() {
   return Object.freeze([
   {
-    id: 'models.favorite.set', approval: {result: 'none'},
+    id: 'models.favorite.set', sessionAllowedOutcome: false, approval: {result: 'none'},
     title: 'Favorite model',
     description: 'Add or remove an exact Agent, source and model selection from Account favorites.',
     safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],

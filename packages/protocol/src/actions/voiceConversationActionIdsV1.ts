@@ -1,6 +1,14 @@
 
 /** Action identity leaf: schema modules and the registry share these constants. */
 export const VOICE_BRIEF_REQUEST_ACTION_ID_V1 = 'ui.voice_global.brief.request' as const;
+export function isVoiceSayActionId(id: string): boolean {
+  return id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop';
+}
+
+export function isVoiceBriefActionId(id: string): boolean {
+  return id.startsWith('ui.voice_global.brief.');
+}
+
 export const VOICE_CONVERSATION_LIST_ACTION_ID_V1 = 'ui.voice_global.conversations.list' as const;
 
 export const VOICE_QUESTION_REVIEW_ACTION_ID_V1 = 'ui.voice_global.questions.review' as const;
