@@ -89,7 +89,11 @@ export function newestCameBack(results: readonly CameBackItem[], reviews: readon
 
 /** How a returned document's Review stands, as a line of its row, with who reviews it. */
 export function describeCameBackReview(row: ReturnedResultRow, review: DocumentReviewOutcome | undefined): string | undefined {
-    return review && joinHappierFacts(describeResultReview(row, review), review.outcome === null ? null : review.reviewers) || undefined;
+    if (!review) return undefined;
+    const outcome = describeResultReview(row, review);
+    const reviewers = review.outcome === null ? null : review.reviewers;
+    // A narrow row breaks inside the outcome, so the reviewers never stand alone behind a dot.
+    return (outcome && reviewers ? `${outcome}\u00a0·\u00a0${reviewers}` : joinHappierFacts(outcome, reviewers)) || undefined;
 }
 
 /** The returned document whose row says how this round came out: the one that read the returned edition. Another edition's round stands for itself. */

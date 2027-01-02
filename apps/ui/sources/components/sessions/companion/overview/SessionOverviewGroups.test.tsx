@@ -680,6 +680,7 @@ describe('Session Overview groups', () => {
             const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
             try {
                 await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId('overview-in-progress')!)).toContain('Look at letter'));
+                expect(screen.getTextContent(screen.findByTestId('overview-in-progress')!)).toContain(t('runPage.intentTitles.review'));
                 expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull();
                 await reviewRun('completed');
                 await vi.waitFor(() => expect(screen.findByTestId('overview-in-progress')).toBeNull());
@@ -688,6 +689,31 @@ describe('Session Overview groups', () => {
                 await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
             } finally { await screen.unmount(); }
         });
+    });
+
+    it('says what kind of work a Run is in words, and once', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        const createdAt = Date.now();
+        const messages = ([
+            ['review', undefined, 'running'], ['delegate', 'Tidy the shelf', 'running'], ['plan', 'Map the harbour', 'failed'],
+        ] as const).map(([intent, title, status]) => createToolCallMessageFixture({ id: `start-${intent}`, createdAt, tool: {
+            id: `start-${intent}`, name: 'SubAgentRun', state: status === 'running' ? 'running' : 'completed',
+            input: { runId: `run-${intent}`, intent, backendId: 'codex', ...(title ? { display: { title } } : {}) },
+            ...(status === 'running' ? {} : { result: { status } }),
+            createdAt, startedAt: createdAt, completedAt: status === 'running' ? null : createdAt, description: null,
+        } }));
+        storage.setState(current => ({ sessionMessages: { ...current.sessionMessages, [leadId]: createSessionMessagesFixture({ isLoaded: true,
+            messageIdsOldestFirst: messages.map(({ id }) => id), messagesById: Object.fromEntries(messages.map(message => [message.id, message])), messagesVersion: 1 }) } }));
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            const words = (group: string) => screen.getTextContent(screen.findByTestId(group)!);
+            await vi.waitFor(() => expect(words('overview-in-progress')).toContain('Tidy the shelf'));
+            expect(words('overview-in-progress')).toContain(t('runPage.intentTitles.delegate'));
+            expect(words('overview-in-progress')).not.toMatch(/review|delegate/u);
+            expect(words('overview-in-progress').split(t('runPage.intentTitles.review'))).toHaveLength(2);
+            expect(words('overview-didnt-work')).toContain(t('runPage.intentTitles.plan'));
+            expect(words('overview-didnt-work')).not.toMatch(/plan/u);
+        } finally { await screen.unmount(); }
     });
 
     it('leads to All results from a finished Review alone', async () => {

@@ -25,6 +25,7 @@ import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { readActionOperationStartedSessionId, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { resolveActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
+import { describeExecutionRunIntent } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { canRequestActionOperationStop } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { t } from '@/text';
@@ -418,7 +419,7 @@ export type WorkProjectionInput = Readonly<{
     agentEntries: readonly AgentActivityEntry[];
     handedOverTranscriptRunIds?: ReadonlySet<string>;
     readExecutionRunResult?: (entryId: string) => Pick<ExecutionRunPublicState,
-        'resultRecipientSessionId' | 'resultOutstanding' | 'resultReturnedAt' | 'resultHostMachineId'> | undefined;
+        'resultRecipientSessionId' | 'resultOutstanding' | 'resultReturnedAt' | 'resultHostMachineId'> & Readonly<{ intent?: string | null }> | undefined;
     runMachines?: ReadonlyMap<string, Pick<MachinePresenceSummary, 'name' | 'reachability'>>;
     readExecutionRunFailure?: (entryId: string) => ExecutionRunError | undefined;
     readAgentTakesMessages?: (entryId: string) => boolean | undefined;
@@ -803,6 +804,9 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         const failure = entry.kind === 'execution_run' && entry.status === 'failed' ? input.readExecutionRunFailure?.(entry.id) : undefined;
         const cause = failure && readWorkExecutionRunFailure(failure, { serverId: input.serverId, sessionId: input.sessionId, isAccountSignedInAgain: input.isAccountSignedInAgain });
         const result = entry.kind === 'execution_run' ? input.readExecutionRunResult?.(entry.id) : undefined;
+        // A Run says its kind of work, unless its title does already; what it is doing now is not known here.
+        const kindOfWork = describeExecutionRunIntent(result?.intent);
+        const about = entry.kind !== 'execution_run' ? entry.metaDetail : kindOfWork === entry.title ? null : kindOfWork;
         const machine = result?.resultHostMachineId ? input.runMachines?.get(result.resultHostMachineId) : undefined;
         const item: WorkItem = {
             key,
@@ -819,8 +823,8 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             ...(entry.title === t('runPage.untitledRun') ? { unnamed: true } : {}),
             ...timeline,
             agentId: entry.backendId ?? null,
-            facts: entry.metaDetail ? [entry.metaDetail] : [],
-            ...(entry.metaDetail ? { doing: entry.metaDetail } : {}),
+            facts: about ? [about] : [],
+            ...(about && entry.kind !== 'execution_run' ? { doing: about } : {}),
             outcomeAtMs: entry.endedAtMs,
             parentKey: entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null
                 ? `agent:${entry.parentId}` : null,

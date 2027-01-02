@@ -82,10 +82,10 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
     // Session's own status can know of a question before its words are read.
     const sessionWaits = summary.status !== null && readSessionPresentationStateWorkStatusV1(summary.status.state).bucket === 'needs_you';
     const nothingWaits = waiting === 0 && !sessionWaits && results.loaded && reviews.known && reviews.waitingCount === 0 && !answerOnItsWay && !runsUnavailable && (work?.managedRuns.phase === 'loaded' || work?.managedRuns.phase === 'idle');
-    // A Run that reviews carries its Review's own title.
+    // A Run that reviews carries its Review's own title, and says that it is a Review.
     const reviewItems = React.useMemo(() => new Map([...didntWork, ...ongoing].flatMap((item): [WorkItem, WorkItem][] => {
         const title = item.open.kind === 'agent_activity' && item.open.runId ? reviews.runs.get(item.open.runId)?.title : null;
-        return title ? [[item, { ...item, title }]] : [];
+        return title ? [[item, { ...item, title, facts: [t('runPage.intentTitles.review')] }]] : [];
     })), [didntWork, ongoing, reviews.runs]);
     const tailStarts = React.useMemo(() => {
         const items = [...needsYou, ...didntWork, ...ongoing];

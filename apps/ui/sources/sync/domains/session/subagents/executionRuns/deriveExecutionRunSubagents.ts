@@ -133,7 +133,6 @@ export function deriveExecutionRunSubagents(params: Readonly<{
             ...(liveRun?.waitingFor ? { waitingFor: liveRun.waitingFor } : {}),
             display: {
                 title: displayTitle,
-                ...(transcriptState?.intent ? { subtitle: transcriptState.intent } : {}),
                 ...(backendLabel ? { providerLabel: backendLabel } : {}),
             },
             transcript: {
