@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useTeamToolForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { View } from 'react-native';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ToolCall, Message } from "@happier-dev/session-core/messages";
@@ -123,7 +124,8 @@ function useContributedActionToolSettlement(tool: ToolCall, serverId: string | n
 function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, transcriptActivity, header, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
-    const detachedOutput = useDetachedToolOutput(source, tool);
+    const teamTool = useTeamToolForPresentation(tool, interaction.machineOffline);
+    const detachedOutput = useDetachedToolOutput(source, teamTool);
     // This view opens one historical row on its own screen, so the row's own
     // Agent — published by the opener — outranks the Session's current one.
     const historicalAgentId = useHistoricalTranscriptAgentId();
@@ -131,7 +133,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // baked-in `layout.maxWidth` would freeze the user's content-width preference.
     const contentMaxWidthStyle = useLayoutMaxWidthStyle();
     const { currentTool, normalizedTool } = React.useMemo(() => {
-        const currentTool = applyLoadedToolOutput(tool, detachedOutput);
+        const currentTool = applyLoadedToolOutput(teamTool, detachedOutput);
         return {
             currentTool,
             normalizedTool: resolveInactiveSessionToolCallFailure({
@@ -142,7 +144,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                 ownWorkEnd: interaction?.ownWorkEnd,
             }),
         };
-    }, [detachedOutput, interaction?.machineOffline, interaction?.ownWorkEnd, interaction?.processLost, interaction?.permissionDisabledReason, tool]);
+    }, [detachedOutput, interaction?.machineOffline, interaction?.ownWorkEnd, interaction?.processLost, interaction?.permissionDisabledReason, teamTool]);
 
     const toolForRendering = useContributedActionToolSettlement(normalizedTool, serverId ?? source.serverId, sessionId ?? source.sessionId);
     const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;

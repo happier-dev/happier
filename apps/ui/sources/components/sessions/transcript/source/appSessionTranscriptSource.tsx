@@ -32,6 +32,7 @@ import {
     type MessageStoreRef,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import type { SessionSubagent, SessionSubagentStatus } from '@/sync/domains/session/subagents/types';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
@@ -536,6 +537,8 @@ type AppSourceProviderProps = Readonly<{
     sessionId: string;
     serverId?: string | null;
     interaction?: TranscriptInteraction;
+    /** The loaded Session's existing Work roster. Other hosts may show a transcript without it. */
+    subagents?: readonly SessionSubagent[];
     /** Sidechain/run roots retain their existing history loader beneath the same source. */
     loadOlder?: NonNullable<SessionTranscriptSource['history']['loadOlder']>;
     /** Inherited fork rows are inspect-only while retaining exact app authorship. */
@@ -614,7 +617,20 @@ function TranscriptOriginAppSourceRoot(props: Readonly<{ source: SessionTranscri
     return <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>;
 }
 
+function indexTeamToolStatuses(subagents: readonly SessionSubagent[] | undefined): ReadonlyMap<string, SessionSubagentStatus> {
+    const statuses = new Map<string, SessionSubagentStatus>();
+    for (const subagent of subagents ?? []) {
+        const toolId = subagent.transcript.toolId;
+        if (subagent.kind === 'agent_team_member' && toolId) statuses.set(toolId, subagent.status);
+    }
+    return statuses;
+}
+
+const EMPTY_TEAM_TOOL_STATUSES: readonly (SessionSubagentStatus | undefined)[] = [];
+const skipTeamStatusSubscription = () => () => {};
+
 function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
+    const teamToolStatuses = React.useMemo(() => indexTeamToolStatuses(props.subagents), [props.subagents]);
     const { machineAway, machineAwayUnread: rosterUnread, machinePowerWord } = useSessionMachineAway(
         props.sessionId, props.serverId, props.pendingPrompt?.session,
     );
@@ -629,6 +645,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         let interaction = props.interaction;
         let away = currentAway;
         let pendingPrompt = props.pendingPrompt;
+        let teamStatuses = teamToolStatuses;
         let loadOlderOverride = props.loadOlder;
         let olderLoadCount = 0;
         let newerLoadCount = 0;
@@ -662,6 +679,22 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             } satisfies Pick<SessionTranscriptSource, 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useArchivedAt'
                 | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest'> : {}),
             ...(props.sessionRestart ? { useSessionRestart: () => props.sessionRestart } : {}),
+            useTeamToolStatuses: (toolIds) => {
+                const enabled = toolIds.some(id => id !== null);
+                const read = React.useMemo(() => {
+                    let selection = EMPTY_TEAM_TOOL_STATUSES;
+                    let previous: typeof teamStatuses | undefined;
+                    return () => {
+                        if (!enabled || previous === teamStatuses) return selection;
+                        previous = teamStatuses;
+                        if (selection.length === toolIds.length && toolIds.every((id, index) =>
+                            (id === null ? undefined : teamStatuses.get(id)) === selection[index])) return selection;
+                        selection = toolIds.map(id => id === null ? undefined : teamStatuses.get(id));
+                        return selection;
+                    };
+                }, [enabled, toolIds]);
+                return React.useSyncExternalStore(enabled ? subscribe : skipTeamStatusSubscription, read, read);
+            },
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
                 const { machineAway, machineAwayUnread, machinePowerWord } = useMachineAwayFacts();
@@ -754,18 +787,19 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             },
             actions: props.readOnly === true ? null : createAppSessionTranscriptActions(sessionId, serverId),
         };
-        return { source, update(next: AppSourceProviderProps, nextAway: SessionMachineAwayFacts) {
+        return { source, update(next: AppSourceProviderProps, nextAway: SessionMachineAwayFacts, nextTeamStatuses: typeof teamStatuses) {
             loadOlderOverride = next.loadOlder;
             if (interaction === next.interaction && pendingPrompt === next.pendingPrompt
-                && away === nextAway) return;
+                && away === nextAway && teamStatuses === nextTeamStatuses) return;
+            teamStatuses = nextTeamStatuses;
             away = nextAway;
             interaction = next.interaction;
             pendingPrompt = next.pendingPrompt;
             notify();
         } };
     });
-    React.useLayoutEffect(() => { cell.update(props, currentAway); },
-        [cell, currentAway, props.interaction, props.loadOlder, props.pendingPrompt]);
+    React.useLayoutEffect(() => { cell.update(props, currentAway, teamToolStatuses); },
+        [cell, currentAway, props.interaction, props.loadOlder, props.pendingPrompt, teamToolStatuses]);
     const readReactionHome = React.useCallback(() =>
         resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
     [props.serverId, props.sessionId]);

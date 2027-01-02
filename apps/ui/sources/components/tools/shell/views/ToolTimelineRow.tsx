@@ -2,6 +2,7 @@ import { TranscriptToolResultCard } from '@/components/sessions/transcript/refer
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import * as React from 'react';
+import { useTeamToolForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { useOpenSubAgentRun } from '@/components/tools/renderers/workflow/useOpenSubAgentRun';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -128,15 +129,16 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const transcriptSeq = props.jumpHighlightSeq ?? null;
     const historicalAgentId = useHistoricalTranscriptAgentId(transcriptSeq);
 
+    const teamTool = useTeamToolForPresentation(props.tool, interaction.machineOffline);
     const toolForSession = React.useMemo(() => {
         return resolveInactiveSessionToolCallFailure({
-            tool: props.tool,
+            tool: teamTool,
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
             processLost: interaction.processLost,
             ownWorkEnd: interaction.ownWorkEnd,
         });
-    }, [interaction.machineOffline, interaction.ownWorkEnd, interaction.processLost, interaction.permissionDisabledReason, props.tool]);
+    }, [interaction.machineOffline, interaction.ownWorkEnd, interaction.processLost, interaction.permissionDisabledReason, teamTool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: toolForSession });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);

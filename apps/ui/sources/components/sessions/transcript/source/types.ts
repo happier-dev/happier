@@ -17,6 +17,8 @@ import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInt
 import type { sync } from '@/sync/sync';
 import type { RetainedSessionAnswer, SessionAnswerRequest } from '@/sync/engine/pending/readWaitingSessionAnswer';
 
+import type { SessionSubagentStatus } from '@/sync/domains/session/subagents/types';
+
 export type TranscriptTargetWindowRequest = Parameters<typeof sync.loadTargetWindowMessages>[1];
 export type TranscriptHistoryState = Readonly<{
     isLoaded: boolean;
@@ -61,6 +63,8 @@ export type SessionTranscriptSource = Readonly<{
     sessionId: string;
     serverId: string | null;
     useInteraction(): TranscriptInteraction;
+    /** Current Work statuses for these native teammate calls, by stable selection. */
+    useTeamToolStatuses?(toolIds: readonly (string | null)[]): readonly (SessionSubagentStatus | undefined)[];
     useMessageIdsOldestFirst(): readonly string[];
     /** Structure consumers leave streaming text to the rendered row subscriptions. */
     useMessagesById(options?: Readonly<{ textUpdates?: boolean }>): Readonly<Record<string, Message>>;

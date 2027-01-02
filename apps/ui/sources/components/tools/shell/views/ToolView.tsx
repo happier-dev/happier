@@ -3,6 +3,7 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { useOpenSubAgentRun } from '@/components/tools/renderers/workflow/useOpenSubAgentRun';
 import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import * as React from 'react';
+import { useTeamToolForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveToolRowPaint } from './toolRowPaint';
@@ -175,15 +176,16 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             ? toolViewExpandedDetailLevelDefault
             : 'default';
 
+    const teamTool = useTeamToolForPresentation(tool, interaction.machineOffline);
     const toolForSession = React.useMemo(() => {
         return resolveInactiveSessionToolCallFailure({
-            tool,
+            tool: teamTool,
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
             processLost: interaction.processLost,
             ownWorkEnd: interaction.ownWorkEnd,
         });
-    }, [interaction.machineOffline, interaction.ownWorkEnd, interaction.processLost, interaction.permissionDisabledReason, tool]);
+    }, [interaction.machineOffline, interaction.ownWorkEnd, interaction.processLost, interaction.permissionDisabledReason, teamTool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: toolForSession });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);

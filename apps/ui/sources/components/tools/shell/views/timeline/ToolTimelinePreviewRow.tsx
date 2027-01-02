@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isAgentTeamSpawnToolCall, useTeamToolForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { ToolCallMessage } from "@happier-dev/session-core/messages";
@@ -20,6 +21,7 @@ import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/r
 import { resolveStoppedToolCallLabel, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { t } from '@/text';
+import { isToolCallOnOfflineMachine } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -42,10 +44,13 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
         toolViewDetailLevelByToolName,
     } = useToolCollapsedDetailSettings();
 
-    const contributedActionTitle = useContributedActionCallTitle(props.toolMessage.tool.name, props.toolMessage.tool.input);
+    const transcriptSource = useOptionalSessionTranscriptSource();
+    const interaction = transcriptSource?.useInteraction();
+    const tool = useTeamToolForPresentation(props.toolMessage.tool, interaction?.machineOffline);
+    const contributedActionTitle = useContributedActionCallTitle(tool.name, tool.input);
     const model = React.useMemo(() => {
         return buildToolHeaderModel({
-            tool: props.toolMessage.tool,
+            tool,
             metadata: props.metadata,
             iconSize: 18,
             iconColorPrimary: theme.colors.text.primary,
@@ -53,7 +58,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             historicalAgentId,
             contributedActionTitle,
         });
-    }, [contributedActionTitle, historicalAgentId, props.metadata, props.toolMessage.tool, theme.colors.text.primary, theme.colors.text.secondary]);
+    }, [contributedActionTitle, historicalAgentId, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, tool]);
 
     const settingsDetailLevel = React.useMemo(() => {
         const normalizedToolViewDetailLevelDefaultSetting: ToolViewDetailLevelSetting =
@@ -106,8 +111,6 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             : model.icon;
     }, [iconSize, model.icon]);
 
-    // Optional: a Run page renders tool previews without a transcript source.
-    const transcriptSource = useOptionalSessionTranscriptSource();
     const projectCommandCall = React.useMemo(
         () => readTranscriptProjectCommandCall(model.toolForRendering),
         [model.toolForRendering],
@@ -125,7 +128,11 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
                     }) ?? t('errors.permissionDenied')
                 )
                 : statusKind === 'stopped' ? resolveStoppedToolCallLabel(model.toolForRendering) : null;
-    const terminalStatus = terminalStatusSummary ? (
+    const machineOffline = isToolCallOnOfflineMachine({ tool, machineOffline: interaction?.machineOffline }) && isAgentTeamSpawnToolCall(tool);
+    const terminalStatus = machineOffline ? (
+        <ToolOutcomeStatus testID="tool-timeline-preview-row-machine-offline"
+            label={interaction?.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
+    ) : terminalStatusSummary ? (
         <ToolOutcomeStatus
             testID={statusKind === 'stopped' ? 'tool-timeline-preview-row-stopped' : statusKind === 'permission_blocked'
                 ? 'tool-timeline-preview-row-permission-blocked'

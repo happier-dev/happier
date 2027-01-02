@@ -1,6 +1,5 @@
-import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { didToolCallStartInEndedOwnWork, isOwnWorkToolCallOpen } from '@happier-dev/session-core/transcript';
-import { deriveAgentTeamSpawnedTeammateFromTaskToolResult } from '@/sync/domains/session/providers/agent/team/participants';
+import { isAgentTeamSpawnToolCall } from '../presentation/teamToolPresentation';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { isQuestionAnsweredAfterResume, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 
@@ -17,11 +16,8 @@ export function isToolCallOnOfflineMachine(params: Pick<SessionReach, 'tool' | '
 }
 
 export function resolveInactiveSessionToolCallFailure(params: SessionReach): ToolCall {
-    if (params.tool.endedWithSession) return params.tool;
-    const ended = didToolCallStartInEndedOwnWork(params.tool, params.ownWorkEnd)
-        && (isOwnWorkToolCallOpen(params.tool) || (params.tool.state === 'completed'
-            && isGenericSubAgentToolName(params.tool.name)
-            && deriveAgentTeamSpawnedTeammateFromTaskToolResult(params.tool.result) !== null));
+    if (params.tool.endedWithSession || isAgentTeamSpawnToolCall(params.tool)) return params.tool;
+    const ended = didToolCallStartInEndedOwnWork(params.tool, params.ownWorkEnd) && isOwnWorkToolCallOpen(params.tool);
     if (!ended && (params.permissionDisabledReason !== 'inactive' || params.tool.state !== 'running'
         || isToolCallOnOfflineMachine(params))) return params.tool;
     // The question reads as still open. Its own card says whether an answer waits for the resume, which one for a secret can't.

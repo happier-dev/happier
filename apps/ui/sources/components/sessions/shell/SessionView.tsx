@@ -2132,6 +2132,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            accountBinding={sessionAccountBinding}
                            routeMobileSurface={routeMobileSurface}
                            session={stableSessionForLoadedView ?? session}
+                           subagents={sessionAgentActivity.subagents}
                            pane={pane}
                            isMachineReachable={isMachineReachable}
                            machineReachability={machineReachability}
@@ -2190,7 +2191,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     );
 });
 
-function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedContent>[0], 'ownsComposerSeat'>) {
+function SessionViewLoaded({ subagents, ...props }: Omit<Parameters<typeof SessionViewLoadedContent>[0], 'ownsComposerSeat'>
+    & Readonly<{ subagents: SessionAgentActivityState['subagents'] }>) {
     // The transcript, header and panes present at once; only the composer waits for this Session's
     // own draft read (never the Account's whole draft collection) before it takes custody.
     const draftAddresses = React.useMemo(() => [{ kind: 'session' as const, sessionId: props.sessionId }], [props.sessionId]);
@@ -2207,7 +2209,7 @@ function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedConten
             props.machinePower?.word, props.embedded, ownsComposerSeat],
     );
     return <SessionViewerSourceAccountScopeProvider accountLifetime={props.accountBinding}>
-        <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
+        <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} subagents={subagents} navigation={props.embedded?.navigation}>
             <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>
                 <SessionDiscussionSourceLinksProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId ?? null}>
                     <SessionViewLoadedContent {...props} ownsComposerSeat={ownsComposerSeat} />

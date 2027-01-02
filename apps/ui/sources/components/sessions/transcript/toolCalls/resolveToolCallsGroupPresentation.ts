@@ -6,11 +6,12 @@ import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/
 import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { resolveToolWriteRefusalMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
+import { isAgentTeamSpawnToolCall } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { readDeclinedApprovalAtToolCall } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { projectReviewToolMessage } from '@/components/sessions/reviews/messages/projectReviewToolMessage';
 
-export type ToolCallsGroupStatus = 'running' | 'machine_offline' | 'completed' | 'stopped' | 'error' | 'refused' | 'permission_denied';
+export type ToolCallsGroupStatus = 'running' | 'machine_offline' | 'completed' | 'unknown' | 'stopped' | 'error' | 'refused' | 'permission_denied';
 
 /** What a group's header says: its one status, and how many calls failed or were refused. */
 export type ToolCallsGroupSummary = Readonly<{
@@ -43,6 +44,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     let sawRunning = false;
     let sawStopped = false;
     let sawMachineOffline = false;
+    let sawUnresolvedTeammate = false;
     const countToolOutcome = (message: ToolCallMessage, onlyRefusals = false) => {
         const tool = resolveInactiveSessionToolCallFailure({
             tool: projectReviewToolMessage(message).tool,
@@ -60,6 +62,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
         const kind = resolveToolStatusIndicatorKind(tool, declinedApproval);
         if (onlyRefusals && kind !== 'permission_blocked') return;
         if (kind === 'stopped') sawStopped = true;
+        if (kind === 'none' && isAgentTeamSpawnToolCall(tool)) sawUnresolvedTeammate = true;
         if (isToolCallOnOfflineMachine({ ...params, tool })) sawMachineOffline = true;
         else if (kind === 'running' || kind === 'permission_pending') sawRunning = true;
         const actionFailure = resolveToolActionFailure(tool, kind);
@@ -112,7 +115,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                         : sawRunning ? 'running'
                             : sawMachineOffline ? 'machine_offline'
                             : sawStopped ? 'stopped'
-                            : 'completed';
+                            : sawUnresolvedTeammate ? 'unknown' : 'completed';
     return { status, failed, refused, failuresAreActionOutcomes,
         ...(status === 'machine_offline' && params.machinePowerWord ? { machinePowerWord: params.machinePowerWord } : {}),
         ...(hasLabeledRefusal ? { refusalLabel: [...refusalLabels].join(' · ') } : {}),
@@ -149,5 +152,6 @@ export function shouldShowToolCallsGroupStatusIndicator(input: Readonly<{
     showToolCalls?: boolean;
     status: ToolCallsGroupStatus;
 }>) {
-    return input.showToolCalls !== false || (input.status !== 'running' && input.status !== 'completed');
+    return input.status !== 'unknown'
+        && (input.showToolCalls !== false || (input.status !== 'running' && input.status !== 'completed'));
 }

@@ -98,7 +98,7 @@ export function readSessionOwnWorkEnd(
     return lostSinceMs === null ? null : { status: 'unknown', unlessObservedAfterMs: lostSinceMs };
   }
   if (session.archivedAt != null || (session.active !== true && isSessionStoppedOrArchived(session))
-    || isSessionProcessLost(session)) return OWN_WORK_STOPPED;
+    || isSessionProcessClosed(session) || isSessionProcessLost(session)) return OWN_WORK_STOPPED;
   const cutoff = projectedCutoff ?? readPreviousOwnWorkEndedAtMs(ownerMetadata);
   if (cutoff === undefined) return lostSinceMs === null ? null : OWN_WORK_OUT_OF_REACH;
   return { status: 'cancelled', unlessObservedAfterMs: cutoff, ...(lostSinceMs === null ? {} : { statusAfterCutoff: 'unknown' }) };

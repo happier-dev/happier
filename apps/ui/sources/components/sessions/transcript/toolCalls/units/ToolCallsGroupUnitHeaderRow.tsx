@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useTeamToolMessagesForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -64,7 +65,8 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
         () => props.toolMessages.map((message) => resolveToolCallMessageForSession(message, { machineOffline, ownWorkEnd, permissionDisabledReason, processLost })),
         [machineOffline, ownWorkEnd, permissionDisabledReason, processLost, props.toolMessages],
     );
-    const toolMessages = useToolMessagesInFlight(projectedMessages);
+    const teamToolMessages = useTeamToolMessagesForPresentation(projectedMessages, machineOffline);
+    const toolMessages = useToolMessagesInFlight(teamToolMessages);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolMessages,

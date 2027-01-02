@@ -1,5 +1,6 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import * as React from 'react';
+import { useTeamToolMessagesForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -82,7 +83,8 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
         [machineOffline, ownWorkEnd, permissionDisabledReason, processLost, toolMessages],
     );
 
-    const toolMessagesInFlight = useToolMessagesInFlight(toolMessagesForSession);
+    const teamToolMessages = useTeamToolMessagesForPresentation(toolMessagesForSession, machineOffline);
+    const toolMessagesInFlight = useToolMessagesInFlight(teamToolMessages);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolMessages: toolMessagesInFlight,
@@ -121,6 +123,7 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
                             status={summary.status}
                             outcomes={summary}
                             toolMessages={toolMessagesForSession}
+                            toolMessagesInFlight={toolMessagesInFlight}
                             metadata={props.metadata}
                             sessionId={props.sessionId}
                             forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}

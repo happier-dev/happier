@@ -42,6 +42,7 @@ type ToolCallsGroupViewProps = Readonly<{
     status: ToolCallsGroupStatus;
     outcomes?: ToolCallsGroupSummary;
     toolMessages: ToolCallMessage[];
+    toolMessagesInFlight?: readonly ToolCallMessage[];
     metadata: Metadata | null;
     sessionId: string;
     forcePermissionPromptsInTranscript?: boolean;
@@ -137,7 +138,8 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
     }, [expanded, previewCount, props.toolMessages, props.toolChromeCommon.showToolCalls]);
     const previewMessages = expanded ? EMPTY_PREVIEW_MESSAGES : presentation.visibleToolCalls;
     const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
-    const toolMessagesInFlight = useToolMessagesInFlight(props.toolMessages);
+    const localToolMessagesInFlight = useToolMessagesInFlight(props.toolMessagesInFlight ? EMPTY_PREVIEW_MESSAGES : props.toolMessages);
+    const toolMessagesInFlight = props.toolMessagesInFlight ?? localToolMessagesInFlight;
     const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
         toolMessages: toolMessagesInFlight,
         metadata: props.metadata,

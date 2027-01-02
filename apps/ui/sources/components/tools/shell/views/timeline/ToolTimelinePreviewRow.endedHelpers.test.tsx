@@ -7,18 +7,23 @@ import { createRuntimeTranscriptProjector } from '@happier-dev/agent-session-hos
 import { buildAcpTranscriptAgentEnvelope, resolveCommittedAcpTranscriptTimestamps } from '@happier-dev/agent-session-host/transcriptPort';
 import { normalizeRawMessages, type RawMessageNormalizationInput } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { MetadataSchema } from '@happier-dev/session-core/state';
 import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@happier-dev/session-core/transcript';
 
 import { mergeSessionMetadataForStartup } from '../../../../../../../cli/src/agent/runtime/mergeSessionMetadataForStartup';
 import { applyPreviousOwnWorkEnd, applySessionLifecycle } from '../../../../../../../cli/src/agent/runtime/identity/metadata/sessionLifecycle';
 
+import { applySessionLifecycleExit } from '../../../../../../../cli/src/agent/runtime/identity/metadata/ownerRuntimeFacts';
+
 import { t } from '@/text';
+import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
+import { useTeamToolMessagesForPresentation } from '@/components/tools/shell/presentation/teamToolPresentation';
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { deriveSessionSubagents } from '@/sync/domains/session/subagents/deriveSessionSubagents';
 import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
-import { resolveToolCallsGroupSummary } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
+import { resolveToolCallsGroupSummary, shouldShowToolCallsGroupStatusIndicator } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import { resolveToolCallMessageForSession } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { resolveToolCallsGroupRunLine } from '@/components/sessions/transcript/toolCalls/toolCallsGroupRunLine';
 import { installToolShellCommonModuleMocks } from '../ToolView.testHelpers';
@@ -48,7 +53,9 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
         const sessionId = 'helper-session';
         const now = Date.now();
         const stopAt = now - 20_000;
-        const metadata = { path: '/repo', host: 'host', flavor: 'claude' };
+        const activeFixture = createSessionFixture({ id: sessionId, active: true, activeAt: stopAt - 1000 });
+        const metadata = MetadataSchema.parse({ ...activeFixture.metadata, flavor: 'claude' });
+        const session = createSessionFixture({ ...activeFixture, metadata });
         const rows = new Map<string, RawMessageNormalizationInput>();
         let sequence = 0;
         const project = createRuntimeTranscriptProjector();
@@ -113,40 +120,57 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
                 team_name: 'bakers', name: 'Lea', color: 'blue' } },
         });
 
-        const session = createSessionFixture({ id: sessionId, active: true, activeAt: stopAt - 1000, metadata });
+        await publish('team-turn', stopAt - 100, { kind: 'turn-complete' });
+
         const stop = buildSessionStopHoldV1({
             rawSession: session, stopIntent: 'explicit_stop', requestId: 'stop', requestedAtMs: stopAt,
         });
         if (stop.kind !== 'hold') throw new Error('Expected the person’s Stop to hold the Session');
-        const stopped = { ...session, active: false, metadata: applySessionLifecycle(
+        const stopped = createSessionFixture({ ...session, active: false, metadata: MetadataSchema.parse(applySessionLifecycle(
             recordSessionStopHoldV1(metadata, stop.stop), 'stopped', stopAt,
-        ) };
+        )) });
         const startup = mergeSessionMetadataForStartup({
             current: stopped.metadata, next: metadata, nowMs: stopAt + 5000, replacesOwnWork: true,
         });
-        const resumed = { ...session, activeAt: now, metadata: clearSessionExplicitStopV1FromMetadata(startup, stop.stop.requestId) };
+        const resumed = createSessionFixture({ ...session, activeAt: now,
+            metadata: MetadataSchema.parse(clearSessionExplicitStopV1FromMetadata(startup, stop.stop.requestId)),
+        });
         const beforeResume = reducer(createReducer(), normalizeRawMessages([...rows.values()])).messages;
         await start('new-turn', now - 1000, 'new-helper', 'Check the next batch');
         const afterResume = reducer(createReducer(), normalizeRawMessages([...rows.values()])).messages;
         const calls = (messages: typeof afterResume) => messages.filter(message => message.kind === 'tool-call');
-        const chat = async (value: typeof session, messages: typeof afterResume, reachable: boolean) => {
+        const chat = async (value: typeof session, messages: typeof afterResume, reachable: boolean, teamOnly = false, hasRoster = true) => {
             const interaction = deriveTranscriptInteractionFromSession(value, reachable ? 'reachable' : 'unreachable');
             const toolMessages = calls(messages)
-                .filter(message => ['old-helper', 'waiting-helper', 'team-member', 'new-helper'].includes(message.tool.id ?? ''))
+                .filter(message => (teamOnly ? ['team-member'] : ['old-helper', 'waiting-helper', 'team-member', 'new-helper']).includes(message.tool.id ?? ''))
                 .map(message => resolveToolCallMessageForSession(message, interaction));
+            const subagents = deriveSessionSubagents({ session: value, messages, nowMs: now });
+            let presented: readonly (typeof toolMessages)[number][] = toolMessages;
+            function Chat() {
+                presented = useTeamToolMessagesForPresentation(toolMessages, interaction.machineOffline);
+                return <>{toolMessages.map(message => <ToolTimelinePreviewRow key={message.id} toolMessage={message} metadata={null} />)}</>;
+            }
             const screen = await renderScreen(
-                <AppSessionTranscriptSourceProvider sessionId={sessionId} interaction={interaction}>
-                    {toolMessages.map(message => <ToolTimelinePreviewRow key={message.id} toolMessage={message} metadata={null} />)}
+                <AppSessionTranscriptSourceProvider sessionId={sessionId} interaction={interaction} subagents={hasRoster ? subagents : undefined}>
+                    <Chat />
                 </AppSessionTranscriptSourceProvider>,
             );
+            const runningCall = resolveToolCallsGroupRunLine({
+                toolMessages: presented, metadata: null, density: 'full', expanded: false, previewCount: 0, showToolCalls: true,
+            }).running;
+            const { status } = resolveToolCallsGroupSummary({ toolMessages: presented, ...interaction });
             return {
                 stopped: screen.findAllByTestId('tool-timeline-preview-row-stopped').flatMap(node =>
                     typeof node.props.accessibilityLabel === 'string' ? [node.props.accessibilityLabel] : []),
-                group: resolveToolCallsGroupSummary({ toolMessages, ...interaction }).status,
-                running: toolMessages.filter(message => message.tool.state === 'running').map(message => message.tool.id),
-                runningLine: resolveToolCallsGroupRunLine({
-                    toolMessages, metadata: null, density: 'full', expanded: false, previewCount: 0, showToolCalls: true,
-                }).running?.id ?? null,
+                ...(teamOnly ? {
+                    moving: screen.findAllByTestId('tool-timeline-preview-row-running').length > 0,
+                    rowStatuses: presented.map(message => resolveToolStatusIndicatorKind(message.tool)),
+                    groupShowsStatus: shouldShowToolCallsGroupStatusIndicator({ status, showToolCalls: true }),
+                } : {}),
+                offline: screen.findAllByTestId('tool-timeline-preview-row-machine-offline').some(node => typeof node.props.accessibilityLabel === 'string'),
+                group: status,
+                running: presented.filter(message => message.tool.state === 'running').map(message => message.tool.id),
+                runningLine: runningCall?.id ?? null,
             };
         };
         const work = (value: typeof session, messages: typeof afterResume) => {
@@ -161,6 +185,23 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
         const ended = { 'Check the bread list': 'cancelled', 'Check the flour list': 'cancelled',
             'Check the oven': 'succeeded', 'Check the orders': 'failed', Lea: 'cancelled' };
         expect.soft(work(stopped, beforeResume)).toEqual(ended);
+        const idleStopped = createSessionFixture({ ...session, active: false,
+            metadata: MetadataSchema.parse(applySessionLifecycleExit(metadata, { stoppedAt: stopAt })),
+        });
+        expect.soft(work(idleStopped, beforeResume).Lea).toBe('cancelled');
+        expect.soft(await chat(idleStopped, beforeResume, true, true)).toMatchObject({
+            group: 'stopped', stopped: [t('machineGuard.session.stopped')], moving: false,
+        });
+        expect.soft(work(session, beforeResume).Lea).toBe('running');
+        const quietTeamChat = { groupShowsStatus: false, moving: false, rowStatuses: ['none'], running: [], runningLine: null };
+        expect.soft(await chat(session, beforeResume, true, true), 'a member in the team shows neither tick nor spinner')
+            .toMatchObject(quietTeamChat);
+        expect.soft(await chat(session, beforeResume, true, true, false), 'a spawn acknowledgement without a roster is quiet')
+            .toMatchObject(quietTeamChat);
+        const disconnected = createSessionFixture({ ...session, active: false, activeAt: 1, presence: 1 });
+        expect.soft(work(disconnected, beforeResume).Lea).toBe('unknown');
+        expect.soft(await chat(disconnected, beforeResume, false, true)).toMatchObject({ group: 'machine_offline', moving: false, offline: true });
+
         const stoppedChat = await chat(stopped, beforeResume, true);
         expect.soft(stoppedChat.stopped).toEqual([t('machineGuard.session.stopped'), t('machineGuard.session.stopped'), t('machineGuard.session.stopped')]);
 
@@ -173,12 +214,14 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
         expect.soft(work(resumed, afterResume)).toEqual({ ...ended, 'Check the next batch': 'running' });
 
         // Only the Agent's process was lost: the Session stayed online, without a Stop or a Resume.
-        const agentLost = { ...session, activeAt: now, metadata: applyPreviousOwnWorkEnd(metadata, stopAt) };
+        const agentLost = createSessionFixture({ ...session, activeAt: now,
+            metadata: MetadataSchema.parse(applyPreviousOwnWorkEnd(metadata, stopAt)),
+        });
         expect.soft(await chat(agentLost, beforeResume, true)).toEqual({ ...stoppedChat, group: 'stopped', running: [], runningLine: null });
         expect.soft(await chat(agentLost, afterResume, true)).toEqual(resumedChat);
         expect.soft(work(agentLost, afterResume)).toEqual({ ...ended, 'Check the next batch': 'running' });
 
-        const away = { ...resumed, active: false, activeAt: 1, presence: 1 };
+        const away = createSessionFixture({ ...resumed, active: false, activeAt: 1, presence: 1 });
         expect.soft(await chat(away, afterResume, false)).toMatchObject({
             group: 'machine_offline',
             stopped: [t('machineGuard.session.stopped'), t('machineGuard.session.stopped'), t('machineGuard.session.stopped')],
@@ -186,5 +229,19 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
         expect.soft(work(away, afterResume)).toEqual({ ...ended, 'Check the next batch': 'unknown' });
         expect.soft(await chat(resumed, afterResume, true)).toEqual(resumedChat);
         expect.soft(work(resumed, afterResume)).toEqual({ ...ended, 'Check the next batch': 'running' });
+
+        await publish('delete-turn', stopAt - 80, {
+            kind: 'tool-call', toolCallId: 'delete-team', toolName: 'TeamDelete', input: { team_name: 'bakers' },
+        });
+        await publish('delete-turn', stopAt - 70, {
+            kind: 'tool-result', toolCallId: 'delete-team', output: { ok: true },
+        });
+        const afterDelete = reducer(createReducer(), normalizeRawMessages([...rows.values()])).messages;
+        expect.soft(deriveSessionSubagents({ session: idleStopped, messages: afterDelete, nowMs: now })
+            .find(subagent => subagent.display.title === 'Lea')?.status).toBe('terminated');
+        expect.soft(work(idleStopped, afterDelete).Lea).toBe('cancelled');
+        expect.soft(await chat(idleStopped, afterDelete, true, true)).toMatchObject({
+            group: 'completed', groupShowsStatus: true, stopped: [], moving: false, rowStatuses: ['completed'], runningLine: null,
+        });
     });
 });
