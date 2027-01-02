@@ -2966,7 +2966,9 @@ it.each(['plain', 'e2ee'] as const)('reads status for a View recipient until the
     });
     const read = async (id: string, target: object, connection = call) => {
       const body = JSON.parse(await connection(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId: id }, target));
-      return JSON.parse(body.result.content[0].text);
+      // Each failed call names its own request. Everything else must be the same.
+      const { requestId: _requestId, ...result } = JSON.parse(body.result.content[0].text);
+      return result;
     };
     if (mode === 'e2ee') {
       expect(await call(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, { sessionId }, { machineId })).toContain(MESSAGE_CANARY);
