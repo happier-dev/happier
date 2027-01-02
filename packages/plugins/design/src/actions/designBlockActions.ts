@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { designPlacementResetAssetIds, designBlockParameterKey, designBlockParameters, projectDesignBlockLayer, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
+import { designPlacementResetAssetIds, designBlockParameterKey, designBlockParameters, projectDesignBlockLayer, detachDesignBlockInstance, placeDesignBlock, prepareDesignBlockTokens, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { projectDesignPlacementParameters, retainDesignPlacementFillDefaults } from '../artifacts/designParameters.js';
@@ -283,10 +283,13 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             const usage = placementParameterUsage(work, frameId, nodeId);
             const transferred = transferLibraryMedia(block, source.media, media, work.assets);
             added = transferred.added;
+            const prepared = prepareDesignBlockTokens(work, frame, block, source.system.tokenModes, writeRevision);
+            work = prepared.work;
             const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, {
                 ...block, layerTree: transferred.layerTree, parameters: transferred.parameters,
             }, systemRef.artifactId, {
                 preserveParameters: mode !== 'reset', previousParameters: work.parameters, separateParameters: usage.referencedElsewhere.size > 0,
+                libraryTokens: prepared.libraryTokens,
             });
             const { operations: refreshOperations, parameters: placementParameters, parameterCopies, localChangesKept: kept,
                 retainedLocalSlots, ...metadata } = refreshed;
@@ -320,7 +323,8 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     context.signal.throwIfAborted();
     const saved = frames.length ? await save(context, basis, work, undefined, media === basis.media ? undefined : media)
         : { revision: basis.artifact.revision };
-    return { saved, frames, localChangesKept, droppedSlots: [...droppedSlots].sort(), detail };
+    return { saved, frames, localChangesKept, droppedSlots: [...droppedSlots].sort(), detail,
+        themeModesChanged: work.themeModes !== basis.work.themeModes };
 }
 
 /** A placed part that would lie exactly over a layer beside it is moved right and down until both can be seen. */
@@ -408,18 +412,22 @@ export const designBlockActions = {
     }), true, async (input, context) => {
         const { basis, system } = await openBlockInsertion(context, input);
         const block = readBlock(system, input.blockId);
+        const frame = workFrame(basis.work, input.frameId);
+        const revision = basis.artifact.revision.bodyVersion + 1;
+        const prepared = prepareDesignBlockTokens(basis.work, frame, block, system.system.tokenModes, revision);
         const transferred = transferLibraryMedia(block, system.media, basis.media, basis.work.assets);
         const { layerTree, parameters } = placeDesignBlock({
             ...block, layerTree: transferred.layerTree, parameters: transferred.parameters,
-        }, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
-        placeBesideLayers(workFrame(basis.work, input.frameId).layerTree, input.parentId, layerTree);
+        }, input.systemRef.artifactId, () => globalThis.crypto.randomUUID(), prepared.libraryTokens);
+        placeBesideLayers(frame.layerTree, input.parentId, layerTree);
         const operations: DesignLayerEditV1[] = [
             { op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree },
             ...(parameters.length > 0 ? [{ op: 'set_parameters' as const, parameters: [...(basis.work.parameters ?? []), ...parameters] }] : []),
         ];
-        const edited = editDesignWorkLayers(basis.work, input.frameId, operations, basis.artifact.revision.bodyVersion + 1);
+        const edited = editDesignWorkLayers(prepared.work, input.frameId, operations, revision);
         const saved = await saveEditedWork(context, basis, edited.work, transferred.added);
-        return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+        return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision,
+            ...(prepared.work !== basis.work ? { themeModesChanged: true } : {}) };
     }, { invokingUi: true }),
     [ids.insertImage]: defineDesignAccountAction(ids.insertImage, { key: 'plugins.design.actions.work.insert-image', fallback: 'Insert an image from a Design System' }, z.strictObject({
         ...workMutation, ...placement, assetId: designId, alt: z.string(),
@@ -446,12 +454,12 @@ export const designBlockActions = {
     ]), true, async (input, context): Promise<JsonValue> => {
         const basis = await readMutation(context, input);
         if ('placements' in input) {
-            const { saved, frames, localChangesKept, droppedSlots } = await refreshWorkBlocks(context, basis, input.placements);
-            return { ...saved, frames, localChangesKept, droppedSlots };
+            const { saved, frames, localChangesKept, droppedSlots, themeModesChanged } = await refreshWorkBlocks(context, basis, input.placements);
+            return { ...saved, frames, localChangesKept, droppedSlots, ...(themeModesChanged ? { themeModesChanged } : {}) };
         }
-        const { saved, frames, detail, localChangesKept, droppedSlots } = await refreshWorkBlocks(context, basis, [input], input.mode, input.blockId);
+        const { saved, frames, detail, localChangesKept, droppedSlots, themeModesChanged } = await refreshWorkBlocks(context, basis, [input], input.mode, input.blockId);
         const change = frames[0];
         return { ...saved, ...detail, ...(input.mode !== 'detach' ? { localChangesKept, droppedSlots } : {}), frameRevision: change?.frameRevision ?? workFrame(basis.work, input.frameId).frameRevision,
-            ...(change ? { inverse: change.inverse } : {}) };
+            ...(change ? { inverse: change.inverse } : {}), ...(themeModesChanged ? { themeModesChanged } : {}) };
     }, { invokingUi: true }),
 } as const;

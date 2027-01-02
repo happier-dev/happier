@@ -5,11 +5,12 @@ import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, Design
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import type { DesignParameterV1 } from './designParameterSchema.js';
-import type { DesignBlockV1 } from './designSystemV1.js';
+import type { DesignBlockV1, DesignTokenModeV1 } from './designSystemV1.js';
+import { projectDesignSceneTokenModes } from '../render/resolveDesignRenderScene.js';
 import { inlineDesignCascade } from './designCode.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
 import { projectDesignFrameHandoff } from './designExport.js';
-import { collectDesignFrameAssetIds, collectDesignLayerCopy, collectDesignSceneAssetIds, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerCopy, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
+import { advanceDesignFrameRevisions, collectDesignFrameAssetIds, collectDesignLayerCopy, collectDesignSceneAssetIds, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerCopy, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
 
 const { system: systemAttribute, block: blockAttribute, revision: revisionAttribute, base: baseAttribute } = designBlockProvenanceAttribute;
 const parameterAttribute = 'data-design-param';
@@ -184,8 +185,30 @@ export function selectDesignBlockParameters(tree: DesignLayerTreeV1, selectedKey
 
 const baseSchema = z.strictObject({ tree: DesignLayerTreeV1Schema, sourceIds: z.record(z.string(), z.string()) });
 
+/** Fill missing Design tokens used by the block from the Library's token modes. */
+export function prepareDesignBlockTokens(work: DesignWorkV1, frame: DesignFrameV1, block: DesignBlockV1,
+    libraryModes: readonly DesignTokenModeV1[], revision: number,
+) {
+    const libraryTokens = new Set(libraryModes.flatMap(mode => Object.keys(mode.tokens)));
+    if (!libraryTokens.size) return { work, libraryTokens };
+    const effectiveModes = projectDesignSceneTokenModes(work, libraryModes);
+    const { bundle } = projectDesignFrameHandoff({ ...work, themeModes: effectiveModes },
+        { ...frame, layerTree: block.layerTree, styles: {}, stylesheet: '' });
+    let changed = false;
+    const themeModes = bundle.tokens.map((mode, index) => {
+        const original = work.themeModes[index];
+        const missing = Object.entries(mode.tokens).filter(([name]) => !Object.hasOwn(original?.tokens ?? {}, name));
+        if (missing.length === 0 && original) return original;
+        changed ||= missing.length > 0;
+        return { ...mode, tokens: { ...original?.tokens, ...Object.fromEntries(missing) } };
+    });
+    return { work: changed ? { ...advanceDesignFrameRevisions(work, revision, () => true), themeModes } : work, libraryTokens };
+}
+
 /** Keep the placed revision locally so refresh can distinguish overrides from library defaults in one read. */
-export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocate: (sourceId: string, isRoot: boolean) => string) {
+export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocate: (sourceId: string, isRoot: boolean) => string,
+    libraryTokens?: ReadonlySet<string>,
+) {
     const source = designBlockInstanceTree(block.layerTree);
     const ids = Object.keys(source.nodes);
     const sourceIds: Record<string, string> = Object.create(null);
@@ -223,10 +246,9 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
             if (unboundTokensToCheck.has(name)) boundTokens.add(name);
             return cssKeys.get(name) ?? name;
         };
-        layer.styles = Object.fromEntries(Object.entries(layer.styles)
-            .map(([name, value]) => [read(name), renameDesignCssVariables(value, read)]));
-        layer.attributes = mapDesignSvgPresentationAttributes(layer.namespace, layer.attributes,
-            value => renameDesignCssVariables(value, read));
+        const remapValue = (value: string) => renameDesignCssVariables(value, read, name => libraryTokens?.has(name) ?? false);
+        layer.styles = Object.fromEntries(Object.entries(layer.styles).map(([name, value]) => [read(name), remapValue(value)]));
+        layer.attributes = mapDesignSvgPresentationAttributes(layer.namespace, layer.attributes, remapValue);
     }
     const base = JSON.stringify({ tree, sourceIds });
     const layerTree = stampDesignBlockProvenance(tree, { systemId, blockId: block.id, revision: block.revision });
@@ -547,8 +569,9 @@ export function refreshDesignBlockInstance(
     oldRootId: string,
     latestBlock: DesignBlockV1,
     systemId: string,
-    { preserveParameters = true, previousParameters = [], separateParameters = false }: {
+    { preserveParameters = true, previousParameters = [], separateParameters = false, libraryTokens }: {
         preserveParameters?: boolean; previousParameters?: readonly DesignParameterV1[] | undefined; separateParameters?: boolean;
+        libraryTokens?: ReadonlySet<string>;
     } = {},
 ) {
     const location = designLayerLocation(workTree, oldRootId);
@@ -562,7 +585,8 @@ export function refreshDesignBlockInstance(
         while (Object.hasOwn(workTree.nodes, id));
         return id;
     }
-    const { layerTree: replacement, sourceIds, parameters } = placeDesignBlock(latestBlock, systemId, (_, isRoot) => isRoot ? oldRootId : allocateId());
+    const { layerTree: replacement, sourceIds, parameters } = placeDesignBlock(latestBlock, systemId,
+        (_, isRoot) => isRoot ? oldRootId : allocateId(), libraryTokens);
     const newRoot = replacement.nodes[oldRootId]!;
     const base = readDesignBlockBaseline(oldRoot);
     const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));

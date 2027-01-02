@@ -1194,9 +1194,13 @@ describe('Studio component library', () => {
   });
 
   /** A Home that keeps every version, behind the real library Actions. */
-  function versionedHome(work: DesignWorkV1, systems: Readonly<Record<string, readonly { title: string; html: string; revision: number }[]>>) {
+  function versionedHome(
+    work: DesignWorkV1,
+    systems: Readonly<Record<string, readonly { title: string; html: string; revision: number }[]>>,
+    tokenModes: DesignWorkV1['themeModes'] = [],
+  ) {
     const system = (blocks: readonly { title: string; html: string; revision: number }[]) => JSON.stringify({
-      v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [],
+      v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes, provenance: [], specimens: [], assets: [],
       blocks: blocks.map(({ title, html, revision }) => ({ id: 'cta', title, revision, layerTree: importDesignHtml(html) })),
     });
     const bodies = new Map([['work', [JSON.stringify(work)]],
@@ -1204,8 +1208,9 @@ describe('Studio component library', () => {
     const head = (artifactId: string) => ({ headerVersion: 1, bodyVersion: bodies.get(artifactId)!.length });
     const header = (artifactId: string) => artifactId === 'work'
       ? { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' } : { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: artifactId };
-    const context = {
-      signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
+    let savedBy: { kind: 'person'; accountId: string } | undefined;
+    const actor = (accountId: string) => ({
+      signal: new AbortController().signal, accountScope: { serverId: 'home', accountId },
       services: { actions: { async execute(id: string, value: unknown) {
         if (id === 'artifact.get') {
           const { artifactId, revision } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
@@ -1218,23 +1223,126 @@ describe('Studio component library', () => {
         expect(update.expectedRevision).toEqual(head(update.artifactId));
         if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected an inline body');
         bodies.get(update.artifactId)!.push(update.body);
+        if (update.artifactId === 'work') savedBy = { kind: 'person', accountId };
         return { artifactId: update.artifactId, revision: head(update.artifactId) };
       } } },
-    } as unknown as PluginAccountActionContext;
-    return {
-      bodies, head,
-      blocks: (artifactId: string) => JSON.parse(bodies.get(artifactId)!.at(-1)!).blocks as { title: string; layerTree: unknown }[],
-      async execute(id: string, value: unknown) {
+    }) as unknown as PluginAccountActionContext;
+    const executeAs = (accountId: string) => {
+      const context = actor(accountId);
+      return async (id: string, value: unknown) => {
         if (id === 'discussion.list') return emptyDiscussions;
         if (id === 'artifact.list') return { items: Object.keys(systems).map(artifactId => ({ artifactId, access: 'owner', header: header(artifactId) })), nextCursor: null };
-        if (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value as never, context);
+        if (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.viewports || id === DESIGN_ACTION_IDS.restore) return designActions[id].run(value as never, context);
         const action = designBlockActions[id as keyof typeof designBlockActions];
         if (!action) throw new Error(id);
         return action.run(value as never, context);
-      },
-      reopen: async () => ({ artifactId: 'work', revision: head('work'), title: 'Pricing', work: JSON.parse(bodies.get('work')!.at(-1)!) as DesignWorkV1 }),
+      };
+    };
+    return {
+      bodies, head,
+      blocks: (artifactId: string) => JSON.parse(bodies.get(artifactId)!.at(-1)!).blocks as { title: string; layerTree: unknown }[],
+      execute: executeAs('designer'),
+      executeAs,
+      reopen: async () => ({ artifactId: 'work', revision: head('work'), title: 'Pricing', work: JSON.parse(bodies.get('work')!.at(-1)!) as DesignWorkV1, savedBy }),
     };
   }
+
+  it.each([
+    ['Insert', 'no later save'],
+    ['Insert', 'collaborator save received'],
+    ['Insert', 'collaborator save notification pending'],
+    ['Update all', 'no later save'],
+    ['Update all', 'collaborator save received'],
+    ['Update all', 'collaborator save notification pending'],
+  ] as const)('handles Undo after a Library %s that brings a token with %s', async (operation, timing) => {
+    const library = 'acme';
+    const layerName = 'Library card';
+    const token = '--sc-undo-brand';
+    const tokenValue = '#0e7490';
+    const withToken = `<section data-name="${layerName}" style="color: var(${token})">Library card</section>`;
+    const grouped = operation === 'Update all';
+    const frames = grouped ? [frameId, 'checkout'] : [frameId];
+    const server = versionedHome(createPricingWork(), {
+      [library]: [{ title: 'Card', html: grouped ? `<section data-name="${layerName}">Library card</section>` : withToken, revision: 1 }],
+    }, [{ id: 'light', name: 'Light', kind: 'light', tokens: { [token]: tokenValue } }]);
+
+    if (grouped) {
+      for (const target of frames) {
+        await server.execute(DESIGN_BLOCK_ACTION_IDS.insert, {
+          ref: home('work'), expectedRevision: server.head('work'), frameId: target, systemRef: home(library), blockId: 'cta',
+        });
+      }
+      await server.execute(DESIGN_BLOCK_ACTION_IDS.put, {
+        ref: home(library), expectedRevision: server.head(library), blockId: 'cta', title: 'Card', layerTree: importDesignHtml(withToken),
+      });
+    }
+    const opened = await server.reopen();
+    expect(opened.work.themeModes[0]!.tokens[token]).toBeUndefined();
+    const reopen = vi.fn(server.reopen);
+    const status = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+    let notifyRevision: Parameters<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchRevision']>>[1];
+    const { host } = await mount(opened.work, server.execute, {
+      opened, reopen, selfAccountId: 'designer', onStatus: status,
+      watchRevision: async (_artifactId, listener) => {
+        notifyRevision = listener;
+        return { dispose() {} };
+      },
+      editorOptions: grouped ? { initialSelection: { frameId, layerId: layerIdByName(opened.work, frameId, layerName) } } : undefined,
+    });
+
+    if (grouped) {
+      const updates = await vi.waitFor(() => {
+        const menu = button(host, '2 updates from your libraries');
+        expect(menu).toBeDefined();
+        return menu!;
+      });
+      await act(async () => updates.click());
+      const popover = host.querySelector('[role="dialog"][aria-label="Library updates"]')!;
+      await act(async () => button(popover, 'Update all')!.click());
+    } else {
+      const panel = await openInsertPanel(host, 'components');
+      await act(async () => insertChoice(panel, 'Card').click());
+    }
+    const saved = await server.reopen();
+    expect(saved.revision.bodyVersion).toBe(opened.revision.bodyVersion + 1);
+    expect(saved.work.themeModes[0]!.tokens[token]).toBe(tokenValue);
+    for (const target of frames) {
+      const layerId = layerIdByName(saved.work, target, layerName);
+      expect(readDesignBlockProvenance(saved.work.frames[target]!.layerTree.nodes[layerId])?.revision).toBe(grouped ? 2 : 1);
+    }
+
+    if (timing !== 'no later save') {
+      const peerFrame = 'welcome';
+      await server.executeAs('collaborator')(DESIGN_ACTION_IDS.edit, {
+        ref: home('work'), expectedRevision: saved.revision, mutationId: 'peer-change', frameId: peerFrame,
+        expectedFrameRevision: saved.work.frames[peerFrame]!.frameRevision,
+        operations: [{ op: 'set_stylesheet', stylesheet: '.peer { color: red; }' }],
+      });
+      if (timing === 'collaborator save received') {
+        await act(async () => notifyRevision(server.head('work')));
+        expect(reopen).toHaveBeenCalledTimes(2);
+      }
+    }
+
+    const beforeUndo = await server.reopen();
+    const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+    expect(undo.disabled).toBe(false);
+    await act(async () => undo.click());
+    const afterUndo = await server.reopen();
+    if (timing !== 'no later save') {
+      expect(afterUndo.work.frames.welcome!.stylesheet).toBe('.peer { color: red; }');
+      expect(afterUndo.revision).toEqual(beforeUndo.revision);
+      expect(afterUndo.work.themeModes[0]!.tokens[token]).toBe(tokenValue);
+      expect(status).toHaveBeenLastCalledWith('This step can no longer be undone, because that would also take out newer changes.');
+      return;
+    }
+    expect(afterUndo.revision.bodyVersion).toBe(saved.revision.bodyVersion + 1);
+    expect(afterUndo.work.themeModes).toEqual(opened.work.themeModes);
+    for (const target of frames) {
+      expect(afterUndo.work.frames[target]!.layerTree).toEqual(opened.work.frames[target]!.layerTree);
+    }
+  });
+
   it.each(['Retry', 'reconnect', 'refused write', 'peer edits another frame', 'peer edits the inserted frame'] as const)(
     'reopens a Library insert after %s without saving a second copy', async recovery => {
       const library = 'acme';

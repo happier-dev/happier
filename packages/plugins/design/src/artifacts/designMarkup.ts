@@ -241,7 +241,9 @@ export function mapDesignSvgPresentationAttributes(
 }
 
 /** Renames the custom properties a value reads through `var()`, inside fallbacks too, and keeps everything else as written. */
-export function renameDesignCssVariables(source: string, rename: (name: string) => string): string {
+export function renameDesignCssVariables(source: string, rename: (name: string) => string,
+    keepOriginalFallback?: (name: string) => boolean,
+): string {
     if (!source.includes('var(')) return source;
     const value = valueParser(source);
     let changed = false;
@@ -250,9 +252,14 @@ export function renameDesignCssVariables(source: string, rename: (name: string) 
         const name = token.nodes.find(node => node.type !== 'space');
         const next = name?.type === 'word' ? rename(name.value) : undefined;
         if (name === undefined || next === undefined || next === name.value) return;
+        if (keepOriginalFallback?.(name.value)) {
+            const comma = token.nodes.findIndex(node => node.type === 'div' && node.value === ',');
+            const tail = comma === -1 ? [] : token.nodes.splice(comma);
+            token.nodes.push(...valueParser(`, var(${name.value}${valueParser.stringify(tail)})`).nodes);
+        }
         name.value = next;
         changed = true;
-    });
+    }, true);
     return changed ? value.toString() : source;
 }
 

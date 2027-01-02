@@ -1,3 +1,4 @@
+import { designFrameRootStyles } from '../render/renderDesignFrame.js';
 import { expect, it, vi } from 'vitest';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -392,6 +393,95 @@ it('uses the destination frame tokens in both modes and keeps the saved fallback
         expect(code).toContain('#aabbcc');
     }
 });
+
+const swatch = (declaration = '') => importDesignHtml(
+    '<section style="' + declaration + 'width:180px;height:120px;background:var(--sc-j4e-brand)">' +
+    '<h1>J4e Swatch</h1><svg viewBox="0 0 24 24" width="64" height="64">' +
+    '<path d="M0 0H24V24H0Z" fill="var(--sc-j4e-brand)" stroke="var(--sc-j4e-brand, #f00)"/></svg></section>',
+);
+const brand = { key: 'brand', kind: 'color', label: 'Swatch', token: '--sc-j4e-brand', defaultValue: '#0e7490' } as const;
+
+it.each(['unlinked', 'missing', 'defined'] as const)('places the Library swatch in Light and Dark when the Design is %s', async relation => {
+    const { seed, invoke, readWork } = setup();
+    const light = { id: 'light', name: 'Light', kind: 'light' as const, tokens: { '--sc-j4e-brand': '#0e7490' } };
+    const dark = { id: 'dark', name: 'Dark', kind: 'dark' as const, tokens: { '--sc-j4e-brand': 'var(--sc-palette)', '--sc-palette': '#67e8f9', '--sc-unused': '#000' } };
+    const target = makeWork('<p>Before</p>');
+    if (relation !== 'unlinked') {
+        target.themeModes = [light, dark].map(mode => ({ ...mode, id: 'work-' + mode.id,
+            tokens: relation === 'defined' ? { '--sc-j4e-brand': mode.kind === 'light' ? '#123456' : '#654321' } : {},
+        }));
+    }
+    seed('target', target);
+    seed('system', { ...system, tokenModes: [light, dark], blocks: [
+        { id: 'swatch', title: 'Swatch', revision: 1, layerTree: swatch(), parameters: [brand] },
+        { id: 'plain', title: 'Plain', revision: 1, layerTree: swatch() },
+    ] });
+    for (const [index, blockId] of ['swatch', 'plain'].entries()) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: { ...revision, bodyVersion: index + 1 },
+            frameId: 'frame', systemRef: ref('system'), blockId });
+    }
+    const saved = readWork('target');
+    const frame = saved.frames.frame!;
+    expect(saved.themeModes.map(mode => mode.kind)).toEqual(['light', 'dark']);
+    for (const mode of saved.themeModes) {
+        const scope = designFrameRootStyles({ width: 1200, height: 900, frame, tokens: mode.tokens });
+        expect(scope['--sc-unused']).toBeUndefined();
+        if (relation === 'defined') expect(mode.tokens).toEqual(target.themeModes.find(original => original.id === mode.id)!.tokens);
+        const expected = relation === 'defined'
+            ? mode.kind === 'light' ? '#123456' : '#654321'
+            : mode.kind === 'light' ? '#0e7490' : '#67e8f9';
+        // All the fixture's CSS values are literals or whole var() calls.
+        const resolve = (value: string | undefined, values: Record<string, string>): string | undefined => {
+            const variable = value?.match(/^var\((--[\w-]+)(?:,\s*(.*))?\)$/u);
+            return variable ? resolve(values[variable[1]!] ?? variable[2], values) : value;
+        };
+        for (const rootId of frame.layerTree.roots.slice(1)) {
+            const root = frame.layerTree.nodes[rootId]!;
+            if (root.kind !== 'element') throw new Error('Expected the placed section');
+            const svg = frame.layerTree.nodes[root.children[1]!]!;
+            if (svg.kind !== 'element') throw new Error('Expected the placed SVG');
+            const path = frame.layerTree.nodes[svg.children[0]!]!;
+            if (path.kind !== 'element') throw new Error('Expected the placed path');
+            const values = { ...scope, ...root.styles, ...svg.styles, ...path.styles };
+            expect(resolve(root.styles.background, values)).toBe(expected);
+            expect(resolve(path.attributes.fill, values)).toBe(expected);
+            expect(resolve(path.attributes.stroke, values)).toBe(expected);
+        }
+    }
+});
+
+it('saves all content of the 180 by 120 swatch below earlier in-flow copies in the walk fixture', async () => {
+    const { seed, invoke, readWork } = setup();
+    const target = makeWork('<article style="position:absolute;top:39px;left:54px;width:300px">Library heading</article>');
+    target.frames.frame!.styles = { width: '420px', height: '320px', background: '#f1f5f9', padding: '22px' };
+    target.breakpoints = [1200, 390];
+    seed('target', target);
+    seed('system', { ...system, blocks: [{ id: 'swatch', title: 'Swatch', revision: 1,
+        layerTree: swatch('--sc-j4e-brand:#0e7490;'), parameters: [brand] }] });
+    for (const offset of [0, 1, 2]) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: { ...revision, bodyVersion: 1 + offset },
+            frameId: 'frame', systemRef: ref('system'), blockId: 'swatch' });
+    }
+    const frame = readWork('target').frames.frame!;
+    for (const width of [1200, 390]) {
+        expect(designFrameRootStyles({ width, height: 900, frame })).toMatchObject({ width: '420px', height: '320px', padding: '22px' });
+    }
+    const { roots, nodes } = frame.layerTree;
+    expect(roots).toHaveLength(4);
+    for (const id of roots.slice(1)) {
+        const section = nodes[id]!;
+        expect(section).toMatchObject({ kind: 'element', tag: 'section', styles: { width: '180px', height: '120px' } });
+        if (section.kind !== 'element') throw new Error('Expected the placed section');
+        expect(section.styles.position).toBeUndefined();
+        const [heading, svg] = section.children.map(child => nodes[child]!);
+        if (heading?.kind !== 'element' || svg?.kind !== 'element') throw new Error('Expected the saved heading and SVG');
+        expect(nodes[heading.children[0]!]).toMatchObject({ text: 'J4e Swatch' });
+        expect(nodes[svg.children[0]!]).toMatchObject({ tag: 'path', attributes: { d: 'M0 0H24V24H0Z' } });
+    }
+    expect(22 + 2 * 120).toBeLessThan(320);
+    expect(22 + 3 * 120).toBeGreaterThan(320);
+});
+
 
 it('saves bound parameter definitions and gives each placement an independent field', async () => {
     const { rows, seed, invoke, readWork } = setup();

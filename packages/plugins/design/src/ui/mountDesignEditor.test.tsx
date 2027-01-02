@@ -10837,9 +10837,13 @@ describe('Studio editing commands', () => {
             if (recovery !== 'restore conflict') f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
             await act(async () => undo().click());
             expect(f.persist).toHaveBeenCalledTimes(2);
-            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
-            expect(retry?.label).toBe('Retry');
-            if (recovery !== 'delayed notice after a failed read') await act(async () => retry!.run());
+            if (recovery === 'restore conflict') {
+                expect(f.status).toHaveBeenLastCalledWith('This step can no longer be undone, because that would also take out newer changes.');
+            } else {
+                const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+                expect(retry?.label).toBe('Retry');
+                if (recovery === 'Retry after a failed read') await act(async () => retry!.run());
+            }
             await act(async () => f.publishRevision());
         } else {
             const original = Object.keys(f.nodes());

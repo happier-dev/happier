@@ -2581,6 +2581,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     swapTarget?: Readonly<{ systemId: string; blockId: string; systemBodyVersion?: number }>,
   ) {
     return enqueueReopeningMutation(async refuse => {
+      const before = artifactBasis().revision.bodyVersion;
       const systemBodyVersion = swapTarget ? swapTarget.systemBodyVersion : placement.systemBodyVersion;
       const payload: Record<string, JsonValue> = {
         ...mutationBasis(),
@@ -2603,12 +2604,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(result) || typeof result.frameRevision !== 'number') {
         throw new Error(say('plugins.design.ui.theLibraryBlockChangeCould', 'The library block change could not be read.'));
       }
-      return { result, frameRevision: result.frameRevision };
-    }, ({ result, frameRevision }) => {
+      return { result, before, frameRevision: result.frameRevision };
+    }, ({ result, before, frameRevision }) => {
       if (committed?.frames[placement.frameId]?.frameRevision !== frameRevision) return;
       const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
-      const entry = inverse.success && inverse.data.length
-        ? recordSavedLayerHistory({ frameId: placement.frameId, inverse: inverse.data }, result)
+      const entry = result.themeModesChanged === true ? recordWholeStep(result, before)
+        : inverse.success && inverse.data.length ? recordSavedLayerHistory({ frameId: placement.frameId, inverse: inverse.data }, result)
         : undefined;
       const message = mode === 'reset'
         ? say('plugins.design.ui.localOverridesReset', 'Local overrides reset')
@@ -2822,6 +2823,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[], quiet = false) {
     if (!placements.length) return;
     return enqueueReopeningMutation(async refuse => {
+      const before = artifactBasis().revision.bodyVersion;
       const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, {
         ...mutationBasis(),
         placements: placements.map(({ frameId, nodeId, systemId, systemBodyVersion }) => ({
@@ -2830,18 +2832,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         })),
       }, options);
       if (awaitingApproval(result, 'library update', refuse)) return;
-      return { result };
-    }, ({ result }) => {
+      return { result, before };
+    }, ({ result, before }) => {
       const frames = readLayerHistorySteps(result);
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
       if (!first) return;
-      const entry = recordSavedLayerHistory(frames.length === 1 ? first : { ...first, group: frames }, result);
+      const entry = isRecord(result) && result.themeModesChanged === true ? recordWholeStep(result, before)
+        : recordSavedLayerHistory(frames.length === 1 ? first : { ...first, group: frames }, result);
       if (!quiet && isRecord(result)) showLibraryChange(result, say('plugins.design.ui.updatedLibraryBlocks', 'Updated library blocks.'), entry);
     });
   }
 
-  function showLibraryChange(result: Record<string, unknown>, fallback: string, entry?: DesignLayerHistoryEntry) {
+  function showLibraryChange(result: Record<string, unknown>, fallback: string, entry?: DesignLayerHistoryEntry | RestoreStep) {
     const kept = typeof result.localChangesKept === 'number' ? result.localChangesKept : 0;
     const dropped = Array.isArray(result.droppedSlots) ? result.droppedSlots.filter(name => typeof name === 'string') : [];
     const summary = kept > 0 ? sayCount(kept, ['plugins.design.ui.1LocalChangeKept', '1 local change kept.'], ['plugins.design.ui.localChangesKept', '{count} local changes kept.']) : fallback;
@@ -2989,6 +2992,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     async onInsert(target: DesignLayerInsertTarget, block: DesignLibraryInsertItem) {
       let placed: readonly string[] | undefined;
       await enqueueReopeningMutation(async refuse => {
+        const before = artifactBasis().revision.bodyVersion;
         const image = 'assetId' in block;
         const result = await input.executeAction(image ? DESIGN_BLOCK_ACTION_IDS.insertImage : DESIGN_BLOCK_ACTION_IDS.insert, {
           ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null,
@@ -2998,12 +3002,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }, options);
         if (awaitingApproval(result, 'library block', refuse)) return;
         if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theLibraryBlockCouldNotBe', 'The library block could not be inserted.'));
-        return { result, frameRevision: result.frameRevision };
-      }, ({ result, frameRevision }) => {
+        return { result, before, frameRevision: result.frameRevision };
+      }, ({ result, before, frameRevision }) => {
         if (committed?.frames[target.frameId]?.frameRevision !== frameRevision) return;
-        const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
         placed = Array.isArray(result.insertedRootIds) ? result.insertedRootIds.filter(id => typeof id === 'string') : [];
-        recordSavedLayerHistory({ frameId: target.frameId, inverse }, result);
+        if (result.themeModesChanged === true) recordWholeStep(result, before);
+        else recordSavedLayerHistory({ frameId: target.frameId, inverse: DesignLayerEditV1Schema.array().parse(result.inverse) }, result);
         render();
       });
       return placed;
@@ -3078,6 +3082,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const step: RestoreStep = { restore: { bodyVersion: before, work: committed } };
     layerHistory.record(step);
     if (done) input.onStatus(done, { label: say('plugins.design.ui.undo', 'Undo'), run: async () => { await replay('undo', step); } });
+    return step;
   }
 
   /** Theme values are saved with the whole design, so Undo takes one save back whatever it changed. */
@@ -5354,15 +5359,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if ('restore' in entry) {
       return enqueueReopeningMutation(async (refuse, snapshot) => {
         if (layerHistory.peek(direction) !== entry || !editable()) return;
-        if (!sameDesignContent(snapshot, entry.restore.work)) {
-          // Going back a version would also take out what somebody else, or a step outside this history, changed since.
+        const refuseNewerChanges = (): undefined => {
           layerHistory.invalidate(found => found === entry);
-          throw new Error(say('plugins.design.ui.undoWouldTakeOutNewer', 'This step can no longer be undone, because that would also take out newer changes.'));
-        }
+          const message = say('plugins.design.ui.undoWouldTakeOutNewer', 'This step can no longer be undone, because that would also take out newer changes.');
+          refuse(new Error(message));
+          input.onStatus(message);
+        };
+        if (!sameDesignContent(snapshot, entry.restore.work)) return refuseNewerChanges();
         const { bodyVersion } = artifactBasis().revision;
-        const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
-        if (awaitingApproval(result, 'restore', refuse)) return;
-        return { result, from: bodyVersion };
+        try {
+          const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
+          if (awaitingApproval(result, 'restore', refuse)) return;
+          return { result, from: bodyVersion };
+        } catch (error) {
+          if (!isPluginError(error) || error.code !== 'version_mismatch') throw error;
+          // The Action can see a newer save before this editor receives its revision.
+          await reopen(undefined, undefined, 'revision-watch');
+          return refuseNewerChanges();
+        }
       }, ({ result, from }) => {
         if (committed && readRevision(result).bodyVersion === artifactBasis().revision.bodyVersion) {
           layerHistory.record({ restore: { bodyVersion: from, work: committed } }, { direction, entry });
