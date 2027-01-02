@@ -497,7 +497,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 } }),
             };
             const outcome = execution.kind === 'mtls'
-                ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution })
+                ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution, authenticationActions: discovery.authenticationActions })
                 : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution, presentation: method.method.presentation });
             if (outcome.kind === 'failed') {
                 await Modal.alertAsync(outcome.presentation.title, outcome.presentation.body);

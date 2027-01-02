@@ -41,6 +41,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
+const { Modal } = await import('@/modal');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { completeAccountDirectoryCertificateReturn } = await import('@/auth/accountDirectory/accountDirectoryCertificateSignIn');
 const { installDesktopDeepLinks } = await import('@/desktop/deepLinks/installDesktopDeepLinks');
@@ -327,6 +328,86 @@ describe('AccountServiceAuthenticationFlow', () => {
         } finally {
             stop();
         }
+    });
+
+    describe('with a certificate the service has no Account for', () => {
+        const certificate = (action: 'login' | 'provision', mode: 'keyed' | 'keyless') => ({
+            kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
+        } as const);
+        const signIn = 'account-service-auth-mtls-login-keyless';
+        let claims: Record<string, unknown>[];
+        async function renderAtService(actions: Parameters<typeof directoryActions>[0]) {
+            vi.stubGlobal('location', new URL(service.authority.endpointUrl));
+            claims = [];
+            network.request.mockImplementation(async (input, init) => {
+                const url = new URL(String(input));
+                if (url.pathname === '/v1/auth/mtls') {
+                    const body: Record<string, unknown> = JSON.parse(String(init?.body));
+                    claims.push(body);
+                    return body.provisionPlain === true
+                        ? Response.json({ success: true, token: 'service-session' })
+                        : Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+                }
+                return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: service.authority.serverIdentityId },
+                    server: { canonicalServerUrl: service.authority.canonicalServerUrl }, accountDirectory: capability,
+                } }));
+            });
+            return await renderScreen(<AccountServiceAuthenticationFlow
+                service={{ ...service, transport: undefined, authenticationActions: directoryActions(actions) }} intent={intent}
+                onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+                onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+        }
+        afterEach(() => { vi.restoreAllMocks(); });
+
+        it('says so and leads back when the service creates none with a certificate', async () => {
+            const alert = vi.spyOn(Modal, 'alertAsync');
+            const confirm = vi.spyOn(Modal, 'confirm');
+            const screen = await renderAtService([certificate('login', 'keyless')]);
+            await screen.pressByTestIdAsync(signIn);
+            await vi.waitFor(() => expect(screen.findByTestId('account-service-auth-launch-failed')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('welcome.certificateNoAccountTitle');
+            expect(screen.getTextContent()).toContain('welcome.certificateNoAccountBody');
+            expect(screen.getTextContent()).toContain('common.back');
+            expect(screen.getTextContent()).not.toContain('common.retry');
+            expect(alert).not.toHaveBeenCalled();
+            expect(confirm).not.toHaveBeenCalled();
+            expect(claims).toHaveLength(1);
+        });
+
+        it.each(['plain', 'cancel'] as const)('shows one certificate button and creates an Account only after the encryption choice (%s)', async (answer) => {
+            const alert = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
+                expect(claims).toEqual([{ credentialKind: 'account_directory' }]);
+                buttons?.find(({ text }) => text === (answer === 'plain' ? 'welcome.chooseEncryptionPlain' : 'common.cancel'))?.onPress?.();
+            });
+            const screen = await renderAtService([
+                certificate('login', 'keyless'), certificate('provision', 'keyed'), certificate('provision', 'keyless'),
+            ]);
+            expect(screen.findByTestId(signIn)?.props.accessibilityLabel).toBe('welcome.signInWithCertificate');
+            expect(screen.findByTestId('account-service-auth-mtls-provision-keyed')).toBeNull();
+            expect(screen.findByTestId('account-service-auth-mtls-provision-keyless')).toBeNull();
+            await screen.pressByTestIdAsync(signIn);
+            await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+            expect(alert.mock.calls[0]?.[0]).toBe('welcome.certificateNoAccountTitle');
+            expect(alert.mock.calls[0]?.[2]?.map(({ text }) => text)).toEqual([
+                'welcome.chooseEncryptionEncrypted', 'welcome.chooseEncryptionPlain', 'common.cancel',
+            ]);
+            if (answer === 'plain') {
+                await vi.waitFor(async () => expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).not.toBeNull());
+                expect(claims[1]).toMatchObject({ provisionPlain: true });
+            } else {
+                await vi.waitFor(() => expect(screen.findByTestId(signIn)?.props.accessibilityState?.disabled).not.toBe(true));
+                expect(claims).toHaveLength(1);
+                expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+            }
+            expect(screen.findByTestId('account-service-auth-launch-failed')).toBeNull();
+        });
+
+        it('never names a button that creates an Account as a sign-in', async () => {
+            const screen = await renderAtService([certificate('provision', 'keyless')]);
+            expect(screen.findByTestId('account-service-auth-mtls-provision-keyless')?.props.accessibilityLabel)
+                .toBe('welcome.continueWithCertificate');
+        });
     });
 
     it('names an unreachable service when the sign-in cannot start', async () => {

@@ -19174,6 +19174,8 @@ settingsSession: {
     certificateLinkSpentTitle: "Questo link è scaduto o è già stato usato",
     certificateOffTitle: "L’accesso con certificato è disattivato",
     certificateOffBody: "Al momento questo Home non accetta certificati. Torna indietro e accedi in un altro modo.",
+    certificateNoAccountTitle: "Nessun account per questo certificato",
+    certificateNoAccountBody: "Questo servizio non ha alcun account per il certificato appena usato e non ne crea uno con un certificato. Torna indietro e continua in un altro modo, oppure chiedi un account a chi gestisce il servizio.",
     certificateDestinationMissingBody: "Questo Home non ha un indirizzo HTTPS approvato per accedere con un certificato.",
     emailSignInDescription: "Accedi con l’email che hai già usato.",
     emailCreateDescription: "Crea un account con il tuo indirizzo email.",

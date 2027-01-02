@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 
 import type { AccountDirectoryAuthenticationAction, AccountDirectoryAuthTransport, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { selectOAuthEntryActions } from '@/auth/capabilities/authMethodCapabilities';
+import { selectAccountServiceEntryActions } from '@/auth/capabilities/authMethodCapabilities';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -49,7 +49,7 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
     const [passwordSelection, setPasswordSelection] = React.useState<'sign_in' | 'create' | null>(null);
     const [launchFailure, setLaunchFailure] = React.useState<AccountServiceFailurePresentation | null>(null);
     const [browserWait, setBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
-    const actions = selectOAuthEntryActions(props.service.authenticationActions);
+    const actions = selectAccountServiceEntryActions(props.service.authenticationActions);
     const admission = React.useMemo(() => ({
         pendingActionId,
         run: async (actionId: string, action: () => Promise<void> | void) => {
@@ -110,7 +110,7 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
         return <SurfaceStateCard testID="account-service-auth-launch-failed" kind="error"
             title={launchFailure.title} reason={launchFailure.body}
             accessibilitySemantics="alert"
-            action={{ label: t('common.retry'), onPress: () => setLaunchFailure(null) }} />;
+            action={{ label: t(launchFailure.anotherWay ? 'common.back' : 'common.retry'), onPress: () => setLaunchFailure(null) }} />;
     }
     return <WelcomeActionList admission={admission}>
         {actions.map((entry) => {
@@ -142,7 +142,7 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
                         }),
                     };
                     const outcome = execution.kind === 'mtls'
-                        ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution })
+                        ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution, authenticationActions: props.service.authenticationActions })
                         : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution, presentation: entry.method.presentation });
                     if (outcome.kind === 'opened') await props.onExternalAuthStarted();
                     else if (outcome.kind === 'failed') setLaunchFailure(outcome.presentation);

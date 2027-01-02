@@ -18823,6 +18823,8 @@ settingsSession: {
     certificateLinkSpentTitle: "Ce lien a expiré ou a déjà été utilisé",
     certificateOffTitle: "La connexion par certificat est désactivée",
     certificateOffBody: "Ce Home n’accepte pas les certificats pour le moment. Reviens en arrière et connecte-toi autrement.",
+    certificateNoAccountTitle: "Aucun compte pour ce certificat",
+    certificateNoAccountBody: "Ce service n’a aucun compte pour le certificat que tu viens d’utiliser et n’en crée pas avec un certificat. Reviens en arrière et continue autrement, ou demande un compte à la personne qui gère le service.",
     certificateDestinationMissingBody: "Ce Home n’a pas d’adresse HTTPS approuvée pour la connexion par certificat.",
     emailSignInDescription: "Connecte-toi avec l’e-mail utilisé auparavant.",
     emailCreateDescription: "Crée un compte avec ton adresse e-mail.",

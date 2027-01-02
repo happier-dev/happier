@@ -120,6 +120,19 @@ export function selectOAuthEntryActions<Row extends Readonly<{
     return result;
 }
 
+/**
+ * An Account Service's ways in. Its certificate sign-in answers whether there is an Account and
+ * leads to creating one, so a certificate is listed once.
+ */
+export function selectAccountServiceEntryActions<Row extends Parameters<typeof selectOAuthEntryActions>[0][number]>(
+    rows: readonly Row[],
+): readonly Row[] {
+    const listed = selectOAuthEntryActions(rows);
+    const certificates = listed.filter(({ action, execution }) => execution.kind === 'mtls' && action.id !== 'connect');
+    const certificate = certificates.find(({ action }) => action.id === 'login') ?? certificates[0];
+    return listed.filter((row) => row === certificate || !certificates.includes(row));
+}
+
 export type HomeAuthenticationAction = Readonly<{
     method: ProjectedAuthenticationMethod;
     action: ProjectedAuthenticationAction;

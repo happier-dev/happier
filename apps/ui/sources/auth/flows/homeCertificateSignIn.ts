@@ -40,13 +40,34 @@ export function confirmCertificateAccountCreation(
     mode: 'plain' | 'e2ee',
     signal?: AbortSignal,
     challenge?: CertificateAccountCreationChallenge,
+    title = t('welcome.createAccount'),
 ): Promise<boolean> {
     if (challenge?.teamInvitation) return confirmCertificateTeamInvitation(mode, signal);
     return Modal.confirm(
-        t('welcome.createAccount'),
+        title,
         t(mode === 'e2ee' ? 'welcome.chooseEncryptionEncrypted' : 'welcome.certificateCreatePlain'),
         { confirmText: t('welcome.createAccount'), cancelText: t('common.cancel'), signal },
     );
+}
+
+/** Creating an Account with a certificate: the person picks the protection, or confirms the only one offered. */
+export async function chooseCertificateAccountCreation(
+    modes: readonly ('plain' | 'e2ee')[],
+    reason: 'chosen' | 'no_account',
+    signal?: AbortSignal,
+): Promise<'plain' | 'e2ee' | null> {
+    const noAccount = reason === 'no_account' ? t('welcome.certificateNoAccountTitle') : undefined;
+    const [only] = modes;
+    if (only && modes.length === 1) {
+        return await confirmCertificateAccountCreation(only, signal, undefined, noAccount) ? only : null;
+    }
+    let chosen: 'plain' | 'e2ee' | null = null;
+    await Modal.alertAsync(noAccount ?? t('welcome.chooseEncryptionTitle'), t('welcome.chooseEncryptionBody'), [
+        { text: t('welcome.chooseEncryptionEncrypted'), onPress: () => { chosen = 'e2ee'; } },
+        { text: t('welcome.chooseEncryptionPlain'), onPress: () => { chosen = 'plain'; } },
+        { text: t('common.cancel'), style: 'cancel' },
+    ], { signal });
+    return signal?.aborted ? null : chosen;
 }
 
 export async function prepareCertificateBrowserProof(webOrigin: string | undefined, desktop: boolean) {

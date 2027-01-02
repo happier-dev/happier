@@ -15879,6 +15879,8 @@ settingsSession: {
         certificateLinkSpentTitle: "此連結已過期或已被使用",
         certificateOffTitle: "憑證登入已關閉",
         certificateOffBody: "此 Home 目前不接受憑證。請返回並用其他方式登入。",
+        certificateNoAccountTitle: "此憑證沒有對應的帳戶",
+        certificateNoAccountBody: "此服務沒有與你剛才使用的憑證對應的帳戶，也不支援用憑證建立帳戶。請返回並用其他方式繼續，或向服務的管理者申請帳戶。",
         certificateDestinationMissingBody: "此 Home 沒有獲准用於憑證登入的 HTTPS 位址。",
         // Main welcome screen for unauthenticated users
         title: 'Codex 和 Claude Code 行動用戶端',

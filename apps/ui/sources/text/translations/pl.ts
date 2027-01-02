@@ -18775,6 +18775,8 @@ settingsSession: {
     certificateLinkSpentTitle: "Ten link wygasł lub został już użyty",
     certificateOffTitle: "Logowanie certyfikatem jest wyłączone",
     certificateOffBody: "To Home nie przyjmuje teraz certyfikatów. Wróć i zaloguj się w inny sposób.",
+    certificateNoAccountTitle: "Brak konta dla tego certyfikatu",
+    certificateNoAccountBody: "Ta usługa nie ma konta dla certyfikatu, którego właśnie użyto, i nie tworzy kont za pomocą certyfikatu. Wróć i kontynuuj w inny sposób albo poproś o konto osobę, która prowadzi usługę.",
     certificateDestinationMissingBody: "Ten Home nie ma zatwierdzonego adresu HTTPS do logowania za pomocą certyfikatu.",
     emailSignInDescription: "Zaloguj się adresem e-mail, którego już używasz.",
     emailCreateDescription: "Utwórz konto przy użyciu adresu e-mail.",

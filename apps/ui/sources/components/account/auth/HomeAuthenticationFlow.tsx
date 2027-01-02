@@ -7,7 +7,7 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { selectOAuthEntryActions, type HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
+import { omitRepeatedCertificateSignUp, selectOAuthEntryActions, type HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import { useAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication, type AuthenticationProblem, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -432,7 +432,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             <WelcomeActionCard {...secondary} presentation="link" />
         </WelcomeActionList> : <></>;
     }
-    const actions = selectOAuthEntryActions(props.actions);
+    const actions = omitRepeatedCertificateSignUp(selectOAuthEntryActions(props.actions), ({ method, action }) => (
+        { methodId: method.id, actionId: action.id, mode: action.mode }));
     if (props.methodsLayout === 'doorAndWays' && !chosenAction && actions.length > 0) {
         const [door, ...ways] = actions;
         const doorPresentation = methodPresentation(door!);

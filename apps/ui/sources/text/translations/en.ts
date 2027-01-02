@@ -21164,6 +21164,8 @@ const enWelcome = {
   certificateLinkSpentTitle: "This link has expired or was already used",
   certificateOffTitle: "Certificate sign-in is off",
   certificateOffBody: "This Home doesn’t accept certificates right now. Go back and sign in another way.",
+  certificateNoAccountTitle: "No Account for this certificate",
+  certificateNoAccountBody: "This service has no Account for the certificate you just used, and it doesn’t create one with a certificate. Go back and continue another way, or ask whoever runs the service for an Account.",
   certificateDestinationMissingBody: "This Home has no approved HTTPS address for certificate sign-in.",
   emailSignInDescription: 'Sign in with the email you used before.',
   emailCreateDescription: 'Create an account with your email address.',

@@ -145,7 +145,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             }),
         };
         const outcome = request.execution.kind === 'mtls'
-            ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution: request.execution })
+            ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution: request.execution,
+                authenticationActions: currentDiscovery.authenticationActions })
             : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution: request.execution, presentation: request.method.presentation });
         if (outcome.kind === 'failed') context.presentAuthenticationProblem?.({ kind: 'sign_in_failed', ...outcome.presentation });
     }, [accountContinuationIntent, accountServiceEntry, signInEntryReturn]);

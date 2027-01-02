@@ -493,6 +493,10 @@ describe('executeHomeAuthentication native mTLS', () => {
         await expect(launchAccountServiceCertificateAuthentication({
             authority: input.service, intent: input.intent, returnTo: input.returnTo,
             execution: { kind: 'mtls', action: 'provision', mode },
+            authenticationActions: [{
+                method: { id: 'mtls', enabledActions: [{ id: 'provision', mode }] }, action: { id: 'provision', mode },
+                execution: { kind: 'mtls', action: 'provision', mode },
+            }],
         })).resolves.toEqual({ kind: 'cancelled' });
         expect(Modal.confirm).toHaveBeenCalledWith(
             t('welcome.createAccount'), t(choice), expect.any(Object),
@@ -515,7 +519,7 @@ describe('executeHomeAuthentication native mTLS', () => {
             const refusal = await beginAccountDirectoryCertificateSignIn(directoryIntent(serverIdentityId)).catch(error => error);
             expect(refusal).toMatchObject({ code, status: 403 });
             expect(describeAccountServiceCertificateError(refusal).body)
-                .toBe(t(code === 'signup-provider-disabled' ? 'errors.signupDisabled' : 'welcome.chooseEncryptionEncrypted'));
+                .toBe(t(code === 'signup-provider-disabled' ? 'errors.signupDisabled' : 'welcome.certificateNoAccountBody'));
         },
     );
 

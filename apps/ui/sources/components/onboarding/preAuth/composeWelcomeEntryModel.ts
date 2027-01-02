@@ -2,7 +2,7 @@ import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/aut
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
 import type { AccountDirectoryAuthenticationAction, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { omitRepeatedCertificateSignUp, selectOAuthEntryActions, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import { omitRepeatedCertificateSignUp, selectAccountServiceEntryActions, selectOAuthEntryActions, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 
 type CatalogMethod = ProjectedAuthenticationCatalog['methods'][number];
@@ -254,7 +254,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         homeMethods.filter(({ action, execution }) => action.id !== 'provision' && !(action.id === 'connect' && execution.kind === 'mtls')),
         input.preferredSignInMethods?.home,
     );
-    const serviceMethods = preferCatalogSignIn(selectOAuthEntryActions(withoutSameServerDuplicates(input)), input.preferredSignInMethods?.accountService);
+    const offeredByService = withoutSameServerDuplicates(input);
+    const serviceMethods = preferCatalogSignIn(selectAccountServiceEntryActions(offeredByService), input.preferredSignInMethods?.accountService);
     const actions: WelcomeAction[] = [];
     const isRestore = input.context.kind === 'restore';
     const waysList = input.context.kind === 'ways';
@@ -276,7 +277,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     });
     const newHereService = primaryProvision
         ? undefined
-        : serviceMethods.find((row) => row.action.id === 'provision');
+        : serviceMethods.find((row) => row.action.id === 'provision')
+            ?? offeredByService.find((row) => row.action.id === 'provision' && row.execution.kind === 'mtls');
     const signInOnService = serviceMethods.filter((row) => row !== newHereService).map((row) => methodAction(row));
     const createPersonalHome: readonly WelcomeAction[] = input.allowedNavigation.createPersonalHome
         ? [{ kind: 'create_personal_home' }]

@@ -32,7 +32,12 @@ export type AccountServiceFailureCode =
     | AccountPostAuthFailureCode
     | { source: 'oauth_callback'; code: AccountServiceOAuthCallbackFailureCode };
 
-export type AccountServiceFailurePresentation = Readonly<{ title: string; body: string }>;
+export type AccountServiceFailurePresentation = Readonly<{
+    title: string;
+    body: string;
+    /** Trying the same way again cannot help; the way on is another one. */
+    anotherWay?: true;
+}>;
 
 type OAuthErrorKey =
     | 'notFinished' | 'provider' | 'expired' | 'identityChanged' | 'unavailable' | 'exchange' | 'storage'

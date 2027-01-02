@@ -360,6 +360,24 @@ describe('HomeAuthenticationFlow', () => {
         await several.unmount();
     });
 
+    it('lists a certificate that signs in and creates an unencrypted Account once', async () => {
+        const certificate = (action: 'login' | 'provision', mode: 'keyed' | 'keyless') => actionFromEntry({
+            kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' } });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <HomeAuthenticationFlow
+                target={{ kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
+                    v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example.test', revision: 1,
+                    endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+                } }}
+                actions={[certificate('login', 'keyless'), certificate('provision', 'keyed'), certificate('provision', 'keyless')]}
+                returnTo="/" onAuthenticated={vi.fn()} onBack={vi.fn()} />
+        </AuthProvider>);
+        expect(screen.findByTestId('home-auth-mtls-login-keyless')?.props.accessibilityLabel).toBe('welcome.signInWithCertificate');
+        expect(screen.findByTestId('home-auth-mtls-provision-keyed')?.props.accessibilityLabel).toBe('welcome.continueWithCertificate');
+        expect(screen.findByTestId('home-auth-mtls-provision-keyless')).toBeNull();
+        await screen.unmount();
+    });
+
     it('does not run any action on arrival when the caller did not choose one', async () => {
         await renderScreen(<AuthProvider initialCredentials={null}>
             <HomeAuthenticationFlow

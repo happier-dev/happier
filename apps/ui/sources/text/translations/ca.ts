@@ -18035,6 +18035,8 @@ settingsSession: {
         certificateLinkSpentTitle: "Aquest enllaç ha caducat o ja s’ha utilitzat",
         certificateOffTitle: "L’inici de sessió amb certificat està desactivat",
         certificateOffBody: "Aquest Home no accepta certificats ara mateix. Torna enrere i inicia la sessió d’una altra manera.",
+        certificateNoAccountTitle: "No hi ha cap compte per a aquest certificat",
+        certificateNoAccountBody: "Aquest servei no té cap compte per al certificat que acabes d’utilitzar i tampoc en crea cap amb un certificat. Torna enrere i continua d’una altra manera, o demana un compte a qui gestiona el servei.",
         certificateDestinationMissingBody: "Aquest Home no té cap adreça HTTPS aprovada per iniciar la sessió amb certificat.",
         emailSignInDescription: 'Inicia sessió amb el correu que ja vas fer servir.',
         emailCreateDescription: 'Crea un compte amb la teva adreça de correu.',

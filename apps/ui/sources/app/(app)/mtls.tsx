@@ -34,7 +34,7 @@ import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
-import { describeAccountServiceCertificateError } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { chooseReturningCertificateAccountCreation, describeAccountServiceCertificateError } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
@@ -172,7 +172,7 @@ function AccountServiceCertificateCallback({ params }: Readonly<{ params: Return
         });
         void completeAccountDirectoryCertificateReturn({
             credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error,
-        }, signal, waitForRetry).then(result => {
+        }, signal, waitForRetry, chooseReturningCertificateAccountCreation).then(result => {
             if (signal.aborted) return;
             if (result.kind === 'authenticated') router.replace(admitInternalRouteHref(result.destination));
             else setProblem(signInNotFinished());

@@ -1,7 +1,9 @@
 import { router } from 'expo-router';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { confirmCertificateAccountCreation } from '@/auth/flows/homeCertificateSignIn';
-import { beginAccountDirectoryCertificateSignIn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
+import { chooseCertificateAccountCreation } from '@/auth/flows/homeCertificateSignIn';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
+import { resolveEmailPasswordProvisionModes } from '@/auth/capabilities/authMethodCapabilities';
+import { beginAccountDirectoryCertificateSignIn, type ChooseCertificateAccountCreation } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
@@ -9,7 +11,7 @@ import { HappyError } from '@/utils/errors/errors';
 
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 
-import { accountDirectoryAuthClient, type AccountDirectoryAuthTransport, type AccountDirectoryAuthenticationAction, type AccountDirectoryOAuthStartResult, type VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport, type AccountDirectoryAuthenticationAction, type AccountDirectoryOAuthStartResult, type VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { TokenStorage, type PendingAccountDirectoryAuth } from '@/auth/storage/tokenStorage';
 import { prepareAccountCredentialJourney } from '@/auth/flows/accountCredentialJourney';
@@ -127,8 +129,9 @@ export function describeAccountServiceCertificateError(error: unknown): AccountS
         case 'restore-required':
             return { title: t('welcome.certificateUnlockTitle'), body: t('welcome.certificateUnlockBody') };
         case 'keyed-authentication-required':
+            return { title: t('welcome.certificateNoAccountTitle'), body: t('welcome.certificateNoAccountBody'), anotherWay: true };
         case 'e2ee-required':
-            return { title: t('errors.permissionDenied'), body: t('welcome.chooseEncryptionEncrypted') };
+            return { title: t('settingsAccount.requireE2eeNeedsEncryptionTitle'), body: t('settingsAccount.encryptionRequiredByHome') };
         case 'signup-provider-disabled':
             return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled') };
         case 'identity-changed':
@@ -142,8 +145,38 @@ export function describeAccountServiceCertificateError(error: unknown): AccountS
     }
 }
 
+/** The protections the service offers for a new Account made with a certificate. */
+function certificateAccountCreationModes(actions: readonly AccountDirectoryAuthenticationAction[]): readonly ('plain' | 'e2ee')[] {
+    return [...new Set(actions.flatMap(({ execution }) => execution.kind === 'mtls' && execution.action === 'provision'
+        ? resolveEmailPasswordProvisionModes(execution.mode ?? 'either') : []))];
+}
+
+async function chooseAfterMissingAccount(actions: readonly AccountDirectoryAuthenticationAction[], signal?: AbortSignal) {
+    const modes = certificateAccountCreationModes(actions);
+    return modes.length > 0 ? await chooseCertificateAccountCreation(modes, 'no_account', signal) : 'not_offered';
+}
+
+/** A browser return starts without the service's ways in, so it asks the service for them first. */
+export const chooseReturningCertificateAccountCreation: ChooseCertificateAccountCreation = async (pending, signal) => {
+    const { transport, close } = await acquireAccountServiceAuthTransport({ ...pending, signal });
+    let discovery;
+    try {
+        discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
+            endpointUrl: pending.endpoint, expectedServerIdentityId: pending.serverIdentityId, ...transport, signal,
+        });
+    } finally {
+        await closeHomeAuthenticationTransport(close);
+    }
+    if (discovery.kind !== 'supported_account_service') {
+        throw new HappyError('Account Service unavailable', true, { kind: 'network' });
+    }
+    return await chooseAfterMissingAccount(discovery.authenticationActions, signal);
+};
+
 export async function launchAccountServiceCertificateAuthentication(input: Readonly<{
     authority: VerifiedAccountServiceAuthority;
+    /** Everything the service offers: it says whether a certificate without an Account can create one. */
+    authenticationActions: readonly AccountDirectoryAuthenticationAction[];
     execution: Extract<AccountDirectoryAuthenticationAction['execution'], { kind: 'mtls' }>;
     intent: AccountContinuationIntent;
     returnTo: string;
@@ -160,16 +193,16 @@ export async function launchAccountServiceCertificateAuthentication(input: Reado
             service: input.authority, intent: input.intent, returnTo: input.accountEntryReturnTo ?? input.returnTo,
         } });
         if (move) { await move(); return { kind: 'opened' }; }
-        const provisioningMode = input.execution.action === 'provision'
-            ? input.execution.mode === 'keyed' ? 'e2ee'
-                : input.execution.mode === 'keyless' ? 'plain' : input.execution.recommendedProvisionMode ?? 'e2ee'
+        const creates = input.execution.action === 'provision';
+        if (creates && input.automatic) return { kind: 'cancelled' };
+        const provisioningMode = creates
+            ? await chooseCertificateAccountCreation(certificateAccountCreationModes(input.authenticationActions), 'chosen', input.signal)
             : undefined;
-        if (provisioningMode && (input.automatic || !await confirmCertificateAccountCreation(provisioningMode, input.signal))) {
-            return { kind: 'cancelled' };
-        }
+        if (provisioningMode === null) return { kind: 'cancelled' };
         const result = await beginAccountDirectoryCertificateSignIn({
             service: input.authority, intent: input.intent, returnTo: input.returnTo, accountEntryReturnTo: input.accountEntryReturnTo,
             provisioningMode, signal: input.signal, automatic: input.automatic,
+            chooseAccountCreation: (_pending, signal) => chooseAfterMissingAccount(input.authenticationActions, signal),
         });
         if (result.kind === 'browser') pending = result.pending;
         if (input.signal?.aborted || input.isCurrent?.() === false) {

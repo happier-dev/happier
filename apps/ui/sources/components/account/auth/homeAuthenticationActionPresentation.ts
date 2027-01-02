@@ -94,7 +94,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
         const certificate = input.certificate;
         return {
             slug: enrollment ? 'mtls-provision' : 'mtls',
-            title: enrollment ? t('welcome.continueWithCertificate')
+            title: execution.action === 'provision' ? t('welcome.continueWithCertificate')
                 : execution.action === 'connect' ? t('settingsAccount.certificateReviewConnectTitle')
                     : t('welcome.signInWithCertificate'),
             description: certificate

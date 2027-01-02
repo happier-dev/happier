@@ -1516,9 +1516,13 @@ describe('Account Service certificate browser return', () => {
     async function beginReturn({
         answer = () => 'verified',
         refusal,
+        refusalEndsWithPlain = false,
+        entry,
     }: {
         answer?: () => 'verified' | 'offline' | 'another_service';
         refusal?: { status: number; error: string };
+        refusalEndsWithPlain?: boolean;
+        entry?: object;
     } = {}) {
         const previousRequest = request.getMockImplementation()!;
         request.mockImplementation(async (input, init) => {
@@ -1530,10 +1534,13 @@ describe('Account Service certificate browser return', () => {
                 return json(createRootLayoutFeaturesResponse({ capabilities: {
                     serverIdentity: { serverIdentityId: result === 'verified' ? target.serverIdentityId : 'srv_other_accounts' },
                     server: { canonicalServerUrl: target.endpoint },
+                    ...(entry ? { accountDirectory: service.capability } : {}),
                 } }));
             }
+            if (url.pathname === '/v1/auth/entry' && entry) return json(entry);
             if (url.pathname === '/v1/auth/mtls/claim') {
-                return refusal ? json({ error: refusal.error }, refusal.status) : json({ success: true, token });
+                const created = refusalEndsWithPlain && JSON.parse(String(init?.body)).provisionPlain === true;
+                return refusal && !created ? json({ error: refusal.error }, refusal.status) : json({ success: true, token });
             }
             return json({}, 404);
         });
@@ -1613,6 +1620,38 @@ describe('Account Service certificate browser return', () => {
         expect(claimCalls()).toHaveLength(claims);
         expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
         expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+    });
+
+    it.each(['offers', 'refuses'] as const)('answers a certificate without an Account when the service %s creating one', async (creation) => {
+        const choose = vi.mocked(Modal.alertAsync).mockImplementation(async (_title, _message, buttons) => {
+            buttons?.find(({ text }) => text === 'welcome.chooseEncryptionPlain')?.onPress?.();
+        });
+        onTestFinished(() => { choose.mockReset(); });
+        const certificate = (action: string, mode: string) => ({
+            kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
+        });
+        await beginReturn({
+            refusal: { status: 403, error: 'keyed-authentication-required' }, refusalEndsWithPlain: true,
+            entry: { v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions: [
+                certificate('login', 'keyless'),
+                ...(creation === 'offers' ? [certificate('provision', 'keyed'), certificate('provision', 'keyless')] : []),
+            ] },
+        });
+        if (creation === 'offers') {
+            await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard' })));
+            expect(choose).toHaveBeenCalledOnce();
+            const bodies = claimCalls().map(([, init]) => JSON.parse(String(init?.body)));
+            expect(bodies.map(({ code, provisionPlain }) => ({ code, provisionPlain }))).toEqual([
+                { code: boundary.params.code, provisionPlain: undefined }, { code: boundary.params.code, provisionPlain: true },
+            ]);
+        } else {
+            await vi.waitFor(() => expect(screen!.getTextContent()).toContain('welcome.certificateNoAccountTitle'));
+            expect(screen!.getTextContent()).toContain('welcome.certificateNoAccountBody');
+            expect(screen!.findByTestId('mtls-account-service-back')).not.toBeNull();
+            expect(choose).not.toHaveBeenCalled();
+            expect(claimCalls()).toHaveLength(1);
+        }
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
     });
 
     it('refuses to retry a browser sign-in that has been replaced', async () => {

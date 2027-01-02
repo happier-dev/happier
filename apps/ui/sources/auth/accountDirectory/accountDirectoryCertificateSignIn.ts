@@ -37,6 +37,15 @@ const provider = 'mtls';
 
 type ProvisioningMode = 'plain' | 'e2ee';
 
+/**
+ * Asked when the service has no Account for the certificate just used: how to create one, `null` when
+ * the person declines, `not_offered` when the service creates none with a certificate.
+ */
+export type ChooseCertificateAccountCreation = (
+    pending: PendingAccountDirectoryAuth,
+    signal?: AbortSignal,
+) => Promise<ProvisioningMode | 'not_offered' | null>;
+
 type CertificateResult =
     | Awaited<ReturnType<typeof completeAccountServiceCredential>>
     | Readonly<{ kind: 'browser'; url: string; pending: PendingAccountDirectoryAuth }>;
@@ -85,6 +94,7 @@ export async function beginAccountDirectoryCertificateSignIn(input: Readonly<{
     accountEntryReturnTo?: string;
     automatic?: boolean;
     provisioningMode?: ProvisioningMode;
+    chooseAccountCreation?: ChooseCertificateAccountCreation;
     signal?: AbortSignal;
 }>): Promise<CertificateResult> {
     const endpoint = await resolveAccountServiceContactEndpoint(input.service.endpointUrl);
@@ -138,7 +148,8 @@ export async function beginAccountDirectoryCertificateSignIn(input: Readonly<{
             browserStarted = true;
             return { kind: 'browser', url, pending };
         }
-        return await redeemCertificate(pending, input.provisioningMode, undefined, proofHash, input.signal);
+        return await redeemOrCreateAccount(pending, input.provisioningMode, input.automatic ? undefined : input.chooseAccountCreation, (mode) =>
+            redeemCertificate(pending, mode, undefined, proofHash, input.signal), input.signal);
     } finally {
         if (!browserStarted) await TokenStorage.clearPendingAccountDirectoryAuth(pending, { expected: pending }).catch(() => false);
     }
@@ -148,6 +159,7 @@ export async function completeAccountDirectoryCertificateReturn(
     params: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
     waitForRetry?: () => Promise<void>,
+    chooseAccountCreation?: ChooseCertificateAccountCreation,
 ): Promise<Exclude<CertificateResult, { kind: 'browser' }>> {
     const endpoint = typeof params.accountServiceEndpoint === 'string'
         ? normalizeAccountDirectoryEndpoint(params.accountServiceEndpoint) : null;
@@ -169,9 +181,31 @@ export async function completeAccountDirectoryCertificateReturn(
             throw readCertificateFailure(401, { error: 'invalid-code' });
         }
         const mode = pending.nonce === 'plain' || pending.nonce === 'e2ee' ? pending.nonce : undefined;
-        return await redeemCertificate(pending, mode, params.code, undefined, signal, waitForRetry);
+        const { code } = params;
+        return await redeemOrCreateAccount(pending, mode, chooseAccountCreation, (chosen) =>
+            redeemCertificate(pending, chosen, code, undefined, signal, waitForRetry), signal);
     } finally {
         await TokenStorage.clearPendingAccountDirectoryAuth(target, { expected: pending }).catch(() => false);
+    }
+}
+
+/** The refusal leaves the certificate proof usable, so the same one creates the Account the person then asks for. */
+async function redeemOrCreateAccount<T>(
+    pending: PendingAccountDirectoryAuth,
+    provisioningMode: ProvisioningMode | undefined,
+    chooseAccountCreation: ChooseCertificateAccountCreation | undefined,
+    redeem: (mode: ProvisioningMode | undefined) => Promise<T>,
+    signal: AbortSignal | undefined,
+) {
+    try {
+        return await redeem(provisioningMode);
+    } catch (error) {
+        if (provisioningMode || !chooseAccountCreation || signal?.aborted
+            || !(error instanceof HappyError) || error.code !== 'keyed-authentication-required') throw error;
+        const choice = await chooseAccountCreation(pending, signal);
+        if (choice === 'not_offered') throw error;
+        if (!choice || signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: false } as const;
+        return await redeem(choice);
     }
 }
 

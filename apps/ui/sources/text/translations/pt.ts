@@ -19052,6 +19052,8 @@ settingsSession: {
     certificateLinkSpentTitle: "Este link expirou ou já foi usado",
     certificateOffTitle: "O login com certificado está desativado",
     certificateOffBody: "Este Home não aceita certificados no momento. Volte e entre de outra forma.",
+    certificateNoAccountTitle: "Nenhuma conta para este certificado",
+    certificateNoAccountBody: "Este serviço não tem uma conta para o certificado que você acabou de usar e não cria contas com certificado. Volte e continue de outra forma, ou peça uma conta a quem administra o serviço.",
     certificateDestinationMissingBody: "Este Home não tem um endereço HTTPS aprovado para iniciar sessão com certificado.",
     emailSignInDescription: "Entre com o e-mail que já usou.",
     emailCreateDescription: "Crie uma conta com o seu endereço de e-mail.",
