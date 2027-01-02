@@ -322,23 +322,29 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
         if (demand.description) yield await tx.$queryRaw<GroupedRow[]>(sql.sql`${withGroups(first())} ${details}`);
         const observedAt = field('observedAt');
         const { startMs, endMs } = selection.dateRange;
-        let nextStartMs = startMs;
+        let start = startMs;
+        let seekFrom = startMs;
         for (;;) {
             await setImmediate();
             assertUsageReaderOpen(isReaderClosed);
-            const [next] = await tx.$queryRaw<{ observedMs: number | bigint }[]>(sql.sql`
-                SELECT ${selection.epoch(observedAt)} AS ${col('observedMs')}
-                FROM ${from({ startMs: nextStartMs, endMs })}
-                ORDER BY ${observedAt} LIMIT 1`);
-            if (!next) return;
-            const start = Number(next.observedMs);
+            if (start === undefined) {
+                const [next] = await tx.$queryRaw<{ observedMs: number | bigint }[]>(sql.sql`
+                    SELECT ${selection.epoch(observedAt)} AS ${col('observedMs')}
+                    FROM ${from({ startMs: seekFrom, endMs })}
+                    ORDER BY ${observedAt} LIMIT 1`);
+                if (!next) return;
+                start = Number(next.observedMs);
+            }
             const localDayEnd = (Math.floor((start + time.offsetMs) / accountingDayMs) + 1) * accountingDayMs - time.offsetMs;
             const end = Math.min(localDayEnd, endMs ?? localDayEnd);
             // Give SQLite one index bound per side, already intersected with the request.
-            yield await tx.$queryRaw<GroupedRow[]>(sql.sql`
+            const rows = await tx.$queryRaw<GroupedRow[]>(sql.sql`
                 ${withGroups(first({ startMs: start, endMs: end }))} ${chart}`);
+            if (rows.length) yield rows;
             if (end === endMs) return;
-            nextStartMs = end;
+            // Keep populated days to one statement. Seek past gaps after an empty day.
+            start = rows.length ? end : undefined;
+            seekFrom = end;
         }
     }
 

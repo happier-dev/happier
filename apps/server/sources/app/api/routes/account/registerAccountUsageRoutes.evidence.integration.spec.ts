@@ -80,6 +80,7 @@ describe('counted Usage evidence delivery', () => {
         await seedCountedFacts(account.id, 'outside', outside);
         expect(await db.usageCounted.count({ where: { accountId: account.id } })).toBe(outside.length);
         let detailRowsFromDatabase = 0;
+        let chartSeeks = 0;
         const chartRowsPerStatement: number[] = [];
         const chartTimeBoundsPerStatement: number[] = [];
         const dayMs = 86_400_000;
@@ -87,6 +88,8 @@ describe('counted Usage evidence delivery', () => {
         const stop = observeSqliteRequests({ after(request, result) {
             if (!Array.isArray(result)) return;
             if (isDetailSelect(request)) detailRowsFromDatabase += result.length;
+            if (request.rawSql?.trimStart().startsWith('SELECT CAST(f."observedAt" AS INTEGER) AS "observedMs"')
+                && request.rawSql.includes('ORDER BY f."observedAt" LIMIT 1')) chartSeeks += 1;
             if (request.rawSql?.includes('"usageGroups"')) {
                 const chartRows = result.filter(row => Number(row.shape) === 1).length;
                 if (chartRows) {
@@ -115,6 +118,7 @@ describe('counted Usage evidence delivery', () => {
                 }] } } } });
                 expect.soft(frames.flatMap(frame => frame.contributionPages ?? [])).toMatchObject([{ totalCount: 0, rows: [] }]);
                 expect(detailRowsFromDatabase).toBe(0);
+                expect(chartSeeks).toBe(0);
                 expect(chartRowsPerStatement).toEqual([1, 1, 1, 1, 1, 1]);
                 expect(chartTimeBoundsPerStatement).toEqual([2, 2, 2, 2, 2, 2]);
             });
