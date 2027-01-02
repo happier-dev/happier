@@ -65,6 +65,7 @@ import { useSettingRevealRequested } from '@/components/settings/shell/SettingRo
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { readOpenWorkflowDefinition } from './workflowsColumnModel';
 import { WorkflowLibraryFreshness } from '../library/WorkflowLibraryFreshness';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
 
 const LazyWorkflowsColumnEventsPanel = retryableLazy(() =>
@@ -601,6 +602,11 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             </ColumnRowWindow></CollectionRowOrder>)}
         </> : null}
         </>}
+        {/* A failed page offers its Retry in the freshness line above. */}
+        {library.hasMoreSavedDefinitions && !library.loadMoreFailed ? <View style={styles.more}>
+            <RoundButton testID="workflows-column:library:more" size="small" display="inverted"
+                title={t('workflows.destination.loadMoreWorkflows')} loading={library.loadingMore} onPress={library.loadMore} />
+        </View> : null}
         <SelectionActionBarReserve store={selection} />
         </ItemList>
         <WorkflowCollectionSelection kind="workflowDefinition" store={selection} rows={ownedDefinitions}
@@ -717,6 +723,7 @@ const styles = StyleSheet.create((theme) => ({
     viewBandStrip: { paddingTop: theme.space.s4, minWidth: 0 },
     // The state line already stands on the column rows' text edge (the column's row scope): no second inset of its own.
     freshness: { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
+    more: { alignItems: 'flex-start', paddingTop: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
     // The column's row inset, so the line's edges sit on the rows' edges.
     stale: { paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset, paddingTop: theme.space.s4 },
     // A column section's state is the one in-list state line, on the rows' content edge.

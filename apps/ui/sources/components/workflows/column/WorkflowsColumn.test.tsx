@@ -1268,6 +1268,45 @@ describe('WorkflowsColumn', () => {
         });
     });
 
+    it('offers the saved workflows beyond the first page in the column too', async () => {
+        const answer = executeMock.getMockImplementation()!;
+        const saved = (definitionId: string) => ({
+            kind: 'workflow-definition.v1', definitionId, metadata: { title: definitionId },
+            revision: { headerVersion: 1, bodyVersion: 1 }, contentStatus: 'available', stepCount: 1,
+            ownerAccountId: 'account-a', access: 'owner', triggers: [], nextRunAt: null,
+        });
+        executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => {
+            // The stand-in Home pages at the real limit of 500, so the last one is on the second page.
+            if (actionId === 'workflow.definition.list') return Promise.resolve({ ok: true,
+                result: { definitions: Array.from({ length: 501 }, (_, index) => saved(`saved-${index + 1}`)) } });
+            return answer(actionId, input);
+        });
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:row-window:saved-500')).not.toBeNull());
+        expect(screen.findHostByTestId('workflows-column:row-window:saved-501')).toBeNull();
+        await act(async () => { screen.pressByTestId('workflows-column:library:more'); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:row-window:saved-501')).not.toBeNull());
+        expect(screen.findHostByTestId('workflows-column:row-window:saved-500')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-column:library:more')).toBeNull();
+        await screen.unmount();
+    });
+    it('offers the runs beyond the first page in the column too', async () => {
+        const answer = executeMock.getMockImplementation()!;
+        const title = (id: string) => ({ [id]: { kind: 'available', value: { title: id } } });
+        executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => actionId === 'workflow.run.list'
+            ? Promise.resolve({ ok: true, result: input.cursor === 'older-runs'
+                ? { runs: [{ ...waiting, id: 'older-run' }], metadataByRunId: title('older-run') }
+                : { runs: [waiting], nextCursor: 'older-runs', metadataByRunId: title(waiting.id) } })
+            : answer(actionId, input));
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        await pressView(screen, 'runs');
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-column:runs:row:${waiting.id}`)).not.toBeNull());
+        expect(screen.findHostByTestId('workflows-column:runs:row:older-run')).toBeNull();
+        await act(async () => { screen.pressByTestId('workflows-column:runs:more'); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:runs:row:older-run')).not.toBeNull());
+        expect(screen.findHostByTestId('workflows-column:runs:more')).toBeNull();
+        await screen.unmount();
+    });
     it('makes a failed-library retry visibly keyboard focusable with its button role', async () => {
         const answer = executeMock.getMockImplementation()!;
         executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => actionId === 'workflow.definition.list'

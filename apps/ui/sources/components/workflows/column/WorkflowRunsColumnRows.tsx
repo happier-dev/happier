@@ -27,6 +27,7 @@ import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/Co
 import { CollectionRowSelectionWindow } from '@/components/ui/lists/collection/CollectionRowSelectionWindow';
 import { usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkflowRunRowDetails, type WorkflowRunRowDetails } from '../library/workflowLibraryCells';
@@ -90,6 +91,10 @@ export const WorkflowRunsColumnRows = React.memo(
       <ItemList presentation="grouped" style={styles.list}>
         {rows}
         {model.runs.status === 'failed' ? <WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" /> : null}
+        {model.window.kind === 'partial' ? model.window.continuations.map(more => <View key={more.key} style={styles.more}>
+          <RoundButton testID={`${props.testIDPrefix}:${more.key}`} size="small" display="inverted" title={more.label}
+            loading={more.busy} onPress={more.load} />
+        </View>) : null}
         <SelectionActionBarReserve store={selection} />
       </ItemList>
       <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
@@ -267,6 +272,7 @@ type RunRowDisplay = Readonly<{
 }>;
 
 const styles = StyleSheet.create((theme) => ({
+  more: { alignItems: 'flex-start', paddingTop: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
   frame: { flex: 1, minHeight: 0 },
   list: { backgroundColor: 'transparent' },
   // The mark and the time share the name's one line, as the Workflows rows' end does at one line.
