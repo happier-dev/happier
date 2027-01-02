@@ -26994,6 +26994,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         editedByYou: 'あなたが編集',
         editedByPerson: '他のユーザーが編集',
         previousAttempt: '前の試行',
+        latestAttempt: '最新の試行',
         useBody: "後続のステップは表示された内容をそのまま受け取ります。エージェントのターンはありません。",
         useFilesBody: "後続のステップはこのテキストを受け取り、そのファイルを開けます。エージェントのターンはありません。",
         usePlanBody: "この計画をそのまま承認します。エージェントのターンはありません。",

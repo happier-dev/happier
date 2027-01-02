@@ -343,6 +343,8 @@ export type WorkflowRunContentProps = Readonly<{
     /** True only after the unfiltered history cursor is exhausted. */
     invocationHistoryComplete: boolean;
     selectedInvocationId: string | null;
+    /** The newest attempt of the selected step; the selected one itself unless a later attempt replaced it. */
+    latestAttemptInvocationId?: string | null;
     /** What the selected step is called where its own name says nothing to the reader. */
     selectedTitle?: string;
     onSelectInvocation: (invocationId: string) => void;
@@ -2524,6 +2526,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const detailProps = React.useMemo((): WorkflowSelectedDetailInput | null => (
         props.selectedInvocationId === null ? null : {
             onSelectInvocation: selectInvocation,
+            ...(props.latestAttemptInvocationId == null || props.latestAttemptInvocationId === props.selectedInvocationId ? {}
+                : { onSelectLatestAttempt: () => selectStep(props.latestAttemptInvocationId!) }),
             progress: props.selectedInvocationProgress ?? null,
             finalResult: props.selectedInvocationId === props.finalOutputInvocationId && props.result !== undefined
                 ? { value: props.result } : null,
@@ -2656,6 +2660,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         props.serverId,
         props.run.id,
         selectInvocation,
+        selectStep,
+        props.latestAttemptInvocationId,
         testIDPrefix,
         workspaceSourceLabel,
         props.definition,

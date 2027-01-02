@@ -844,6 +844,16 @@ describe('wide Run opening selection', () => {
         await act(async () => {});
         expect(readContentProps()?.selectedInvocationId).toBe(explicitChoice === 'row' || explicitChoice === 'link' ? first.id
             : explicitChoice === 'closed' ? null : next.id);
+        if (explicitChoice !== 'step link') return;
+        // The page that went back to the replaced attempt leads forward again, and follows the newest from there.
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-previous-attempt')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-latest-attempt')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-previous-attempt');
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(first.id));
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-latest-attempt')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-run-latest-attempt');
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(next.id));
+        expect(screen.findByTestId('workflow-run-latest-attempt')).toBeNull();
     });
 
     it.each(['follow', 'row', 'closed'] as const)('selects a hold arriving after mount without replacing an explicit choice (%s)', async explicitChoice => {

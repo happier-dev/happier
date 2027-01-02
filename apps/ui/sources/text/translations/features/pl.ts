@@ -27086,6 +27086,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         editedByYou: 'Edytowane przez ciebie',
         editedByPerson: 'Edytowane przez inną osobę',
         previousAttempt: 'Poprzednia próba',
+        latestAttempt: 'Najnowsza próba',
         useBody: "Kolejne kroki otrzymają dokładnie to, co widzisz. Bez tury agenta.",
         useFilesBody: "Kolejne kroki otrzymają ten tekst i mogą otworzyć jego pliki. Bez tury agenta.",
         usePlanBody: "Akceptuje dokładnie ten plan. Bez tury agenta.",

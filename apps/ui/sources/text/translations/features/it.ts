@@ -27058,6 +27058,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         editedByYou: 'Modificato da te',
         editedByPerson: 'Modificato da un’altra persona',
         previousAttempt: 'Tentativo precedente',
+        latestAttempt: 'Ultimo tentativo',
         useBody: "I passi successivi ricevono esattamente ciò che vedi. Nessun turno dell’agente.",
         useFilesBody: "I passi successivi ricevono questo testo e possono aprirne i file. Nessun turno dell’agente.",
         usePlanBody: "Accetta esattamente questo piano. Nessun turno dell’agente.",

@@ -116,6 +116,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
     contentReadState?: React.ReactNode;
     /** Read the exact historical attempt; never selects its value for this attempt. */
     onSelectInvocation?: (invocationId: string) => void;
+    /** Back to the attempt that replaced this one; absent while this is the newest. */
+    onSelectLatestAttempt?: () => void;
     /**
      * Answers a request recorded for this invocation's detached Execution Run.
      * The host supplies it only while the exact evidence is confirmed; a
@@ -559,12 +561,16 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     {attempt.label}
                 </Text>
             ) : null}
-            {previousAttemptRecordId === undefined || props.onSelectInvocation === undefined ? null : (
-                <HappierPressable testID={`${testIDPrefix}-previous-attempt`} accessibilityRole="link"
-                    onPress={() => props.onSelectInvocation?.(previousAttemptRecordId)} style={(state) => [styles.actionTarget, styles.focusTarget, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
-                    <Text style={styles.action}>{t('workflows.review.previousAttempt')}</Text>
+            {[
+                { id: 'previous-attempt', label: t('workflows.review.previousAttempt'), onPress: previousAttemptRecordId === undefined || props.onSelectInvocation === undefined
+                    ? undefined : () => props.onSelectInvocation?.(previousAttemptRecordId) },
+                { id: 'latest-attempt', label: t('workflows.review.latestAttempt'), onPress: props.onSelectLatestAttempt },
+            ].map(({ id, label, onPress }) => onPress === undefined ? null : (
+                <HappierPressable key={id} testID={`${testIDPrefix}-${id}`} accessibilityRole="link"
+                    onPress={onPress} style={(state) => [styles.actionTarget, styles.focusTarget, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
+                    <Text style={styles.action}>{label}</Text>
                 </HappierPressable>
-            )}
+            ))}
             {showRecoveryCard || locatorRepair !== null || props.cause === undefined || props.cause === null ? null : (
                 <Text testID={`${testIDPrefix}-invocation-cause`} style={styles.provenance}>
                     {props.cause}

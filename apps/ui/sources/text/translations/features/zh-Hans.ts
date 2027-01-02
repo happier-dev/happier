@@ -26934,6 +26934,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         editedByYou: '由你编辑',
         editedByPerson: '由其他人编辑',
         previousAttempt: '上一次尝试',
+        latestAttempt: '最新一次尝试',
         useBody: "后续步骤会收到你看到的确切内容。不启动智能体回合。",
         useFilesBody: "后续步骤会收到这段文本，并可以打开其中的文件。不启动智能体回合。",
         usePlanBody: "接受此计划的确切内容。不启动智能体回合。",

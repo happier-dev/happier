@@ -1663,6 +1663,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }, [allInvocations, invocationStructure]);
     const selectedInvocationId = invocationSelection?.kind === 'step' ? newestAttemptId(invocationSelection.invocationId)
         : invocationSelection?.invocationId ?? null;
+    // A replaced attempt opened on purpose leads forward to the one that took its place.
+    const latestAttemptInvocationId = selectedInvocationId === null ? null : newestAttemptId(selectedInvocationId);
     const pendingRetryInvocationId = pendingOperation?.retryInvocationId === undefined ? null
         : newestAttemptId(pendingOperation.retryInvocationId);
     const selectedInvocation = selectedInvocationId === null
@@ -3492,6 +3494,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 invocationsLoaded={invocationWindow?.loaded ?? false}
                 invocationHistoryComplete={(invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null}
                 selectedInvocationId={selectedInvocationId}
+                latestAttemptInvocationId={latestAttemptInvocationId}
                 onSelectInvocation={selectInvocation}
                 onSelectStep={selectStep}
                 onDeselectInvocation={() => {

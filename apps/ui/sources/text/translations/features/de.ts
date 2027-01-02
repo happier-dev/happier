@@ -26566,6 +26566,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         editedByYou: 'Von dir bearbeitet',
         editedByPerson: 'Von einer anderen Person bearbeitet',
         previousAttempt: 'Vorheriger Versuch',
+        latestAttempt: 'Neuester Versuch',
         useBody: "Spätere Schritte erhalten genau das, was du siehst. Kein Agent-Turn.",
         useFilesBody: "Spätere Schritte erhalten diesen Text und können seine Dateien öffnen. Kein Agent-Turn.",
         usePlanBody: "Übernimmt genau diesen Plan. Kein Agent-Turn.",

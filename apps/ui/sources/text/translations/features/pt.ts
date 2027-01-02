@@ -27043,6 +27043,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         editedByYou: 'Editado por ti',
         editedByPerson: 'Editado por outra pessoa',
         previousAttempt: 'Tentativa anterior',
+        latestAttempt: 'Última tentativa',
         useBody: "As próximas etapas recebem exatamente o que você vê. Sem turno do agente.",
         useFilesBody: "As próximas etapas recebem este texto e podem abrir seus arquivos. Sem turno do agente.",
         usePlanBody: "Aceita exatamente este plano. Sem turno do agente.",
