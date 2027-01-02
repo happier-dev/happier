@@ -1,7 +1,6 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import {
@@ -22,6 +21,7 @@ import {
     createPluginInstallationManifestPublisherSigningInputV1,
     stringifyPluginInstallationManifestCanonicalJsonV1,
 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 
 import { reloadConfiguration } from '@/configuration';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
@@ -434,10 +434,10 @@ describe('release-less declaration installation publisher', () => {
                 bodySha256Base64Url: createHash('sha256')
                     .update(stringifyPluginInstallationManifestCanonicalJsonV1(request.body)).digest('base64url') });
             const { signatureBase64Url, ...signedProof } = proof;
-            expect(tweetnacl.sign.detached.verify(
+            expect(verifyMachineInstallationStatement(
                 createPluginInstallationManifestPublisherSigningInputV1({ proof: signedProof }),
-                Buffer.from(signatureBase64Url, 'base64url'),
-                Buffer.from(installation.identity.publicKey, 'base64url'),
+                signatureBase64Url,
+                deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.identity.privateKey, 'base64url')),
             )).toBe(true);
         }
     });

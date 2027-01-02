@@ -1,7 +1,6 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -22,6 +21,7 @@ import {
   createPluginInstallationManifestPublisherSigningInputV1,
   stringifyPluginInstallationManifestCanonicalJsonV1,
 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import {
   PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1,
   PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1,
@@ -135,8 +135,8 @@ describe('finite heartbeat Home client', () => {
         installationId: installation.identity.installationId,
         bodySha256Base64Url: createHash('sha256').update(stringifyPluginInstallationManifestCanonicalJsonV1(request.body)).digest('base64url') });
       const { signatureBase64Url, ...signedProof } = proof;
-      expect(tweetnacl.sign.detached.verify(createPluginInstallationManifestPublisherSigningInputV1({ proof: signedProof }),
-        Buffer.from(signatureBase64Url, 'base64url'), Buffer.from(installation.identity.publicKey, 'base64url'))).toBe(true);
+      expect(verifyMachineInstallationStatement(createPluginInstallationManifestPublisherSigningInputV1({ proof: signedProof }),
+        signatureBase64Url, deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.identity.privateKey, 'base64url')))).toBe(true);
     }
   });
 
