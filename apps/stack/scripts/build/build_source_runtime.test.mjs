@@ -1281,12 +1281,21 @@ test('source edits refresh the inventory module consumed by a running Metro', as
       await retainBundledPluginUiArtifactsInventory({ inventoryPath: servingInventoryPath, outputPath: inventoryPath });
     }
   });
+  const { resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
   await t.test('completed preparations do not retain compiler scratch or duplicate unchanged assets', async () => {
     const preparations = async () => (await readdir(dirname(inventoryPath)))
       .filter(name => name.startsWith('preparation-') || name.startsWith('.happier-plugin-ui-stage-'));
-    const before = await readFile(inventoryPath, 'utf8');
+    const activePaths = () => {
+      const paths = resolveBundledPluginUiArtifactsInputPaths(inventoryPath);
+      assert.ok(paths, 'the published plugin inventory must be readable');
+      return paths.sort();
+    };
+    const retainedFiles = async () => (await readdir(fixture.path('consumer/artifacts'), { recursive: true })).sort();
+    const before = activePaths();
+    const retainedBefore = await retainedFiles();
     await prepareUiSourcePluginInventory({ uiPackageDir });
-    assert.ok(await readFile(inventoryPath, 'utf8') === before, 'unchanged source keeps exactly the same asset paths');
+    assert.deepEqual(activePaths(), before, 'unchanged source keeps exactly the same asset paths');
+    assert.deepEqual(await retainedFiles(), retainedBefore, 'unchanged source creates no additional retained assets');
     assert.deepEqual(await preparations(), [], 'completed compiler scratch must not accumulate beside served assets');
   });
   await t.test('an unindexable candidate keeps last-good and releases the refresh queue for the next edit', async () => {
@@ -1303,7 +1312,6 @@ test('source edits refresh the inventory module consumed by a running Metro', as
     await t.waitFor(() => assert.ok(consumeInventory().find(entry => entry.artifactId === 'inspector-app-native')
       .files.some(file => file.asset.includes('live-recovered')),
     'the next source edit must advance through the same refresh queue'), { timeout: 120_000, interval: 100 });
-    const { resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
     const { nativeBundledPluginUiInventoryPath } = await import('../../../ui/scripts/bundledPluginUiInventoryPaths.cjs');
     const inputs = resolveBundledPluginUiArtifactsInputPaths(inventoryPath);
     const nativeInventory = nativeBundledPluginUiInventoryPath(inventoryPath);
