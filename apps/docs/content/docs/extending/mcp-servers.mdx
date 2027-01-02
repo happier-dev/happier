@@ -428,6 +428,31 @@ The development CLI rejects unknown fields such as `{"servers":[]}` and values
 that are not objects, instead of silently selecting defaults. Run
 `happier session create --help` to see the accepted fields in your installed CLI.
 
+### Add persistent memory with Claude-Mem
+
+To add opt-in cross-session recall (`search`, `timeline`, `get_observations`) and explicit `save_memory` calls with [Claude-Mem](https://github.com/thedotmack/claude-mem) and zero API key required for local SQLite/FTS5 reads, register its local `stdio` server from the CLI (requiring Node.js `20.19` or later in the 20.x series, or Node.js `22.12` or later — `^20.19.0 || >=22.12.0`, excluding Node 21 — and Bun `>=1.2.16`). Note that registering this MCP server only exposes recall/explicit-save tools; for automatic session capture on supported hosts (such as Claude Code, Codex, or OpenCode), run `npx -y claude-mem@17.18.1 install` separately so sessions are recorded for later recall (MCP-only clients query existing memory or invoke `save_memory` explicitly).
+
+If you bind the server with `--all-machines`, every machine where sessions will use it must have those Node.js and Bun prerequisites installed:
+
+```bash
+happier mcp servers add --name claude-mem --transport stdio --command npx --arg -y --arg claude-mem@17.18.1 --arg mcp
+happier mcp servers bind --mcp-server claude-mem --all-machines
+happier mcp servers test --mcp-server claude-mem
+```
+
+Or paste the snippet into **Settings → MCP servers** under **Add server → Import JSON** and select the machine in the import tab's machine dropdown. Importing binds this `stdio` server to that selected machine (which must have Node.js and Bun installed). To make it available on all machines (provided every machine meets those prerequisites), reopen **claude-mem**, edit its binding under **Applies to**, and set **Target** to **All machines**:
+
+```json
+{
+  "mcpServers": {
+    "claude-mem": {
+      "command": "npx",
+      "args": ["-y", "claude-mem@17.18.1", "mcp"]
+    }
+  }
+}
+```
+
 ## Troubleshooting
 
 ### “The server is saved, but it does not appear in my session”
