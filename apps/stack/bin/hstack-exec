@@ -12,7 +12,7 @@
 # Local direct tests default to an 8 GiB limit. --large selects 16 GiB here and 20 GiB on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
-# Compatible runs wait in arrival order with a six-minute lead for a single small test file.
+# Runs wait in arrival order, also those for a worker by name, with a lead of ten minutes for a single small test file.
 # --queue-first and --queue-last override that order by one hour in either direction. --queue-first=always is for the
 # type checks of what has landed: a few runs that everybody reads.
 # --repo=CHECKOUT runs it in another checkout. 0.2, installed with yarn, runs only here.
@@ -820,7 +820,7 @@ run_there() {
   # All checkouts of one repository share their installations, and the names of the test files that need a large place.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   stopped=$id/direct-tests/stopped-at-8GB known=''
-  size=large brief=''; [ -z "$base" ] || size=small
+  size=large brief='' alone=''; [ -z "$base" ] || size=small
   # A script around the types of a few files that only sorts their output needs no more than they do: at 19:05 UTC on
   # 1 January 2027 seven of the 65 runs that waited for a large place were such scripts.
   what="$folder $*"; what=${what//node .\/apps/node apps}; rest=${what//node apps\/cli\/scripts\/typesOfFiles.mjs /}
@@ -849,9 +849,8 @@ run_there() {
       # A journey starts a Server, a daemon and an Agent: several together need more.
       case "$*" in *.slow.e2e.test.*) [ -n "$known" ] && [ "$named" -eq 1 ] || { size=large brief=''; } ;; esac
       for one in $known; do [ ! -f "$stopped$one" ] || large=yes; done
-      # Somebody waits for the answer of a single file. On 2 January 2027 it took 19 minutes in the middle, 18 of them in this
-      # line, where the six minutes it had as a lead were no longer enough. Batches of files get no lead.
-      if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-3600; fi ;;
+      # Somebody waits for the answer of a single file.
+      if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then alone=yes; fi ;;
     # The check after each landing reads the types of all small packages in one run.
     *landed/check.mjs\ --types*) size=small ;;
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
@@ -886,25 +885,30 @@ run_there() {
   tree=$base
   functions=$(declare -p needed_disk test_files elsewhere tree; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
-  turn=
-  if [ -z "$target" ]; then
-    turn=$answers/turn.$size.$needs; mkdir -p "$turn"; turn=$turn/$(($(date +%s) + shift_by)).$$
-    exec 7>"$turn"; lock 7
-    # Queued again with a newer patch, the older run is often of no use any more. Only its owner knows.
-    if [ -n "$patches" ]; then
-      one=${patches%%$'\n'*}; same=$(printf '%s\n' "$folder" "${one%/*}" "$*" | cksum); echo "$same" >&7
-      # Another program may have the number of a killed run by now.
-      older=$(grep -lxF "$same" "${turn%/*}"/* 2>/dev/null | grep -vF "$turn" | while IFS= read -r one; do
-        [[ "$(ps -o args= -p "${one##*.}")" != *hstack-exec* ]] || printf '%s ' "${one##*.}"; done)
-      [ -z "$older" ] || say "the same command already waits with a patch from the same folder; if this one replaces it: kill $older"
-    fi
-    kind=${turn%/*}; kind=${kind##*/turn.}
+  # Those for a worker by name have a line of their own: without one they took every place there the moment it got free, and on
+  # 2 January 2027 held 11 of 16 large ones while others waited six hours.
+  kind=$size.$needs; turn=$answers/turn.$kind${target:+@$target}; mkdir -p "$turn"
+  exec 5>"$answers/marks.lock"; lock 5
+  # Ten minutes, so that a group which waited as long goes first; and not for the next file of the same patch, so that a batch
+  # started file by file gets no better place.
+  [ -z "$alone" ] || grep -qsxF "files $tree" "$answers/turn.$size."*/* || shift_by=-600
+  turn=$turn/$(($(date +%s) + shift_by)).$$
+  exec 7>"$turn"; lock 7
+  [ -z "$tree" ] || echo "files $tree" >&7
+  exec 5>&-
+  # Queued again with a newer patch, the older run is often of no use any more. Only its owner knows.
+  if [ -z "$target" ] && [ -n "$patches" ]; then
+    one=${patches%%$'\n'*}; same=$(printf '%s\n' "$folder" "${one%/*}" "$*" | cksum); echo "$same" >&7
+    # Another program may have the number of a killed run by now.
+    older=$(grep -lxF "$same" "${turn%/*}"/* 2>/dev/null | grep -vF "$turn" | while IFS= read -r one; do
+      [[ "$(ps -o args= -p "${one##*.}")" != *hstack-exec* ]] || printf '%s ' "${one##*.}"; done)
+    [ -z "$older" ] || say "the same command already waits with a patch from the same folder; if this one replaces it: kill $older"
   fi
   # The sort of some Linux systems starts a thread for each processor, also for two lines.
   one_thread=; case "$OSTYPE" in linux*) one_thread=--parallel=1 ;; esac
   while :; do
     # Only those at the front ask the workers: with 200 runs waiting, their questions alone filled this computer.
-    [ -z "$turn" ] || [ ! -s "$own/workers" ] || ! ahead $(($(grep -c 'true$' "$own/workers") + $(free_places "$answers"/*."${kind-}".*))) || continue
+    [ -n "$target" ] || [ ! -s "$own/workers" ] || ! ahead $(($(grep -c 'true$' "$own/workers") + $(free_places "$answers"/*."$kind".*))) || continue
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
     node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
@@ -925,10 +929,14 @@ run_there() {
       free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort $one_thread -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       # As many free places are left to those who have waited longer.
       ! ahead "$(free_places "$own"/answer.*)" || continue
+      left=''
       while IFS= read -r one; do
-        [ -n "$one" ] && take_place "$one" || continue
+        [ -n "$one" ] || continue
+        if earlier "$one"; then left=yes; continue; fi
+        take_place "$one" || continue
         name=$one; break
       done <<<"$free"
+      [ -n "$name" ] || [ -z "$left" ] || { leave_it; continue; }
       [ -n "$name" ] || [ -z "$free" ] || continue
       if [ -z "$name" ]; then
         why=$(reasons)
@@ -945,8 +953,10 @@ run_there() {
     fi
     # Commands for a phone or a simulator and the release tool need no files of the checkout.
     case "${1##*/}" in adb|xcrun|hmaint)
+      rm -f "$turn"; exec 7>&-
       ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
     esac
+    [ -z "$target" ] || ! earlier "$name" || { leave_it; continue; }
     connect "$@" && {
       if [ "$status $size" = '137 small' ] && [ -n "$known" ]; then
         # Which one of several files needed the memory is not known.
@@ -978,6 +988,35 @@ ahead() { # places
   # A mark that is left without its lock belongs to a killed run, whose number another program may have by now.
   said=turn; one=${older[${#older[@]} - $1]}
   if (lock -s 5) 2>/dev/null 5<"$one" 7>&- 9>&-; then rm -f "$one"; fi
+}
+
+# Whether a run of another line has waited longer for a place of this worker: one that needs Docker or a browser, one that
+# wants this worker by name, or, when this run does so itself, any that this worker can take.
+earlier() { # worker
+  local line one answer
+  for line in "$answers/turn.$size."*; do
+    [ "$line" != "${turn%/*}" ] || [ -n "$target" ] || continue
+    case "$line" in
+      *@"$1") ;;
+      *@*) continue ;;
+      *) awk -F '\t' -v name="$1" '$1 == name && $7 == "true" { found = 1 } END { exit !found }' "$own/workers" || continue
+        # Its last answer to that line says whether it only lacks room or can never take such a run.
+        answer=$(ls -t "$answers/$1.${line##*/turn.}."*[0-9] 2>/dev/null | head -n 1)
+        [ -n "$answer" ] && tail -n +2 "$answer" | grep -qE '^[0-9]+ [0-9]+$| are taken$| free|^load ' || continue ;;
+    esac
+    for one in "$line"/*; do
+      [[ "${one##*/}" < "${turn##*/}" ]] || break
+      # The lock of a killed run is free, and its number may belong to another program by now.
+      if ! kill -0 "${one##*.}" 2>/dev/null; then rm -f "$one"
+      elif [ -e "$one" ] && ! (lock -n -s 5) 2>/dev/null 5<"$one" 7>&-; then return 0; fi
+    done
+  done
+  return 1
+}
+
+# Not all at the same moment.
+leave_it() {
+  [ -n "${told-}" ] || say 'waiting; the next place is for a run that came earlier'; told=1; sleep $((RANDOM % 5 + 2))
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer
@@ -1042,7 +1081,7 @@ connect() {
   read -r answer <&4 || { wait "$session"; status=$?; exec 6>&-; wait "$errors" $writer; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
   if [ "$answer" = full ]; then exec 3>&- 4<&- 6>&-; return 1; fi
   # Those behind wait for this mark to be let go.
-  [ -z "$turn" ] || { rm -f "$turn"; exec 7>&-; }
+  rm -f "$turn"; exec 7>&-
   say "running on $name"
   # A file without edits has the name of its content in the index already, and may be missing in a partial checkout. Edited
   # ones get theirs now, with a copy in a store of our own: what is edited after that belongs to the next run.

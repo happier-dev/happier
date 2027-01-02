@@ -1100,7 +1100,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${10 + 2 * usual} ;; *MemTotal*/p
   assert.equal(started.size, 3);
 });
 
-test('runs go in the order they came; --queue-first and a single test file count as an hour earlier, --queue-last as an hour later, and always goes before all', { skip, timeout: 120_000 }, async t => {
+test('runs go in the order they came; a single test file counts as ten minutes earlier, --queue-first as an hour, --queue-last as an hour later, and always goes before all', { skip, timeout: 120_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -1125,7 +1125,36 @@ test('runs go in the order they came; --queue-first and a single test file count
   await sleep(3000);
   holder.kill();
   assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0, 0]);
-  assert.deepEqual(order, ['always', 'one', 'later', 'earlier', 'last']);
+  assert.deepEqual(order, ['always', 'later', 'one', 'earlier', 'last']);
+});
+
+test('a run that wants one worker by name or a type of computer waits in the same order, and of several files of one patch only the first gets ahead', { skip, timeout: 180_000 }, async t => {
+  const { base, repo, start, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
+  writeFileSync(join(base, 'mine.patch'), 'diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n');
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/small-1'), 'sleep', '50'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const order = [], runs = [];
+  const add = async (word, files, ...options) => {
+    const child = start(...options, '--', 'echo', word, ...files);
+    t.after(() => child.kill());
+    child.stdout.on('data', data => order.push(String(data).split(' ')[0]));
+    runs.push(new Promise(resolve => child.once('close', resolve)));
+    await sleep(1500);
+  };
+  const group = ['1.test.mjs', '2.test.mjs', '3.test.mjs', '4.test.mjs'], patch = `--patch=${join(base, 'mine.patch')}`;
+  await add('first', group, '--worker');
+  await add('type', group, '--worker', `--arch=${process.arch}`);
+  await add('name', group, '--target=w');
+  await add('next', group, '--worker');
+  await add('one', ['1.test.mjs'], '--worker', patch);
+  await add('two', ['2.test.mjs'], '--worker', patch);
+  await sleep(2000);
+  holder.kill();
+  assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(order, ['one', 'first', 'type', 'name', 'next', 'two']);
 });
 
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
