@@ -10,7 +10,6 @@ export function resolveVoiceBrowserQaUiWebMode(env: NodeJS.ProcessEnv): 'metro' 
 const DIRECT_DISABLED_ENV = Object.freeze({
   HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: '0',
   HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: '0',
-  HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: '0',
 });
 
 const RELAY_DISABLED_ENV = Object.freeze({
@@ -32,7 +31,6 @@ export function buildVoiceBrowserQaRouteFeatureEnv(
     return {
       HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: '1',
       HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: '1',
-      HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: '1',
       ...RELAY_DISABLED_ENV,
       ...allowedPortEnv,
     };

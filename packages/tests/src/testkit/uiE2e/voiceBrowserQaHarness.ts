@@ -140,14 +140,12 @@ function assertVoiceQaRouteProfile(
     ? {
         'machines.rpc.directPeer': true,
         'machines.tunnel.directPeer': true,
-        'machines.liveStream.directPeer': true,
         'machines.tunnel.serverRouted': false,
         'machines.liveStream.serverRouted': false,
       }
     : {
         'machines.rpc.directPeer': false,
         'machines.tunnel.directPeer': false,
-        'machines.liveStream.directPeer': false,
         'machines.tunnel.serverRouted': true,
         'machines.liveStream.serverRouted': true,
       };
