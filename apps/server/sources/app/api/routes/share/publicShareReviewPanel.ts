@@ -884,7 +884,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     /** Read the newest page on opening, or refresh through the loaded range. */
     function refresh(replacePending = false, overlappingRows = comments) {
         const pending = refreshing;
-        if (signal.aborted || (!replacePending && (pending || writing))) return;
+        if (signal.aborted || (!replacePending && pending)) return;
         async function readPage(beforeSeq?: number) {
             const result = await client.list(beforeSeq);
             // Let the write settle before deciding whether this read is still current.

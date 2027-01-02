@@ -2158,7 +2158,7 @@ it.each(["read first", "post first"] as const)("keeps a confirmed post when the 
   }
 });
 
-describe.each(["read first", "write first"] as const)("guest review settling the %s", order => {
+describe.each(["read first", "write first", "refresh during write", "no refresh"] as const)("guest review settling the %s", order => {
   it.each(["edit", "delete", "add reaction", "remove reaction"] as const)("keeps a confirmed %s over the older tab read", async change => {
     const panel = document.createElement("aside");
     const controller = new AbortController();
@@ -2186,7 +2186,7 @@ describe.each(["read first", "write first"] as const)("guest review settling the
       if (init?.method === "GET") {
         reads += 1;
         if (reads === 1) return page([untouched, before]);
-        if (reads === 2) return stale.promise;
+        if (reads === 2 && (order === "read first" || order === "write first")) return stale.promise;
         return fresh.promise;
       }
       if (init?.method === "PUT") operations.push(JSON.parse(String(init.body)).operation);
@@ -2211,8 +2211,10 @@ describe.each(["read first", "write first"] as const)("guest review settling the
       mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
         encrypted: false, storage: null, signal: controller.signal });
       await vi.waitFor(() => expect(row()?.textContent).toContain("Original comment"));
-      returnToTab();
-      await vi.waitFor(() => expect(reads).toBe(2));
+      if (order === "read first" || order === "write first") {
+        returnToTab();
+        await vi.waitFor(() => expect(reads).toBe(2));
+      }
 
       if (change === "edit") {
         clickButton(row()!, "Edit");
@@ -2232,6 +2234,11 @@ describe.each(["read first", "write first"] as const)("guest review settling the
       else pill()!.click();
       await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method !== "GET")).toBe(true));
 
+      if (order === "refresh during write") {
+        returnToTab();
+        returnToTab();
+        expect(reads).toBe(1);
+      }
       if (order === "read first") {
         stale.resolve(page([untouched, before]));
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -2245,9 +2252,14 @@ describe.each(["read first", "write first"] as const)("guest review settling the
       }
       assertWritten();
 
-      returnToTab();
+      if (order === "no refresh") {
+        expect(reads).toBe(1);
+        return;
+      }
+      if (order !== "refresh during write") returnToTab();
       fresh.resolve(page([untouched, ...after, newer]));
       await vi.waitFor(() => expect(panel.textContent).toContain("A later server change"));
+      if (order === "refresh during write") expect(reads).toBe(2);
       assertWritten();
       if (change === "add reaction" || change === "remove reaction") {
         if (change === "add reaction") pill()!.click();
