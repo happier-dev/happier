@@ -1,4 +1,5 @@
 import type { VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import type { Href } from 'expo-router';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { VoiceStartRefusal } from '@/components/voice/surface/resolveVoiceStartAdmission';
@@ -8,10 +9,11 @@ import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoicePr
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
 
-export function resolveVoiceStartRecoveryTarget(action: string | null, providerId: string | null) {
+export function resolveVoiceStartRecoveryTarget(action: string | null, providerId: string | null): Href | null {
+    if (action === null) return null;
     if (action === 'open_session') return '/new';
     if (action === 'open_setup') return SETTINGS_ROUTES.voice;
-    return action ? resolveVoiceSettingsRecoveryTarget(action, providerId) : null;
+    return resolveVoiceSettingsRecoveryTarget(action, providerId);
 }
 
 export function presentVoiceStartRefusal(refusal: VoiceStartRefusal) {
