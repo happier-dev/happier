@@ -1771,15 +1771,17 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       // An already dispatched Action can finish while Stop sweeps its admitting row.
       const exactCompletedAction = fact.lifecycle === 'completed' && current.execution?.kind === 'action'
         && refreshed?.recordId === current.recordId && refreshed.attempt === current.attempt;
-      if ((fact.lifecycle === 'cancelled' || fact.lifecycle === 'completed' || fact.lifecycle === 'failed')
+      const startupStopFailed = fact.lifecycle === 'cancel_requested'
+        && current.execution?.kind === 'action' && current.execution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && fact.failureCause?.phase === 'workflow.session_startup_stop';
+      if ((fact.lifecycle === 'cancelled' || fact.lifecycle === 'completed' || fact.lifecycle === 'failed' || startupStopFailed)
         && refreshed?.lifecycle === 'cancel_requested'
-        && (current.lifecycle !== 'admitting' || exactStoppedInput || exactCompletedAction)
+        && (current.lifecycle !== 'admitting' || exactStoppedInput || exactCompletedAction || startupStopFailed)
         && refreshed.contentRevision !== current.contentRevision
         && sameStrictJsonValue(current.execution, refreshed.execution)
         && (fact.execution === undefined || sameStrictJsonValue(fact.execution, current.execution))) {
-        // Stop may sweep the row after its executor has proved settlement.
-        // Keep that exact input's terminal fact (or a structural frame's
-        // unwind) under the refreshed CAS instead of abandoning stop custody.
+        // Stop may sweep the row before its executor can record settlement or a failed startup stop.
+        // Preserve the fact on the exact swept row while respecting its current custody.
         return await this.commitFactNow(fact);
       }
       if (refreshed && refreshed.contentRevision !== current.contentRevision && (stepProgress || loopProgress)

@@ -1376,8 +1376,9 @@ export function applyWorkflowInvocationFactV1(
   const failureCause = projectSharedActionFailureCauseV1(nativeCause);
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
-  const settlesApprovalStop = observation?.lifecycle === 'cancelled'
-    && (observation.previousLifecycle === 'waiting_for_approval' || observation.previousLifecycle === 'cancel_requested');
+  const settlesApprovalStop = (observation?.previousLifecycle === 'waiting_for_approval' || observation?.previousLifecycle === 'cancel_requested')
+    && (observation.lifecycle === 'cancelled'
+      || (observation.lifecycle === 'cancel_requested' && reason !== undefined && failureCause !== undefined));
   const retiresApprovalHold = currentProgress.reason?.code === 'approval_required'
     && (settlesApprovalStop || (observation?.previousLifecycle === 'waiting_for_approval'
       && (observation.lifecycle === 'running' || observation.lifecycle === 'completed' || observation.lifecycle === 'failed'

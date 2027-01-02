@@ -65,7 +65,7 @@ import { findKeptScopedWorkflowStepSession } from '@/daemon/sessionRegistry';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { stopsWorkflowOwnedWork, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
-import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, readWorkflowDetachedRunKeyRefusal, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
+import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, projectWorkflowSessionInputStopFailure, readWorkflowDetachedRunKeyRefusal, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readForgottenRunEnd, observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
 import { createWorkflowObservationClock, type WorkflowObservationClock } from './workflowDeadline';
@@ -1299,7 +1299,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       const stopping = !input.observationOnly && (input.terminalParent || input.cancellationRequested);
       type SessionInputProgress = Parameters<NonNullable<Extract<WorkflowInvocationRecoveryObservation,
         { kind: 'unresolved' }>['waitForCompletion']>>[0];
-      const withWorkingDeadline = async (operate: (clock: WorkflowObservationClock) => Promise<WorkflowInvocationRecoveryObservation | void>) => {
+      const withWorkingDeadline = async <Result>(operate: (clock: WorkflowObservationClock) => Promise<Result>) => {
         const clock = createWorkflowObservationClock(input.progress.observationDeadline);
         try {
           return await operate(clock);
@@ -1354,12 +1354,18 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           shouldStopOnAbort: () => stopsWorkflowOwnedWork(input.signal),
           stopInput: async (stoppedLocalId, failureIssue) => {
             const stopped = await stopSessionInput(stoppedLocalId, failureIssue);
-            if (!stopped || stopped.kind === 'turn_cancel_unavailable') throw new Error('session_input_cancel_unavailable');
+            if (!stopped) return projectWorkflowSessionInputStopFailure({ code: 'workflow_conversation_unavailable' });
+            if (stopped.kind === 'turn_cancel_unavailable'
+              || stopped.kind === 'turn_cancel_refused' && !(failureIssue && stopped.status === 'notCurrent')) {
+              return projectWorkflowSessionInputStopFailure(stopped);
+            }
+            return undefined;
           },
-          abort: async runningLocalId => {
+          abort: async (runningLocalId, stopFailure) => {
             if (runningLocalId && (stopping || stopsWorkflowOwnedWork(input.signal))) {
               return await settleCurrent(runningLocalId, { kind: 'pending' }, true, true);
             }
+            if (stopFailure) return { kind: 'unresolved', code: stopFailure.errorCode };
             return stopping ? { kind: 'cancelled', code: 'session_input_cancelled' }
               : { kind: 'unresolved', code: 'session_input_pending' };
           },
@@ -1470,6 +1476,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       if (!observed.ok) return { kind: 'unresolved', code: observed.code };
       const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
       if (readContinuation && isWorkflowSessionInputUsageLimit(result)) {
+        if (stopping) return await withWorkingDeadline(clock => follow(execution.localInputId, result, readContinuation, undefined, clock));
         // A provider decision or continued input can outlive this indexed pass.
         return { kind: 'unresolved', code: 'session_input_pending',
           waitForCompletion: sessionInput => withWorkingDeadline(clock => follow(execution.localInputId, result, readContinuation, sessionInput, clock)) };

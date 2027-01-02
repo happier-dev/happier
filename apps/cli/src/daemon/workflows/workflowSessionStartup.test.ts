@@ -1321,12 +1321,12 @@ describe('remote Workflow Session startup receipts', () => {
       .rejects.toMatchObject({ code: end === 'cancelled' ? end : failure.errorCode });
   });
 
-  it.each(['stop', 'interruption'] as const)('handles %s while observing a retained Group start', async reason => {
+  it.each(['stop', 'stop refused', 'interruption'] as const)('handles %s while observing a retained Group start', async reason => {
     const stop = new AbortController();
-    const cancellation = reason === 'stop' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new WorkflowRuntimeInterruption();
+    const cancellation = reason === 'interruption' ? new WorkflowRuntimeInterruption() : WORKFLOW_CANCEL_REQUESTED_ABORT_REASON;
     const address = { key: 'startup', serverId: request.input.executionTarget.serverId,
       machineId: running.scope.machineId, operationId: running.operationId };
-    const cancel = vi.fn(async () => {});
+    const cancel = vi.fn(async () => ({ kind: reason === 'stop refused' ? 'unsupported' : 'requested' }));
     const start = createWorkflowRemoteSessionStartup({
       accountId: running.scope.accountId,
       dispatch: async () => { throw new Error('the retained operation owns the start'); },
@@ -1340,10 +1340,15 @@ describe('remote Workflow Session startup receipts', () => {
       cancel,
       discover: async () => { throw new Error('the receiver already owns the start'); },
     });
-    await expect(start({ ...request, poolMachineId: running.scope.machineId,
-      context: { ...request.context, signal: stop.signal }, observationOnly: true, retainedOperation: address }))
-      .rejects.toBe(cancellation);
-    if (reason === 'stop') expect(cancel).toHaveBeenCalledExactlyOnceWith(address);
+    const started = start({ ...request, poolMachineId: running.scope.machineId,
+      context: { ...request.context, signal: stop.signal }, observationOnly: true, retainedOperation: address });
+    if (reason === 'stop refused') {
+      await expect(started).rejects.toMatchObject({ code: 'cancelled',
+        failureCause: { phase: 'workflow.session_startup_stop', errorCode: 'unsupported' } });
+    } else {
+      await expect(started).rejects.toBe(cancellation);
+    }
+    if (reason !== 'interruption') expect(cancel).toHaveBeenCalledExactlyOnceWith(address);
     else expect(cancel).not.toHaveBeenCalled();
   });
 

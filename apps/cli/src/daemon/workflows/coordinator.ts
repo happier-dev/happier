@@ -397,7 +397,7 @@ export type WorkflowStepExecutionResult = (
     }>
   | Readonly<{ kind: 'failed'; code: string; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'cancelled'; code?: string; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
 ) & Readonly<{ replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
@@ -8114,6 +8114,12 @@ async function executeStepBlockOnTarget(
       // Ending startup observation before input admission does not end the
       // original spawn. Recovery must observe that operation and handle any
       // Session it creates before this leaf can release custody.
+      if (failureCause) {
+        const abort = classifyWorkflowAbort(context.signal);
+        await context.deps.store.commitFact({ key, lifecycle: 'cancel_requested',
+          reason: abort === 'fail_stop' ? failStopCausalReason(context.signal) : execution.code, failureCause });
+        if (abort === 'cancelled') throw new WorkflowControlBoundary('cancelled');
+      }
       throw new WorkflowRuntimeInterruption();
     }
     const failStopClosure = classifyWorkflowAbort(context.signal) === 'fail_stop';
@@ -8147,7 +8153,7 @@ async function executeStepBlockOnTarget(
       key,
       lifecycle: failStopClosure ? 'cancelled' : execution.kind,
       reason,
-      ...(failureCause && reason === execution.code ? { failureCause } : {}),
+      ...(failureCause && (reason === execution.code || execution.kind === 'cancelled') ? { failureCause } : {}),
       ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.runtimeIssueV1 && reason === execution.code
         ? { runtimeIssueV1: execution.runtimeIssueV1 } : {}),
       ...(execution.kind === 'failed' && execution.reasonDetails && reason === execution.code

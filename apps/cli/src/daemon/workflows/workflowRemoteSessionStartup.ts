@@ -2,9 +2,10 @@ import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/ac
 import {
   ActionOperationAcceptedResultSchema,
   isActionOutcomeUnknownErrorCodeV1,
+  projectActionFailureCauseV1,
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionOperationSnapshotV1Schema, type ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationCancelV1ResponseSchema, ActionOperationSnapshotV1Schema, type ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readDeferredWorkflowSessionStartupApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -150,10 +151,19 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
       const sessionId = await discover();
       if (sessionId) return sessionId;
       throw new WorkflowSessionCompositionError('action_outcome_unknown');
-    } finally {
-      if (stopsWorkflowOwnedWork(signal)) {
-        await deps.cancel(observedAddress).catch(() => undefined);
-      }
+    } catch (error) {
+      if (!stopsWorkflowOwnedWork(signal)) throw error;
+      const refusal = await Promise.resolve().then(() => deps.cancel(observedAddress)).then(answer => {
+        const parsed = ActionOperationCancelV1ResponseSchema.safeParse(answer);
+        if (!parsed.success) return { code: 'action_operation_cancellation_unavailable' };
+        const { kind } = parsed.data;
+        return kind === 'requested' || kind === 'already_settled' ? undefined : { code: kind };
+      }, (failure: unknown) => failure ?? { code: 'action_operation_cancellation_unavailable' });
+      if (error !== signal?.reason || refusal === undefined) throw error;
+      const failureCause = projectActionFailureCauseV1(refusal, 'workflow.session_startup_stop', { allowUnknownErrorCode: true });
+      throw new WorkflowSessionCompositionError('cancelled', 'cancelled', undefined, undefined, undefined, {
+        ...failureCause, errorCode: failureCause.errorCode ?? 'action_operation_cancellation_unavailable',
+      });
     }
   };
 

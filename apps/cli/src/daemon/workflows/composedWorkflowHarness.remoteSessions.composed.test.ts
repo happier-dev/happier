@@ -1,5 +1,8 @@
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
+import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
+import { createWorkflowRunRecoveryReader } from './recovery';
 import { deliverMuseToSshGuest, startWorkflowWithSelectedFreshSession, expectFreshSessionPlacementRefusal } from './composedWorkflowHarnessCases.composed.testkit';
 import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { AdmitWorkflowSessionCopySource } from './workflowSessionProjectCopy';
@@ -35,7 +38,8 @@ it.each([
   { ownReceiver: true, copyProjectFiles: true },
   { ownReceiver: true, copyProjectFiles: true, namedFolder: true },
   { ownReceiver: true, copyProjectFiles: true, approval: true },
-])('records a pooled fresh Session on an owned receiver only with a prepared workspace ($ownReceiver, $copyProjectFiles, folder=$namedFolder, approval=$approval)', async ({ ownReceiver, copyProjectFiles, namedFolder, approval }) => {
+  { ownReceiver: true, copyProjectFiles: true, approval: true, stopDuringApproval: true },
+])('records a pooled fresh Session on an owned receiver only with a prepared workspace ($ownReceiver, $copyProjectFiles, folder=$namedFolder, approval=$approval, stop=$stopDuringApproval)', async ({ ownReceiver, copyProjectFiles, namedFolder, approval, stopDuringApproval }) => {
   const directory = join(await projectDirectory(), 'project');
   const workerHome = await projectDirectory();
   const workerDirectory = join(workerHome, 'project');
@@ -113,8 +117,12 @@ it.each([
   };
   const approvalPending = Promise.withResolvers<void>();
   const approve = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  const cancel = vi.fn<Parameters<typeof createWorkflowRemoteSessionStartup>[0]['cancel']>()
+    .mockResolvedValueOnce({ kind: 'unsupported' })
+    .mockResolvedValueOnce({ kind: 'requested' });
   const remoteStartup = approval ? createWorkflowRemoteSessionStartup({
-    cancel: async () => { throw new Error('startup cancellation was unexpected'); },
+    cancel,
     accountId,
     dispatch: async request => {
       const now = Date.now();
@@ -122,10 +130,11 @@ it.each([
       const operationId = 'approval-start';
       const operation = { version: 1, title: 'Start Session', operationId, revision: 1, actionId: 'session.spawn_new',
         state: 'running', scope, requestId: request.input.creationKey, createdAt: now, startedAt: now, cancellation: 'supported' };
-      observeApprovalOperation = async mode => {
+      observeApprovalOperation = async (mode, signal) => {
         if (mode === 'terminal') {
           approvalPending.resolve();
           await approve.promise;
+          signal?.throwIfAborted();
           const sessionId = await remote(request);
           return { kind: 'found', operation: ActionOperationSnapshotV1Schema.parse({ ...operation,
             revision: 3, state: 'succeeded', settledAt: now, result: { type: 'success', disposition: 'created',
@@ -139,23 +148,69 @@ it.each([
       };
       return { ok: true, result: { status: 'accepted', machineId: receiver, operationId } };
     },
-    observe: async (_, mode) => await observeApprovalOperation!(mode),
+    observe: async (_, mode, signal) => await observeApprovalOperation!(mode, signal),
     discover: async () => null,
   }) : remote;
   type ObserveStartup = Parameters<typeof createWorkflowRemoteSessionStartup>[0]['observe'];
-  let observeApprovalOperation: (mode: Parameters<ObserveStartup>[1]) => ReturnType<ObserveStartup>;
+  let observeApprovalOperation: ((mode: Parameters<ObserveStartup>[1], signal?: AbortSignal) => ReturnType<ObserveStartup>) | undefined;
   const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput, remoteSessionStartup: remoteStartup, prepareFreshSessionTarget: prepare });
   const pending = coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope,
-    registerSessionCopySource: admit => { admitCopy = admit; } });
+    signal: stop.signal, registerSessionCopySource: admit => { admitCopy = admit; } });
   if (approval) {
     await Promise.race([approvalPending.promise, pending]);
     try {
       expect(rowFor(kit, 'launch')?.lifecycle).toBe('waiting_for_approval');
+      if (stopDuringApproval) {
+        await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+          .resolves.toMatchObject({ intent: 'cancel_requested' });
+        stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      }
     } finally {
       approve.resolve();
     }
   }
   const outcome = await pending;
+  if (stopDuringApproval) {
+    expect(outcome).toMatchObject({ state: 'cancelled' });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: receiver, operationId: 'approval-start' }));
+    const launch = rowFor(kit, 'launch')!;
+    expect(launch.lifecycle).toBe('cancel_requested');
+    expect(openRowProgress(kit, launch).reason).toMatchObject({ code: 'session_input_cancelled',
+      failureCause: { phase: 'workflow.session_startup_stop', errorCode: 'unsupported' } });
+    expect(sessionInput.enqueue).not.toHaveBeenCalled();
+
+    expect(kit.run().workflowCustodyState).toBe('pending');
+    const retained = await observeApprovalOperation?.('get');
+    if (retained?.kind !== 'found') throw new Error('Expected the retained startup operation');
+    const terminal = ActionOperationSnapshotV1Schema.parse({ ...retained.operation,
+      revision: 3, state: 'cancelled', settledAt: Date.now() });
+    let wasRetried = false;
+    const recovery = createWorkflowRunRecoveryReader({
+      accountId, machineId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
+      storage: { execute: (operation, options) => operation.operation === 'recovery.list'
+        ? Promise.resolve({ candidates: [{ run: kit.run(), parentAttempt: 0 }] }) : kit.execute(operation, options) },
+      reconcileInvocation: createWorkflowInvocationRecoveryObserver({
+        credentials: { token: 'token', encryption: null }, machineId,
+        actionExecutor: { execute: async () => { throw new Error('Startup must not be replayed'); } },
+        nativeActionOperations: {
+          get: async () => wasRetried ? { kind: 'found', operation: terminal } : retained,
+          cancel: async target => {
+            const response = await cancel(target);
+            wasRetried = true;
+            return response;
+          },
+          wait: async () => ({ kind: 'found', operation: terminal }),
+        },
+      }),
+    });
+    await recovery('startup');
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel.mock.calls[0]).toEqual(cancel.mock.calls[1]);
+    await vi.waitFor(() => expect(rowFor(kit, 'launch')?.lifecycle).toBe('cancelled'));
+    expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    return;
+  }
   expect(resolvePool.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/pools/resolve'))).toHaveLength(1);
   if (!ownReceiver || namedFolder) {
     expect(prepare).not.toHaveBeenCalled();

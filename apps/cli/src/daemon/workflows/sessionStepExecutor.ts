@@ -90,6 +90,7 @@ import {
   enqueueWorkflowSessionInput,
   followWorkflowSessionInputContinuation,
   observeWorkflowSessionInputResult,
+  projectWorkflowSessionInputStopFailure,
   WORKFLOW_STEP_STOPPED_WITH_DAEMON,
   readWorkflowStepUsageLimitRecoveryPreference,
   type ReadWorkflowSessionInputContinuation,
@@ -1116,9 +1117,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       }
       const cancelled = await sessionInput.cancel({ credentials: deps.credentials, sessionId, localId,
         ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
-        ...(failureIssue !== undefined ? { failureIssue } : {}) });
+        ...(failureIssue !== undefined ? { failureIssue } : {}) })
+        .catch((error: unknown) => ({ kind: 'needs_attention' as const, code: projectWorkflowSessionInputStopFailure(error).errorCode }));
+      if (cancelled.kind === 'needs_attention') return cancelled;
       if (failureIssue !== undefined && cancelled.kind === 'turn_cancel_refused') {
-        return { kind: 'needs_attention' as const, code: cancelled.code };
+        return cancelled.status === 'notCurrent' ? { kind: 'cancelled' as const, code: 'session_input_cancelled' }
+          : { kind: 'needs_attention' as const, code: cancelled.code };
       }
       switch (cancelled.kind) {
         case 'session_stopped':
@@ -1181,9 +1185,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
       return await cancelAcceptedInput(sessionId, localId, originOffer, undefined, originalInputLocalId);
     };
-    const settleBeforeAdmissionAfterAbort = (): WorkflowStepExecutionResult => {
+    const settleBeforeAdmissionAfterAbort = (failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']): WorkflowStepExecutionResult => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
-      return { kind: 'cancelled', code: 'session_input_cancelled' };
+      return { kind: 'cancelled', code: 'session_input_cancelled', ...(failureCause ? { failureCause } : {}) };
     };
     const projectObservedInput = async (
       sessionId: string,
@@ -1272,11 +1276,16 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         shouldStopOnAbort: () => stopsWorkflowOwnedWork(params.signal),
         stopInput: async (stoppedLocalId, failureIssue) => {
           const stopped = await cancelAcceptedInput(sessionId, stoppedLocalId, false, failureIssue, localId);
-          if (stopped.kind === 'needs_attention' && stopped.code !== 'notCurrent') throw new Error(stopped.code);
+          if (stopped.kind === 'needs_attention') return projectWorkflowSessionInputStopFailure(stopped);
+          return undefined;
         },
-        abort: async stoppedLocalId => stoppedLocalId === undefined
-          ? settleBeforeAdmissionAfterAbort()
-          : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId, localId),
+        abort: async (stoppedLocalId, stopFailure) => {
+          if (stopFailure && classifyWorkflowAbort(params.signal) === 'cancelled') {
+            return { kind: 'needs_attention', code: stopFailure.errorCode };
+          }
+          return stoppedLocalId === undefined ? settleBeforeAdmissionAfterAbort(stopFailure)
+            : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId, localId);
+        },
       });
       return settleEndedInput(sessionId, localId, resultAfterContinuation);
     };
@@ -1556,7 +1565,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (error instanceof WorkflowSessionCompositionError && error.launchFailure) {
         return { kind: 'failed', code: error.code, message: error.message };
       }
-      if (params.signal?.aborted) return settleBeforeAdmissionAfterAbort();
+      if (params.signal?.aborted) return settleBeforeAdmissionAfterAbort(
+        error instanceof WorkflowSessionCompositionError && error.code === 'cancelled' ? error.failureCause : undefined);
       if (error instanceof WorkflowSessionTargetUnavailable && params.invocation.workspace?.poolWorkerStart
         && error.machineId === params.workspace.machineId && !params.invocation.workspace.creationIntent
         && !params.sessionStartBaseProvenance) throw error;

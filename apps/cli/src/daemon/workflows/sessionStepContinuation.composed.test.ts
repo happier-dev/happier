@@ -260,6 +260,8 @@ async function createWorkflow({
   timeoutMs = 0, nested = false, hasPool: configuredPool = undefined as boolean | undefined, initialIssue = quota,
   continuedStatus = 'completed' as 'completed' | 'in_progress', remotePool = false,
   heldPublisherInputs = 1,
+  stopUnavailable = false,
+  throwOnFirstStop = false,
   probePolicy = 'default' as 'default' | 'continue' | 'handler' | 'parallel' | 'single',
 } = {}) {
   const hasPool = configuredPool ?? local;
@@ -535,6 +537,15 @@ async function createWorkflow({
     throw Object.assign(new Error('not-found'), { isAxiosError: true, response: { status: 404, data: { error: 'not-found' } } });
   });
   const cancelSession: typeof cancelSessionInput = async request => {
+    if (throwOnFirstStop && stopped.length === 0) {
+      stopped.push(request.localId);
+      throw new Error('Session host is temporarily unavailable');
+    }
+    if (throwOnFirstStop && request.failureIssue) stopped.push(request.localId);
+    if (stopUnavailable) {
+      stopped.push(request.localId);
+      return { kind: 'turn_cancel_unavailable', code: 'session_input_cancel_unavailable' };
+    }
     if (request.failureIssue) return await cancelSessionInput(request, input => {
       if (!remoteRecovery) return recovery.cancel(input);
       return remoteRecovery.cancel(input, readWorkflowSessionMachine(request.resolvedSessionTarget, request.credentials));
@@ -544,6 +555,7 @@ async function createWorkflow({
     const input = inputs.get(localId);
     if (input?.status !== 'in_progress') return { kind: 'turn_cancel_refused', status: 'notRunning', code: 'notRunning' } as const;
     input.status = 'cancelled';
+    if (throwOnFirstStop) for (const socket of sockets) socket.emit('connect');
     return { kind: 'turn_cancel_requested' } as const;
   };
   const encryptForAccount = (value: unknown) => encodeBase64(encrypt(recoverySecret, 'legacy', value));
@@ -917,6 +929,112 @@ it.each([
     }
     expect(world.stopped).toEqual([world.continuedLocalId]);
   }
+});
+
+it.each([
+  ['live', true],
+  ['recovered', true],
+  ['live', false],
+] as const)('keeps the deadline result beside the exact cleanup result (%s, stop unavailable: %s)', async (phase, stopUnavailable) => {
+  const occurredAt = Date.now();
+  const issue = SessionRuntimeIssueV1Schema.parse({
+    ...quota, agentId: 'codex', agentTurnId: 'turn-1', occurredAt,
+    usageLimit: { ...quota.usageLimit, recoverability: 'wait', resetAtMs: occurredAt + 3_600_000 },
+  });
+  const world = await createWorkflow({ durable: true, hasPool: false, initialIssue: issue,
+    timeoutMs: 900, stopUnavailable });
+  const control = new AbortController();
+  await world.armSingleAccountWait(issue);
+  const { home, reopen } = world.persisted!;
+  const running = world.run(undefined, control.signal);
+  onTestFinished(async () => {
+    control.abort();
+    await Promise.allSettled([running]);
+    vi.restoreAllMocks();
+  });
+
+  const row = () => home.rows().find(({ index }) => index.parentRecordId === rootRecordId);
+  const readStep = async () => (await reopen()).readByLogicalInvocation(row()!.index.id);
+  await vi.waitFor(async () => {
+    expect(row()).toBeDefined();
+    expect(await readStep()).toMatchObject({ reason: 'usage_limit_recovery_waiting' });
+  });
+  if (phase === 'recovered') {
+    control.abort();
+    await expect(running).rejects.toThrow('runtime_interrupted');
+    world.restart();
+    await world.createRecovery()('startup');
+  } else {
+    await expect(running).resolves.toMatchObject({ reason: 'workflow_step_timeout' });
+  }
+  const primary = { lifecycle: 'failed', reason: 'workflow_step_timeout' };
+  await vi.waitFor(async () => expect(await readStep()).toMatchObject(primary), { timeout: 1_900 });
+  const before = await readStep();
+  if (stopUnavailable) {
+    expect(world.stopped).toEqual([world.sent[0].localId]);
+    expect(before?.failureCause).toMatchObject({
+      phase: 'workflow.session_input_stop', errorCode: 'session_input_cancel_unavailable',
+    });
+    world.finishInput(world.sent[0].localId, 'late answer after the failed stop');
+    await world.createRecovery()('control');
+    expect(await readStep()).toMatchObject({ ...primary, failureCause: before?.failureCause });
+    expect((await readStep())?.result).toBeUndefined();
+  } else {
+    expect(before?.failureCause).toBeUndefined();
+    expect(world.readSingleAccountWait()).toMatchObject({ status: 'cancelled' });
+  }
+  expect(world.sent).toHaveLength(1);
+});
+
+it.each([
+  { firstPass: 'live', restart: false, waitingForAccount: false },
+  { firstPass: 'recovery', restart: false, waitingForAccount: false },
+  { firstPass: 'recovery', restart: true, waitingForAccount: false },
+  { firstPass: 'live', restart: true, waitingForAccount: true },
+  { firstPass: 'recovery', restart: true, waitingForAccount: true },
+] as const)('retries a failed Workflow Stop ($firstPass, restart=$restart, account wait=$waitingForAccount)', async ({
+  firstPass, restart, waitingForAccount,
+}) => {
+  const issue = SessionRuntimeIssueV1Schema.parse({
+    ...quota, agentId: 'codex', agentTurnId: 'turn-1', occurredAt: Date.now(),
+    usageLimit: { ...quota.usageLimit, recoverability: 'wait', resetAtMs: Date.now() + 3_600_000 },
+  });
+  const world = await createWorkflow({ durable: true, throwOnFirstStop: true, initialIssue: issue,
+    ...(waitingForAccount ? { hasPool: false } : { observeRemotePublisher: true, failFirst: false }) });
+  if (waitingForAccount) await world.armSingleAccountWait(issue);
+  const control = new AbortController();
+  const running = world.run(undefined, control.signal);
+  onTestFinished(async () => { control.abort(); await Promise.allSettled([running]); });
+  const { home, reopen } = world.persisted!;
+  const readStep = async () => {
+    const row = home.rows().find(({ index }) => index.parentRecordId === rootRecordId);
+    return row && (await reopen()).readByLogicalInvocation(row.index.id);
+  };
+  if (!waitingForAccount) await Promise.race([world.reading, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+  await vi.waitFor(async () => expect(await readStep()).toMatchObject(waitingForAccount
+    ? { reason: 'usage_limit_recovery_waiting' } : { lifecycle: 'running', execution: { kind: 'session' } }));
+  const localId = world.sent[0].localId;
+  if (firstPass === 'recovery') {
+    control.abort();
+    await expect(running).rejects.toThrow('runtime_interrupted');
+  }
+  home.requestControl('cancel_requested');
+  const recover = world.createRecovery();
+  if (firstPass === 'live') {
+    control.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+  } else {
+    await recover('control');
+  }
+  expect(world.stopped).toEqual([localId]);
+  expect(await readStep()).toMatchObject({ lifecycle: 'cancel_requested', execution: { kind: 'session', localInputId: localId } });
+  expect(home.run().workflowCustodyState).toBe('pending');
+  if (waitingForAccount) expect(world.readSingleAccountWait()).toMatchObject({ status: 'waiting' });
+  if (restart) world.restart();
+  await (restart ? world.createRecovery() : recover)(restart ? 'startup' : 'control');
+  await vi.waitFor(async () => expect(await readStep()).toMatchObject({ lifecycle: 'cancelled', reason: 'session_input_cancelled' }));
+  expect(world.stopped).toEqual([localId, localId]);
+  expect(world.sent).toHaveLength(1);
 });
 
 it('passes the answer to the next Workflow step after two account switches', async () => {

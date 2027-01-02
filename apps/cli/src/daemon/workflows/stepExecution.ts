@@ -190,6 +190,13 @@ export function resolveWorkflowObservationDeadline(
     : undefined);
 }
 
+type WorkflowSessionInputStopFailure = ActionFailureCauseV1 & Readonly<{ errorCode: string }>;
+
+export function projectWorkflowSessionInputStopFailure(error: unknown): WorkflowSessionInputStopFailure {
+  const cause = projectActionFailureCauseV1(error, 'workflow.session_input_stop', { allowUnknownErrorCode: true });
+  return { ...cause, errorCode: cause.errorCode ?? 'session_input_cancel_unavailable' };
+}
+
 /** Rejoin inputs already admitted by the local recovery owner. The Workflow's input correspondence stays fixed. */
 export async function followWorkflowSessionInputContinuation<Result extends { kind: string; usage?: SessionInputUsageV1 }>(params: Readonly<{
   sessionId: string;
@@ -202,8 +209,8 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
   onWaiting?: (issue: SessionRuntimeIssueV1) => Promise<void>;
   stopping?: boolean;
   settle: (localId: string, observation: WorkflowSessionInputObservation) => Promise<Result>;
-  abort: (runningLocalId?: string) => Promise<Result>;
-  stopInput: (localId: string, failureIssue?: SessionRuntimeIssueV1) => Promise<void>;
+  abort: (runningLocalId?: string, stopFailure?: WorkflowSessionInputStopFailure) => Promise<Result>;
+  stopInput: (localId: string, failureIssue?: SessionRuntimeIssueV1) => Promise<WorkflowSessionInputStopFailure | void>;
   shouldStopOnAbort: () => boolean;
   ended: (reason: string, message?: string) => Result;
   unavailable: (code: string) => Result;
@@ -223,20 +230,21 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
   };
   const stop = async (failureIssue?: SessionRuntimeIssueV1) => {
     try {
-      await params.stopInput(localId, failureIssue);
-    } catch {
-      logger.warn('[WORKFLOW] The Session input could not be stopped');
+      return await params.stopInput(localId, failureIssue);
+    } catch (error) {
+      return projectWorkflowSessionInputStopFailure(error);
     }
   };
   const timeOut = async (failureIssue?: SessionRuntimeIssueV1) => {
-    await stop(failureIssue);
-    return finish(params.ended('workflow_step_timeout'), failureIssue ? observed.usage : undefined);
+    const failureCause = await stop(failureIssue);
+    const result = params.ended('workflow_step_timeout');
+    return finish(failureCause ? { ...result, failureCause } : result, failureIssue ? observed.usage : undefined);
   };
   while (isWorkflowSessionInputUsageLimit(observed)) {
     const issue = observed.runtimeIssueV1;
     const abortWaiting = async () => {
-      if (params.stopping || params.shouldStopOnAbort()) await stop(issue);
-      return finish(await params.abort(), observed.usage);
+      const failureCause = params.stopping || params.shouldStopOnAbort() ? await stop(issue) : undefined;
+      return finish(await params.abort(undefined, failureCause || undefined), observed.usage);
     };
     if (params.signal?.aborted) return await abortWaiting();
     if (expired()) return await timeOut(issue);
