@@ -1351,9 +1351,13 @@ export function DeploymentPlatformTargetEditor(
     );
   }
   const chooseHostedCredential = useEventCallback((next: DeploymentHostedCredentialPin) => {
+    // The same key, now shared with the Team, still reads the same platform account: what was chosen there stays.
+    const sameKey = hostedCredential?.resourceId === next.resourceId && hostedCredential.resourceRevision === next.resourceRevision;
     setHostedCredential(next);
-    resetValues();
-    setCursors({});
+    if (!sameKey) {
+      resetValues();
+      setCursors({});
+    }
     resetFrom();
   });
   const accountChooser = needsMachine && target ? (

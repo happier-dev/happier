@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
-import { TeamCredentialResourceCreateInputV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceCreateInputV1Schema, teamCredentialSourceCandidateIdV1 } from '@happier-dev/protocol/teams';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelSchemaV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -193,8 +193,8 @@ function answerRequestPolicySupport(serverId: string, modelId: string): void {
 // Load the real screen graph outside individual interaction deadlines.
 const { TeamCredentialCreateScreen } = await import('./TeamCredentialCreateScreen');
 
-async function renderCreate(serverId: string) {
-    return renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" />);
+async function renderCreate(serverId: string, savedSecretId?: string) {
+    return renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" savedSecretId={savedSecretId} />);
 }
 
 async function chooseFirstSource(screen: Awaited<ReturnType<typeof renderCreate>>): Promise<void> {
@@ -377,16 +377,95 @@ describe('TeamCredentialCreateScreen', () => {
         });
     });
 
+    const savedDeployKey = (resourceId: string, name: string) => SavedSecretCatalogEntryV1Schema.parse({
+        ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', name,
+        kind: 'token', ownerAccountId: 'account-ada', encryptionMode: 'plain', revision: 3, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    });
+
+    /** The Team page with two deploy keys to offer; the one somebody came for is the second. */
+    async function openForDeployKey(offeredByResourceId?: string) {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const source = (resourceId: string) => ({ v: 1 as const, kind: 'saved_secret' as const, resourceId, resourceRevision: 3 });
+        const candidate = (resourceId: string, label: string, offered?: string) => teamCredentialSourceCandidateFixture({
+            source: source(resourceId), candidateId: teamCredentialSourceCandidateIdV1(source(resourceId)),
+            memberCount: null, label, directExportSupport: 'unsupported', secretLocation: 'broker',
+            ...(offered ? { offeredByResourceId: offered } : {}),
+        });
+        harness.answer(serverId, SOURCES_PATH, { body: {
+            candidates: [candidate('other-key', 'Another key'), candidate('deploy-key', 'Production deploys', offeredByResourceId)],
+            supportedKinds: ['saved_secret'], brokerPresentation: emptyBrokerPresentation(),
+        } });
+        const entries = [['other-key', 'Another key'], ['deploy-key', 'Production deploys']].map(([resourceId, name]) => savedDeployKey(resourceId!, name!));
+        const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        applySavedSecretCatalogPage({ scope: { serverId, accountId: 'account-ada' }, observedAt: Date.now(), entries });
+        harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: entries } });
+        return { serverId, screen: await renderCreate(serverId, 'deploy-key') };
+    }
+
+    /** The private service holds the key; the App asks it to record who may use it. */
+    async function answerPrivateService() {
+        const service = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+        const share = vi.fn(async (_input: unknown) => undefined);
+        const bound = vi.spyOn(service, 'bindUiBrokerAccount').mockReturnValue({ kind: 'bound', cloud: false, broker: {} } as never);
+        const client = vi.spyOn(service, 'createBoundUiConnectedAccountBroker').mockReturnValue({ share } as never);
+        onTestFinished(() => { bound.mockRestore(); client.mockRestore(); });
+        return share;
+    }
+
+    it.each(['returns to the page that needed it', 'opens the share when there is no page to return to'] as const)(
+        'shares the saved key somebody came for with the whole Team, never its value, and %s', async (after) => {
+        history.canGoBack = after === 'returns to the page that needed it';
+        const share = await answerPrivateService();
+        const { serverId, screen } = await openForDeployKey();
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        expect(screen.getTextContent()).toContain('teams.credentials.share.deployKeyUse');
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
+            source: { v: 1, kind: 'saved_secret', resourceId: 'deploy-key', resourceRevision: 3 },
+            brokerPlacement: null, allMembersAllowedRoutes: ['brokered'],
+        });
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        expect(share.mock.calls[0]![0]).toMatchObject({
+            teamId: 'team-1', source: { kind: 'saved_secret', resourceId: 'deploy-key', resourceRevision: 3 },
+        });
+        expect(share.mock.calls[0]![0]).not.toHaveProperty('giveValue');
+        if (history.canGoBack) {
+            await vi.waitFor(() => expect(routerBack).toHaveBeenCalledTimes(1));
+            expect(routerReplace).not.toHaveBeenCalled();
+        } else {
+            await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(
+                `/settings/teams/${serverId}/team-1/credentials/resource-created`));
+            expect(routerBack).not.toHaveBeenCalled();
+        }
+    });
+
+    it('stays on the page when the private service does not confirm that the Team may use the saved key', async () => {
+        history.canGoBack = true;
+        const { screen } = await openForDeployKey();
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        expect(routerBack).not.toHaveBeenCalled();
+        expect(routerReplace).not.toHaveBeenCalled();
+    });
+
+    it('opens the existing share when the Team may already use the saved key somebody came for', async () => {
+        const { serverId } = await openForDeployKey('existing-share');
+        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(
+            `/settings/teams/${serverId}/team-1/credentials/existing-share`));
+        expect(harness.requestsFor(CREATE_PATH)).toEqual([]);
+    });
+
     it.each(['saved_secret', 'connected_account'] as const)('says what Team members can do before sharing a %s only when it is a deploy key', async (kind) => {
         const serverId = await addHome();
         answerViewer(serverId, true);
         const resourceId = 'deploy-key';
         const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
-        const entry = SavedSecretCatalogEntryV1Schema.parse({
-            ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', name: 'Production deploys',
-            kind: 'token', ownerAccountId: 'account-ada', encryptionMode: 'plain', revision: 3, materialStatus: 'ready',
-            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
-        });
+        const entry = savedDeployKey(resourceId, 'Production deploys');
         applySavedSecretCatalogPage({ scope: { serverId, accountId: 'account-ada' }, observedAt: Date.now(), entries: [entry] });
         harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: [entry] } });
         const candidate = teamCredentialSourceCandidateFixture({

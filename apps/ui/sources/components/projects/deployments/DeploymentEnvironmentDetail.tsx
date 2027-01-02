@@ -102,6 +102,9 @@ import { databaseEngineTitle, managedDatabaseTitle, readDeploymentNativeServiceR
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import type { DeploymentCiInput } from './DeploymentCiToken';
 import { canSendHostedDeploymentVariables, hostedDeploymentVariablesNeed, useDeploymentCustody } from './useDeploymentCustody';
+import { DeploymentTeamKeyNotice, DeploymentTeamKeyRelinkNotice } from './DeploymentTeamKeyNotice';
+import { useSavedSecretTeamUse } from './useSavedSecretTeamUse';
+import { teamCredentialCreatePath } from '@/components/settings/teams/teamsRoutes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
@@ -654,7 +657,18 @@ export const DeploymentEnvironmentDetail = React.memo(
     // Once opened, the answer stays with the page as the draft does: a Deploy from another tab saves that draft first.
     const variablesOpened = React.useRef(false);
     if (tab === 'variables') variablesOpened.current = true;
-    const { custody: hostedCustody, hostedVariablesPlacement } = useDeploymentCustody(props.serverId, hosted && variablesOpened.current, props.lifetime);
+    const { custody: hostedCustody, hostedVariablesPlacement, signedSavedSecrets } = useDeploymentCustody(props.serverId, hosted && variablesOpened.current, props.lifetime);
+
+    // A Team's Environment linked with the viewer's own key and no share of it: nobody else can deploy. Only the key's
+    // owner is told, because only they can change it.
+    const ownTeamKey = detail?.environment.owner.kind === 'team' && runtimePrincipal?.kind === 'account'
+      && runtimePrincipal.accountId === props.accountId && runtimePrincipal.target.kind === 'hosted' && !sharedTeamCredential
+      ? { teamId: detail.environment.owner.teamId, resourceId: runtimePrincipal.target.hostedCredential.resourceId } : null;
+    const ownTeamKeyUse = useSavedSecretTeamUse({
+      scope: props.lifetime?.scope ?? null, resourceId: ownTeamKey?.resourceId ?? null, teamId: ownTeamKey?.teamId,
+      enabled: ownTeamKey !== null && signedSavedSecrets && tab === 'overview'
+        && props.demand.mounted && props.demand.visible && props.demand.focused,
+    });
 
     // A Machine can't use the key a platform was linked with before the Environment had one.
     const variablesNeedRelink = !hosted && runtimePrincipal?.kind === 'account' && runtimePrincipal.target.kind === 'hosted';
@@ -1713,7 +1727,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const retryInterruptedBuild = ready && !deployBlocked && failure?.phase === 'build'
         && readDeploymentFailureRecoverySentencesV1(failure.code, failure).action?.id === 'preparation_connection_lost';
       const fix = cause && banner.openRecovery && cause.nextAction.destination !== 'logs'
-        && cause.nextAction.destination !== 'deploy' ? cause.nextAction : null;
+        && cause.nextAction.destination !== 'deploy' && failure?.code !== KEY_OWNER_ONLY ? cause.nextAction : null;
       const action = railpackFix?.action ?? (retryInterruptedBuild ? {
         label: t('projects.deployments.deployAgain'), testID: 'project-deployments.environment.run.fix', onPress: () => { void pressDeploy(); },
       } : fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
@@ -1753,6 +1767,14 @@ export const DeploymentEnvironmentDetail = React.memo(
         description={t(phone ? 'projects.deployments.platformLink.variablesNeedPhoneOrMachineBody'
           : 'projects.deployments.platformLink.variablesNeedMachineBody', { platform })}
         action={openController ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openController } : null} />;
+    })();
+    const teamKeyNotice = (() => {
+      if (!overview || !ownTeamKey || !runtime || ownTeamKeyUse === 'unknown') return null;
+      if (ownTeamKeyUse === 'shareable') return <DeploymentTeamKeyNotice testID="project-deployments.environment.teamKey.onlyYou"
+        onLetTeamUse={() => router.push(teamCredentialCreatePath({ serverId: props.serverId, teamId: ownTeamKey.teamId }, ownTeamKey.resourceId))} />;
+      return <DeploymentTeamKeyRelinkNotice testID="project-deployments.environment.teamKey.relink"
+        platform={platformName ?? runtime.targetKind}
+        onUnlink={disposition.canDelete ? () => { void openDisposition(runtime.id, 'detach'); } : null} />;
     })();
     const attentionNotice = (() => {
       switch (attention?.kind) {
@@ -2016,6 +2038,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           {copyRestoreChange.outcome ? <DeployOutcomeBanner controller={copyRestoreChange.banner} machine={machineLabel} copy="setting" /> : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
+          {teamKeyNotice}
           {/* Beside the slot, as an unfinished data restore is: it lasts until the next good deploy, and in the slot it
               would hide a withdrawn secret or a failing service for as long. */}
           {overview ? <DeploymentMissingVolumesNotice testID="project-deployments.environment.missingVolumes"
@@ -2647,6 +2670,9 @@ function RailpackOverrideRecovery(props: Readonly<{
 }
 
 
+/** The refusal of somebody who may deploy here, but not with the key this Environment was linked with. */
+const KEY_OWNER_ONLY = 'broker_credential_owner_required';
+
 /**
  * What the last Deploy, Roll back or Cancel press led to, in one banner: a review still open, accepted work, or a
  * refusal. `placement="inline"` draws it inside the pinned bar a phone pressed from.
@@ -2732,6 +2758,9 @@ export function DeployOutcomeBanner(
     && (!failedReceipt || failedReceipt.logsAvailable === false);
   // The cure is this Environment's own Deploy, already on the page: the sentence names it, no second button.
   const ownDeploy = typedRecovery?.nextAction.destination === 'deploy';
+  // Only the key's owner can act on this one, and not in these settings: the sentence says whom to ask.
+  const keyOwnerOnly = outcome.code === KEY_OWNER_ONLY;
+  const remedyOnly = ownDeploy || keyOwnerOnly;
   const unconfirmedSetting = setting && (isActionOutcomeUnknownErrorCodeV1(outcome.code)
     || typedRecovery?.nextAction.destination === 'history' && outcome.code === 'database_transaction_conflict_exhausted');
   // Added records live at the DNS provider: deployment history can't say whether they arrived.
@@ -2745,13 +2774,13 @@ export function DeployOutcomeBanner(
     ? resolveMachineTargetUnavailableReasonCopy(outcome.failure?.details, props.controllerMachine) : null;
   // Checking a receipt reads an existing result. A fresh change review cannot settle that read.
   const reviewForRead = props.copy === 'check' && typedRecovery?.nextAction.destination === 'review';
-  const recovery = checkMachineAway || reviewForRead || backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns
+  const recovery = checkMachineAway || reviewForRead || backupBusy || leadsNowhere || remedyOnly || unconfirmedSetting || unconfirmedDns
     ? null : typedRecovery;
   const recoveryMachineId = recovery?.nextAction.machineId
     ?? (recovery?.nextAction.destination === 'machines' ? props.machineId : undefined);
   const storedRemedy = failure?.technicalDetails.find(line => line.key === 'failure-remedy')?.value;
   const rollbackResponseUnavailable = rollback && outcome.code === ROLLBACK_RESPONSE_UNAVAILABLE;
-  const canonicalReason = typedRecovery?.nextAction.destination === 'registryCredentials' ? typedRecovery.remedy : failure && failure.reason !== storedRemedy && !requestSpecific && !ownDeploy && !leadsNowhere
+  const canonicalReason = typedRecovery?.nextAction.destination === 'registryCredentials' ? typedRecovery.remedy : failure && failure.reason !== storedRemedy && !requestSpecific && !remedyOnly && !leadsNowhere
     ? failure.reason : null;
   const { openRecovery } = controller;
   // A refusal whose way forward is a review needs the person, not a retry of a failure: amber, paired with that review.
@@ -2804,7 +2833,7 @@ export function DeployOutcomeBanner(
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
           : reviewForRead ? t('projects.deployments.receipt.checkStillUnknown')
-          : checkMachineAway ?? readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
+          : checkMachineAway ?? readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (remedyOnly ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
           : outcome.reason === 'machine' && props.machine !== null
             ? t('projects.deployments.machineOffline', {
@@ -2834,7 +2863,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || reviewForRead || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || reviewForRead || leadsNowhere || ((recovery || remedyOnly) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );

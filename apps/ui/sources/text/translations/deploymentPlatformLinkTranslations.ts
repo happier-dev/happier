@@ -147,6 +147,10 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   homeToken: string;
   homeTokenChoose: string;
   homeTokenTeam: string;
+  teamKeyOnlyYou: string;
+  teamKeyOnlyYouBody: string;
+  teamKeyRelink: (params: { platform: string }) => string;
+  teamKeyRelinkBody: (params: { platform: string }) => string;
   homeTokenNew: string;
   homeTokenNewTitle: (params: { platform: string }) => string;
   homeTokenPlaceholder: (params: { platform: string }) => string;
@@ -317,6 +321,10 @@ export const deploymentPlatformLinkTranslations = {
     homeToken: 'Token',
     homeTokenChoose: 'Choose a token',
     homeTokenTeam: 'Everyone in the Team who can deploy can use it',
+    teamKeyOnlyYou: 'Only you can deploy with this key so far',
+    teamKeyOnlyYouBody: 'Let your Team use it so they can deploy too. They never see the key.',
+    teamKeyRelink: ({ platform }) => `Link ${platform} again so your Team can deploy`,
+    teamKeyRelinkBody: ({ platform }) => `You shared the key after linking. Unlink ${platform}, then link it again. Your app keeps running.`,
     homeTokenNew: 'New token…',
     homeTokenNewTitle: ({ platform }) => `New ${platform} token`,
     homeTokenPlaceholder: ({ platform }) => `Paste a ${platform} API token`,

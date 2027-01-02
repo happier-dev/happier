@@ -225,6 +225,27 @@ it('links a platform resource and sends its first saved variables from Home with
   }
 });
 
+it('keeps what was chosen on the platform when the same key comes back shared with the Team', async () => {
+  const view = await openEditor(null);
+  try {
+    const key = () => view.screen.root.findByType(DeploymentHostedCredentialField);
+    const check = () => view.screen.findHostByTestId('project-deployments.platform.check');
+    await view.settle(() => expect(view.optionReads.length).toBeGreaterThan(0));
+    const patch = (value: Record<string, unknown>) => act(async () => view.screen.root.findAllByType(ActionInputFields)[0]!.props.onPatch(value));
+    await patch({ providerAccountId: 'cloud' });
+    await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
+    await view.settle(() => expect(check()?.props.disabled).toBe(false));
+    await act(async () => key().props.onChange({ ...TOKEN, teamCredentialResourceId: 'team-deploy-key' }));
+    await view.settle(() => expect(check()?.props.disabled).toBe(false));
+    await view.screen.pressByTestIdAsync('project-deployments.platform.check');
+    await view.settle(() => expect(view.checks).toHaveLength(1));
+    expect(view.checks[0]).toMatchObject({ hostedCredential: { ...TOKEN, teamCredentialResourceId: 'team-deploy-key' },
+      fields: { beta: 'beta-west', providerAccountId: 'cloud' } });
+  } finally {
+    await view.dispose();
+  }
+});
+
 it('shows a new token field in the Team platform sheet after the draft route closes', async () => {
   const view = await openEditor(null, { closeDraft: true });
   try {

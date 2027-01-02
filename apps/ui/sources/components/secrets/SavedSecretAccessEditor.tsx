@@ -7,7 +7,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useDeploymentCustody } from '@/components/projects/deployments/useDeploymentCustody';
+import { useSavedSecretTeamUse } from '@/components/projects/deployments/useSavedSecretTeamUse';
+import { teamCredentialCreatePath } from '@/components/settings/teams/teamsRoutes';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
+import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { SavedSecretAutomationScopeSharing } from './SavedSecretAutomationScopeSharing';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -103,6 +109,43 @@ function SavedSecretApprovalOpenButton(props: Readonly<{ onPress: () => void }>)
         key: 'approval.review.open', title, invoke: props.onPress,
     }], { contextKey: 'saved-secret-access-approval' });
     return <RoundButton size="small" display="secondary" title={title} onPress={props.onPress} />;
+}
+
+/**
+ * Lets a Team use a deploy key without seeing it. This only leads to the Team's own "share a credential" page with the
+ * key already chosen; that page owns the share.
+ */
+function SavedSecretTeamUseRow(props: Readonly<{ scope: ServerAccountScope; resourceId: string; disabled: boolean }>) {
+    const { scope, resourceId } = props;
+    const router = useRouter();
+    // Only the private service can let others use a key they never see.
+    const { signedSavedSecrets } = useDeploymentCustody(scope.serverId, false);
+    const shareable = useSavedSecretTeamUse({ scope, resourceId, enabled: signedSavedSecrets }) === 'shareable' && signedSavedSecrets;
+    const serverIds = React.useMemo(() => [scope.serverId], [scope.serverId]);
+    const teams = useTeamsDirectory({ enabled: shareable, requireComplete: true, serverIds }).rows;
+    if (!shareable || teams.length === 0) return null;
+    return <SavedSecretTeamUseChoice disabled={props.disabled} teams={teams.map(row => ({ id: row.team.id, name: row.team.name,
+        open: () => router.push(teamCredentialCreatePath(row.address, resourceId)) }))} />;
+}
+
+/** One Team opens at once; with several the person picks which. */
+export function SavedSecretTeamUseChoice(props: Readonly<{
+    teams: readonly Readonly<{ id: string; name: string; open: () => void }>[];
+    disabled: boolean;
+}>) {
+    const { teams } = props;
+    const [open, setOpen] = React.useState(false);
+    const title = t('shareSheet.credentials.levels.canUse');
+    const subtitle = t('teams.credentials.share.deployKeyUse');
+    if (teams.length === 1) {
+        return <Item testID="saved-secret-team-use" title={title} subtitle={subtitle} subtitleLines={0} showDivider={false}
+            disabled={props.disabled} onPress={teams[0]!.open} />;
+    }
+    return <DropdownMenu testID="saved-secret-team-use" open={open} onOpenChange={setOpen}
+        items={teams.map(team => ({ id: team.id, title: team.name, testID: `saved-secret-team-use:${team.id}` }))}
+        selectedId={null}
+        onSelect={(teamId) => { setOpen(false); teams.find(team => team.id === teamId)?.open(); }}
+        itemTrigger={{ title, subtitle, itemProps: { disabled: props.disabled, showDivider: false, subtitleLines: 0 } }} />;
 }
 
 export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEditor(props: Readonly<{
@@ -301,6 +344,8 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                     <SavedSecretApprovalOpenButton onPress={props.onOpenApproval} />
                 </View>
             ) : null}
+            {entry.relationship === 'owner' ? <SavedSecretTeamUseRow scope={props.scope} resourceId={parsed.id}
+                disabled={saving || Boolean(props.approvalPending)} /> : null}
             <SavedSecretShareSheet
                 scope={props.scope}
                 draft={draft}

@@ -14,7 +14,7 @@ import { useSavedSecretShareController } from './useSavedSecretShareController';
 /**
  * A Saved Secret grant gives recipients the value, including the ability to see and copy it.
  * Future access can be stopped, but a disclosed copy cannot be recalled. Management stays owner-only.
- * The brokered "Let them use it" choice belongs to Team credentials, not Saved Secrets.
+ * The brokered "Let them use it" choice belongs to Team credentials: the access editor's row above this sheet opens that flow.
  */
 function createSavedSecretShareAdapter(notice: ShareUiReason | undefined): ShareSheetAdapter {
     // What a grant gives is said once, by the sentence under the sheet, so the one level carries no second help paragraph.

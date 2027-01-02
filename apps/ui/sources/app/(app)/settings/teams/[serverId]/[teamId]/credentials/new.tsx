@@ -8,11 +8,13 @@ export function TeamCredentialCreateScreenRoute() {
     const params = useLocalSearchParams<{
         serverId?: string | string[];
         teamId?: string | string[];
+        savedSecret?: string | string[];
     }>();
     return (
         <TeamCredentialCreateScreen
             serverId={firstRouteParam(params.serverId)}
             teamId={firstRouteParam(params.teamId)}
+            savedSecretId={firstRouteParam(params.savedSecret) || undefined}
         />
     );
 }

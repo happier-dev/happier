@@ -8,7 +8,8 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routerMock = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => routerMock.module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
@@ -107,6 +108,65 @@ it('links a key already shared with the Team together with that share, and says 
   try {
     await waitForHomeGovernance(async () => { await act(async () => {});
       expect(chosen).toHaveBeenCalledWith({ resourceId: 'vercel-token', resourceRevision: 2, teamCredentialResourceId: 'team-share' }); });
+    expect(screen.getTextContent()).toContain('Everyone in the Team who can deploy can use it');
+  } finally {
+    pin.mockRestore();
+    await screen.unmount();
+    context.dispose();
+  }
+});
+
+it('says at Link that only the key owner can deploy, leads to sharing it, and links the same key with its share on return', async () => {
+  const appConfig = await import('@/sync/runtime/appConfig');
+  const config = appConfig.loadAppConfig();
+  const pin = vi.spyOn(appConfig, 'loadAppConfig');
+  const { ModalRoutePresentationContext } = await import('@/modal/context/ModalRoutePresentationContext');
+  const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+  const { homeDomainActionTransportV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+  const teamShares = homeDomainActionTransportV1('teams.credentials.list').path;
+  const key = entry('vercel-token', 'Vercel deploy', { hostedWorkerConsents: [DEPLOY_CONSENT] });
+  let shared = false;
+  home = await createSecretSettingsTestHarness({ mode: 'plain', settings: settingsParse({ secrets: [] }), handleRequest: async path => {
+    if (path === '/v1/account/saved-secrets/resources?includeHostedWorkerConsents=broker') return Response.json({ resources: [key] });
+    if (path === teamShares) return Response.json({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
+      brokerPermissionSources: [{ id: 'team-share', teamId: shared ? 'team-a' : 'another-team',
+        source: { v: 1, kind: 'saved_secret', resourceId: 'vercel-token', resourceRevision: 2 } }] });
+    return null;
+  } });
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  pin.mockReturnValue({ ...config, happierCloudBrokerPin: { v: 1, homeOrigin: new URL(context.endpointUrl!).origin, homeId: context.serverIdentityId!,
+    brokerId: 'private-broker', proofLifetimeMs: 55_000, wrappingKey: { keyId: 'field-fixture', publicKey: 'fixture' },
+    callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback' } });
+  routerMock.spies.push.mockClear();
+  const chosen = vi.fn();
+  const Field = (props: Readonly<{ suspended: boolean }>) => {
+    const [value, setValue] = React.useState<React.ComponentProps<typeof DeploymentHostedCredentialField>['value']>(null);
+    const route = React.useMemo(() => ({ suspended: props.suspended, willNavigate: () => {} }), [props.suspended]);
+    return <ModalRoutePresentationContext.Provider value={route}>
+      <DeploymentHostedCredentialField lifetime={context.accountLifetime} platform="Vercel" brokerCustody teamId="team-a"
+        value={value} onChange={next => { chosen(next); setValue(next); }} />
+    </ModalRoutePresentationContext.Provider>;
+  };
+  const screen = await renderScreen(<Field suspended={false} />);
+  const line = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'project-deployments.platform.homeToken.notShared');
+  const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+  try {
+    await settle(() => expect(line()).toBeDefined());
+    expect(chosen.mock.calls).toEqual([[{ resourceId: 'vercel-token', resourceRevision: 2 }]]);
+    expect(screen.getTextContent()).toContain('Only you can deploy with this key so far');
+    await act(async () => line()!.props.action.onPress());
+    expect(routerMock.spies.push.mock.calls.map(([path]) => path)).toEqual([
+      `/settings/teams/${encodeURIComponent(home.scope.serverId)}/team-a/credentials/new?savedSecret=vercel-token`]);
+
+    shared = true;
+    await screen.update(<Field suspended />);
+    await screen.update(<Field suspended={false} />);
+    // The list the person left stays while the shares are read again.
+    expect(screen.findByTestId('project-deployments.platform.homeToken.loading')).toBeNull();
+    await settle(() => expect(chosen).toHaveBeenLastCalledWith(
+      { resourceId: 'vercel-token', resourceRevision: 2, teamCredentialResourceId: 'team-share' }));
+    await settle(() => expect(line()).toBeUndefined());
+    expect(chosen).toHaveBeenCalledTimes(2);
     expect(screen.getTextContent()).toContain('Everyone in the Team who can deploy can use it');
   } finally {
     pin.mockRestore();

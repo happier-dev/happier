@@ -13,7 +13,9 @@ import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { readHomeSentenceName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import {
   readHostedWorkerAccountSecretChoices,
   readHostedWorkerSecretChoices,
@@ -132,7 +134,7 @@ export function useHostedWorkerSecretChoice(
   props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     consent: HostedWorkerSecretConsentV1;
-    value: HostedWorkerSecretPinV1 | null;
+    value: (HostedWorkerSecretPinV1 & Pick<HostedWorkerSecretChoice, 'teamCredentialResourceId'>) | null;
     onChange: (next: HostedWorkerSecretPinV1 & Pick<HostedWorkerSecretChoice, 'teamCredentialResourceId'>) => void;
     discloseSessionEncryption?: true;
     account?: QualifiedConnectedAccountRef;
@@ -151,16 +153,34 @@ export function useHostedWorkerSecretChoice(
   const [readCount, setReadCount] = React.useState(0);
   const [saving, setSaving] = React.useState(false);
   const [saveFailed, setSaveFailed] = React.useState<string | null>(null);
+  // Somebody who shares the key with the Team on its own page comes back here: read the shares again, once per return,
+  // and keep the list they left on screen meanwhile.
+  const suspended = React.useContext(ModalRoutePresentationContext)?.suspended === true;
+  const focused = useDestinationFocus();
+  const away = teamId !== undefined && (suspended || !focused);
+  const left = React.useRef(false);
+  const returning = React.useRef(false);
+  React.useEffect(() => {
+    if (away) { left.current = true; return; }
+    if (!left.current) return;
+    left.current = false;
+    returning.current = true;
+    setReadCount((count) => count + 1);
+  }, [away]);
   React.useEffect(() => {
     const controller = new AbortController();
-    setRead({ status: 'loading' });
+    const quiet = returning.current;
+    returning.current = false;
+    const shown = (next: HostedWorkerSecretChoicesRead) => setRead((current) =>
+      quiet && next.status !== 'ready' && current.status === 'ready' ? current : next);
+    shown({ status: 'loading' });
     (account
       ? readHostedWorkerAccountSecretChoices(lifetime.scope, purpose, account, controller.signal)
       : readHostedWorkerSecretChoices(lifetime.scope, { service, purpose }, controller.signal, teamId)
     ).then(
       (result) => {
         if (controller.signal.aborted || !lifetime.isCurrent()) return;
-        setRead(
+        shown(
           result.ok
             ? { status: 'ready', choices: result.choices }
             : { status: 'failed', code: homeDomainFailureCode(result.failure) },
@@ -168,7 +188,7 @@ export function useHostedWorkerSecretChoice(
       },
       (error: unknown) => {
         if (controller.signal.aborted || !lifetime.isCurrent()) return;
-        setRead({ status: 'failed', code: readErrorCode(error) });
+        shown({ status: 'failed', code: readErrorCode(error) });
       },
     );
     return () => controller.abort();
@@ -179,6 +199,12 @@ export function useHostedWorkerSecretChoice(
   React.useEffect(() => {
     if (value === null && sole) onChange(pinOf(sole));
   }, [value, sole, onChange]);
+  // The chosen key was shared with the Team since: the same key is then linked together with that share.
+  const sharedSince = value && !value.teamCredentialResourceId ? choices?.find(choice => choice.teamCredentialResourceId
+    && choice.resourceId === value.resourceId && choice.revision === value.resourceRevision) : undefined;
+  React.useEffect(() => {
+    if (sharedSince) onChange(pinOf(sharedSince));
+  }, [sharedSince, onChange]);
 
   // The disclosure names the Home that reads the token; a Home without a hosted offer is the person's own server.
   const serverId = lifetime.scope.serverId;

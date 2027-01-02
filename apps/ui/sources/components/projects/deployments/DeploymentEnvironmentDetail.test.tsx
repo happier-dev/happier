@@ -5785,7 +5785,7 @@ describe('Project deployments page', () => {
     } finally { finishSave.resolve(); refresh.resolve(); await screen.unmount(); controller.retire(); }
   });
 
-  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string; team?: 'plain' | 'e2ee' }> = {}) {
+  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string; team?: 'plain' | 'e2ee'; keyOwner?: string }> = {}) {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
@@ -5807,7 +5807,7 @@ describe('Project deployments page', () => {
       state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined,
     });
     const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
-      credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+      credentialPrincipal: { kind: 'account', accountId: options.keyOwner ?? scope.accountId,
         purpose: { consumer: contribution, purpose: 'deploy.manage' },
         target: { kind: 'hosted', hostedCredential: { resourceId: 'variables-token', resourceRevision: 7 } } },
       providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
@@ -5948,6 +5948,62 @@ describe('Project deployments page', () => {
       await selectEnvironmentTab(screen, 'overview');
       if (team === 'plain') await vi.waitFor(() => expect(homeCanRead().length).toBeGreaterThan(0));
       else expect(homeCanRead()).toEqual([]);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each([
+    { state: 'only its owner may use the key', says: 'onlyYou' },
+    { state: 'the key was shared with the Team after linking', shared: true, says: 'relink' },
+    { state: 'somebody else linked their key', keyOwner: 'account-other', says: null },
+    { state: 'the key may not be used by others', consented: false, says: null },
+  ] as const)('tells the key owner on the page that the Team cannot deploy yet, and how it can: $state', async (row) => {
+    const { says } = row;
+    const fixture = `team-key-${row.state.replaceAll(/[^a-z]/gu, '').slice(0, 24)}`;
+    const homeOrigin = `https://${fixture}.test`;
+    scope.serverId = await homes.addHome({ name: 'Team Home', serverUrl: homeOrigin,
+      accountId: scope.accountId, serverIdentityId: `srv_${fixture}`, currentAccount: true });
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+      v: 1, homeOrigin, homeId: `srv_${fixture}`, brokerId: 'team-key-broker', proofLifetimeMs: 60_000,
+      wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(new Uint8Array(1216), 'base64url') },
+      callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: `${homeOrigin}/oauth/connected-account/callback`,
+    } });
+    onTestFinished(() => { config.mockRestore(); });
+    const { homeDomainActionTransportV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+    const keys = '/v1/account/saved-secrets/resources?includeHostedWorkerConsents=broker';
+    homes.answer(scope.serverId, keys, { body: { resources: [{
+      ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'variables-token' }), source: 'shared_resource',
+      relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'ready', encryptionMode: 'plain',
+      hostedWorkerConsents: 'consented' in row ? [] : [{ service: 'always_on', purpose: 'api_deploy' }],
+      capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] } });
+    homes.answer(scope.serverId, homeDomainActionTransportV1('teams.credentials.list').path, { body: { resources: [],
+      viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
+      brokerPermissionSources: 'shared' in row ? [{ id: 'team-share', teamId: 'team-acme',
+        source: { v: 1, kind: 'saved_secret', resourceId: 'variables-token', resourceRevision: 7 } }] : [] } });
+    const { screen, controller } = await openHostedVariables({ fixtureId: fixture, team: 'plain',
+      ...('keyOwner' in row ? { keyOwner: row.keyOwner } : {}) });
+    const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+    const notice = (kind: 'onlyYou' | 'relink') => screen.findAllByType(AttentionBanner)
+      .find(node => node.props.testID === `project-deployments.environment.teamKey.${kind}`);
+    try {
+      await selectEnvironmentTab(screen, 'overview');
+      if (says) await vi.waitFor(() => expect(notice(says)).toBeDefined());
+      else {
+        // A failed or absent read would also show nothing: the key that may not be shared was asked about, another person's was not.
+        if (!('keyOwner' in row)) await waitForHomeGovernance(() => expect(homes.requestsFor(keys).length).toBeGreaterThan(0));
+        await act(async () => {});
+      }
+      expect({ onlyYou: notice('onlyYou') !== undefined, relink: notice('relink') !== undefined })
+        .toEqual({ onlyYou: says === 'onlyYou', relink: says === 'relink' });
+      if (says === 'onlyYou') {
+        routerMock.spies.push.mockClear();
+        await act(async () => notice('onlyYou')!.props.action.onPress());
+        expect(routerMock.spies.push).toHaveBeenCalledWith(
+          `/settings/teams/${encodeURIComponent(scope.serverId)}/team-acme/credentials/new?savedSecret=variables-token`);
+      } else if (says === 'relink') {
+        await act(async () => notice('relink')!.props.action.onPress());
+        await waitForContent(screen, 'project-deployments.disposition.confirm');
+      }
     } finally { await screen.unmount(); controller.retire(); }
   });
 

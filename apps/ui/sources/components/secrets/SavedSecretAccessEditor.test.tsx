@@ -3,7 +3,7 @@ import type { IModal } from '@/modal';
 import { act } from 'react-test-renderer';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretGrantsSetInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -15,8 +15,11 @@ vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({ a
 
 const confirmDisclosure = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
 
+const routerPush = vi.hoisted(() => vi.fn());
+
 installSettingsViewCommonModuleMocks({
     storage: 'real',
+    router: async () => ({ useRouter: () => ({ push: routerPush, back: vi.fn(), replace: vi.fn(), canGoBack: () => true }) }),
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         return createModalModuleMock({ spies: { confirm: confirmDisclosure } }).module;
@@ -33,6 +36,8 @@ const { teamSummaryFixture, teamGroupFixture } = await import('@/dev/testkit/fix
 let home: Awaited<ReturnType<typeof serveSavedSecretEditorHomes>> | null = null;
 let testScope = { serverId: '', accountId: 'account-owner' };
 let automationScopeCatalogResponse: (() => Response) | null = null;
+let hostedConsents: readonly Readonly<{ service: 'always_on'; purpose: 'api_deploy' }>[] = [];
+let teamNames: readonly string[] = ['New Team'];
 let groupsResponse = () => Response.json({ items: [teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' })], nextCursor: null });
 beforeEach(async () => {
     home = await serveSavedSecretEditorHomes({
@@ -43,11 +48,15 @@ beforeEach(async () => {
                 && request.url.searchParams.get('automationScopesResourceId') === 'resource-1') {
                 return automationScopeCatalogResponse?.();
             }
+            if (request.path === '/v1/account/saved-secrets/resources' && request.url.searchParams.has('includeHostedWorkerConsents')) {
+                return Response.json({ resources: [{ ...entry, hostedWorkerConsents: hostedConsents }] });
+            }
             if (request.path === '/v1/user/search') return Response.json({ users: [
                 { id: 'account-new', firstName: 'New', lastName: 'Person', username: 'new-person', avatar: null, bio: null, status: 'none', publicKey: null },
                 { id: 'account-old', firstName: 'Old', lastName: 'Person', username: 'old-person', avatar: null, bio: null, status: 'none', publicKey: null },
             ], nextCursor: null });
-            if (request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: 'team-new', name: 'New Team' })], nextCursor: null });
+            if (request.path === '/v1/teams/list') return Response.json({ items: teamNames.map((name, index) =>
+                teamSummaryFixture({ id: index === 0 ? 'team-new' : `team-${index}`, name })), nextCursor: null });
             if (request.path === '/v1/teams/groups/list') return groupsResponse();
             return undefined;
         },
@@ -79,6 +88,9 @@ afterEach(async () => {
     await home?.dispose();
     home = null;
     automationScopeCatalogResponse = null;
+    hostedConsents = [];
+    teamNames = ['New Team'];
+    routerPush.mockReset();
     groupsResponse = () => Response.json({ items: [teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' })], nextCursor: null });
     confirmDisclosure.mockReset();
     confirmDisclosure.mockResolvedValue(true);
@@ -91,6 +103,49 @@ async function startAdding(screen: Awaited<ReturnType<typeof renderScreen>>) {
 const grantWrites = () => home!.mutations.filter(request => request.path === savedSecretGrantsPath);
 
 describe('SavedSecretAccessEditor', () => {
+    async function pinPrivateService() {
+        const appConfig = await import('@/sync/runtime/appConfig');
+        const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+            v: 1, homeOrigin: 'https://saved-secret-access.test', homeId: 'srv_saved_secret_access', brokerId: 'private-broker',
+            proofLifetimeMs: 55_000, wrappingKey: { keyId: 'editor-fixture', publicKey: 'fixture' },
+            callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback' } });
+        onTestFinished(() => { config.mockRestore(); });
+    }
+
+    it.each([['New Team'], ['New Team', 'Second Team']])('leads the owner of a deploy key to letting a Team use it, without sharing its value (%s %s)', async (...names) => {
+        await pinPrivateService();
+        teamNames = names;
+        hostedConsents = [{ service: 'always_on', purpose: 'api_deploy' }];
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry }}
+            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        if (names.length === 1) {
+            const row = () => screen.findAllByType(Item).find(node => node.props.testID === 'saved-secret-team-use');
+            await vi.waitFor(() => expect(row()).toBeDefined());
+            await act(async () => { row()!.props.onPress(); });
+        } else {
+            const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'saved-secret-team-use');
+            await vi.waitFor(() => expect(menu()?.props.items).toMatchObject([{ title: 'New Team' }, { title: 'Second Team' }]));
+            await act(async () => { menu()!.props.onSelect('team-new'); });
+        }
+        expect(routerPush.mock.calls).toEqual([[`/settings/teams/${testScope.serverId}/team-new/credentials/new?savedSecret=resource-1`]]);
+        expect(home!.mutations).toEqual([]);
+    });
+
+    it.each(['a key no service may deploy with', 'a Home without the private service'] as const)('offers nothing new for %s', async (reason) => {
+        if (reason === 'a key no service may deploy with') await pinPrivateService();
+        else hostedConsents = [{ service: 'always_on', purpose: 'api_deploy' }];
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry }}
+            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        if (reason === 'a key no service may deploy with') await vi.waitFor(() => expect(home!.requests.filter(request =>
+            request.url.searchParams.has('includeHostedWorkerConsents'))).toHaveLength(1));
+        await flushHookEffects();
+        expect(screen.findAll(node => node.props.testID === 'saved-secret-team-use')).toEqual([]);
+    });
+
     it.each(['owner', 'Team admin'] as const)('updates automation consent for an existing share as %s without opening the secret', async (actor) => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const { SavedSecretAutomationScopeSharing } = await import('./SavedSecretAutomationScopeSharing');

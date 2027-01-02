@@ -62,6 +62,16 @@ describe('DeployOutcomeBanner', () => {
     expect(screen.getTextContent().split(t('deploymentRecovery.remedy.repository_private_needs_owner'))).toHaveLength(2);
   });
 
+  it('tells a Team member whom to ask when only the key’s owner can deploy, without a button that cannot help them', async () => {
+    const outcome = readDeploymentActionResult({ ok: false, error: 'broker_credential_owner_required', effectAttempted: false });
+    const openRecovery = vi.fn();
+    const screen = await renderScreen(<DeployOutcomeBanner machine={null}
+      controller={{ outcome, pending: false, openReview: null, async retry() {}, openRecovery }} />);
+    const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+    expect(screen.getTextContent().split(t('deploymentRecovery.remedy.broker_credential_owner_required'))).toHaveLength(2);
+    expect(screen.findByType(AttentionBanner).props.action).toBeUndefined();
+  });
+
   it('uses the shared unreachable Home message when Deploy is refused before touching the Environment', async () => {
     const refusal = { ok: false, error: 'server_unreachable' } as const;
     const outcome = readDeploymentActionResult(refusal);

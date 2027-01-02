@@ -3,7 +3,9 @@ import { View } from 'react-native';
 import { HomeTokenInformation } from '@happier-dev/plugin-ui/components';
 import type { HostedWorkerSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { teamCredentialCreatePath } from '@/components/settings/teams/teamsRoutes';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
@@ -14,6 +16,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { useHostedWorkerSecretChoice } from '@/components/secrets/useHostedWorkerSecretChoice';
 
+import { DeploymentTeamKeyNotice } from './DeploymentTeamKeyNotice';
 import type { DeploymentHostedCredentialPin } from './platformTargetLink';
 
 /** The one consent a platform deploy from the Home reads: the Home's always-on worker deploying through the provider API. */
@@ -33,13 +36,14 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   /** The Team that owns the Environment. */
   teamId?: string;
 }>) {
-  const { lifetime } = props;
+  const { lifetime, teamId } = props;
+  const router = useRouter();
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
   const [token, setToken] = React.useState('');
   const { read, retry, choose, save: saveToken, saving, saveFailed, offer, sessionsEndToEndEncrypted } = useHostedWorkerSecretChoice({
     lifetime, consent: HOME_DEPLOY_TOKEN_CONSENT, value: props.value, onChange: props.onChange,
-    ...(props.brokerCustody ? {} : { discloseSessionEncryption: true }), teamId: props.teamId,
+    ...(props.brokerCustody ? {} : { discloseSessionEncryption: true }), teamId,
   });
   const value = props.value;
 
@@ -68,6 +72,9 @@ export function DeploymentHostedCredentialField(props: Readonly<{
     { id: NEW_TOKEN, title: t('projects.deployments.platformLink.homeTokenNew'), testID: 'project-deployments.platform.homeToken.new' },
   ];
   const disabled = props.disabled === true || saving;
+  // Only the private service can let others deploy with a key they never see, so only there is there something to offer.
+  const notShared = props.brokerCustody && teamId && !adding && value && !value.teamCredentialResourceId
+    && read.choices.some(choice => choice.resourceId === value.resourceId) ? { teamId, resourceId: value.resourceId } : null;
   return (
     <>
       {read.choices.length ? <DropdownMenu
@@ -92,6 +99,10 @@ export function DeploymentHostedCredentialField(props: Readonly<{
           itemProps: { disabled },
         }}
       /> : null}
+      {notShared ? <SectionContentRow showDivider={false}><DeploymentTeamKeyNotice testID="project-deployments.platform.homeToken.notShared"
+        placement="inline" disabled={disabled}
+        onLetTeamUse={() => router.pushRetainingCurrent(teamCredentialCreatePath({ serverId: lifetime.scope.serverId, teamId: notShared.teamId }, notShared.resourceId))} />
+      </SectionContentRow> : null}
       {showForm ? <>
         <Item testID="project-deployments.platform.homeToken.form" showChevron={false} accessoryLayout="adaptive"
           title={t('projects.deployments.platformLink.homeTokenNewTitle', { platform: props.platform })}

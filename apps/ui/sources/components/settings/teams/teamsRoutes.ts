@@ -224,9 +224,11 @@ export function teamCredentialsPath(address: TeamAddress): `/settings/teams/${st
  * beside the list rather than under a resource because no resource exists yet;
  * the draft it owns belongs to this route, so leaving and returning starts a new
  * offer rather than resurrecting a half-configured one.
+ *
+ * `savedSecretId` opens it with that saved key already chosen, for whoever comes from the key or from a deploy with it.
  */
-export function teamCredentialCreatePath(address: TeamAddress): `/settings/teams/${string}/${string}/credentials/new` {
-    return `${teamCredentialsPath(address)}/new`;
+export function teamCredentialCreatePath(address: TeamAddress, savedSecretId?: string): `/settings/teams/${string}/${string}/credentials/new${string}` {
+    return `${teamCredentialsPath(address)}/new${savedSecretId ? `?savedSecret=${encodeURIComponent(savedSecretId)}` : ''}`;
 }
 
 export function teamCredentialDetailPath(address: TeamAddress, resourceId: string): `/settings/teams/${string}/${string}/credentials/${string}` {
