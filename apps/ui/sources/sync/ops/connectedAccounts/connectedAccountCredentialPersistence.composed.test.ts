@@ -868,6 +868,7 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
     const source = { v: 1, kind: 'connected_account', target: { kind: 'account', account: ref },
         credentialIncarnation: 'credential-instance', providerPurpose: { consumer: { pluginId: 'test.models', localId: 'test-models' }, purpose: 'model-inference' } } as const;
     const resourceId = '690f5a85-72f6-4ba1-ac4c-aaa1a2820498';
+    const failedResourceId = '18ca7fdb-ed85-4be6-b914-b38fd042eb2b';
     const materialPath = teamCredentialDirectMaterialPathV1({ teamId, resourceId });
     const sourceVersion = 'csr_123456789ABCDEFGHJKMNPQRST';
     const sourceMemberKey = 'source-member';
@@ -928,12 +929,12 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
             if (init?.method === 'POST' && url.pathname === (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).homeDomainActionTransportV1('teams.credentials.list').path) {
                 expect(await new Response(init.body).json()).toMatchObject({ scope: 'custodian', projection: 'broker-permissions' });
                 return Response.json({ resources: [], brokerPermissionSources: offered ? [
-                    ...(failedShare ? [{ id: '18ca7fdb-ed85-4be6-b914-b38fd042eb2b', teamId, source }] : []),
+                    ...(failedShare ? [{ id: failedResourceId, teamId, source }] : []),
                     { id: resourceId, teamId, source },
                 ] : [], nextCursor: null,
                     viewer: { manageCredentials: false, offerOwnCredential: true } });
             }
-            if (url.pathname.includes('18ca7fdb-ed85-4be6-b914-b38fd042eb2b')) {
+            if (url.pathname.includes(failedResourceId)) {
                 return Response.json({ error: 'broker_unavailable' }, { status: 503 });
             }
             if (url.pathname === materialPath && url.searchParams.get('view') === 'broker-permission-preparation') {
@@ -977,10 +978,10 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
         const host = await openTeamCredentialShareRecord(account);
         if (host.mode !== 'e2ee') throw new Error('Expected the App to open its encrypted share record');
         const { executeTeamCredentialShareAction } = await import('@happier-dev/protocol/actions/executor/teamCredentialShare');
-        const record = (everyone: boolean) => executeTeamCredentialShareAction({
+        const record = (everyone: boolean, recordedId = resourceId) => executeTeamCredentialShareAction({
             kind: 'create', openRecord: async () => host, readResource: async () => { throw new Error('Unexpected read'); },
             input: {
-                teamId, resourceId, source, brokerPlacement: null,
+                teamId, resourceId: recordedId, source, brokerPlacement: null,
                 displayName: 'Shared credential',
                 deliveryPolicy: { preferredAllowedModes: ['brokered'] },
                 sessionUsePolicy: 'personal_allowed',
@@ -988,7 +989,7 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
                 requestPolicy: null, usageLimits: [],
                 groupGrants: [], memberGrants: everyone ? [] : [{ teamMembershipId: 'number-one', allowedRoutes: ['brokered'] }],
             },
-            callHome: async () => ({ id: resourceId }),
+            callHome: async () => ({ id: recordedId }),
         });
         expect(await record(false)).toEqual({ id: resourceId });
         const forgedAccountId = 'another-new-recipient';
@@ -1000,6 +1001,7 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
         await host.store.remove(resourceId);
         expect(await record(true)).toEqual({ id: resourceId });
         expect(await record(true)).toEqual({ id: resourceId });
+        expect(await record(true, failedResourceId)).toEqual({ id: failedResourceId });
         failedShare = true;
         awaiting = [expectedRecipient];
         await expect(broker.reconcilePermissions()).rejects.toMatchObject({ errorCode: 'broker_unavailable' });
