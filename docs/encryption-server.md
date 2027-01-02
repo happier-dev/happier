@@ -600,8 +600,21 @@ Check the outstanding rentals and withdrawals before bringing Home back into ser
    key from the supported recovery set.
 
 **Development.** Re-enroll event permissions after a restore to resume their
-follow-ups. For providers that sign a delivery timestamp, the Broker refuses
-events signed before the permission was re-enrolled. GitHub signs no delivery
-timestamp, but a signed push carries the time of that push, so the Broker
-refuses an older push too. For GitHub's other events, a first-seen copy from
-before re-enrollment can still trigger the enrolled follow-up.
+follow-ups. When the Broker can verify a time on a delivery, it refuses the
+delivery if that time is earlier than the new permission.
+
+- Slack and Standard Webhooks sign the delivery time. This includes GitLab
+  webhooks set up with a signing token. Linear signs a timestamp in the body.
+  Resend signs the delivery time for incoming email through Svix. The email
+  sender is checked separately.
+- GitHub signs the body. For pushes, the Broker uses the time in the signed
+  `repository.pushed_at` field when present as a number. Other GitHub deliveries
+  can lack a time the Broker can verify, and Sentry and Bitbucket signatures
+  provide no time for this check. Where the Broker accepts deliveries without a
+  verified time, an older delivery it sees for the first time can still match
+  a new permission.
+- GitLab webhooks set up with a shared token have no signed delivery time. The
+  Home checks the token. A matching push can request approval for a follow-up.
+- Telegram webhooks use a shared token with no signed delivery time. Discord
+  messages arrive over the Gateway without a signed webhook time. WorkOS
+  sign-in and directory requests are outside these webhook permissions.
