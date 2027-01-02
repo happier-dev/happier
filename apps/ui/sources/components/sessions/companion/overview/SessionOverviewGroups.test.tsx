@@ -82,6 +82,9 @@ let queuedRuns: WorkflowRunSummaryV1[] = [];
 let reviewRounds: Readonly<Record<string, ReviewRoundsFixture>> = {};
 const reviewReads: unknown[] = [];
 let reviewStatus = 200;
+const allowedReads: { sessionIds: string[]; allowedActions: { before?: unknown } }[] = [];
+let allowedStatus = 200;
+let allowedTitles: string[] = [];
 let homeHelper: Session | null;
 let returned: Extract<DecryptedArtifact, { isDecrypted: true }> | null;
 let workflowReturns: readonly Extract<DecryptedArtifact, { isDecrypted: true }>[];
@@ -94,6 +97,19 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (homeHelper && url.pathname === `/v2/sessions/${homeHelper.id}`) {
             return Response.json(createPlainSessionByIdResponseFixture(homeHelper));
+        }
+        if (url.pathname === '/v2/sessions/read-batch' && init?.body) {
+            const body = JSON.parse(String(init.body));
+            if (!body.allowedActions) return null;
+            allowedReads.push(body);
+            if (allowedStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: allowedStatus });
+            return Response.json({ results: [], allowedActions: { nextCursor: null, rows: allowedTitles.map((title, index) => ({
+                sessionId: leadId, id: `allowed-${index}`, seq: 40 - index, localId: `allowed-action:${index}`,
+                createdAt: 1_000 - index, updatedAt: 1_000 - index, encryptionMode: 'plain',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: `allowed-${index}`, data: {
+                    type: 'allowed-action', v: 1, actionId: 'session.archive', title, settledAtMs: 1_000 - index, outcome: 'done',
+                } } } },
+            })) } });
         }
         if (url.pathname === '/v1/reviews/list' && init?.body) {
             const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
@@ -148,6 +164,9 @@ beforeEach(() => {
     reviewRounds = {};
     reviewReads.length = 0;
     reviewStatus = 200;
+    allowedReads.length = 0;
+    allowedStatus = 200;
+    allowedTitles = [];
     returned = null;
     workflowReturns = [];
     homeHelper = null;
@@ -283,7 +302,9 @@ describe('Session Overview groups', () => {
             session('working-helper', { thinking: true, thinkingAt: now }),
         ]);
         workerUpdate('failed', 1);
+        storage.getState().applyMessagesLoaded(leadId);
         heldReturn();
+        allowedTitles = ['Delete branch release-2'];
         const surface = buildKeptPagesSurfaceV1({ serverId: runtime.serverId, accountId });
         const layout = WidgetAreaLayoutV1Schema.parse({
             v: 1, surface, name: 'Kept pages', items: [{
@@ -300,7 +321,7 @@ describe('Session Overview groups', () => {
         keptLayout.seed(layout);
         const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
         try {
-            const ids = ['overview-needs-you', 'overview-didnt-work', 'overview-kept', 'overview-came-back', 'overview-in-progress'];
+            const ids = ['overview-needs-you', 'overview-didnt-work', 'overview-kept', 'overview-came-back', 'overview-in-progress', 'overview-done-without-asking'];
             await vi.waitFor(() => expect(testIdsInOrder(screen, ids)).toEqual(ids));
             const failureRow = 'session-work-row:session:failed-helper';
             const olderReturnRow = `overview-came-back:${returnedId}`;
@@ -564,6 +585,44 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(screen.findByTestId('overview-came-back:review:letter:1')).not.toBeNull());
             expect(screen.findByTestId('overview-came-back-failed-action')).toBeNull();
             await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it('asks what was done without asking only once the Overview is shown, and opens the chat there', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        storage.getState().applyMessages(leadId, []);
+        storage.getState().applyMessagesLoaded(leadId);
+        allowedTitles = ['Delete branch release-2', 'Archive a Session'];
+        const frame = (demanded: boolean) => <runtime.Wrapper><Groups demanded={demanded} /></runtime.Wrapper>;
+        const screen = await renderScreen(frame(false));
+        const group = 'overview-done-without-asking';
+        try {
+            await act(flushHookEffects);
+            expect(allowedReads).toEqual([]);
+            await screen.update(frame(true));
+            await vi.waitFor(() => expect(screen.findHostByTestId(group)).not.toBeNull());
+            expect(allowedReads).toHaveLength(1);
+            expect(allowedReads[0]!.sessionIds).toEqual([leadId]);
+            expect(screen.getTextContent()).toContain('Archive a Session');
+            expect(screen.getTextContent()).not.toContain('session.archive');
+            await screen.pressByTestIdAsync('overview-done-without-asking:allowed-1');
+            expect(new URL(router.push.mock.calls.at(-1)![0], 'http://app.test').searchParams.get('jumpSeq')).toBe('at-or-before:39');
+        } finally { await screen.unmount(); }
+    });
+
+    it('offers Retry when what was done without asking could not be read', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        storage.getState().applyMessages(leadId, []);
+        storage.getState().applyMessagesLoaded(leadId);
+        allowedTitles = ['Delete branch release-2'];
+        allowedStatus = 403;
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-done-without-asking-failed-action')).not.toBeNull());
+            allowedStatus = 200;
+            await screen.pressByTestIdAsync('overview-done-without-asking-failed-action');
+            await vi.waitFor(() => expect(screen.findHostByTestId('overview-done-without-asking:allowed-0')).not.toBeNull());
+            expect(screen.findHostByTestId('overview-done-without-asking-failed')).toBeNull();
         } finally { await screen.unmount(); }
     });
 

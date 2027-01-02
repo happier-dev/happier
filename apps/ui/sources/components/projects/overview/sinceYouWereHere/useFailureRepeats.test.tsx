@@ -2,6 +2,7 @@ import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-de
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { act } from 'react-test-renderer';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -47,6 +48,7 @@ let sessionRows: V2SessionRecord[] = [];
 let reviews: Parameters<typeof createReviewListResponseFixture>[0] = [];
 const reviewReads: ReviewListRequestV1[] = [];
 let beforeReviewRead: ((read: ReviewListRequestV1) => Promise<Response | null>) | undefined;
+let allowedRows: unknown[] = [];
 let workspaceRefs: NonNullable<Parameters<typeof applyProjectAccountRowsFixture>[1]>['workspaceRefs'];
 
 await initializeRealAppRuntimeForTests();
@@ -59,6 +61,7 @@ beforeEach(async () => {
     reviews = [];
     reviewReads.length = 0;
     beforeReviewRead = undefined;
+    allowedRows = [];
     workspaceRefs = [];
     previousState = storage.getState();
     previousApplied = getAppliedActiveServerSnapshot();
@@ -81,6 +84,13 @@ beforeEach(async () => {
         if (pathname.endsWith('/run-now')) {
             requests.push([pathname, {}]);
             return json({ run: createAutomationRunFixture({ id: 'again', automationId: 'stock-list' }) });
+        }
+        if (pathname === '/v2/sessions/read-batch') {
+            const body = JSON.parse(String(init?.body));
+            if (body.allowedActions) {
+                requests.push(['allowed-actions', body]);
+                return json({ results: [], allowedActions: { rows: allowedRows, nextCursor: null } });
+            }
         }
         if (pathname === '/v1/reviews/list') {
             const body = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init?.body)));
@@ -208,6 +218,43 @@ describe('Do it now on what didn’t work', () => {
             await page.unmount();
             await hook.unmount();
         }
+    });
+
+    it('names the conversation of what was done without asking, last in the Project', async () => {
+        const { serverId } = storage.getState().profileScope!;
+        const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        workspaceRefs = [workspaceRef];
+        applyProjectAccountRowsFixture(storage, { workspaceRefs });
+        const conversation = createSessionFixture({
+            id: 'spring-sale', serverId, ownerAccountId: 'nora', encryptionMode: 'plain', active: true, activeAt: Date.now(),
+            metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev', name: 'Spring sale' },
+            viewer: createSessionViewerFixture(),
+        });
+        sessionRows = [createPlainSessionByIdResponseFixture(conversation).session];
+        storage.setState({
+            isDataReady: true,
+            sessionListRowsByServerId: { [serverId]: { [conversation.id]: buildSessionListRenderableFromSession(conversation) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [conversation.id] },
+        });
+        allowedRows = [{ sessionId: conversation.id, id: 'done', seq: 7, localId: 'allowed-action:done', createdAt: 1_000, updatedAt: 1_000,
+            encryptionMode: 'plain', content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'done', data: {
+                type: 'allowed-action', v: 1, actionId: 'session.archive', title: 'Archive a Session', settledAtMs: 1_000, outcome: 'partly',
+            } } } } }];
+        const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+        const body = (shown: boolean) => <PluginSurfaceFocusEligibilityProvider active={shown}>
+            <ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const page = await renderScreen(body(false));
+        const asked = () => requests.filter(([kind]) => kind === 'allowed-actions').map(([, request]) => request.sessionIds);
+        try {
+            expect(asked()).toEqual([]);
+            await page.update(body(true));
+            await vi.waitFor(() => expect(page.findHostByTestId('since.doneWithoutAsking:done')).not.toBeNull());
+            expect(asked()).toEqual([[conversation.id]]);
+            expect(page.findHostByTestId('since.doneWithoutAsking:done')?.props.accessibilityLabel).toBe(joinHappierFacts('Archive a Session', 'Partly done', 'Spring sale'));
+            // Something did happen, so nothing above says otherwise.
+            expect(page.getTextContent()).not.toContain(t('sessionCompanion.overview.nothingHappened'));
+        } finally { await page.unmount(); }
     });
 
     it('shows a repeat that still runs after the page was left, and offers no second one for the same trigger', async () => {

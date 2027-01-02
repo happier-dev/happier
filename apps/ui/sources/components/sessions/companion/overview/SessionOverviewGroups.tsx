@@ -13,6 +13,7 @@ import { readReturnedArtifactReference } from '@/components/results/returnedResu
 import { useReturnedItemOpener } from '@/components/results/useReturnedItemOpener';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
+import { useAllowedActions } from '@/components/results/useAllowedActions';
 import { newestCameBack, useSessionReviews, type PlacedReviews } from '@/components/results/useFinishedReviews';
 import { WaitingReviewCard } from '@/components/results/WaitingReviewCard';
 import { KeptPagesGroup } from '@/components/sessions/board/kept/KeptPagesGroup';
@@ -33,6 +34,7 @@ import { t } from '@/text';
 
 import { SessionSummaryApprovals, SessionSummaryAsk, type SessionSummaryDestinationHandlers } from '../summary/SessionSummaryCard';
 import type { SessionSummaryCardModel } from '../summary/sessionSummaryProjection';
+import { AllowedActionsGroup } from './AllowedActionsGroup';
 import { OverviewGroup } from './OverviewGroup';
 import { useSessionOverviewGroups } from './overviewWorkGroups';
 
@@ -52,7 +54,7 @@ type SessionOverviewGroupsProps = Readonly<{
 
 /**
  * What the person comes back for, in one fixed order above their own items: what needs them, what didn't work, what
- * they keep here, what came back, what is in progress. Every group is a view over its owner; an empty one isn't drawn.
+ * they keep here, what came back, what is in progress, what was done without asking. Every group is a view over its owner; an empty one isn't drawn.
  */
 export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(props: SessionOverviewGroupsProps) {
     const { address, testID } = props;
@@ -76,6 +78,8 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
     const approvals = summary.rows.find(row => row.kind === 'approvals')?.count ?? 0;
     const ownAsks = summary.needsYou ? 1 + summary.needsYou.moreCount : 0;
     const reviews = useSessionReviews(address, { enabled: props.demanded, limit: CAME_BACK_ROWS });
+    const allowedScope = React.useMemo(() => ({ kind: 'session' as const, ...address }), [address]);
+    const allowedActions = useAllowedActions(allowedScope, { enabled: props.demanded });
     const waiting = needsYou.length + approvals + ownAsks + reviews.waiting.length;
     const runsUnavailable = work?.managedRuns.refreshFailed;
     // Said only once the Reviews and the runs answered ("idle": this Home has none to ask for): an unread one may hold a question. The
@@ -121,6 +125,7 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
                     ) : null}
                 </OverviewGroup>
             ) : null}
+            <AllowedActionsGroup actions={allowedActions} testID={`${testID}-done-without-asking`} />
         </View>
     );
 });

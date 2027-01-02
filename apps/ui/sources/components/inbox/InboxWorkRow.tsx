@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
 import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { InboxRowControls, useInboxRowSelection } from './InboxRowSelection';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
@@ -29,6 +30,8 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     wrapNoticeCopy?: true;
     /** The row heads a card with a picture under it (a number's notice); `phone` takes the smaller title. */
     cardHead?: HappierWorkSummaryProps['cardHead'];
+    /** The row's press opens and closes what stands under it; a caret at its end shows which. */
+    expanded?: boolean;
     accessibilityLabel?: string; selected?: boolean; onPress: () => void; trailingAccessory?: React.ReactNode;
     /** Actions beneath the row's text, on its text column: a phone row's answer (lab coordination `P4-Ap`). */
     belowAccessory?: React.ReactNode;
@@ -56,7 +59,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     const selection = useInboxRowSelection();
     const selecting = selection.isSelectionMode;
     const onPress = (event?: unknown) => { if (!selection.selectOnPress(event)) props.onPress(); };
-    return <WorkspaceDestinationRow href={props.href ?? null} dragSource={!selecting}><HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
+    return <WorkspaceDestinationRow href={props.href ?? null} dragSource={!selecting}><HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected} expanded={props.expanded}
         checked={selecting ? selection.isSelected : undefined} hostFill={props.hostFill} controlRef={selection.pressableRef}
         onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
         onFocusChange={focused => { if (focused) selection.onFocus(); }}
@@ -68,6 +71,6 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
             mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={(density === 'pane' || props.cardHead) && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.wrapNoticeCopy || (props.narrow && density === 'page') ? 2 : 1}
-            wrapFacts={props.wrapNoticeCopy} cardHead={props.cardHead} theme={theme} host={WORK_HOST} />
+            wrapFacts={props.wrapNoticeCopy} cardHead={props.cardHead} trailingMark={props.expanded === undefined ? undefined : <DisclosureCaret expanded={props.expanded} />} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell></WorkspaceDestinationRow>;
 });

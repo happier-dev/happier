@@ -19,6 +19,7 @@ import { useFailureRepeats } from '@/components/projects/overview/sinceYouWereHe
 import { useProjectSinceYouWereHere, type ProjectSinceYouWereHereRow } from '@/components/projects/overview/sinceYouWereHere/useProjectSinceYouWereHere';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
+import { useAllowedActions } from '@/components/results/useAllowedActions';
 import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useReturnedItemOpener } from '@/components/results/useReturnedItemOpener';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
@@ -27,6 +28,7 @@ import { newestCameBack, useProjectReviews } from '@/components/results/useFinis
 import { WaitingReviewCard } from '@/components/results/WaitingReviewCard';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
+import { AllowedActionsGroup } from '@/components/sessions/companion/overview/AllowedActionsGroup';
 import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
 import { resolveExecutionRunStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
@@ -114,6 +116,8 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             return true;
         },
     })), GROUP_ROWS), [itemOf, navigate, references, reviews.rounds, serverId, shown, testID]);
+    const allowedScope = React.useMemo(() => ({ kind: 'project' as const, serverId, sessionIds }), [serverId, sessionIds]);
+    const allowedActions = useAllowedActions(allowedScope, { enabled: presented });
     const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });
     const waiting = loading || !results.loaded || kept.loading || reviews.loading;
     useWidgetFrameResourceActivity(waiting);
@@ -123,6 +127,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     // A Review counts as soon as the Home names it; its row comes once it is opened. No heading stands alone until then.
     const asks = waitingCount > GROUP_ROWS || needsYou.length + reviews.waiting.length > 0;
     const empty = waitingCount + repeats.rows.length + kept.entries.length + items.length === 0;
+    const nothingDone = allowedActions.entries.length === 0 && !allowedActions.loading && !allowedActions.failed;
     const lastVisit = useLastProjectVisit(scope, presented);
     useWidgetFrameBodyCaption(lastVisit === null ? false : describeVisit(lastVisit, Date.now()));
     const [allFailures, showAllFailures] = React.useState(false);
@@ -148,7 +153,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             ) : waiting || waitingCount > 0 || failedSources.length > 0 || reviews.failed || failures.length > 0 ? null : (
                 // Said only once every source answered, and never above a failure. Earlier answers stay one press away.
                 <OverviewGroup testID={`${testID}.empty`} title={t('sessionCompanion.overview.nothingNeedsYou')} history={history}>
-                    {empty && !failed ? <Text variant="body" style={styles.quiet}>{lastVisit === null ? t('sessionCompanion.overview.nothingHappened')
+                    {empty && !failed && nothingDone ? <Text variant="body" style={styles.quiet}>{lastVisit === null ? t('sessionCompanion.overview.nothingHappened')
                         : t('sessionCompanion.overview.nothingHappenedSince', { when: describeVisit(lastVisit, Date.now()) })}</Text> : null}
                 </OverviewGroup>
             )}
@@ -177,6 +182,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                         action={{ label: t('common.retry'), onPress: () => { if (failedSources.length > 0) retry(); if (results.failed) results.retry(); if (reviews.failed) reviews.retry(); } }} />
                 </View>
             ) : null}
+            <AllowedActionsGroup actions={allowedActions} namesConversation testID={`${testID}.doneWithoutAsking`} />
         </View>
     );
 }

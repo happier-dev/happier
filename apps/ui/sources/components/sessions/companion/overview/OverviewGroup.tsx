@@ -16,6 +16,8 @@ type OverviewGroupWay = Readonly<{ testID: string; label: string; onPress: () =>
 export function OverviewGroup(props: React.PropsWithChildren<Readonly<{
     testID: string;
     title: string;
+    /** Beside the title, for a group whose cards don't show how many there are. */
+    count?: string;
     all?: OverviewGroupWay;
     /** The way to earlier answers, on the first group of an Overview. */
     history?: OverviewGroupWay;
@@ -23,7 +25,7 @@ export function OverviewGroup(props: React.PropsWithChildren<Readonly<{
     const { testID, title } = props;
     const ways = [props.all, props.history].filter(way => way !== undefined);
     return (
-        <WorkSection testID={testID} title={title} count={0} countMode="none"
+        <WorkSection testID={testID} title={title} count={props.count ?? 0} countMode={props.count === undefined ? 'none' : 'quiet'}
             action={ways.length > 0 ? <View style={styles.ways}>{ways.map(way => (
                 <TextLinkButton key={way.testID} testID={way.testID} label={way.label} size="body" onPress={way.onPress} />
             ))}</View> : undefined}>
