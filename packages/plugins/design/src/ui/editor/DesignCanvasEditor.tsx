@@ -842,14 +842,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (!askDraftKey || !requestDraft) return;
     let active = true;
     void readDesignProposalAskDrafts({ key: askDraftKey, request: requestDraft }).then(drafts => {
-      if (!active || askDrafts.current !== undefined || !drafts) return;
-      askDrafts.current = drafts;
-      setRestoredAsks(drafts);
+      if (!active || !drafts) return;
+      const restored = { ...drafts, ...askDrafts.current };
+      askDrafts.current = restored;
+      setRestoredAsks(restored);
     }, () => {});
     return () => { active = false; };
   }, [askDraftKey, requestDraft]);
   useEffect(() => {
-    if (!initialProposalId || !restoredAsks || askDrafts.current !== restoredAsks || designProposalAskText(restoredAsks, initialProposalId)) return;
+    if (!initialProposalId || !restoredAsks || askDrafts.current !== restoredAsks || Object.hasOwn(restoredAsks, initialProposalId)) return;
     // Reopening at a reply can resume an unsent Ask in the same discussion.
     const original = props.proposals?.find(proposal =>
       proposal.ref.discussion.discussionId === initialDiscussionId && designProposalAskText(restoredAsks, proposal.id));
@@ -858,11 +859,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const changeAskDraft = (proposalId: string, text: string, submitted?: string) => {
     const currentText = designProposalAskText(askDrafts.current, proposalId);
     if (submitted !== undefined && submitted !== currentText) return false;
-    if (text === currentText) return true;
-    const drafts = { ...askDrafts.current };
-    if (text) drafts[proposalId] = text;
-    else delete drafts[proposalId];
-    askDrafts.current = drafts;
+    if (text === askDrafts.current?.[proposalId]) return true;
+    // Keep an explicit clear in memory so an in-flight read cannot restore those words.
+    askDrafts.current = { ...askDrafts.current, [proposalId]: text };
     if (askDraftKey && requestDraft) {
       void writeDesignProposalAskDraft({ key: askDraftKey, request: requestDraft }, proposalId, text).catch(() => {
         onEditError?.(say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'));

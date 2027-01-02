@@ -1485,6 +1485,137 @@ it.each(['send the original Ask', 'cancel in the original proposal', 'cancel in 
 });
 
 
+it.each(['edit', 'clear'] as const)('restores a sibling approval when the current proposal has a local %s', async edit => {
+    const home = await createDesignMixFixture({
+        proposalSessionId: session.sessionId, requireHandoffApproval: 'child',
+        sessionSendReceipt: { status: 'accepted', localId: 'approved-sibling-ask' },
+        proposalReplySource: () => ({ sourceSessionId: session.sessionId, sourceInputId: 'approved-sibling-ask' }),
+    });
+    onTestFinished(home.dispose);
+    async function propose(text: string) {
+        const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change(text), target: target() } as Invocation) as {
+            firstMessage: { messageRef: ProposalRef };
+        };
+        return result.firstMessage.messageRef;
+    }
+    const editedParent = await propose('Edited proposal');
+    const pendingParent = await propose('Pending proposal');
+    expect(editedParent).not.toEqual(pendingParent);
+
+    const restore = Promise.withResolvers<void>();
+    let decision = Promise.withResolvers<void>();
+    onTestFinished(() => { restore.resolve(); decision.resolve(); });
+    const waitForHandoffApproval = vi.fn(async (receipt: { artifactId: string; actionId: string }) => {
+        await decision.promise;
+        return home.readHandoffApproval(receipt.artifactId);
+    });
+    const storedDrafts = deviceDraftHost();
+    const executeAction = homeActions(home);
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    let notify!: (event: MountedAction) => void;
+
+    async function open(initialProposalRef: ProposalRef, holdRestore = false) {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction, opened: { artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef, refinement: true, waitForHandoffApproval,
+            reopen: async () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
+            onImplement: async (saved, frameId) => {
+                await home.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+                    sessionId: session.sessionId, variants: [], idempotencyKey: 'implement-the-accepted-adjustment',
+                    destination: { ref: { serverId: ref.serverId, artifactId: saved.artifactId }, revision: saved.revision,
+                        frameId, frameRevision: saved.work.frames[frameId]!.frameRevision },
+                });
+            },
+            hostApi: { openSideChat: vi.fn(async () => {}), publishCurrentUiContext: publish,
+                async deviceState(request) {
+                    const snapshot = await storedDrafts(request);
+                    if (holdRestore && request.operation === 'read' && request.key.endsWith(':proposalAsk')) {
+                        holdRestore = false;
+                        await restore.promise;
+                    }
+                    return snapshot;
+                },
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+        return view;
+    }
+
+    const field = (page: Awaited<ReturnType<typeof open>>) => page.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+    async function typeAsk(page: Awaited<ReturnType<typeof open>>, text: string) {
+        if (!field(page)) await page.press('Ask for another change');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(page), text);
+            field(page)!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
+
+    const original = await open(editedParent);
+    await typeAsk(original, 'Old words on the edited proposal.');
+    await original.close();
+    const pending = await open(pendingParent);
+    const requested = 'Saved words on the pending proposal.';
+    await pending.askAgain(requested);
+    expect(waitForHandoffApproval).toHaveBeenCalledOnce();
+    await pending.close();
+
+    const reopened = await open(editedParent, true);
+    expect(reopened.review()).toContain('Why Edited proposal');
+    await typeAsk(reopened, 'New words for this proposal.');
+    if (edit === 'clear') await typeAsk(reopened, '');
+    await act(async () => restore.resolve());
+    expect(field(reopened)?.value).toBe(edit === 'edit' ? 'New words for this proposal.' : '');
+    await reopened.press('Agent proposed a change · Review');
+    expect(reopened.review()).toContain('Why Pending proposal');
+    expect(waitForHandoffApproval).toHaveBeenCalledTimes(2);
+    expect(waitForHandoffApproval.mock.calls[1]?.[0]).toEqual(waitForHandoffApproval.mock.calls[0]?.[0]);
+    expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
+
+    await act(async () => {
+        expect(await home.decideHandoff('reject')).toMatchObject({ ok: true, result: { status: 'rejected' } });
+        decision.resolve();
+    });
+    expect(reopened.review()).toContain('Approval was declined.');
+    expect(home.sends).toHaveLength(0);
+    if (!field(reopened)) await reopened.press('Ask for another change');
+    expect(field(reopened)?.value).toBe(requested);
+    decision = Promise.withResolvers<void>();
+    await typeAsk(reopened, 'Shorten the pending proposal.');
+    await reopened.press('Send');
+    await act(async () => {
+        expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+        decision.resolve();
+    });
+    expect(home.sends.map(({ input }) => input.text)).toEqual(['Shorten the pending proposal.']);
+    const command = publish.mock.lastCall?.[0]?.commands?.find(entry =>
+        entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+    if (command?.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+    expect(command.input).toMatchObject({ parentMessageRef: pendingParent });
+    const adjustment = { ...(command.input as Record<string, JsonValue>), ...change('Shorter proposal') } as Invocation;
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue,
+        result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment) as JsonValue }));
+    expect(reopened.review()).toContain('Why Shorter proposal');
+    await reopened.press('Accept');
+    const accepted = home.revisions.get(ref.artifactId)!;
+    expect(accepted.bodyVersion).toBe(revision.bodyVersion + 1);
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter proposal' });
+
+    await reopened.press('Build this');
+    await act(async () => {
+        expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+    });
+    expect(home.sends).toHaveLength(2);
+    const [badge] = (await home.resolveAttachment(home.sends[1]!.input.attachments![0]!)).attachments;
+    expect(JSON.parse(badge!.context!)).toMatchObject({ destination: { ref, revision: accepted },
+        bundle: { destination: { frame: { layerTree: home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree } } } });
+
+    await reopened.close();
+    const restored = await open(editedParent);
+    if (!field(restored)) await restored.press('Ask for another change');
+    expect(field(restored)?.value).toBe(edit === 'edit' ? 'New words for this proposal.' : '');
+});
+
 it.each([['First', 'Second', 'the Ask'], ['Second', 'First', 'the Ask'], ['First', 'Second', 'more words in its Side Chat']] as const)(
     'follows the newest Ask when replies arrive in the order %s, %s, the second after %s', async (firstReply, secondReply, after) => {
         const inputIds = { First: 'first-input', Second: 'second-input' };
