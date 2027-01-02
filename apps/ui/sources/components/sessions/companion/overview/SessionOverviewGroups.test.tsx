@@ -676,6 +676,25 @@ describe('Session Overview groups', () => {
             } finally { await screen.unmount(); }
         });
 
+        it.each([
+            { ends: 'stopped', slow: 'cancelled' as const, says: 'reviewWalkthrough.detail.glanceNoFindings' as const, by: 'Codex' },
+            { ends: 'failed', slow: 'failed' as const, says: 'reviewWalkthrough.collection.stateFailed' as const, by: 'Claude' },
+            { ends: 'stopped and a third one failed', slow: 'cancelled' as const, third: 'failed' as const, says: 'reviewWalkthrough.collection.stateFailed' as const, by: 'OpenCode' },
+        ])('names one outcome when an earlier Review is $ends after a later one finished', async ({ slow, third, says, by }) => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            reviewRounds = {
+                slow: [{ state: slow, finishedAt: 12, startedAt: 5, subject, reviewers: ['claude'] }],
+                quick: [{ state: 'completed', finishedAt: 9, startedAt: 6, subject, hasFinding: false, reviewers: ['codex'] }],
+                ...(third && { third: [{ state: third, finishedAt: 10, startedAt: 4, subject, reviewers: ['opencode'] }] }),
+            };
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(document(screen)).toContain(`${t(says)}\u00a0·\u00a0${by}`));
+                for (const other of ['Claude', 'Codex', 'OpenCode']) if (other !== by) expect(document(screen)).not.toContain(other);
+            } finally { await screen.unmount(); }
+        });
+
         it.each([{ names: 'no conversation', facts: { sourceSessionId: null } }, { names: 'this conversation', facts: {} }])(
             'asks the person once under Needs you when its Review names $names', async ({ facts }) => {
                 storage.getState().applySessions([session(leadId)]);

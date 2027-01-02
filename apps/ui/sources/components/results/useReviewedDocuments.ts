@@ -125,19 +125,23 @@ export function useReviewedDocuments({ scope, documents, enabled, beside = NO_AD
     // No Review of a document is older than the document.
     const ofDocuments = useReviewsUntil(DOCUMENTS, scope, enabled && documents.size > 0, items => lastReviewChange(items) < oldestDocument);
     const { reviewed, running } = React.useMemo(() => {
-        const newest = new Map<string, DocumentRound>();
-        const running = new Map<string, DocumentRound>();
-        for (const row of ofDocuments.items ?? NO_ROWS) {
-            // Of one Review the last round on the returned edition counts; of several Reviews the one that moved last.
+        const reads = (ofDocuments.items ?? NO_ROWS).flatMap((row): DocumentRound[] => {
+            // Of one Review the last round on the returned edition counts.
             const round = row.rounds?.reduce<OpenedRound | null>((last, round) => round.subject && documents.get(round.subject.artifactId)?.returnedVersion === round.subject.bodyVersion
                 && (last === null || round.ordinal > last.ordinal) ? round : last, null);
-            if (!round?.subject) continue;
-            const { artifactId, bodyVersion } = round.subject;
-            const at = round.finishedAt ?? round.startedAt;
-            const read = { row, round, bodyVersion, at, reviewAddress: { reviewId: row.reviewId, roundOrdinal: round.ordinal } };
-            for (const last of round.state === 'running' ? [newest, running] : [newest]) {
+            return round?.subject ? [{ row, round, bodyVersion: round.subject.bodyVersion, at: round.finishedAt ?? round.startedAt,
+                reviewAddress: { reviewId: row.reviewId, roundOrdinal: round.ordinal } }] : [];
+        });
+        const finished = new Set(reads.flatMap(({ round }) => isFinished(round) ? [round.subject!.artifactId] : []));
+        const newest = new Map<string, DocumentRound>();
+        const running = new Map<string, DocumentRound>();
+        for (const read of reads) {
+            const { artifactId } = read.round.subject!;
+            // Of several Reviews the one that moved last counts, but one that somebody stopped doesn't hide what another one found.
+            if (read.round.state === 'cancelled' && finished.has(artifactId)) continue;
+            for (const last of read.round.state === 'running' ? [newest, running] : [newest]) {
                 const before = last.get(artifactId);
-                if (!before || before.at < at) last.set(artifactId, read);
+                if (!before || before.at < read.at) last.set(artifactId, read);
             }
         }
         return { reviewed: newest, running };
