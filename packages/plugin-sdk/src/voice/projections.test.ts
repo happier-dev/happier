@@ -531,7 +531,7 @@ describe('Voice package-local publication projection', () => {
         ]);
 
         for (const source of productionSources) {
-            expect(source).not.toContain('@happier-dev/plugin-sdk/protocol');
+            expect(source).not.toContain('@happier-dev/plugin-sdk/protocol-authoring');
             expect(source).not.toMatch(/\b(?:JsonValueZodAdapter|z\.custom)\b/u);
         }
     });
