@@ -371,7 +371,7 @@ export type CliActionDepsParams = Readonly<{
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
   /** Another person's Restricted Session reads itself with its own scoped proof; undefined for every other Session. */
   readRestrictedSessionDetail?: (signal?: AbortSignal) => Promise<Pick<
-    import('@/session/transport/http/sessionsHttp').RawSessionRecord, 'id' | 'botPausedAt'
+    import('@/session/transport/http/sessionsHttp').RawSessionRecord, 'id' | 'botPausedAt' | 'origin' | 'manager' | 'projectKey'
   > | null> | undefined;
   enterCurrentSessionPlan?: (modeId: string) => Promise<unknown>;
   getCurrentSessionProjectKey?: () => string | null | undefined;

@@ -120,15 +120,18 @@ export function createCliMetadataActionDeps(
           return await callSessionActionRpc(transport, 'session.update.post', request, context);
         });
       }
-      const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
-      const read = async () => fetchSessionById({
-        reason: 'session-action',
-        token: params.token, sessionId: params.sessionId,
-        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
-        ...(context.signal ? { signal: context.signal } : {}),
-        resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.update.post', request),
-      });
-      const current = params.serverHttpBaseUrl ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : await read();
+      const read = async () => {
+        const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
+        return fetchSessionById({
+          reason: 'session-action',
+          token: params.token, sessionId: params.sessionId,
+          serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
+          ...(context.signal ? { signal: context.signal } : {}),
+          resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.update.post', request),
+        });
+      };
+      const current = await (params.readRestrictedSessionDetail?.(context.signal)
+        ?? (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read()));
       if (!current) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       if (current.origin?.kind === 'run_step' && !isFeatureProgress) return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
       if (!workerDeliverablesBelongToSessionV1(input.deliverables, params.sessionId)) {

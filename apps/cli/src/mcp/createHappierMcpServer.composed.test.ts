@@ -2513,6 +2513,69 @@ describe('createHappierMcpServer real host admission', () => {
     }
   });
 
+  it('posts the Restricted Session report using its bound detail read', async () => withTempDir('restricted-report-', async directory => {
+    const sessionId = 'c111111111111111111111121';
+    const token = 'guest-session-token';
+    const proof = { 'x-session-detail-proof': 'signed-for-this-session' };
+    const committed: unknown[] = [];
+    const file = { kind: 'workspace_file', sessionId, path: 'report.md' } as const;
+    await writeFile(join(directory, file.path), '# Finished result\n');
+    vi.spyOn(daemonControlClient, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+    const home = fastify();
+    home.get(`/v2/sessions/${sessionId}`, async (request, reply) => {
+      if (request.headers.authorization !== `Bearer ${token}`
+        || request.headers['x-session-detail-proof'] !== proof['x-session-detail-proof']) {
+        return reply.code(401).send({ error: 'invalid_token' });
+      }
+      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null,
+        manager: { sessionId: 'c111111111111111111111122' } }), accessKey: { machineEnvelope: null } };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
+    const session = hostClient(sessionId, {
+      getPermissionMode: () => 'read-only',
+      getMetadataSnapshot: () => createTestMetadata({ path: directory, machineId: 'report-machine' }),
+      getCurrentSessionLocation: () => ({ path: directory, machineId: 'report-machine' }),
+      hasOwnerMetadataAuthority: () => false,
+      readRestrictedSessionDetail: (signal?: AbortSignal) => fetchSessionById({
+        token, sessionId, sessionDetailProof: proof, reason: 'session-action', signal,
+      }),
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } }, capabilities: {} }) }),
+      enqueueSessionEventCommitted: async event => {
+        committed.push(event);
+        return { persisted: true, delivered: true, localId: 'restricted-report' };
+      },
+    });
+    const runtime = createHappierMcpServer(session, {
+      authorityScope: 'session', sessionCredentials: { token, encryption: null },
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
+    });
+    try {
+      const result = await runtime.executeTool({ toolName: 'action_execute', args: {
+        actionId: SESSION_UPDATE_POST_ACTION_ID_V1, input: { summary: 'Finished the delegated task' },
+      }, toolCallId: 'restricted-report' });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: true, result: { sessionId, localId: 'restricted-report', persisted: true },
+      });
+      expect(committed).toEqual([{ type: 'worker-report', summary: 'Finished the delegated task' }]);
+      const reportWithFile = await runtime.executeTool({ toolName: 'action_execute', args: {
+        actionId: SESSION_UPDATE_POST_ACTION_ID_V1,
+        input: { summary: 'Finished the report with a file', deliverables: [file] },
+      }, toolCallId: 'restricted-report-with-file' });
+      expect(reportWithFile, JSON.stringify(reportWithFile)).toMatchObject({
+        ok: true, result: { sessionId, persisted: true, filesNotKept: [{ path: file.path, code: 'not_authenticated' }] },
+      });
+      expect(committed[1]).toEqual({
+        type: 'worker-report', summary: 'Finished the report with a file',
+        deliverables: [{ ...file, notKept: { code: 'not_authenticated' } }],
+      });
+    } finally {
+      restoreHttp();
+      await runtime.mcp.close();
+      await home.close();
+    }
+  }));
+
   it.each(['colleague', 'owner'] as const)('commits the workspace file returned for the %s through MCP', sender =>
     withCodexEngine(async engine => {
       const home = await createProtectedFirstInputHomeHarness({ artifactPublication: true });
