@@ -746,12 +746,14 @@ else {
       name: 'Native review with workspace writes', workspaceWrites: 'allow' } });
     return roleId;
   }
-  async function stopNativeRound(firstRunId: string, audit: string, isWaiting: (args: string[]) => boolean) {
+  async function stopNativeRound(previousRunId: string, audit: string, isWaiting: (args: string[]) => boolean) {
     await writeFile(nativeHoldPath, 'hold native process until Stop');
     const previousLines = (await readFile(audit, 'utf8')).trim().split('\n').length;
     const next = ReviewNativeNewRoundResultV1Schema.parse(await act(REVIEW_NEW_ROUND_ACTION_ID_V1, {
-      runId: firstRunId, target: { kind: 'detached' },
+      runId: previousRunId, target: { kind: 'detached' },
     }));
+    expect(next.runId).not.toBe(previousRunId);
+    expect(next.reviewRound.roundOrdinal).toBe(3);
     await waitFor(async () => (await readFile(audit, 'utf8')).trim().split('\n').slice(previousLines)
       .some(line => isWaiting((JSON.parse(line) as { args: string[] }).args)),
     { failFast: true, context: 'New round reaches held native process before Stop' });
@@ -811,7 +813,7 @@ else {
       expect(new Set(attempt.map(command => command.dataRoot))).toEqual(new Set([attempt[0]?.dataRoot]));
     }
     expect(commands[3]?.dataRoot).not.toBe(commands[0]?.dataRoot);
-    await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'process');
+    await stopNativeRound(result.run.runId, deepSecAuditPath, args => args[0] === 'process');
   });
   it('G1 refuses a second edit to the same tracked CodeRabbit file at unchanged HEAD', async () => {
     const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
@@ -964,7 +966,7 @@ else {
     expect(commands).toHaveLength(4);
     expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ cwd: machine.workspaceDir,
       args: ['review', '--agent', '--dir', machine.workspaceDir, '--uncommitted', '--include-untracked'] })]));
-    const stopped = await stopNativeRound(firstRunId, codeRabbitAuditPath, args => args[0] === 'review');
+    const stopped = await stopNativeRound(next.runId, codeRabbitAuditPath, args => args[0] === 'review');
     expect(stopped.reviewRound).toEqual({ reviewId, roundOrdinal: 3 });
     expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId })).review)
       .toMatchObject({ reviewId, sourceKind: 'direct', state: 'cancelled', currentRoundOrdinal: 3,
@@ -1113,7 +1115,7 @@ else {
     expect(commands.filter(command => command.args[0] === 'review')).toHaveLength(2);
     expect(new Set(commands.map(command => command.state)).size).toBe(1);
     expect(commands[0]?.state.startsWith(machine.workspaceDir)).toBe(false);
-    await stopNativeRound(firstRunId, sliceAuditPath, args => args[0] === 'review');
+    await stopNativeRound(result.run.runId, sliceAuditPath, args => args[0] === 'review');
   });
   it('F4 native roborev with an explicitly write-enabled Role preserves a failed member and substantive evidence through public Actions, New round and Stop', async () => {
     const panelRecord = structuredClone(panelNativeReview);
@@ -1163,7 +1165,7 @@ else {
       expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId })).review)
         .toMatchObject({ state: 'partial', currentRoundOrdinal: round, counts: { total: 1 } });
     }
-    await stopNativeRound(firstRunId, panelAuditPath, args => args[0] === 'job' && args[1] === 'wait');
+    await stopNativeRound(result.run.runId, panelAuditPath, args => args[0] === 'job' && args[1] === 'wait');
     // Stop publishes terminal truth before native cleanup drains. Observe the
     // cleanup boundary before asserting it or tearing down the fixture daemon.
     await waitFor(async () => {
