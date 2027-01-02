@@ -17,6 +17,7 @@ it('preserves a joined emoji when a log message wraps', async () => {
       const messageBuffer = new MessageBuffer();
       messageBuffer.addMessage('a'.repeat(69) + '👩‍💻' + 'b'.repeat(24) + 'END');
       await render(React.createElement(AgentLogShell, { messageBuffer, title: 'Log' }), {
+        interactive: true,
         exitOnCtrlC: false,
       }).waitUntilExit();
     `,
