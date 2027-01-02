@@ -28568,7 +28568,7 @@ const pl = completeWorkspaceSyncTranslation({
         ownFolderOnly: "Z dostępem do używania możesz synchronizować tylko do nowego folderu we własnej przestrzeni na tej maszynie. Wybierz tam folder lub poproś właściciela o dostęp do zarządzania.",
         manageRequired: "Potrzebujesz dostępu do zarządzania obiema maszynami. Poproś o niego właściciela tam, gdzie go brakuje.",
         projectWorkspaceChanged: "Ten folder należy do innego projektu. Wybierz nowy folder lub użyj projektu, do którego już należy.",
-        requesterLinkUnavailable: "Aby zabrać kopię, najpierw otwórz projekt na własnym komputerze. Możesz też przekazać sesję bez kopii.",
+        requesterLinkUnavailable: "Aby zabrać kopię, najpierw otwórz projekt na własnym komputerze. Możesz też kontynuować bez kopii.",
         topologyInvalid: "Te foldery są już połączone w inny sposób i nie można ich synchronizować. Skopiuj pliki jeden raz albo wybierz folder, z którego pochodzą.",
         seedFromSharedMachineRefused: "Serwer odmówił skopiowania obszaru roboczego przy użyciu komputera innej osoby.",
         dependenciesUnavailable: "Nie udało się sprawdzić na drugim komputerze, czy jakaś praca korzysta z tej kopii. Spróbuj ponownie lub zapytaj właściciela tego komputera.",

@@ -3,8 +3,10 @@ import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/ap
 import { ApprovalRequestV2StatusSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isRequesterAppSecondOpinionV1, isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1,
+    SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
+import { SessionSpawnNewResultV1AnswerSchema, projectSessionSpawnedEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -63,6 +65,13 @@ export function resolveNativePermissionAnswer(permission: ToolCall['permission']
     return { label: presentNativePermissionChoiceLabels(choices)[index]!, refused: isRefusingPermissionChoice(choice) };
 }
 
+/** A new Session was asked for and nobody confirmed that it exists. One the computer accepted is under way. */
+export function isSessionStartUnconfirmed(actionId: string, result: unknown): boolean {
+    if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return false;
+    const start = SessionSpawnNewResultV1AnswerSchema.safeParse(result);
+    return start.success && start.data.type === 'pending' && projectSessionSpawnedEffectV1(start.data) === 'unknown';
+}
+
 /**
  * The status a request reads as: an executed receipt whose Action refused its effect is Failed,
  * and a confidential entry reads as what became of the entry. The detail page and the retained tab
@@ -78,6 +87,7 @@ export function resolveApprovalDisplayStatus(
         const withdrawal = SessionPendingWithdrawResultV1Schema.safeParse(request.execution.result);
         if (withdrawal.success && withdrawal.data.outcome === 'delivery_unknown') return 'outcome_unknown';
     }
+    if (request.execution?.ok && isSessionStartUnconfirmed(request.actionId, request.execution.result)) return 'outcome_unknown';
     const fill = readConfidentialFillSettlement(request);
     if (fill && fill.status !== 'filled') {
         return fill.status === 'refused' ? 'not_entered' : fill.status === 'unknown' ? 'outcome_unknown' : 'canceled';

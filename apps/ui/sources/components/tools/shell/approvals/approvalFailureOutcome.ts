@@ -8,6 +8,7 @@ import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/a
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DaemonLocalServiceLauncherStartResponseV1Schema,
     type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -39,6 +40,7 @@ import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domain
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { resolveWorkspaceSyncErrorTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailableMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
@@ -431,6 +433,14 @@ function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExe
     return cause && `${cause} ${t('approvals.askAgentToRequestAgain')}`;
 }
 
+/** A new Session whose project files could not be copied first: the copy's own sentence for its typed refusal. */
+function readSessionStartCopyRefusal(approval: ApprovalRequest, failure: ActionExecuteFailure): string | null {
+    if (!isSessionSpawnNewActionIdV1(approval.actionId)) return null;
+    const key = resolveWorkspaceSyncErrorTranslationKey(failure.failureCause?.errorCode)
+        ?? resolveWorkspaceSyncErrorTranslationKey(failure.errorCode);
+    return key && t(key);
+}
+
 /**
  * What a settled approval whose effect failed says to a person: a plain headline for the outcome, a readable
  * reason when the failure has one, and the executor's own words and code for the Details disclosure.
@@ -474,7 +484,7 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
                 : machineShareReason ?? readSecondOpinionRecovery(approval, failure, machineName)
-                    ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
+                    ?? readSessionStartCopyRefusal(approval, failure) ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,
         code: presented.code,
         technicalDetails,

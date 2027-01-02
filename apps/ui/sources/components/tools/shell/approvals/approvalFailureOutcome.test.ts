@@ -653,6 +653,31 @@ function settledConfidentialFill(result: unknown) {
         execution: { executedAtMs: 3, effectAttempted: true, ok: true, result } });
 }
 
+describe('approved Session start', () => {
+    const settled = (execution: Record<string, unknown>) => ApprovalRequestV1Schema.parse({ v: 1,
+        status: execution.ok ? 'executed' : 'failed', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        actionId: 'session.spawn_new', actionArgs: {}, summary: 'Create a Session',
+        decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ...execution } });
+
+    it('does not read as run while nobody confirmed the new Session', () => {
+        const status = (outcome: string) => resolveApprovalDisplayStatus(settled({ ok: true,
+            result: { type: 'pending', retryWithSameCreationKey: true, outcome } }));
+        expect(status('unknown')).toBe('outcome_unknown');
+        expect(status('accepted')).toBe('executed');
+    });
+
+    it.each(['as its code', 'as its cause'])('says why the project files could not be copied, recorded %s', (recorded) => {
+        const code = 'workspace_sync_requester_link_unavailable';
+        const errorCode = recorded === 'as its code' ? code : 'target_unavailable';
+        const outcome = presentApprovalFailureOutcome(settled({ ok: false, errorCode, error: errorCode }), { ok: false,
+            errorCode, error: errorCode, effectAttempted: false, failureCause: { phase: 'workspace_sync.relationship_owner.select',
+                errorClass: 'Error', errorCode: code, httpStatus: null } });
+        expect(outcome.reason).toBe(t('workspaceSync.error.requesterLinkUnavailable'));
+        expect(outcome.technicalDetails.map(line => line.value)).toContain(code);
+    });
+});
+
 describe('runtime refusal outcome', () => {
     it('shows the withdrawn API token recovery for a stale Ask', () => {
         expect(presentRecordedApprovalFailure({ errorCode: 'approval_stale', error: 'approval_stale',

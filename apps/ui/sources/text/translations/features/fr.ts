@@ -28617,7 +28617,7 @@ const fr = completeWorkspaceSyncTranslation({
         ownFolderOnly: "Avec un accès Utilisation, vous ne pouvez synchroniser que dans un nouveau dossier de votre propre espace sur cette machine. Choisissez-y un dossier ou demandez au propriétaire un accès Gestion.",
         manageRequired: "Un accès Gestion aux deux machines est nécessaire. Demandez-le au propriétaire là où il manque.",
         projectWorkspaceChanged: "Ce dossier appartient à un autre projet. Choisissez un nouveau dossier ou utilisez le projet auquel il appartient déjà.",
-        requesterLinkUnavailable: "Pour emporter une copie, ouvrez d’abord le projet sur votre propre machine. Ou transférez sans copie.",
+        requesterLinkUnavailable: "Pour emporter une copie, ouvrez d’abord le projet sur votre propre machine. Ou continuez sans copie.",
         topologyInvalid: "Ces dossiers sont déjà liés autrement et ne peuvent pas rester synchronisés. Copiez les fichiers une fois ou choisissez le dossier d’où ils viennent.",
         seedFromSharedMachineRefused: "Le serveur a refusé de copier l’espace de travail en utilisant la machine de quelqu’un d’autre.",
         dependenciesUnavailable: "L’autre machine n’a pas pu être vérifiée pour du travail qui utilise cette copie. Réessayez, ou demandez au propriétaire de cette machine.",

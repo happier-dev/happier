@@ -45,6 +45,18 @@ describe('readApprovalResultReceipt', () => {
     expect(text).toBe([t('approvals.status.failed'), action].join(' · '));
   });
 
+  it('never reads a Session start nobody confirmed as approved, and says why', () => {
+    const start = (result: Record<string, unknown>) => readApprovalResultReceiptText(receipt({
+      actionId: 'session.spawn_new', status: 'executed', execution: { executedAtMs: 2, ok: true, result },
+    }), presentAutomaticCheckReason, undefined);
+    const title = resolveActionTitle('session.spawn_new', null);
+    expect(start({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }))
+      .toBe([t('automations.detail.runMeta.dispatchState.outcomeUnknown'), title, t('newSession.launchStillPendingBody')].join(' · '));
+    // A start the computer accepted is under way.
+    expect(start({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }))
+      .toBe(t('message.approvalResult', { action: title }));
+  });
+
   it('says why a check declined an Action in words, never as a code', () => {
     const declined = (message: string) => readApprovalResultReceiptText(receipt({
       status: 'rejected',

@@ -28479,7 +28479,7 @@ const es = completeWorkspaceSyncTranslation({
         ownFolderOnly: "Con acceso de uso, solo puedes sincronizar en una carpeta nueva de tu propio espacio en esa máquina. Elige una carpeta allí o pide al propietario acceso de gestión.",
         manageRequired: "Necesitas acceso de gestión a las dos máquinas. Pídelo al propietario donde falte.",
         projectWorkspaceChanged: "Esa carpeta pertenece a otro proyecto. Elige una carpeta nueva o usa el proyecto al que ya pertenece.",
-        requesterLinkUnavailable: "Para llevar una copia, abre primero el proyecto en tu propia máquina. O traspasa sin copia.",
+        requesterLinkUnavailable: "Para llevar una copia, abre primero el proyecto en tu propia máquina. O continúa sin copia.",
         topologyInvalid: "Estas carpetas ya están enlazadas de otra forma y no se pueden mantener sincronizadas. Copia los archivos una vez o elige la carpeta de la que proceden.",
         seedFromSharedMachineRefused: "El servidor se negó a copiar el espacio de trabajo usando la máquina de otra persona.",
         dependenciesUnavailable: "No se pudo comprobar en la otra máquina si hay trabajo que use esta copia. Vuelve a intentarlo o pregunta al propietario de esa máquina.",

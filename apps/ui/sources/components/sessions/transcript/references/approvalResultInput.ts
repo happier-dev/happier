@@ -1,7 +1,7 @@
 import { readHostApprovalResultArtifactId } from '@happier-dev/session-core/messages';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalExecutionV2Schema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
-import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, isSessionStartUnconfirmed } from '@/components/approvals/approvalStatusLabel';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
 
@@ -39,7 +39,10 @@ export function readApprovalResultReceipt(
     return { artifactId, status, text: [formatApprovalStatusLabel('failed'), action].join(' · ') };
   }
   if (status === 'approved' || status === 'executed') {
-    return { artifactId, status, text: t('message.approvalResult', { action }),
+    const unconfirmed = execution.success && execution.data.ok && isSessionStartUnconfirmed(actionId, execution.data.result);
+    return { artifactId, status, text: unconfirmed
+      ? [formatApprovalStatusLabel('outcome_unknown'), action, t('newSession.launchStillPendingBody')].join(' · ')
+      : t('message.approvalResult', { action }),
       actionResult: actionId && execution.success && execution.data.ok && execution.data.result !== undefined
         ? { actionId, result: execution.data.result } : null };
   }
