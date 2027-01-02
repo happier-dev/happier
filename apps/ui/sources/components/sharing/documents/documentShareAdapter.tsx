@@ -14,6 +14,7 @@ import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import type { LinkedDocumentOffer } from './useLinkedDocumentShareOffer';
+import type { ChartShareOffer } from './useChartShareParts';
 import type { DocumentShareIssue } from './useDocumentShareController';
 import { documentLevel, documentShareOffersOnlyView } from './documentShareLevels';
 
@@ -66,6 +67,32 @@ function renderDocumentShareFailureDetails(issue: DocumentShareIssue, testID: st
         lines={presentActionExecutionFailure(issue.actionFailure, undefined, { detailsAudience: 'recipient' }).technicalDetails} /> : null;
 }
 
+/** The chart's own rows: what its people still need with the one button that gives it, and what stays shared without the chart. */
+function chartShareOptions(offer: ChartShareOffer, idPrefix: string): readonly SelectionListOption[] {
+    const { line, retryCheck } = offer;
+    const id = `${idPrefix}document-share-chart-parts`;
+    const action = (label: string, testID: string, onPress: () => void, disabled = false) => ({ rightAccessoryOutsidePressable: true,
+        rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={label} testID={testID} endsRow
+            disabled={disabled} onPress={onPress} /> });
+    const detailed = line?.issues.filter(issue => issue.actionFailure) ?? [];
+    const subtitle = line ? [...line.issues.map(issue => issue.message), ...line.details].join('\n') : '';
+    return [
+        ...(line ? [{
+            id: 'chart-parts', testID: id, label: line.label, labelLines: 0,
+            ...(subtitle ? { subtitle, subtitleLines: 0 } : {}),
+            ...(detailed.length ? { expandedContent: <>{detailed.map(issue => <React.Fragment key={issue.message}>
+                {renderDocumentShareFailureDetails(issue, `${id}-failure-details`)}</React.Fragment>)}</>,
+                expandedContentVisibility: 'always' as const, expandedContentInset: 'text' as const } : {}),
+            ...(line.action?.sharing ? { loading: true } : {}),
+            ...(line.action ? action(line.action.label, `${id}-share`, line.action.run, line.action.sharing) : {}),
+        }] : []),
+        ...offer.stays.map(part => ({ id: `chart-stays-${part.part}`, testID: `${id}-stays:${part.part}`, label: part.label, labelLines: 0,
+            ...action(part.openLabel, `${id}-open:${part.part}`, part.open) })),
+        ...(retryCheck ? [{ id: 'chart-parts-failed', testID: `${id}-failed`, label: t('shareSheet.documents.chartParts.checkFailed'), labelLines: 0,
+            ...action(t('common.retry'), `${id}-retry`, retryCheck) }] : []),
+    ];
+}
+
 /**
  * The documents meaning of the one share sheet, over the Artifact grants of every ordinary kind:
  * "Can view" (documents, boards) or "Can use" (everything that runs) / "Can edit" / "Admin", the
@@ -83,6 +110,8 @@ export function createDocumentShareAdapter(input: Readonly<{
     privateChoices?: readonly DocumentPrivateChoice[];
     /** What belongs with the shared document, offered to its newly added recipients. */
     linkedDocuments?: LinkedDocumentOffer;
+    /** What the people who see a database chart still need to open it, and what stays with those who lost it. */
+    chartParts?: ChartShareOffer;
     linkPath?: string;
     sendCopy?: () => void;
     loading: boolean;
@@ -171,8 +200,10 @@ export function createDocumentShareAdapter(input: Readonly<{
                     ...(linked.loadMore ? [{ id: 'linked-documents-more', testID: `${linkedID}s-more`,
                         label: t('common.more'), onSelect: linked.loadMore }] : []),
                 ] }] : [];
+            const chartOptions = input.chartParts ? chartShareOptions(input.chartParts, context.idPrefix) : [];
+            const chartSection = chartOptions.length ? [{ kind: 'static' as const, id: 'chart-parts', options: chartOptions }] : [];
             const choices = input.privateChoices ?? [];
-            const leading = [...linkedSection, ...(choices.length ? [{ kind: 'static' as const, id: 'private-choices',
+            const leading = [...linkedSection, ...chartSection, ...(choices.length ? [{ kind: 'static' as const, id: 'private-choices',
                 title: t('shareSheet.documents.privateChoices.title'), options: choices.map((choice): SelectionListOption => {
                     const label = choice.service
                         ? t('shareSheet.documents.privateChoices.account', { widget: choice.widget, service: choice.service })

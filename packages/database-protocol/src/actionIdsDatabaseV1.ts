@@ -27,6 +27,12 @@ export const DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 = {
     localId: 'connections/provision-read-only',
 } as const;
 
+/** Makes a read-only login and gives it to the named Teams; asks the person once. */
+export const DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/share-read-only',
+} as const;
+
 export {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,

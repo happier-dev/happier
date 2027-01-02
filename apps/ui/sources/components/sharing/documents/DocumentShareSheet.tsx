@@ -29,6 +29,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from './ReviewedDocumentShareSheet';
 import { useLinkedDocumentShareOffer } from './useLinkedDocumentShareOffer';
+import { useChartShareParts } from './useChartShareParts';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { alertStorePreparationFailure } from '@/components/store/publish/alertStorePreparationFailure';
@@ -191,6 +192,8 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         reviewLinked: true });
     const linkedDocuments = useLinkedDocumentShareOffer({ scope: props.scope, kind: props.kind, linked: controller.linked,
         grants: controller.model.grants });
+    const chartParts = useChartShareParts({ scope: props.scope, artifactId: props.artifactId, kind: props.kind, controller,
+        onRequestClose: props.onRequestClose });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
     const suggestCloudPublish = useHappierCloudSuggestion(props.scope, 'happierCloud.publishToCommunity');
@@ -274,6 +277,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
         ...(linkedDocuments.offer ? { linkedDocuments: linkedDocuments.offer } : {}),
+        ...(chartParts ? { chartParts } : {}),
         ...(props.linkPath && !joinLinkUnknown ? { linkPath: homeShareLinkPath(props.linkPath, props.scope.serverId) } : {}),
         ...(props.onSendCopy ? { sendCopy: props.onSendCopy } : {}),
         loading,

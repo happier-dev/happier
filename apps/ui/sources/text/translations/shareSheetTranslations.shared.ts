@@ -176,6 +176,34 @@ export type ShareSheetTranslations = Readonly<{
             shareAll: string;
             loadFailed: string;
         }>;
+        /** A database chart's query and database, which are shared on their own. */
+        chartParts: Readonly<{
+            needsBoth: (params: Readonly<{ database: string; query: string }>) => string;
+            needsQuery: (params: Readonly<{ query: string }>) => string;
+            needsDatabase: (params: Readonly<{ database: string }>) => string;
+            shareBoth: string;
+            shareQuery: string;
+            shareDatabase: string;
+            missingFor: (params: Readonly<{ names: string }>) => string;
+            queryMissingFor: (params: Readonly<{ names: string }>) => string;
+            databaseMissingFor: (params: Readonly<{ names: string }>) => string;
+            queryBelongsTo: (params: Readonly<{ name: string }>) => string;
+            queryBelongsToOther: string;
+            databaseBelongsTo: (params: Readonly<{ name: string }>) => string;
+            databaseBelongsToOther: string;
+            teamsOnly: (params: Readonly<{ names: string }>) => string;
+            file: (params: Readonly<{ database: string }>) => string;
+            fileAndQuery: (params: Readonly<{ query: string }>) => string;
+            ownPage: string;
+            queryFailed: string;
+            databaseFailed: string;
+            queryStays: (params: Readonly<{ names: string }>) => string;
+            databaseStays: (params: Readonly<{ names: string }>) => string;
+            openQuery: string;
+            openDatabase: string;
+            checkFailed: string;
+            named: (params: Readonly<{ name: string }>) => string;
+        }>;
         errors: Readonly<{ unavailable: string; ownerOnly: string; noAccess: string; notFound: string; subjectUnavailable: string; failed: string }>;
     }>;
 }>;
@@ -364,6 +392,33 @@ export const shareSheetTranslationsEnglish = { en: {
                 hint: 'Without these, the rows that use them can’t start.',
                 shareAll: 'Share all',
                 loadFailed: 'Couldn’t load what this crew uses.',
+            },
+            chartParts: {
+                needsBoth: ({ database, query }) => `To open it, they also need its query${query} and read access to the database${database}.`,
+                needsQuery: ({ query }) => `To open it, they also need its query${query}.`,
+                needsDatabase: ({ database }) => `To open it, they also need read access to the database${database}.`,
+                shareBoth: 'Share these too',
+                shareQuery: 'Share the query',
+                shareDatabase: 'Share the database',
+                missingFor: ({ names }) => `Still missing for ${names}.`,
+                queryMissingFor: ({ names }) => `The query is still missing for ${names}.`,
+                databaseMissingFor: ({ names }) => `The database is still missing for ${names}.`,
+                queryBelongsTo: ({ name }) => `The query belongs to ${name}, who can share it.`,
+                queryBelongsToOther: 'The query belongs to somebody else, who can share it.',
+                databaseBelongsTo: ({ name }) => `The database belongs to ${name}, who can share it.`,
+                databaseBelongsToOther: 'The database belongs to somebody else, who can share it.',
+                teamsOnly: ({ names }) => `Only whole Teams can get read access to the database, not ${names}.`,
+                file: ({ database }) => `The database${database} is a file on a computer, so it can’t be shared.`,
+                fileAndQuery: ({ query }) => `They don’t have the query${query} either.`,
+                ownPage: 'Share the database from its own page.',
+                queryFailed: 'The query wasn’t shared.',
+                databaseFailed: 'The database wasn’t shared.',
+                queryStays: ({ names }) => `The query stays shared with ${names}.`,
+                databaseStays: ({ names }) => `The database stays shared with ${names}.`,
+                openQuery: 'Open the query',
+                openDatabase: 'Open the database',
+                checkFailed: 'Couldn’t check whether they can open it.',
+                named: ({ name }) => ` “${name}”`,
             },
             errors: {
                 unavailable: 'Sharing isn’t available here yet.',
