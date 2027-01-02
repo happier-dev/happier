@@ -1266,7 +1266,9 @@ describe('TeamSettingsScreen defaults for members', () => {
         harness.answer(serverId, TEAM_GET_PATH, { select: () => ({ body: readTeam() }) });
         harness.answer(serverId, TEAM_POLICY_PATH, { select: raw => {
             const input = TeamPolicySetInputV1Schema.parse(raw);
-            saved = input.managedSettings ? { ...saved, settings: input.managedSettings.settings } : input.managedTeamDefaults ?? {};
+            const edit = input.managedSettings;
+            const { [edit?.settingId ?? '']: _edited, ...others } = saved.settings ?? {};
+            saved = edit ? { ...saved, settings: { ...(edit.settingId === undefined ? {} : others), ...edit.settings } } : input.managedTeamDefaults ?? {};
             revision += 1;
             return { body: readTeam() };
         } });
@@ -1280,7 +1282,7 @@ describe('TeamSettingsScreen defaults for members', () => {
         await act(async () => quietMenu()!.props.onSelect('5'));
         await vi.waitFor(() => expect(quietMenu()?.props.selectedId).toBe('5'));
         expect(harness.requestsFor(TEAM_POLICY_PATH).map(request => request.input)).toEqual([{
-            v: 1, teamId: 'team-1', managedSettings: { target: { kind: 'team' }, expectedRevision: 0,
+            v: 1, teamId: 'team-1', managedSettings: { target: { kind: 'team' }, settingId: 'coordinationHelperQuietReport', expectedRevision: 0,
                 settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
         }]);
 
@@ -1312,13 +1314,15 @@ describe('TeamSettingsScreen defaults for members', () => {
         await chooseDropdownMenuItem(screen, 'team-new-members-defaults-collectMessages', 'off');
         await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(3));
         expect(harness.requestsFor(TEAM_POLICY_PATH)[2]?.input).toMatchObject({ managedSettings: {
-            settings: { coordinationHelperQuietReport: { afterMinutes: 5 }, sessionMessageCollect: { afterMinutes: null } } } });
+            settingId: 'sessionMessageCollect', settings: { sessionMessageCollect: { afterMinutes: null } } } });
         await chooseDropdownMenuItem(screen, 'team-new-members-defaults-bigWork', 'show_plan_first');
         await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(4));
         await chooseDropdownMenuItem(screen, 'team-new-members-defaults-saveAsTasks', 'always');
         await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(5));
-        expect(harness.requestsFor(TEAM_POLICY_PATH)[4]?.input).toMatchObject({ managedSettings: { settings: {
-            sessionMessageCollect: { afterMinutes: null }, coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' } } });
+        expect(harness.requestsFor(TEAM_POLICY_PATH)[4]?.input).toMatchObject({ managedSettings: {
+            settingId: 'coordinationSaveAsTasks', settings: { coordinationSaveAsTasks: 'always' } } });
+        expect(saved.settings).toEqual({ coordinationHelperQuietReport: { afterMinutes: 5 },
+            sessionMessageCollect: { afterMinutes: null }, coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' });
     });
 
     it.each(['team', 'group'] as const)('keeps a permission mode saved while the %s profile offer was open', async (scope) => {

@@ -2284,7 +2284,7 @@ export const fr: TranslationStructure = {
     keepNone: "Simplement dans la liste",
     suggestProjectRuleDescription: "Le projet de la session, s’il en a un",
     suggestHomeRuleDescription: "Toutes les sessions que tu lances dans le Home",
-    answersWorkerQuestionsDescription: "Les questions des sessions qu’il gère lui parviennent d’abord. Les approbations te reviennent toujours.",
+    answersWorkerQuestionsDescription: "Les questions des sessions qu’elle gère lui parviennent d’abord. Les approbations te reviennent toujours.",
     defaultLevelsTitle: "Niveaux par défaut",
     followDefaultsSaved: "Enregistré. Les suivis existants gardent leur niveau.",
     followDefaultsFailed: "Impossible d’enregistrer les réglages de suivi par défaut. Réessaie.",

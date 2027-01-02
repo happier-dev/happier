@@ -5166,6 +5166,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   },
 
   settings: {
+        prompts: '提示詞',
+        promptsSubtitle: '提示詞庫、範本與堆疊',
         writeValueRefused: "無法套用此選項。請重新整理設定，檢查目前值後重新選擇。",
         relayAccess: {
             missingUpstreamUrl: '請輸入上游 URL 以繼續。',
@@ -10174,6 +10176,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         shortcutsHelpHelp: '開啟鍵盤快速鍵',
         shortcutsHelpNewSession: '新增工作階段',
         commands: {
+            startReviewRunTitle: '開始審查執行',
+            startPlanRunTitle: '開始計劃執行',
+            startDelegationRunTitle: '開始委派執行',
             openSessionRunsTitle: '開啟工作階段的執行清單',
             runsForCurrentSessionSubtitle: '目前工作階段的執行清單',
             runsAcrossMachinesSubtitle: '所有電腦的執行清單',
@@ -10574,6 +10579,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 	    sessionInfo: {
 	        // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
 	        title: '工作階段資訊',
+            renameSession: '重新命名工作階段',
+            renameSessionSubtitle: '變更此工作階段的顯示名稱',
+            renameSessionPlaceholder: '輸入工作階段名稱…',
+            cancelRenameSession: '取消重新命名',
+            failedToRenameSession: '無法重新命名工作階段',
             copyProviderSessionId: '複製供應商工作階段 ID',
             presetEarlierVersion: ({ name }) => `${name} · 較早的版本`,
             existingCopy: '使用現有副本',

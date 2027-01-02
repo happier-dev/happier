@@ -132,8 +132,8 @@ describe('editTeamWorkSetting', () => {
     const policyPath = '/v1/teams/policy/set';
 
     it.each([
-        ['chooses a value', { kind: 'choose', value }, { managedSettings: { target: { kind: 'team' }, expectedRevision: 7, settings: { ...others, [settingId]: value } } }],
-        ['takes a value out', { kind: 'take_out' }, { managedSettings: { target: { kind: 'team' }, expectedRevision: 7, settings: others } }],
+        ['chooses a value', { kind: 'choose', value }, { managedSettings: { target: { kind: 'team' }, settingId, expectedRevision: 7, settings: { [settingId]: value } } }],
+        ['takes a value out', { kind: 'take_out' }, { managedSettings: { target: { kind: 'team' }, settingId, expectedRevision: 7, settings: {} } }],
         ['fixes a value', { kind: 'fix', value }, { managedFixedSetting: { settingId, mode: 'fixed', value, expectedRevision: 7 } }],
         ['frees a value', { kind: 'free' }, { managedFixedSetting: { settingId, mode: 'member_choice', expectedRevision: 7 } }],
     ] as const)('%s against the revision it read and keeps every other setting', async (_name, edit, sent) => {

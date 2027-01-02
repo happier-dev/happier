@@ -238,9 +238,9 @@ export async function editTeamWorkSetting(params: Readonly<{
         return setTeamPolicy({ scope, address, managedFixedSetting: { settingId, mode: 'fixed', value: edit.value, expectedRevision } });
     }
     if (edit.kind === 'free') return setTeamPolicy({ scope, address, managedFixedSetting: { settingId, mode: 'member_choice', expectedRevision } });
-    const { [settingId]: _previous, ...others } = managedDefaults?.team.settings ?? {};
-    return setTeamPolicy({ scope, address, managedSettings: { target: { kind: 'team' }, expectedRevision,
-        settings: edit.kind === 'choose' ? { ...others, [settingId]: edit.value } : others } });
+    // The named setting alone changes, and what the Team fixed for it follows or ends with it.
+    return setTeamPolicy({ scope, address, managedSettings: { target: { kind: 'team' }, settingId, expectedRevision,
+        settings: edit.kind === 'choose' ? { [settingId]: edit.value } : {} } });
 }
 
 export function archiveTeam(params: Readonly<{
