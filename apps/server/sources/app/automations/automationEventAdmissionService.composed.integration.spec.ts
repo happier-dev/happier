@@ -140,6 +140,7 @@ import { readGithubPullRequestChecks } from "../../../../../packages/plugins/scm
 import { githubChecksSourceInstanceId, projectGithubChecksEventObservation, projectGithubChecksSourceEvents } from "../../../../../packages/plugins/scm-github/src/observations/githubChecksSource";
 import { GITHUB_AUTOMATION_EVENT_CATALOG, GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
 import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
+import { LINEAR_AUTOMATION_EVENT_CATALOG, LINEAR_AUTOMATION_EVENT_REF, normalizeLinearWebhookAutomationEvent } from "../../../../../packages/plugins/linear/src/automationEvents";
 import { normalizeGithubRepositoryEventForAutomation } from "../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization";
 import { buildTriageEntryRouteSegmentV1, TriageIssueTransitionV1Schema } from "@happier-dev/triage-protocol/v1";
 import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from "../../../../../packages/plugins/posthog/src/posthogContracts";
@@ -4971,12 +4972,16 @@ describe("Automation Event admission", () => {
         { source: "GitHub", kind: "pullRequestLifecycle", mode: "plain", incumbent: "busy Session" },
         { source: "GitHub", kind: "issueOpened", mode: "plain", incumbent: "busy Session" },
         { source: "GitHub", kind: "issueLabeled", mode: "plain", incumbent: "busy Session" },
+        { source: "Linear", kind: "commentMentioned", mode: "plain", incumbent: "busy Session" },
+        { source: "Linear", kind: "commentMentioned", mode: "e2ee", incumbent: "busy Session" },
         { source: "generic", kind: "subjectless", mode: "plain", incumbent: "busy Session" },
         { source: "generic", kind: "subjectless", mode: "e2ee", incumbent: "busy Session" },
     ] as const)(
         "queues $source $kind deliveries behind a $incumbent in $mode and rejoins exact redelivery",
         async ({ source, kind, mode, incumbent }) => {
-            const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.kind === kind);
+            const catalog = source === "Linear"
+                ? LINEAR_AUTOMATION_EVENT_CATALOG.find(event => event.kind === kind)
+                : GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.kind === kind);
             const occurredAt = "2024-08-10T00:00:00.000Z";
             const receivedAtMs = Date.parse(occurredAt) + 1_000;
             const repository = { id: 77, full_name: "acme/widgets" };
@@ -5017,6 +5022,24 @@ describe("Automation Event admission", () => {
                     occurredAtMs: Date.parse(occurredAt),
                     payload: { action: "opened" },
                 };
+                if (source === "Linear") {
+                    const team = { id: "72b2a2dc-6f4f-4423-9d34-24b5bd10634a", name: "Engineering", key: "LIN" };
+                    const issue = { id: `539068e2-ae88-4d09-bd75-${String(number).padStart(12, "0")}`,
+                        identifier: `LIN-${number}`, title: "Review change", team,
+                        url: `https://linear.app/acme/issue/LIN-${number}` };
+                    // Linear Developers → Webhooks, “Data change events payload”.
+                    const normalized = normalizeLinearWebhookAutomationEvent({
+                        eventType: "Comment", issue,
+                        config: { teamId: team.id, teamName: team.name, teamKey: team.key, mentionHandle: "@happier" },
+                        body: { type: "Comment", action: "create", createdAt: occurredAt,
+                            actor: { id: "b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba", type: "user", name: "Ana" },
+                            data: { id: providerDeliveryId, issueId: issue.id, body: "Please ask @happier to review." } },
+                    });
+                    if (!normalized || normalized === "offTeam") throw new Error("Expected the subscribed Linear Event");
+                    const { kind: linearKind, occurredAt: occurredAtMs, ...payload } = normalized;
+                    return { eventRef: LINEAR_AUTOMATION_EVENT_REF(linearKind),
+                        occurrenceId: providerDeliveryId, occurredAtMs, payload };
+                }
                 const item = { id: 100 + number, number, title: "Review change" };
                 const pullRequest = kind === "pullRequestMerged" || kind === "pullRequestLifecycle";
                 const body = pullRequest
@@ -5106,7 +5129,11 @@ describe("Automation Event admission", () => {
                 for await (const raw of requests) {
                     const request = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(raw);
                     if ("input" in request) throw new Error("Expected only encrypted host evidence");
-                    expect(request.hostEvidence.definitions[0]).not.toHaveProperty("workflowSubject");
+                    if (source === "Linear") {
+                        expect(JSON.stringify(request)).not.toContain("reviewTarget");
+                    } else {
+                        expect(request.hostEvidence.definitions[0]).not.toHaveProperty("workflowSubject");
+                    }
                     expect(JSON.stringify(request)).not.toContain("Checkout timeout");
                     expect(JSON.stringify(request)).not.toContain("issueRef");
                     const admitted = await admitAutomationEventV1Impl({ accountId: ACCOUNT_ID, caller: eventCaller, request });
@@ -5142,7 +5169,7 @@ describe("Automation Event admission", () => {
             await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: session.id } });
             const queuedRuns = () => db.automationRun.findMany({
                 where: { automationId: AUTOMATION_ID, state: "queued" },
-                select: { id: true, subjectKey: true },
+                select: { id: true, subjectKind: true, subjectKey: true },
             });
             if (incumbent === "running first Run") {
                 const [opened] = (await admit(12, "first-item-opened")).results;
@@ -5206,7 +5233,7 @@ describe("Automation Event admission", () => {
                     results: [{ kind: "rejoined", runId: reopened.runId }],
                 });
                 expect((await queuedRuns()).sort((a, b) => a.id.localeCompare(b.id))).toEqual(
-                    [resolved.runId, reopened.runId].sort((a, b) => a.localeCompare(b)).map(id => ({ id, subjectKey: null })),
+                    [resolved.runId, reopened.runId].sort((a, b) => a.localeCompare(b)).map(id => ({ id, subjectKind: null, subjectKey: null })),
                 );
                 await expect(db.automationRun.findUnique({ where: { id: opened.runId }, select: { state: true } }))
                     .resolves.toEqual({ state: "running" });
@@ -5239,7 +5266,17 @@ describe("Automation Event admission", () => {
                 await expect(admit(12, "first-item-reopened")).resolves.toMatchObject({
                     results: [{ kind: "rejoined", runId: reopened.runId }],
                 });
-                expect(await queuedRuns()).toEqual(expect.arrayContaining(expectedQueuedIds.map(id => ({ id, subjectKey: null }))));
+                expect(await queuedRuns()).toEqual(expect.arrayContaining(expectedQueuedIds.map(id => ({ id, subjectKind: null, subjectKey: null }))));
+            } else if (source === "Linear") {
+                const runs = await queuedRuns();
+                expect(runs).toEqual(expect.arrayContaining([first.runId, second.runId].map(id => ({
+                    id, subjectKind: "plugin", subjectKey: expect.any(String),
+                }))));
+                expect(new Set(runs.map(run => run.subjectKey)).size).toBe(2);
+                await expect(admit(12, "another-delivery-for-the-first-item")).resolves.toMatchObject({
+                    results: [{ kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true }],
+                });
+                expect(await queuedRuns()).toEqual(expect.arrayContaining(runs));
             } else if (source === "GitHub") {
                 if (mode === "plain") {
                     const { id: _id, automationId: _automationId, ...trigger } = await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } });

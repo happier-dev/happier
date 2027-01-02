@@ -3,6 +3,7 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
   type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import { LINEAR_PLUGIN_ID } from './contracts.js';
+import { linearEntryRef } from './source.js';
 
 export const LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION = 1;
 export const LINEAR_AUTOMATION_WEBHOOK_ID = 'automation/linear-events-v1';
@@ -56,6 +57,7 @@ export const LinearWebhookIssueSchema = defineProtocolObject({
 export const LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA = LinearWebhookIssueSchema.jsonSchema;
 const actor = { type: 'object', additionalProperties: false,
   properties: { id: nonempty, name: nonempty }, required: ['id'] } satisfies PluginJsonSchema;
+const reviewTargetFields = { entryRef: TriageEntryRefV1Schema };
 
 export const LINEAR_ISSUE_ASSIGNED_TITLE = { key: 'plugins.linear.text.linearIssueAssigned', fallback: 'Linear issue assigned' } as const;
 
@@ -64,13 +66,15 @@ export const LINEAR_AUTOMATION_EVENT_CATALOG = Object.freeze([
     title: LINEAR_ISSUE_ASSIGNED_TITLE, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
     payloadSchema: { type: 'object', additionalProperties: false,
       properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor, reviewTarget: defineProtocolObject({
-        entryRef: TriageEntryRefV1Schema, assignment: defineProtocolLiteral(true),
+        ...reviewTargetFields, assignment: defineProtocolLiteral(true),
       }, { policy: 'closed' }).jsonSchema },
       required: ['issue', 'actor'] } satisfies PluginJsonSchema },
   { kind: 'commentMentioned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.commentMentioned,
     title: { key: 'plugins.linear.text.linearCommentMentioned', fallback: 'Linear comment mentioned' }, description: { key: 'plugins.linear.text.aCommentContainsTheConfiguredMentionPhrase', fallback: 'A comment contains the configured mention phrase.' },
     payloadSchema: { type: 'object', additionalProperties: false,
-      properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor, commentBody: nonempty }, required: ['issue', 'actor', 'commentBody'] } satisfies PluginJsonSchema },
+      properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor, commentBody: nonempty,
+        reviewTarget: defineProtocolObject(reviewTargetFields, { policy: 'closed' }).jsonSchema },
+      required: ['issue', 'actor', 'commentBody'] } satisfies PluginJsonSchema },
 ]);
 
 type RecordValue = Readonly<Record<string, unknown>>;
@@ -89,6 +93,7 @@ export type LinearWebhookAutomationEvent = Readonly<{
   kind: keyof typeof LINEAR_AUTOMATION_EVENT_IDS;
   issue: LinearWebhookIssue;
   actor: Readonly<{ id: string; name?: string }>;
+  reviewTarget: Readonly<{ entryRef: ReturnType<typeof linearEntryRef>; assignment?: true }>;
   commentBody?: string;
   occurredAt: number;
 }>;
@@ -166,7 +171,9 @@ export function normalizeLinearWebhookAutomationEvent(input: Readonly<{
   if (issue.team.id !== input.config.teamId) return 'offTeam';
 
   const commentBody = kind === 'commentMentioned' ? nonemptyString(data.body) : null;
-  return { kind, issue, actor, occurredAt, ...(commentBody ? { commentBody } : {}) };
+  const reviewTarget = { entryRef: linearEntryRef(issue.id),
+    ...(kind === 'issueAssigned' ? { assignment: true as const } : {}) };
+  return { kind, issue, actor, occurredAt, reviewTarget, ...(commentBody ? { commentBody } : {}) };
 }
 
 export const LINEAR_AUTOMATION_EVENT_REF = (kind: keyof typeof LINEAR_AUTOMATION_EVENT_IDS) => ({

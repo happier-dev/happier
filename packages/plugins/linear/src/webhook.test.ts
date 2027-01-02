@@ -20,7 +20,7 @@ const sourceConfig = { v: 1, teamId, teamName: 'Engineering', teamKey: 'LIN', cr
   mentionHandle: '@happier', webhookRoutingPolicy: { kind: 'linearActorAllowListV1', allowedSenderIds: [actorId] } };
 const occurrenceId = '6f1d4c4e-2a7b-4a51-9f3e-7f4a0a5b9c11';
 
-function delivery(eventType: 'Comment' | 'Issue', change: { action: string; data: object; updatedFrom?: object }) {
+function delivery(eventType: string, change: { action: string; data: object; updatedFrom?: object }) {
   const rawBody = Buffer.from(JSON.stringify({ type: eventType, ...change,
     actor: { id: actorId, type: 'user', name: 'Ana' }, webhookTimestamp: 1_786_000_000_000 }));
   return { v: 1 as const,
@@ -87,12 +87,36 @@ describe('Linear webhook Automation Action', () => {
       .toEqual({ kind: 'settled', disposition: 'accepted' });
     expect(admissions).toMatchObject([{ eventRef, occurrenceId,
       payload: { issue: { identifier: 'LIN-1778', title: issue.title, url: issue.url, team: issue.team },
-        actor: { id: actorId, name: 'Ana' }, commentBody: body } }]);
+        actor: { id: actorId, name: 'Ana' }, commentBody: body,
+        reviewTarget: { entryRef: {
+          source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID },
+          kindId: 'issue', collisionScope: 'linear', entryId: issue.id,
+        } } } }]);
+    expect(admissions[0]).not.toHaveProperty('payload.reviewTarget.assignment');
     expect(request).toHaveBeenCalledTimes(1);
     admissions.length = 0;
     request.mockClear();
     expect(await receiveLinearAutomationWebhook(comment('Please ask @happierness.'), context))
       .toEqual({ kind: 'settled', disposition: 'ignored' });
+    expect(admissions).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  // Linear Developers → Webhooks, “Data change events payload”, and Linear’s
+  // Receive and Filter Webhooks guide, “Issue Payload Fields” (labelIds).
+  it.each([
+    ['a title update', 'issueAssigned', delivery('Issue', { action: 'update',
+      data: { ...issue, teamId, assigneeId }, updatedFrom: { title: 'Previous title' } })],
+    ['an ordinary comment', 'commentMentioned', comment('Please review this.')],
+    ['a label change', 'issueAssigned', delivery('Issue', { action: 'update',
+      data: { ...issue, teamId, assigneeId, labelIds: ['00e0d49c-c00a-4ad0-8d55-972524835c42'] },
+      updatedFrom: { labelIds: [] } })],
+    ['a project update without an issue', 'issueAssigned', delivery('Project', { action: 'update',
+      data: { id: '00e0d49c-c00a-4ad0-8d55-972524835c42', name: 'Planning' },
+      updatedFrom: { name: 'Previous name' } })],
+  ] as const)('starts no Automation for %s', async (_name, kind, event) => {
+    const { context, admissions, request } = webhookHost(kind);
+    expect(await receiveLinearAutomationWebhook(event, context)).toEqual({ kind: 'settled', disposition: 'ignored' });
     expect(admissions).toEqual([]);
     expect(request).not.toHaveBeenCalled();
   });
