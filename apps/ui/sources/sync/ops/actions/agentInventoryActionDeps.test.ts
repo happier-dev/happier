@@ -153,10 +153,10 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
   });
 
   it.each([
-    ['connected_service_credential_reconnect_required', 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required'],
-    ['filesystem_identity_custody_unavailable', 'settingsProviders.errors.genericDescription'],
-    ['agent_isolation_unavailable', 'settingsProviders.errors.genericDescription'],
-  ] as const)('renders existing recovery copy and the %s reason, keeps nonretryable reads idle, and recovers on refresh', async (errorCode, descriptionKey) => {
+    ['connected_service_credential_reconnect_required', 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required', true],
+    ['filesystem_identity_custody_unavailable', 'settingsProviders.errors.genericDescription', true],
+    ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable', false],
+  ] as const)('renders recovery copy for %s, keeps nonretryable reads idle, and recovers on refresh', async (errorCode, descriptionKey, showsDiagnosticCode) => {
     resetDynamicModelProbeCacheForTests();
     const { t } = await import('@/text');
     const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
@@ -169,7 +169,8 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     const copy = t(descriptionKey);
     const modelPicker = () => screen.tree.root.findByType(SessionModelPicker);
     await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain(copy));
-    expect(JSON.stringify(screen.tree.toJSON())).toContain(errorCode);
+    // The Action and probe assertions above cover the typed reason. Only the generic copy also shows the raw code.
+    expect(JSON.stringify(screen.tree.toJSON()).includes(errorCode)).toBe(showsDiagnosticCode);
     expect(JSON.stringify(screen.tree.toJSON())).not.toContain('private transport diagnostic');
     const reads = () => network.requests.filter(request => request.method === RPC_METHODS.CAPABILITIES_INVOKE).length;
     const before = reads();
