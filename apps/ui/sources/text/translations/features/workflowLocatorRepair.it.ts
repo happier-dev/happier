@@ -22,6 +22,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA sta cercando che cosa è cambiato', body: 'L’esecuzione è finita. Solo questa parte usa l’IA.' },
     found: {
         title: ({ name }) => `Usa “${name}” al suo posto`, titleUnnamed: 'QA ha trovato il controllo',
+        proof: 'Nella pagina ce n’è esattamente uno. Che faccia la stessa cosa è una valutazione di QA: dai un’occhiata prima di accettare.',
         checksStay: ({ count }) => count === null || count === 1 ? 'Quello che il test verifica non cambia.' : `Quello che i ${count} test verificano non cambia.`,
         partly: ({ count, total }) => `Trovato per ${count} arresti su ${total}. Gli altri restano come sono.`,
         changes: ({ tests }) => `Accettando, questo passaggio cambia in ${tests}.`, changesTitle: 'Test che cambiano',

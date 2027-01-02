@@ -22,6 +22,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA 正在查找变化', body: '运行已结束。只有这一部分使用 AI。' },
     found: {
         title: ({ name }) => `改用“${name}”`, titleUnnamed: 'QA 找到了该控件',
+        proof: '页面上只有这一个。它的作用是否相同是 QA 的判断，接受前请先看一下。',
         checksStay: ({ count }) => count === null || count === 1 ? '测试检查的内容不变。' : `这 ${count} 个测试检查的内容不变。`,
         partly: ({ count, total }) => `${total} 处中找到 ${count} 处，其余保持不变。`,
         changes: ({ tests }) => `接受后，${tests}中的这一步会更改。`, changesTitle: '会更改的测试',

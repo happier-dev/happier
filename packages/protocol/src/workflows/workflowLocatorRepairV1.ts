@@ -18,7 +18,7 @@ import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, 
 import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationStructureV1.js';
 import type { WorkflowInvocationPathV1 } from './workflowProgressV1.js';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from './workflowV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from './workflowV1.js';
 import type { WorkflowResolvedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
 type Locator = string | JsonObject;
@@ -216,8 +216,11 @@ export function workflowLocatorRepairDefinitionV1(
   });
   const instructions = targets.map((_, index) => {
     const target = marker.targets[index];
+    const test = tests[index];
+    const leaf = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(test)).find(block => block.id === target.leafId);
     return { occurrence: target.occurrence, viewId: workflowLocatorRepairViewIdV1(index), leafId: target.leafId,
-      oldLocator: target.oldLocator, test: tests[index] };
+      failedStep: leaf?.kind === 'action' ? { name: leaf.name, actionId: leaf.actionId } : undefined,
+      oldLocator: target.oldLocator, oldControl: normalizeBrowserAutomationLocator({ locator: target.oldLocator }), test };
   });
   return { version: 1, inputs: [{ name: 'repair', valueType: 'json', required: true }], defaults: {}, blocks: [{
     kind: 'step', id: WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1, name: 'Find replacement locators',
@@ -230,9 +233,12 @@ export function workflowLocatorRepairDefinitionV1(
     },
     document: { references: [], attachments: [], text: [
       'Investigate the failed Browser locators in the listed tests. Do not edit any files or change a test expectation.',
-      'For each occurrence, use its named Browser view in your Session. Replay the test up to the named leaf, then inspect the open page.',
-      `Prove your replacement with ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} on that view using payload {locator,expect:{kind:"count",value:1}}.`,
-      'Answer with one JSON object. Its repairs array lists {occurrence,locator,reason,requestId} for proven replacements or {occurrence,noRepair} with the reason.',
+      'For each occurrence, use its named Browser view in your Session. Replay the steps before the failed step, then inspect the open page.',
+      'Work out what the failed step was meant to do from its saved title, action, original locator and the steps and expectations around it. Use the original role, name and page context when available.',
+      'Only propose a control when the evidence shows it has the same purpose and effect in this test, including what it acts on. A rename can fit when the surrounding UI and behavior support it. A similar label, the same role or a single match alone is insufficient.',
+      'If there is no equivalent control or the evidence is insufficient, return {occurrence,noRepair} and explain what you found. For example, a control that saves invoice filters cannot stand in for one that exports a CSV.',
+      `Once you have identified an equivalent control, confirm it matches exactly once with ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} on that view using payload {locator,expect:{kind:"count",value:1}}. This check only confirms that the locator is unique.`,
+      'Answer with one JSON object. Its repairs array lists {occurrence,locator,reason,requestId} or {occurrence,noRepair}. For a replacement, explain the evidence that it performs the same job. The requestId is for the uniqueness check.',
       JSON.stringify(instructions),
     ].join('\n') },
     input: [{ kind: 'literal', value: StrictJsonValueSchema.parse(marker) }],

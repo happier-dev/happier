@@ -587,7 +587,7 @@ it.each([
   },
 );
 
-it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test', 'App repair off',
+it.each(['replacement verified', 'different control', 'Agent not installed', 'App suite', 'App test', 'App repair off',
   'unbound inline', 'App saved step changed', 'a suite continues after a failed nested suite',
   'a Workflow continues after a failed suite', 'a Workflow stops after a failed suite',
   'the search can\'t start', 'the search can\'t start and one read fails'] as const)(
@@ -615,7 +615,12 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   const rootId = randomUUID();
   const testId = randomUUID();
   const searchRunId = workflowLocatorRepairSearchRunIdV1(runId);
-  const oldLocator = { kind: 'css', selector: '#save' };
+  const checksControlIntent = scenario === 'replacement verified' || scenario === 'different control';
+  const stepName = scenario === 'different control' ? 'Export invoice CSV' : 'Save filter';
+  const sectionName = scenario === 'different control' ? 'Invoice exports' : 'Invoice filters';
+  const oldLocator = checksControlIntent
+    ? `role=button[name="${stepName}"][context="${sectionName}"]`
+    : { kind: 'css', selector: '#save' };
   const locator = { kind: 'css', selector: '#keep' };
   const clickInput = {
     v: 1, automationRequestId: 'save', browserSessionId: sessionId, viewId: 'suite',
@@ -630,7 +635,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
     blocks: [
       { kind: 'action', id: 'open', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
         input: Object.fromEntries(Object.entries(openInput).map(([key, value]) => [key, { kind: 'literal', value }])) },
-      { kind: 'action', id: 'save', actionId: 'browser.automation.click',
+      { kind: 'action', id: 'save', name: stepName, actionId: 'browser.automation.click',
         input: Object.fromEntries(Object.entries(clickInput).map(([key, value]) => [key, { kind: 'literal', value }])) },
     ],
   };
@@ -900,7 +905,8 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   spawningRunId = searchRunId;
 
   const outcomes: Record<string, Extract<WaitForSessionInputReplyResult, { ok: true }>['result']> = {};
-  const repairs: { occurrence: string; locator: typeof locator; reason: string; requestId: string }[] = [];
+  const answers: unknown[] = [];
+  let searchPrompt = '';
   let transportFailure: unknown;
   const searchExecution = await execute(searchRunId, {
     sessionInput: { ...sessionInputBoundary(outcomes, { sessionId: searchSessionId }), enqueue: enqueueWorkflowSessionInput },
@@ -918,6 +924,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
           throw new Error('Expected the repair prompt on the Session input');
         }
         const prompt = content.text;
+        searchPrompt = prompt;
         const readBrowserCall = (actionId: string): unknown => {
           const start = `: ${actionId} {`;
           const call = prompt.split('\n').find(line => line.includes(start));
@@ -966,6 +973,15 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
             .toMatchObject({ ok: true, result: { status: 'succeeded' } });
           expect(await ingress.execute('browser.automation.click', { ...automation, automationRequestId: 'replay-click',
             actionKind: 'click', payload: { locator: oldLocator } })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          // Stand in for the Agent at the Session boundary. The Browser fixture has
+          // only one candidate, and its effect is to save the invoice filter.
+          const evidenceLine = prompt.split('\n').find(line => line.startsWith('[{"occurrence":'));
+          const [evidence] = JSON.parse(evidenceLine ?? '[]');
+          const requiresSameEffect = /same purpose and effect/i.test(prompt);
+          if (requiresSameEffect && evidence?.oldControl?.name === 'Export invoice CSV') {
+            answers.push({ occurrence, noRepair: 'Keep filter saves a filter. It does not export a CSV.' });
+            continue;
+          }
           const requestId = `check-${ordinal}`;
           const suggestedCheck = BrowserAutomationActionRequestV1Schema.parse(readBrowserCall(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1));
           expect(suggestedCheck.payload).toMatchObject({ expect: { kind: 'count', value: 1 } });
@@ -975,9 +991,11 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
             .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
           expect(await ingress.execute(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, check))
             .toMatchObject({ ok: true, result: { status: 'succeeded' } });
-          repairs.push({ occurrence, locator, reason: 'The control was renamed.', requestId });
+          answers.push({ occurrence, locator, reason: requiresSameEffect
+            ? 'Keep filter is in Invoice filters and saves the filter, as Save filter did.'
+            : 'count 1', requestId });
         }
-        outcomes[request.localId] = { kind: 'final_text', text: JSON.stringify({ repairs }) };
+        outcomes[request.localId] = { kind: 'final_text', text: JSON.stringify({ repairs: answers }) };
         return { status: 'accepted', localId: request.localId };
       } catch (error) {
         transportFailure = error;
@@ -991,12 +1009,33 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
 
   const searchRow = rowFor(searchStore, WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1);
   if (!searchRow) throw new Error('Missing repair search result');
-  expect(openRowProgress(searchStore, searchRow).result).toMatchObject({
-    repairs: [{ kind: 'verified', locator }],
-  });
+  if (scenario === 'different control') {
+    expect(openRowProgress(searchStore, searchRow).result).toMatchObject({
+      repairs: [{ kind: 'no_repair', occurrence: failure.index.id, reason: 'no_replacement',
+        explanation: 'Keep filter saves a filter. It does not export a CSV.' }],
+    });
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+      { runId: searchRunId, occurrences: [failure.index.id] }, context)).resolves.toMatchObject({ ok: false });
+    expect(readDefinition(testId).definition).toEqual(test);
+    expect(stores.size).toBe(2);
+  } else {
+    expect(openRowProgress(searchStore, searchRow).result).toMatchObject({
+      repairs: [{ kind: 'verified', locator, ...(checksControlIntent ? {
+        reason: 'Keep filter is in Invoice filters and saves the filter, as Save filter did.',
+      } : {}) }],
+    });
+  }
+  if (checksControlIntent) {
+    const evidence = searchPrompt.split('\n').find(line => line.startsWith('[{"occurrence":'));
+    expect(JSON.parse(evidence ?? '[]')).toMatchObject([{
+      occurrence: failure.index.id, oldLocator, oldControl: { role: 'button', name: stepName, context: sectionName },
+      failedStep: { name: stepName, actionId: 'browser.automation.click' }, test,
+    }]);
+  }
+  if (scenario === 'different control') return;
 
   const accepted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
-    { runId: searchRunId, occurrences: repairs.map(repair => repair.occurrence) }, context);
+    { runId: searchRunId, occurrences: [failure.index.id] }, context);
   expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { writes: [{ definitionRef: testId, outcome: { kind: 'updated' } }],
     rerun: { admission: 'created' } } });
   const repaired = readDefinition(testId).definition;

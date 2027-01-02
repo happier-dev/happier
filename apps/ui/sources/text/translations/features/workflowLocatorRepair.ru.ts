@@ -23,6 +23,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA ищет, что изменилось', body: 'Запуск завершён. ИИ работает только здесь.' },
     found: {
         title: ({ name }) => `Использовать «${name}»`, titleUnnamed: 'QA нашёл элемент',
+        proof: 'На странице он ровно один. Что он делает то же самое — оценка QA, поэтому посмотрите, прежде чем принять.',
         checksStay: ({ count }) => count === null || count === 1 ? 'То, что проверяет тест, не меняется.'
             : pluralRu(count, `То, что проверяет ${count} тест, не меняется.`, `То, что проверяют ${count} теста, не меняется.`, `То, что проверяют ${count} тестов, не меняется.`),
         partly: ({ count, total }) => `Найдено для остановок: ${count} из ${total}. Остальные не изменятся.`,

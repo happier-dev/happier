@@ -866,7 +866,7 @@ function describeTryItViewCalls(target: TryItBrowserTarget, recording: boolean):
     open,
     `- ${JSON.stringify(target.targetId)}, snapshot: browser.automation.snapshot ${JSON.stringify({ ...fields, payload: {} })}`,
     ...size,
-    `- ${JSON.stringify(target.targetId)}, prove the replacement after replay: ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} ${JSON.stringify({
+    `- ${JSON.stringify(target.targetId)}, confirm a matching replacement is unique: ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} ${JSON.stringify({
       ...fields, actionKind: 'check', payload: { locator: '<replacement locator>', expect: { kind: 'count', value: 1 } },
     })}`,
   ];
@@ -918,7 +918,7 @@ A freshly opened page has navigationGeneration 0. Afterwards use the number in t
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
 ${targets.length > 1 && !review?.tryItRetry ? 'Try every expectation at every named size. Use the same scenarioId, stepId and titles for the same expectation and step at each size.\n' : ''}Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
 Do not repeat values you entered in the report’s words. In tryIt.howToTry, briefly describe only what you did in this run to start the app, sign in, or fill it with test data. Include a start command only if you ran it. Refer to passwords and keys by name only. Leave out howToTry if you did none of this.` : '';
-  const repairGuidance = repairTargets?.length ? `\n\nMake these calls using this Session's own ID. If the open is accepted or in_progress, repeat the snapshot until the page answers. Use the Browser's ordinary sign-in and approval controls. For each automation call set actionKind to the last part of the Action ID, use a new automationRequestId, and use navigationGeneration 0 on open or the generation from the latest answer. Put the locator, values, and expectations inside payload. Use the check after replaying the test and return its request ID. A check waits for what it expects, so don't check the old locator: the snapshot shows what the page has.
+  const repairGuidance = repairTargets?.length ? `\n\nMake these calls using this Session's own ID. If the open is accepted or in_progress, repeat the snapshot until the page answers. Use the Browser's ordinary sign-in and approval controls. For each automation call set actionKind to the last part of the Action ID, use a new automationRequestId, and use navigationGeneration 0 on open or the generation from the latest answer. Put the locator, values, and expectations inside payload. After replaying up to the failed step, use the snapshot to inspect the controls. Run the check and return its request ID only if you found a control that does the same thing. Otherwise answer with noRepair.
 ${repairTargets.flatMap(target => describeTryItViewCalls(target, false)).join('\n')}` : '';
   return instruction ? `${text}${reviewGuidance}${tryItGuidance}${repairGuidance}\n\n${instruction}` : text;
 }

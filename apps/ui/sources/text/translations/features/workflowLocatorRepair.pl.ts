@@ -23,6 +23,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA szuka, co się zmieniło', body: 'Uruchomienie się skończyło. Tylko ta część używa AI.' },
     found: {
         title: ({ name }) => `Użyj zamiast tego „${name}”`, titleUnnamed: 'QA znalazło element',
+        proof: 'Na stronie jest dokładnie jeden taki element. To, że robi to samo, jest oceną QA, więc sprawdź, zanim zaakceptujesz.',
         checksStay: ({ count }) => count === null ? 'To, co sprawdza test, się nie zmienia.'
             : pluralPl(count, 'To, co sprawdza test, się nie zmienia.', `To, co sprawdzają ${count} testy, się nie zmienia.`, `To, co sprawdza ${count} testów, się nie zmienia.`),
         partly: ({ count, total }) => `Znaleziono dla ${count} z ${total} zatrzymań. Pozostałe zostają bez zmian.`,

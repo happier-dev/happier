@@ -331,7 +331,7 @@ function presentFound(repair: WorkflowLocatorRepairController, findings: Workflo
     ];
     return {
         title: name === null ? t('workflowLocatorRepair.found.titleUnnamed') : t('workflowLocatorRepair.found.title', { name }),
-        body: [...findings.proposals.map((proposal) => proposal.reason), ...covers,
+        body: [...findings.proposals.map((proposal) => proposal.reason), t('workflowLocatorRepair.found.proof'), ...covers,
             t('workflowLocatorRepair.found.checksStay', { count })].join('\n'),
         ...(reading || scope.unnamed ? {} : { tests: [...long('changes', t('workflowLocatorRepair.found.changesTitle'), scope.changed),
             ...long('left-out', t('workflowLocatorRepair.found.leftOutTitle'), leftOut)] }),

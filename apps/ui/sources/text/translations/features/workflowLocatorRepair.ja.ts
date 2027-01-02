@@ -22,6 +22,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA が変更点を探しています', body: '実行は終了しています。AI を使うのはこの部分だけです。' },
     found: {
         title: ({ name }) => `代わりに「${name}」を使う`, titleUnnamed: 'QA が要素を見つけました',
+        proof: 'ページ上に 1 つだけあります。同じ働きをするかどうかは QA の判断なので、承認する前に確認してください。',
         checksStay: ({ count }) => count === null || count === 1 ? 'テストが確認する内容は変わりません。' : `${count} 件のテストが確認する内容は変わりません。`,
         partly: ({ count, total }) => `${total} か所のうち ${count} か所で見つかりました。残りはそのままです。`,
         changes: ({ tests }) => `承認すると、${tests}のこのステップが変わります。`, changesTitle: '変わるテスト',

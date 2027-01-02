@@ -33,6 +33,8 @@ export type WorkflowLocatorRepairCopy = Readonly<{
     looking: Line;
     found: Readonly<{ title: (params: Name) => string; titleUnnamed: string;
         /** `count`: the tests a repair changes; `null` while they can’t all be named. */
+        /** What was checked, and what is only judged. */
+        proof: string;
         checksStay: (params: Readonly<{ count: number | null }>) => string;
         partly: (params: Readonly<{ count: number; total: number }>) => string;
         /** `tests`: one name or a list of them. */

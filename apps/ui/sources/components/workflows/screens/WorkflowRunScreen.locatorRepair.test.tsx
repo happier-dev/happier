@@ -489,6 +489,7 @@ it('names every test an automatic repair changes before it asks, and changes exa
     home.refusesFurtherPages = true;
     const screen = await openStep(STOPS[0], 3);
     await vi.waitFor(() => expect(said(screen, 'why')).toContain('found.unread'), { timeout: 8_000 });
+    expect(said(screen, 'why')).toContain('found.proof');
     expect(said(screen, 'why')).toMatch(/found\.checksStay\s*$/);
     expect(screen.findByTestId(`${CARD}-accept`)).toBeNull();
 
