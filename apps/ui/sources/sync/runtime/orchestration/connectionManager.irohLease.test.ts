@@ -363,9 +363,9 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             releaseCarrier = resolve;
         });
         const defaultEnsure = irohRuntimeMock.ensureHomeTunnel.getMockImplementation()!;
-        irohRuntimeMock.ensureHomeTunnel.mockImplementationOnce(async () => {
+        irohRuntimeMock.ensureHomeTunnel.mockImplementationOnce(async (input) => {
             await carrierGate;
-            return await defaultEnsure();
+            return await defaultEnsure(input);
         });
 
         const { restoreConnectionToActiveServer, switchConnectionToActiveServer } = await import('./connectionManager');
