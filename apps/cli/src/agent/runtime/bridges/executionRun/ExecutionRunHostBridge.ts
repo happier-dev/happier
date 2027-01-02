@@ -1822,7 +1822,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       isCurrent,
       ...(bounded ? { holdInput: async (input: ExecutionRunAdmittedPendingInputV1) => {
         const run = this.runs.get(runId);
-        return isReport(input) && run !== undefined && await this.readRunWorkerReportHold(run, { claimedReport: true });
+        return isReport(input) && run !== undefined && await this.readRunWorkerReportHold(run, { claimedReport: true }) === true;
       } } : {}),
       refuseInput: input => !bounded && isReport(input) && this.readCurrentRunWorkerReportHold(runId) === true
         ? 'provider_unavailable_before_acceptance' : this.refuseInputOutsideTokenLimits(runId, input),
@@ -4711,10 +4711,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
-  private async preparePersonInputReports(run: ExecutionRunState, controller: ExecutionRunBackendController, localId: string) {
+  private async preparePersonInputReports(run: ExecutionRunState, controller: ExecutionRunBackendController, localId: string, held?: boolean) {
+    if (!(held ?? await this.readRunWorkerReportHold(run, { acceptingLocalId: localId }))) return undefined;
     const { runId } = run;
     try {
-      if (!await this.readRunWorkerReportHold(run, { acceptingLocalId: localId })) return undefined;
       const stoppedTurn = controller.personStopTurnId;
       await this.workerUpdateAcknowledgements;
       let reportUnavailable = false;
@@ -4758,13 +4758,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async readRunWorkerReportHold(
-    run: ExecutionRunState, { acceptingLocalId, claimedReport }: Readonly<{ acceptingLocalId?: string; claimedReport?: true }> = {},
-  ): Promise<boolean> {
+    run: ExecutionRunState,
+    { acceptingLocalId, claimedReport, signal }: Readonly<{ acceptingLocalId?: string; claimedReport?: true; signal?: AbortSignal }> = {},
+  ): Promise<boolean | undefined> {
     const session = this.sessionInteractionHost?.session;
-    const stopped = await resolveWorkerReportHold(() => this.readCurrentRunWorkerReportHold(run.runId), () => run.terminalOccurrenceId || run.status === 'cancelled'
-      ? session?.readWhetherPersonStoppedSinceInput?.(
-        this.reportPublicationShutdown.signal, { sidechainId: run.sidechainId, acceptingLocalId },
-      ) : undefined);
+    const shutdown = this.reportPublicationShutdown.signal;
+    const readSignal = signal ? AbortSignal.any([signal, shutdown]) : shutdown;
+    const preparingClaim = claimedReport || acceptingLocalId !== undefined;
+    const stopped = await resolveWorkerReportHold(
+      () => this.readCurrentRunWorkerReportHold(run.runId),
+      () => run.terminalOccurrenceId || run.status === 'cancelled'
+        ? session?.readWhetherPersonStoppedSinceInput?.(
+          readSignal, { sidechainId: run.sidechainId, acceptingLocalId }, claimedReport ? undefined : { waitForHome: true },
+        ) : undefined,
+      readSignal,
+    );
+    if (stopped === undefined && preparingClaim) throw { status: 'preparation_pending' };
     if (!stopped || !claimedReport) return stopped;
 
     const queued = await session?.listExecutionRunPendingDeliveryStatuses?.(run.runId).catch(() => undefined);
@@ -4788,6 +4797,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const route = await this.routeWorkerReturn({
       starter, requesterAccountId: requester.accountId, isTerminal: true,
       retry: async () => { publishSessionWorkflowOriginInvalidation(starter.sessionId); },
+      signal,
       workflowReturn: { allowSessionFallback: requester.accountId === this.runtimeAccountId && session.hasOwnerMetadataAuthority?.() !== false },
     });
     if (signal.aborted || this.sessionInteractionHost?.session !== session) return 'unavailable';
@@ -4816,12 +4826,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }, undefined);
   }
 
-  private routeWorkerReturn({ starter, requesterAccountId, isTerminal, source, retry, workflowReturn }: Readonly<{
+  private routeWorkerReturn({ starter, requesterAccountId, isTerminal, source, retry, signal, workflowReturn }: Readonly<{
     starter: Extract<StartedByV1, { kind: 'execution_run' }>;
     requesterAccountId: string | undefined;
     isTerminal: boolean;
     source?: ExecutionRunState;
     retry: () => Promise<void>;
+    signal?: AbortSignal;
     workflowReturn?: Readonly<{ allowSessionFallback: boolean }>;
   }>) {
     const sessionStarter: StartedByV1 | undefined = starter.sessionId ? { kind: 'session', sessionId: starter.sessionId } : undefined;
@@ -4842,7 +4853,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
         if (!isTerminal && run.status !== 'running') return { kind: 'ended' };
         const controller = this.controllers.get(runId) ?? null;
-        const stoppedByPerson = isTerminal && await this.readRunWorkerReportHold(run);
+        const stoppedByPerson = isTerminal ? await this.readRunWorkerReportHold(run, { signal }) : false;
+        if (stoppedByPerson === undefined) return { kind: 'unavailable' };
         const lifecycle = run.status === 'cancelled' && stoppedByPerson
           ? resolveExecutionRunLifecycle(run, controller).projection.state : undefined;
         // Hold the result without delivering it or letting it walk past this starter.
@@ -6254,6 +6266,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return { ok: false, errorCode: pending ? 'session_input_cancelled' : 'cancelled', error: 'Execution run send cancelled' };
           }
         }
+        const personInput = isVerifiedRunPersonInput(pending?.inputAdmissionReceipt);
+        const heldReports = personInput && localInputId
+          ? await this.readRunWorkerReportHold(run, { acceptingLocalId: localInputId, signal: params.signal }) : false;
         const ensured = await this.ensure(runId, {
           resume: true,
           inputFollowsResume: true,
@@ -6286,9 +6301,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable' };
           }
           const pendingInput = params.pendingInput;
-          const personInput = isVerifiedRunPersonInput(pendingInput.input.inputAdmissionReceipt);
           const reports = personInput && localInputId
-            ? await this.preparePersonInputReports(run, controller, localInputId) : undefined;
+            ? await this.preparePersonInputReports(run, controller, localInputId, heldReports) : undefined;
           if (reports?.text) prompt = [prompt, reports.text].join('\n\n');
           controller.pendingInputAcceptance = pendingInput.acceptance.then(outcome => {
             if (outcome === 'accepted' && personInput) {
@@ -6782,9 +6796,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if ((pendingRun.status === 'cancelled' || pendingRun.status === 'succeeded')
         && pendingRun.terminalOccurrenceId !== undefined && lifecycle !== 'unavailable'
         && queued.some(entry => isLateReturn(entry) || isQueuedRunPersonMessage(entry))) {
-        reportsHeld = await this.readRunWorkerReportHold(pendingRun);
-        // Retirement can abort the transcript read. Let the next host decide from the stored Stop.
-        if (this.reportPublicationShutdown.signal.aborted) return;
+        const held = await this.readRunWorkerReportHold(pendingRun);
+        if (held === undefined || this.reportPublicationShutdown.signal.aborted) return;
+        reportsHeld = held;
       }
       if (this.runs.get(runId) !== pendingRun || (this.controllers.get(runId) ?? null) !== controller) return;
       if (lifecycle === 'recoverable_with_input') {
@@ -6961,7 +6975,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return run !== undefined && input.localId === localId
             && input.inputAdmissionReceipt?.issuer === 'authenticatedMachine'
             && input.inputAdmissionReceipt.startedWorkReturn !== undefined
-            && await this.readRunWorkerReportHold(run, { claimedReport: true });
+            && await this.readRunWorkerReportHold(run, { claimedReport: true }) === true;
         },
         onHeldInputReturned: retireRecoveryInput,
       } : {}),

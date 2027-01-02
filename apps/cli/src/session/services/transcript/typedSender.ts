@@ -7,6 +7,9 @@ import { readSessionInputAuthority, readSessionMessageProvenance, readSessionPer
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
+import { isCancel } from 'axios';
+
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { openSessionMessageContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -174,11 +177,21 @@ export async function readWhetherPersonStoppedSinceInput(
 export async function resolveWorkerReportHold(
   readCurrentHold: () => boolean | undefined,
   readStoredHold: () => Promise<boolean> | undefined,
-): Promise<boolean> {
+  signal: AbortSignal,
+): Promise<boolean | undefined> {
+  if (signal.aborted) return undefined;
   const current = readCurrentHold();
   if (current !== undefined) return current;
-  const stored = await readStoredHold()?.catch(() => undefined);
-  return readCurrentHold() ?? stored ?? false;
+
+  let stored: boolean | undefined;
+  try {
+    stored = (await readStoredHold()) ?? false;
+  } catch (error) {
+    if (signal.aborted || isCancel(error) || (error instanceof Error && error.name === 'AbortError')) return undefined;
+    // A lasting refusal gives no evidence of a Stop. A Home interruption can still reveal one.
+    stored = isHomeReconnectInterruption(error) ? undefined : false;
+  }
+  return signal.aborted ? undefined : readCurrentHold() ?? stored;
 }
 
 /** The last person who typed, from the Session's stored messages. Null when nobody typed yet and no other person's Agent sent anything. */

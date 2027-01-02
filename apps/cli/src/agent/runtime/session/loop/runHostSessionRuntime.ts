@@ -1469,13 +1469,20 @@ async function runHostedSessionRuntime(
     if (!held) clearTrackedHeldContext();
   };
   const allowWorkerEventWake = (event: ReturnType<typeof classifyWorkerUpdateEventV1>) =>
-    stopSessionId !== session.sessionId || !holdHelperResults || (event !== 'finished' && event !== 'failed_or_stopped');
+    (event !== 'finished' && event !== 'failed_or_stopped')
+    || (stopSessionId === session.sessionId && holdHelperResults === false);
   const allowWorkerWake = (update: WorkerUpdateV1) => allowWorkerEventWake(classifyWorkerUpdateEventV1(update));
-  const restoreHelperReportHold = async (target: ApiSessionClient, signal: AbortSignal) => {
+  const restoreHelperReportHold = async (
+    target: ApiSessionClient,
+    signal: AbortSignal,
+    options?: Readonly<{ waitForHome: true }>,
+  ) => {
     const held = await resolveWorkerReportHold(
       () => stopSessionId === target.sessionId ? holdHelperResults : undefined,
-      () => target.readWhetherPersonStoppedSinceInput?.(signal),
+      () => target.readWhetherPersonStoppedSinceInput?.(signal, undefined, options),
+      signal,
     );
+    if (held === undefined) return;
     if (!signal.aborted && target === session && (stopSessionId !== target.sessionId || holdHelperResults === undefined)) {
       setHoldHelperResults(held);
     } else if (!signal.aborted && target === session && !held) {
@@ -3242,7 +3249,7 @@ async function runHostedSessionRuntime(
           requestedAction: { v: 1, kind: 'enqueue' },
         });
       }, signal);
-      await restoreHelperReportHold(target, signal);
+      await restoreHelperReportHold(target, signal, { waitForHome: true });
       if (signal.aborted || target !== session) return null;
       let source = await readWorkflowInputPort()?.take(signal, {
         allowWake: allowWorkerWake,

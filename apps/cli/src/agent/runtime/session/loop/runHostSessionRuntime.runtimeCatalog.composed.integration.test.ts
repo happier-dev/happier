@@ -21370,6 +21370,145 @@ describe('runHostSessionRuntime', () => {
     expect(nextInput).toBe(startsTurn ? 'answer' : null);
   });
 
+  it.each(['local typing', 'last Stop', 'no Stop', 'permanent refusal'] as const)(
+    'reopens a Session with an unavailable Stop read (%s)', async (scenario) => {
+      const [{ createTurnInputFixture }, { composeExecutionRunWorkerUpdate }, registry] = await Promise.all([
+        import('@/testkit/backends/latestTurnInputs'), import('@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate'),
+        import('@/daemon/executionRunRegistry'),
+      ]);
+      const directory = await mkdtemp(join(tmpdir(), 'happier-host-reopen-stop-'));
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: directory });
+      reloadConfiguration();
+      onTestFinished(async () => {
+        env.restore();
+        reloadConfiguration();
+        await rm(directory, { recursive: true, force: true });
+      });
+      const harness = createHarness();
+      const sessionId = harness.session.sessionId;
+      const transcriptPath = `/v1/sessions/${sessionId}/messages`;
+      const accountGet = vi.mocked(axios.get).getMockImplementation();
+      if (!accountGet) throw new Error('Expected the Home account transport fixture');
+      const storedStop = createTurnInputFixture({ seq: 1, messageRole: 'event', content: { t: 'plain', v: {
+        role: 'agent', content: { type: 'acp', data: { type: 'turn_cancelled', cause: 'user' } },
+        meta: { runtimeEventKind: 'turn-cancelled', source: 'runtime' },
+      } } });
+      const transcriptRead = vi.fn();
+      let homeAway = scenario !== 'permanent refusal';
+      const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const request = new URL(String(url));
+        const path = request.pathname;
+        if (path === transcriptPath && request.searchParams.getAll('roles').some(roles => roles.includes('event'))) {
+          const status = homeAway || scenario === 'permanent refusal' ? 503 : 200;
+          transcriptRead(status);
+          return { status, data: status === 200 ? {
+            messages: scenario === 'last Stop' ? [storedStop] : [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+          } : scenario === 'permanent refusal' ? { error: 'session_transcript_stored_content_unavailable' } : {} };
+        }
+        return await accountGet(url, config);
+      });
+      onTestFinished(() => get.mockRestore());
+      const client = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token,
+        createPlainSessionFixture({ id: sessionId, metadata: createTestMetadata({ path: directory }) }), {
+          transport: { ...harness.session.getServerBinding(),
+            createSessionSocketTransport: () => { throw new Error('Session socket is supplied by the network boundary fixture'); },
+          },
+        });
+      onTestFinished(() => client.close());
+      const initialize = harness.deps.initializeBackendRunSessionFn;
+      harness.deps.initializeBackendRunSessionFn = async (options: InitializeBackendRunSessionOptions) => ({
+        ...await initialize(options), attachedToExistingSession: true,
+      });
+      const bridge = new ExecutionRunHostBridge({
+        parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
+      });
+      const state: ExecutionRunState = {
+        runId: 'finished-helper', callId: 'helper-call', sidechainId: 'helper-sidechain', sessionId,
+        depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Check the report.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'succeeded',
+        startedAtMs: 1, finishedAtMs: 2, terminalOccurrenceId: 'helper-finished', latestToolResult: 'The helper checked the report.',
+      };
+      const retainReport = async () => {
+        const report = composeExecutionRunWorkerUpdate(state, state.terminalOccurrenceId!);
+        if (!report) throw new Error('Expected the terminal helper report');
+        await registry.retainExecutionRunState(state, report);
+      };
+      if (scenario !== 'local typing') await retainReport();
+      client.setExecutionRunWorkerUpdateSource(bridge);
+      harness.session.readWhetherPersonStoppedSinceInput = client.readWhetherPersonStoppedSinceInput.bind(client);
+      harness.session.subscribeExecutionRunWorkerUpdates = client.subscribeExecutionRunWorkerUpdates.bind(client);
+      harness.session.takeExecutionRunWorkerUpdate = vi.fn(client.takeExecutionRunWorkerUpdate.bind(client));
+      harness.session.prepareExecutionRunWorkerUpdates = client.prepareExecutionRunWorkerUpdates.bind(client);
+      harness.session.waitForExecutionRunWorkerUpdateChange = client.waitForExecutionRunWorkerUpdateChange.bind(client);
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+      harness.runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'applied', timing: 'current_window' });
+
+      const opened = vi.fn();
+      setSessionRuntimeFactory(harness.config, () => {
+        opened();
+        return { operations: harness.runtime, nativeRuntime: harness.runtime };
+      });
+      const type = (text: string) => {
+        const receive = harness.session.onUserMessage.mock.calls.at(-1)?.[0] as
+          ((message: import('@/api/types').UserMessage) => void) | undefined;
+        if (!receive) throw new Error('Expected the production input binding');
+        receive({ role: 'user', content: { type: 'text', text }, localId: text, meta: {
+          [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'cli' },
+        } });
+      };
+      const answered: string[] = [];
+      let accept: ((outcome: HostProviderInputOutcomeEvidence) => void) | undefined;
+      harness.runtime.setOnPromptDeliveryOutcome.mockImplementation((handler: typeof accept) => { accept = handler; });
+      harness.runtime.sendTurnPrompt = vi.fn(async (prompt: string, meta?: { localId?: string }) => {
+        if (meta?.localId) accept?.({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: 2,
+          delivery: { kind: 'newTurn', turnId: meta.localId } });
+        answered.push(prompt);
+      });
+      const stop = new AbortController();
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; } });
+      };
+      const running = runHostSessionRuntime({ ...harness.opts, existingSessionId: sessionId, resume: 'native-1' },
+        harness.config, harness.deps);
+      void running.catch(() => {});
+      try {
+        await vi.waitFor(() => expect(transcriptRead).toHaveBeenCalledWith(503));
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+        if (scenario !== 'permanent refusal') {
+          // The second read is context preparation, still waiting while the native Agent is open.
+          await vi.waitFor(() => expect(transcriptRead.mock.calls.filter(([status]) => status === 503).length).toBeGreaterThan(1));
+          expect(answered).toEqual([]);
+          if (scenario === 'local typing') {
+            type('Can you answer while Home is away?');
+            await vi.waitFor(() => expect(answered).toEqual([expect.stringContaining('Can you answer while Home is away?')]));
+            expect(homeAway).toBe(true);
+          }
+          homeAway = false;
+        }
+        if (scenario === 'last Stop') {
+          await vi.waitFor(() => expect(transcriptRead).toHaveBeenCalledWith(200), { timeout: 5_000 });
+          await vi.waitFor(() => expect(harness.session.takeExecutionRunWorkerUpdate).toHaveBeenCalled());
+          expect(answered).toEqual([]);
+          expect(await registry.readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { workerId: state.runId } }]);
+          type('Please continue after Stop.');
+        } else if (scenario === 'local typing') await retainReport();
+        await vi.waitFor(() => expect(answered).toContainEqual(expect.stringContaining('The helper checked the report.')),
+          { timeout: 5_000 });
+        if (scenario === 'last Stop') expect(answered[0]).toContain('Please continue after Stop.');
+        if (scenario === 'permanent refusal') expect(transcriptRead.mock.calls).toEqual([[503]]);
+        expect(answered.filter(prompt => prompt.includes('The helper checked the report.'))).toHaveLength(1);
+      } finally {
+        homeAway = false;
+        stop.abort();
+        await running;
+      }
+    },
+  );
+
   it.each(['present_user', 'account_automation'] as const)('routes a helper completion after cancellation by %s', async authority => {
     onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-after-stop-'));

@@ -181,7 +181,7 @@ import {
 } from './client/transport/initializeSessionClientConnection';
 import type { SessionClientConnectionContractResult } from './client/transport/sessionClientConnectionContract';
 import { ensureSessionConnectionSupervisionActive } from './connection/ensureSessionConnectionSupervisionActive';
-import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
+import { exchangeAfterHomeReconnect, isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import {
     createSessionClientInteractionApi,
     type ExecutionRunPendingInputBinding,
@@ -4490,16 +4490,27 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async readWhetherPersonStoppedSinceInput(signal: AbortSignal,
-        scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>): Promise<boolean> {
+        scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>,
+        options?: Readonly<{ waitForHome: true }>,
+    ): Promise<boolean> {
         if (this.createdHere && !scope) return false;
-        const query = this.storedSenderQuery(signal);
-        // A stopped Run hands its marker to the journal before Home assigns a transcript sequence.
-        if (scope && await this.durableMutationOutbox.hasPendingTranscriptMessage(message =>
-            message.sidechainId === scope.sidechainId && message.messageRole === 'event'
-            && isPersonStopTranscriptEvent(openSessionMessageContent({ ...query,
-                content: typeof message.content === 'string' ? { t: 'encrypted', c: message.content } : message.content }))
-        )) return true;
-        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(query, scope));
+        const readSignal = options?.waitForHome
+            ? AbortSignal.any([signal, this.terminalPendingSettlementOperationAbortController.signal])
+            : signal;
+        const query = this.storedSenderQuery(readSignal);
+        const read = async () => {
+            // A stopped Run hands its marker to the journal before Home assigns a transcript sequence.
+            if (scope && await this.durableMutationOutbox.hasPendingTranscriptMessage(message =>
+                message.sidechainId === scope.sidechainId && message.messageRole === 'event'
+                && isPersonStopTranscriptEvent(openSessionMessageContent({ ...query,
+                    content: typeof message.content === 'string' ? { t: 'encrypted', c: message.content } : message.content }))
+            )) return true;
+            return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(query, scope));
+        };
+        return options?.waitForHome ? await exchangeAfterHomeReconnect({
+            read: () => this.currentConnectionState,
+            subscribe: listener => this.subscribeToSessionConnectionState(() => listener(this.currentConnectionState)),
+        }, readSignal, read) : await read();
     }
 
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */

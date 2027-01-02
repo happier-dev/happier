@@ -735,6 +735,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
   it.each([
     { kind: 'helper returns', count: 2, gap: 0 },
     { kind: 'helper returns', count: 3, gap: 0 },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 502, stopBeforeRestart: true, end: 'after Stop, restart and HTTP 502' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 503, stopBeforeRestart: true, end: 'after Stop, restart and HTTP 503' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 504, stopBeforeRestart: true, end: 'after Stop, restart and HTTP 504' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 'no connection', stopBeforeRestart: true, end: 'after Stop, restart and lost connection' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 502, stopBeforeRestart: false, end: 'after restart and HTTP 502' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 503, stopBeforeRestart: false, end: 'after restart and HTTP 503' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 504, stopBeforeRestart: false, end: 'after restart and HTTP 504' },
+    { kind: 'helper returns', count: 2, gap: 0, outage: 'no connection', stopBeforeRestart: false, end: 'after restart and lost connection' },
     { kind: 'person follow-ups', count: 2, gap: 0 },
     { kind: 'person follow-ups', count: 2, gap: 1500 },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'normally' },
@@ -742,7 +750,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from cancel turn' },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with Home silent' },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper' },
-    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper after host replacement' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper after host replacement', outage: 503 },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper and an Automation' },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with report first queued', queuedOrder: 'report first', replaceHost: false },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with person first queued', queuedOrder: 'person first', replaceHost: false },
@@ -750,11 +758,32 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with person first queued across host replacement', queuedOrder: 'person first', replaceHost: true },
   ] as const)('answers $count $kind sent $gap ms apart after a bounded Run rests ($end)', async ({ kind, count, gap, ...scenario }) => {
     const end = 'end' in scenario ? scenario.end : undefined;
-    nativeModule.cancel = Boolean(end);
+
     const queuedOrder = 'queuedOrder' in scenario ? scenario.queuedOrder : undefined;
     const replaceHost = 'replaceHost' in scenario ? scenario.replaceHost : end === 'from Stop with a waiting helper after host replacement';
     const automationAfterStop = end === 'from Stop with a waiting helper and an Automation';
+    const outage = 'outage' in scenario ? scenario.outage : undefined;
+    const restartBeforeReturns = 'stopBeforeRestart' in scenario;
+    const stoppedBeforeReturns = restartBeforeReturns && scenario.stopBeforeRestart === true;
+    const failNextStopRead = (sessionId: string, sidechainId: string) => {
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      let failed = false;
+      vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
+        const { pathname, searchParams } = new URL(String(url));
+        if (!failed && pathname === `/v1/sessions/${sessionId}/messages` && searchParams.get('sidechainId') === sidechainId
+          && searchParams.get('roles')?.includes('event')) {
+          failed = true;
+          if (outage === 'no connection') throw Object.assign(new Error('Home connection lost'), {
+            code: 'ECONNRESET', isAxiosError: true,
+          });
+          return { status: outage, data: 'Home unavailable' };
+        }
+        return await get(url, ...args);
+      });
+      return () => failed;
+    };
     const hasWaitingHelper = queuedOrder !== undefined || replaceHost || automationAfterStop || end === 'from Stop with a waiting helper';
+    nativeModule.cancel = Boolean(end && kind === 'person follow-ups') || stoppedBeforeReturns;
     let oldPublisherCannotClaim = false;
     const home = await createProtectedFirstInputHomeHarness();
     try {
@@ -811,17 +840,55 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       try {
         const starter = await start('starter');
         const helpers = [];
-        if (kind === 'helper returns') {
+        if (kind === 'helper returns' && !restartBeforeReturns) {
           for (let index = 0; index < count; index++) helpers.push(await start(`helper-${index}`, starter.runId));
         }
-        starter.native.complete(answer('First answer'));
+        const original = manager.get(starter.runId)!;
+        if (stoppedBeforeReturns) {
+          expect(await manager.stop(starter.runId, original, { stoppedByPerson: true })).toMatchObject({ ok: true });
+        } else {
+          starter.native.complete(answer('First answer'));
+        }
         await manager.waitForTerminal(starter.runId);
-        expect(manager.getPublic(starter.runId)?.status).toBe('succeeded');
+        expect(manager.getPublic(starter.runId)?.status).toBe(stoppedBeforeReturns ? 'cancelled' : 'succeeded');
         await starter.native.whenDisposed();
+        let sawFailedRead: (() => boolean) | undefined;
+        if (restartBeforeReturns) {
+          await manager.dispose();
+          await session.restartPublisher({ retireBeforeDispatch: true });
+          session.client['executionRunPendingTargetListeners'].clear();
+          ({ manager, notifyPendingTarget } = openHost());
+          await manager.recoverRetainedRuns();
+          for (let index = 0; index < count; index++) helpers.push(await start(`helper-${index}`, starter.runId));
+          sawFailedRead = failNextStopRead(sessionId, original.sidechainId);
+        }
         const messages = Array.from({ length: count }, (_, index) => `returning-message-${index}`);
         if (kind === 'helper returns') {
-          for (const [index, helper] of helpers.entries()) helper.native.complete(answer(messages[index]!));
+          for (const [index, helper] of helpers.entries()) {
+            helper.native.complete(answer(messages[index]!));
+            if (stoppedBeforeReturns) await manager.waitForTerminal(helper.runId);
+          }
           await Promise.all(helpers.map(helper => manager.waitForTerminal(helper.runId)));
+          if (sawFailedRead) await vi.waitFor(() => expect(sawFailedRead!()).toBe(true), { timeout: 8000 });
+          if (stoppedBeforeReturns) {
+            expect(manager.getPublic(starter.runId)?.status).toBe('cancelled');
+            expect(starter.native.inputs).toHaveLength(1);
+            expect((await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId)).toEqual([]);
+            const personId = 'person-resumes-after-outage';
+            await session.enqueueOwnerInput(personId, undefined,
+              withParticipantRecipientV1({}, { kind: 'execution_run', runId: starter.runId }),
+              { v: 2, kind: 'recover_execution_run' }, { runId: starter.runId, localId: personId });
+            await vi.waitFor(() => {
+              expect(starter.native.inputs).toHaveLength(2);
+              const resumed = starter.native.inputs[1]!;
+              expect(resumed.inputIds).toContain(personId);
+              expect(resumed.input.text.match(/returning-message-\d+/gu)).toEqual(messages);
+            }, { timeout: 8000 });
+            starter.native.complete(answer('Resumed answer'));
+            await manager.waitForTerminal(starter.runId);
+            expect((await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId)).toEqual([]);
+            return;
+          }
         } else {
           const send = async (localId: string, recover = true) => {
             expect(await session.client.enqueueSessionUserMessageWithDisposition({
@@ -941,7 +1008,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
                   ({ manager, notifyPendingTarget } = openHost());
                   await manager.recoverRetainedRuns();
                   expect(manager.getPublic(starter.runId)).toMatchObject({ status: 'cancelled', lifecycle: { state: 'recoverable_with_input' } });
+                  const sawFailure = failNextStopRead(sessionId, sidechainId);
                   await notifyPendingTarget(starter.runId);
+                  expect(sawFailure()).toBe(true);
                   await expectQueuedReport('after reconciling on the new Run host');
                   replacingPublisher = false;
                 }
@@ -993,7 +1062,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             await Promise.all([first, send(messages[1]!)]);
           }
         }
-        for (let index = end ? 1 : 0; index < count; index++) {
+        for (let index = end && kind === 'person follow-ups' ? 1 : 0; index < count; index++) {
           await vi.waitFor(async () => {
             expect(noticeError).toBeUndefined();
             expect(manager.getPublic(starter.runId)?.status).not.toBe('failed');
@@ -1219,6 +1288,81 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     } finally {
       await home.close();
     }
+  }, 50_000);
+
+  it.each([
+    { title: 'takes a waiting person message when Run history is permanently unreadable before claim', beforeClaim: true, transient: false },
+    { title: 'takes a claimed person message when Run history is permanently unreadable', beforeClaim: false, transient: false },
+    { title: 'keeps a person message waiting during a Home outage after claim and takes it after recovery', beforeClaim: false, transient: true },
+  ])('recovery with unreadable Stop history: $title', async ({ beforeClaim, transient }) => {
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      let claimStarted = false;
+      const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
+        executionRunPending: true, hostReturnedAnswers: true,
+        beforeSocketRequest: event => {
+          if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) claimStarted = true;
+        },
+      });
+      const { sessionId } = session;
+      const { manager, notifyPendingTarget } = createHarness(false, false, undefined, sessionId, session.client,
+        undefined, undefined, undefined, undefined, session.accountId);
+      session.client['executionRunPendingTargetListeners'].clear();
+      const native = createNativeSessionBoundary(() => 'stop-history-thread');
+      nativeOpen.mockImplementation(request => native.open(request));
+      const http = vi.mocked(axios.get);
+      const get = http.getMockImplementation()!;
+      try {
+        const run = await manager.start({ sessionId, cwd: directory, instructions: 'starter', intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', localInputId: 'start-starter' });
+        await vi.waitFor(() => expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter']]));
+        const answer = JSON.stringify({ runRef: { runId: 'native-run', callId: 'native-call', backendId: 'claude',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' } }, summary: 'Answer', deliverables: [], generatedAtMs: 1 });
+        native.complete(answer);
+        await manager.waitForTerminal(run.runId);
+        await native.whenDisposed();
+        expect(manager.getPublic(run.runId)).toMatchObject({ status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } });
+        const sidechainId = manager.get(run.runId)!.sidechainId;
+        claimStarted = false;
+        let unavailable = true;
+        const refusedAtClaim: boolean[] = [];
+        http.mockImplementation(async (url, ...args) => {
+          const { pathname, searchParams } = new URL(String(url));
+          if (unavailable && (beforeClaim || claimStarted) && pathname === `/v1/sessions/${sessionId}/messages`
+            && searchParams.get('sidechainId') === sidechainId && searchParams.get('roles')?.includes('event')) {
+            refusedAtClaim.push(claimStarted);
+            return { status: 503, data: transient ? {} : { error: 'session_transcript_stored_content_unavailable' } };
+          }
+          return await get(url, ...args);
+        });
+        const localId = 'person-follow-up';
+        await session.enqueueOwnerInput('Next question', undefined,
+          withParticipantRecipientV1({}, { kind: 'execution_run', runId: run.runId }),
+          { v: 2, kind: 'recover_execution_run' }, { runId: run.runId, localId });
+        expect(await session.readPending()).toEqual([expect.objectContaining({ localId, deliveryState: null })]);
+        await notifyPendingTarget(run.runId);
+        await vi.waitFor(() => expect(refusedAtClaim[0]).toBe(!beforeClaim));
+        if (transient) {
+          const pending = await session.readPending();
+          expect(pending).toEqual([expect.objectContaining({ localId })]);
+          expect([null, 'delivering']).toContain(pending[0]?.deliveryState);
+          expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter']]);
+          unavailable = false;
+        }
+        await vi.waitFor(() => expect(native.inputs.map(input => input.inputIds))
+          .toEqual([['start-starter'], [localId]]), { timeout: 8000 });
+        native.complete(answer);
+        await manager.waitForTerminal(run.runId);
+        expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter'], [localId]]);
+        expect(manager.getPublic(run.runId)?.status).toBe('succeeded');
+        await vi.waitFor(async () => expect(await session.readPending()).toEqual([]));
+      } finally {
+        http.mockImplementation(get);
+        await manager.dispose();
+        await session.close();
+      }
+    } finally { await home.close(); }
   }, 50_000);
 
   it.each([
