@@ -24,6 +24,8 @@ function saved(definitionId: string, purpose?: 'test' | 'suite') {
 function fixture(overrides: {
     definitionPages?: (cursor?: string) => object;
     projects?: readonly object[];
+    projectCoverage?: 'partial' | 'unknown' | 'complete';
+    projectsTruncated?: boolean;
     checkout?: (path: string) => object | Promise<object>;
     remaining?: boolean;
 } = {}) {
@@ -31,7 +33,7 @@ function fixture(overrides: {
         id: string, input: { cursor?: string; repositoryOnly?: boolean; sourceArtifactIds?: string[]; runIds?: string[] },
         options?: { externalActionTarget?: { project?: { directory?: string } } },
     ) => {
-        if (id === 'projects.list') return { items: overrides.projects ?? [], truncated: false, coverage: 'complete' };
+        if (id === 'projects.list') return { items: overrides.projects ?? [], truncated: overrides.projectsTruncated ?? false, coverage: overrides.projectCoverage ?? 'complete' };
         if (id === 'workflow.definition.list') {
             if (input.repositoryOnly) return overrides.checkout?.(options?.externalActionTarget?.project?.directory ?? '') ?? { definitions: [] };
             return overrides.definitionPages?.(input.cursor) ?? { definitions: [] };
@@ -520,10 +522,14 @@ describe('QA overview', () => {
         expect(last.library?.value?.definitions).toMatchObject([{ definitionId: 'first' }]);
     });
 
-    it('publishes a ready checkout’s latest verdict while another checkout is reloading and retains the previous verdict', async () => {
+    it.each([
+        { code: 'target_unavailable', retryable: true },
+        { code: 'machine_unreachable' },
+        { code: 'plugin_ui_action_read_failed', retryable: true },
+    ])('retains the previous verdict after $code while publishing ready checkouts', async fault => {
         const slow = '/work/slow';
         const listed = Promise.withResolvers<void>();
-        const waiting = new Error('target_unavailable');
+        const waiting = new PluginError(fault);
         const result = (outcome: string) => ({ purpose: 'test', outcome, at: timestamp });
         const host = (latestRun: ReturnType<typeof run>, slowFiles: readonly object[] | Error): QaHostFixture => ({
             projects: [projectRow('ledger', checkout), projectRow('slow', slow)],
@@ -550,10 +556,59 @@ describe('QA overview', () => {
             listed.resolve();
             await reading;
         }
-        expect(last.tests.get('slow')).toEqual({ error: waiting });
-        expect(runs()).toContain('new-red');
+        expect(last.tests.get('slow')?.error).toBe(waiting);
+        expect(runs()).toEqual(['new-red', 'slow-red']);
+        expect(listQaTests(last).filter(test => test.project?.key === 'slow')).toHaveLength(1);
+        const restored = await historyReader(host(run('new-red', 'failed', 0), [])).read(undefined, last);
+        expect(listQaTests(restored).every(test => test.project?.key !== 'slow')).toBe(true);
+        const denied = new PluginError({ code: 'permission_denied' });
+        const withdrawn = await historyReader(host(run('new-red', 'failed', 0), denied)).read(undefined, last);
+        expect(listQaTests(withdrawn).every(test => test.project?.key !== 'slow')).toBe(true);
         expect(listQaNeedsYou(last).complete).toBe(false);
     });
+
+    it('keeps the previous Project catalog and repository verdicts during an interrupted Project read', async () => {
+        const failed = run('catalog-failure', 'failed', 1);
+        const host = fromHistory('repository', { payment: [failed] }, {
+            'catalog-failure': { purpose: 'test', outcome: 'failed', at: timestamp },
+        });
+        const previous = await historyReader(host).read();
+        const expected = listQaNeedsYou(previous);
+        expect(expected.complete).toBe(true);
+        expect(needsYou(previous)).toEqual([{ tests: ['payment'], runs: ['catalog-failure'] }]);
+        const readWithError = (error: PluginError, prior: QaOverview) => historyReader(host, (id, input) => {
+            if (id === 'projects.list') throw error;
+            if (id === 'workflow.definition.list' && input.repositoryOnly) {
+                throw new Error('an interrupted catalog read cannot authorize a checkout read');
+            }
+        }).read(undefined, prior);
+
+        const interrupted = new PluginError({ code: 'plugin_ui_action_read_failed', retryable: true });
+        const retained = await readWithError(interrupted, previous);
+        expect(retained.projects?.error).toBe(interrupted);
+        expect(retained.projects?.value).toEqual(previous.projects?.value);
+        expect(listQaTests(retained)).toEqual(listQaTests(previous));
+        expect(listQaNeedsYou(retained)).toEqual({ rows: expected.rows, complete: false });
+
+        for (const code of ['permission_denied', 'sign_in_required']) {
+            const refusal = new PluginError({ code });
+            const withdrawn = await readWithError(refusal, retained);
+            expect(withdrawn.projects?.error).toBe(refusal);
+            expect(withdrawn.projects?.value).toEqual([]);
+            expect(listQaTests(withdrawn)).toEqual([]);
+            expect(listQaNeedsYou(withdrawn)).toEqual({ rows: [], complete: false });
+        }
+        const removed = await historyReader({}).read(undefined, retained);
+        expect(listQaNeedsYou(removed)).toEqual({ rows: [], complete: true });
+    });
+
+    it.each([['partial', false], ['unknown', false], ['complete', true]] as const)(
+        'reports an incomplete Project catalog (%s, truncated %s)',
+        async (projectCoverage, projectsTruncated) => {
+            const { last } = await fixture({ projectCoverage, projectsTruncated }).read();
+            expect(listQaNeedsYou(last)).toEqual({ rows: [], complete: false });
+        },
+    );
 
     it.each([2, 20])('uses the same verdict reads per Project across %s Projects', async count => {
         const checkouts = Array.from({ length: count }, (_, i) => ({ key: `project-${i}`, path: `/work/project-${i}`, runId: `run-${i}` }));

@@ -28,6 +28,7 @@
   "plugins.qa.failed.open": "La pàgina no s’ha obert. Torna-ho a provar.",
   "plugins.qa.failed.project": "No s’han pogut llegir les proves de {project}.",
   "plugins.qa.failed.projects": "No s’han pogut llegir els teus projectes.",
+  "plugins.qa.failed.projectsPartial": "Aquí no es mostren tots els projectes.",
   "plugins.qa.failed.results": "No s’han pogut llegir els últims resultats.",
   "plugins.qa.failed.truncated": "{project} té més fitxers de Workflow dels que es mostren aquí.",
   "plugins.qa.filter.kind": "Tipus",

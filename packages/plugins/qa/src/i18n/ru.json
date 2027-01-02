@@ -28,6 +28,7 @@
   "plugins.qa.failed.open": "Страница не открылась. Попробуйте ещё раз.",
   "plugins.qa.failed.project": "Не удалось прочитать тесты в {project}.",
   "plugins.qa.failed.projects": "Не удалось прочитать ваши проекты.",
+  "plugins.qa.failed.projectsPartial": "Здесь показаны не все проекты.",
   "plugins.qa.failed.results": "Не удалось прочитать последние результаты.",
   "plugins.qa.failed.truncated": "В {project} больше файлов Workflow, чем показано здесь.",
   "plugins.qa.filter.kind": "Вид",

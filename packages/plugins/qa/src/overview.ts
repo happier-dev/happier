@@ -98,14 +98,34 @@ export type QaProjectTests = Readonly<{
 
 export type QaRead<T> = Readonly<{ value: T; error?: undefined }> | Readonly<{ error: unknown; value?: undefined }>;
 
+type QaProjectTestRead = QaRead<QaProjectTests> | Readonly<{ value: QaProjectTests; error: unknown }>;
+type QaProjectCatalog = Readonly<{ value: readonly QaProject[]; incomplete?: true }>;
+
+function sameCheckout(project: QaProject, prior: QaProject | undefined): boolean {
+    const { target } = project;
+    return target?.kind === 'machine' && prior?.target?.kind === 'machine'
+        && project.workspaceId === prior.workspaceId && target.machineId === prior.target.machineId
+        && target.project?.directory === prior.target.project?.directory;
+}
+
+function sourceReadInterrupted(error: unknown): boolean {
+    if (!isPluginError(error)) return false;
+    if (error.code === 'machine_offline' || error.code === 'machine_unreachable') return true;
+    return error.data.retryable === true && (error.code === 'target_unavailable' || error.code === 'plugin_ui_action_read_failed');
+}
+
 /** Each part arrives on its own, so one slow computer never holds back the rest. A missing part is still being read. */
 export type QaOverview = Readonly<{
-    projects?: QaRead<readonly QaProject[]>;
+    projects?: QaProjectCatalog & Readonly<{ error?: unknown }>;
     library?: QaRead<QaLibrary>;
-    tests: ReadonlyMap<string, QaRead<QaProjectTests>>;
+    tests: ReadonlyMap<string, QaProjectTestRead>;
     /** Each Project's results arrive as soon as its checkout answers. */
     repositoryVerdicts?: ReadonlyMap<string, RepositoryVerdicts>;
 }>;
+
+export function hasCompleteProjectCatalog(overview: QaOverview): boolean {
+    return overview.projects?.value !== undefined && overview.projects.incomplete !== true;
+}
 
 export const EMPTY_QA_OVERVIEW: QaOverview = Object.freeze({ tests: new Map() });
 
@@ -306,7 +326,7 @@ function projectLabel(label: string | null | undefined, rootPath: string): strin
     return name.split(/[/\\]+/u).filter(Boolean).at(-1) ?? name;
 }
 
-async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortSignal): Promise<readonly QaProject[]> {
+async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortSignal): Promise<QaProjectCatalog> {
     const page = ProjectsListOutputV1Schema.parse(await hostApi.executeAction('projects.list', { serverId }, { signal }));
     type Row = (typeof page.items)[number];
     // The same files stand in every checkout of a Project, so one is read: one that answers, then one linked to a Source.
@@ -321,7 +341,7 @@ async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortS
         const current = chosen.get(row.project.projectKey);
         if (!current || rank(row) > rank(current)) chosen.set(row.project.projectKey, row);
     }
-    return [...chosen.values()].map(({ project, label, rootPath, machineId, reachable, workspaceAddress }): QaProject => ({
+    const projects = [...chosen.values()].map(({ project, label, rootPath, machineId, reachable, workspaceAddress }): QaProject => ({
         key: project.projectKey,
         label: projectLabel(label, rootPath),
         workspaceId: workspaceAddress.workspaceId,
@@ -330,6 +350,7 @@ async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortS
         ...(machineId ? { target: { kind: 'machine', machineId,
             project: { machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId } } } : {}),
     }));
+    return { value: projects, ...(page.truncated || page.coverage !== 'complete' ? { incomplete: true } : {}) };
 }
 
 async function readLibrary(hostApi: QaHostApi, serverId: string | undefined, signal: AbortSignal,
@@ -533,20 +554,42 @@ export async function readQaOverview(input: Readonly<{
             if (error !== undefined) settle({ library: { error } });
         }),
         (async () => {
-            const projects = serverId === undefined ? { value: [] }
+            const catalog: QaRead<QaProjectCatalog> = serverId === undefined ? { value: { value: [] } }
                 : await readSource(() => readProjects(hostApi, serverId, signal));
-            const listed = projects.value ?? [];
-            const keys = new Set(listed.map(project => project.key));
+            if (!catalog.value) {
+                const previous = sourceReadInterrupted(catalog.error) ? overview.projects?.value : undefined;
+                settle({
+                    projects: { value: previous ?? [], error: catalog.error, incomplete: true },
+                    ...(previous === undefined ? { tests: new Map(), repositoryVerdicts: new Map() } : {}),
+                });
+                return;
+            }
+            const projects = catalog.value;
+            const listed = projects.value;
+            const priorProjects = new Map(overview.projects?.value?.map(project => [project.key, project]));
+            const sameCheckouts = new Set(listed.filter(project => sameCheckout(project, priorProjects.get(project.key))).map(project => project.key));
             settle({
                 projects,
-                tests: new Map([...overview.tests].filter(([key]) => keys.has(key))),
-                repositoryVerdicts: new Map([...overview.repositoryVerdicts ?? []].filter(([key]) => keys.has(key))),
+                tests: new Map([...overview.tests].filter(([key]) => sameCheckouts.has(key))),
+                repositoryVerdicts: new Map([...overview.repositoryVerdicts ?? []].filter(([key]) => sameCheckouts.has(key))),
             });
             await Promise.all(listed.map(async project => {
                 const tests = await readSource(() => readProjectTests(hostApi, project, signal));
-                settle({ tests: new Map(overview.tests).set(project.key, tests) });
-                if (signal.aborted || !tests.value) return;
-                const previous = input.previous?.repositoryVerdicts?.get(project.key);
+                if (signal.aborted) return;
+                const currentTests = new Map(overview.tests);
+                if (!tests.value) {
+                    const prior = currentTests.get(project.key)?.value;
+                    if (prior && sourceReadInterrupted(tests.error)) {
+                        settle({ tests: currentTests.set(project.key, { value: prior, error: tests.error }) });
+                    } else {
+                        const repositoryVerdicts = new Map(overview.repositoryVerdicts);
+                        repositoryVerdicts.delete(project.key);
+                        settle({ tests: currentTests.set(project.key, tests), repositoryVerdicts });
+                    }
+                    return;
+                }
+                settle({ tests: currentTests.set(project.key, tests) });
+                const previous = sameCheckouts.has(project.key) ? input.previous?.repositoryVerdicts?.get(project.key) : undefined;
                 const publish = (value: RepositoryVerdicts) =>
                     settle({ repositoryVerdicts: new Map(overview.repositoryVerdicts).set(project.key, value) });
                 const { error } = await readSource(() => readRepositoryVerdicts(hostApi, project.key, tests.value, serverId, signal, previous, publish));

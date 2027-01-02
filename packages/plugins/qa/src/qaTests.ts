@@ -3,7 +3,7 @@ import {
     createWorkflowInvocationRoute, createWorkflowRunRoute, defineEntityFilterFieldV1,
     matchEntityFilterKnownV1, matchEntityFilterSetV1, resolveWorkflowRunOccurrenceTarget, type EntityFilterRegistryV1, type SetSelectionV1,
 } from '@happier-dev/plugin-ui';
-import { checkoutTestKey, includeQaResults, isRed, repositoryTestKey, savedTestKey,
+import { checkoutTestKey, hasCompleteProjectCatalog, includeQaResults, isRed, repositoryTestKey, savedTestKey,
     type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
 
 type LastRun = NonNullable<QaSavedDefinition['lastRun']>;
@@ -211,6 +211,7 @@ export function listQaNeedsYou(
         }
     }
     const complete = saved?.complete === true
+        && hasCompleteProjectCatalog(overview)
         && overview.projects?.value?.every(project => repository?.get(project.key)?.complete === true) === true;
     return {
         rows: [...rows.values()].map(row => ({

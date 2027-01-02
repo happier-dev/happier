@@ -28,6 +28,7 @@
   "plugins.qa.failed.open": "La pagina non si è aperta. Riprova.",
   "plugins.qa.failed.project": "Non è stato possibile leggere i test in {project}.",
   "plugins.qa.failed.projects": "Non è stato possibile leggere i tuoi progetti.",
+  "plugins.qa.failed.projectsPartial": "Qui non sono mostrati tutti i progetti.",
   "plugins.qa.failed.results": "Non è stato possibile leggere gli ultimi risultati.",
   "plugins.qa.failed.truncated": "{project} ha più file di Workflow di quelli mostrati qui.",
   "plugins.qa.filter.kind": "Tipo",

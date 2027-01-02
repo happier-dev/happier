@@ -47,13 +47,16 @@ const LEDGER: QaHostFixture = {
 
 /** The page as the App mounts it. Only the host answers for somebody else: Home, and the computer with the checkout. */
 async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult | Promise<AppMapReadResult>, subPath = '') {
-    const host = { fixture: LEDGER, answer };
+    const host = { fixture: LEDGER, answer, partialProjectList: false };
     const reads: { workspaceId: string; pictures?: string[] }[] = [];
     const openNewSession = vi.fn(() => ({ opened: true }));
     const executeAction = (async (action: unknown, input: never, options?: Parameters<UiHost['executeAction']>[2]) => {
         if (typeof action === 'object' && (action as { localId?: string }).localId === 'app-map/read') {
             reads.push(input);
             return host.answer(input);
+        }
+        if (action === 'projects.list' && host.partialProjectList) {
+            return { items: host.fixture.projects, truncated: false, coverage: 'partial' };
         }
         return answerQaRead(host.fixture, action, input, (options?.externalActionTarget as { project?: { directory?: string } } | undefined)?.project?.directory);
     }) as UiHost['executeAction'];
@@ -122,6 +125,18 @@ it('reads one Project once somebody looks, joins its tests, and keeps the last m
     expect(byId('qa.map.empty')).toBeNull();
     // One read may have started before the answer that the computer is gone.
     expect(reads.length - before).toBeLessThanOrEqual(2);
+});
+
+it('shows a missing linked test as unreadable when the Project catalog is incomplete', async () => {
+    const linked = page('find', { tests: [{ path: '.happier/workflows/missing.yaml', title: 'Find' }] });
+    const { host, again } = await open(answerWith([linked]));
+    await openMap();
+
+    const label = () => byId('qa.map.find')?.getAttribute('aria-label');
+    await vi.waitFor(() => expect(label()).toContain('Its test was moved or renamed'));
+    host.partialProjectList = true;
+    await again();
+    await vi.waitFor(() => expect(label()).toContain('Its test can’t be read'));
 });
 
 it('says that the files can’t be read, never that nobody has gone through the app, and reads again when asked', async () => {

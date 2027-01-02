@@ -28,6 +28,7 @@
   "plugins.qa.failed.open": "頁面未能開啟，請再試一次。",
   "plugins.qa.failed.project": "無法讀取 {project} 中的測試。",
   "plugins.qa.failed.projects": "無法讀取你的專案。",
+  "plugins.qa.failed.projectsPartial": "這裡未顯示部分專案。",
   "plugins.qa.failed.results": "無法讀取上次結果。",
   "plugins.qa.failed.truncated": "{project} 中的 Workflow 檔案比此處顯示的更多。",
   "plugins.qa.filter.kind": "類型",

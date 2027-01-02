@@ -15,7 +15,7 @@ import { featuresOf, type AppFeatureSay } from './appMapWords.js';
 import { AppMapView, type AppMapRead } from './AppMapView.js';
 import { QaViewSwitch, type QaView } from './QaViewSwitch.js';
 import type { AppPictures } from './AppPicture.js';
-import type { QaOverview, QaProject, QaVerdictRun } from './overview.js';
+import { hasCompleteProjectCatalog, type QaOverview, type QaProject, type QaVerdictRun } from './overview.js';
 import { StatusMark } from './QaStatusMark.js';
 import {
     compileQaTestMatch, countQaFilterValues, listQaFailures, listQaNeedsYou, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
@@ -202,6 +202,9 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
     if (overview.library?.error !== undefined) say('library', t('plugins.qa.failed.library', 'The tests in your Workflows couldn’t be read.'), true);
     else if (overview.library?.value?.runSummariesError !== undefined) say('results', t('plugins.qa.failed.results', 'The last results couldn’t be read.'), true);
     if (overview.projects?.error !== undefined) say('projects', t('plugins.qa.failed.projects', 'Your projects couldn’t be read.'), true);
+    else if (overview.projects && !hasCompleteProjectCatalog(overview)) {
+        say('projects', t('plugins.qa.failed.projectsPartial', 'Some projects aren’t shown here.'), false);
+    }
     for (const project of overview.projects?.value ?? []) {
         const { key, label, offline, target } = project;
         const tests = overview.tests.get(key);
@@ -220,7 +223,8 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
 /** Whether some of a Project's tests couldn't be read, so what stands behind its features may still change. */
 export function testsPartialIn(overview: QaOverview, project: QaProject): boolean {
     const tests = overview.tests.get(project.key);
-    return tests?.error !== undefined || tests?.value?.truncated === true || (tests?.value?.issues.length ?? 0) > 0;
+    return !hasCompleteProjectCatalog(overview) || tests?.error !== undefined
+        || tests?.value?.truncated === true || (tests?.value?.issues.length ?? 0) > 0;
 }
 
 export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
@@ -256,7 +260,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const projects = overview.projects?.value;
     const settled = overview.library !== undefined && overview.projects !== undefined
         && (projects ?? []).every(project => overview.tests.has(project.key));
-    const complete = settled && overview.library?.error === undefined && overview.projects?.error === undefined
+    const complete = settled && overview.library?.error === undefined && hasCompleteProjectCatalog(overview)
         && (projects ?? []).every(project => overview.tests.get(project.key)?.error === undefined);
     const loading = !settled && tests.length === 0;
     const empty = settled && tests.length === 0;

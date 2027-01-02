@@ -28,6 +28,7 @@
   "plugins.qa.failed.open": "ページを開けませんでした。もう一度お試しください。",
   "plugins.qa.failed.project": "{project} のテストを読み込めませんでした。",
   "plugins.qa.failed.projects": "プロジェクトを読み込めませんでした。",
+  "plugins.qa.failed.projectsPartial": "ここに表示されていないプロジェクトがあります。",
   "plugins.qa.failed.results": "前回の結果を読み込めませんでした。",
   "plugins.qa.failed.truncated": "{project} には、ここに表示されているより多くのWorkflowファイルがあります。",
   "plugins.qa.filter.kind": "種類",
