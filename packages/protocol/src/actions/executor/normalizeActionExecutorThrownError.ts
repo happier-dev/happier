@@ -182,7 +182,7 @@ function classifyActionExecutorThrownError(
       return withClassifiedCause({ errorCode: code.data, details,
         error: details.kind === 'managedAgentIsolation' && details.phase === 'machines.agentIsolation.set'
           ? `Agent isolation requires a fresh review (reviewed metadata version ${details.expectedMetadataVersion}, current ${details.metadataVersion}). Review the Machine's Agent isolation settings before applying.`
-          : code.data });
+          : (details.kind === 'managedBootstrap' ? details.failure?.remedy : undefined) ?? code.data });
     }
     if (rawCodes[0] === 'bootstrap_effect_unconfirmed' && readRecord(rawDetails).kind === 'managedBootstrap') {
       return withClassifiedCause({ errorCode: rawCodes[0], error: rawCodes[0] });

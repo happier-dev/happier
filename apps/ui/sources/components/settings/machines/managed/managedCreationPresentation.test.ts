@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
-  hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine, settleManagedNativeIntent,
+  ManagedMachineControllerError, hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine, settleManagedNativeIntent,
 } from '@happier-dev/cli-common/machines/managed';
 import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedBootstrapFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -95,6 +97,21 @@ it.each([
   expect(describeManagedInstallationFailure({ errorCode: 'action_failed', error: 'Earlier install error' }, undefined, observation)).toBe(sentence);
   expect(describeManagedInstallationFailure(undefined, undefined, observation)).toBe(sentence);
   expect(describeManagedInstallationFailure(undefined, undefined, { reason: `bootstrap.policy.${code}` })).toBe(sentence);
+});
+
+it('says what to do about a refused administrator and names missing programs in the app\'s words', () => {
+  const refuse = (failure: object) => {
+    const details = ManagedBootstrapFailureDetailsV1Schema.parse({ kind: 'managedBootstrap', phase: 'apply', response: 'result', exitStatus: 1,
+      stdoutPresent: true, stderrPresent: false, resultStatus: 'failed', reason: 'required_fact_unavailable',
+      failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable', ...failure } });
+    const { errorCode, error } = new ManagedMachineControllerError('bootstrap_effect_failed', undefined, details)
+      .toActionFailure('machines.managed.bootstrap.retry');
+    return describeManagedInstallationFailure({ errorCode, error, details }, undefined);
+  };
+  expect(refuse({ requiredFact: 'administratorSudoGroup', remedy: 'Choose another administrator, then try again.' }))
+    .toBe('Choose another administrator, then try again.');
+  expect(refuse({ requiredFact: 'commandExecutable', missingPrograms: ['setfacl'], remedy: 'Install the acl package on this Machine, then try again.' }))
+    .toBe(describeMissingMachinePrograms(['setfacl']));
 });
 
 it.each([

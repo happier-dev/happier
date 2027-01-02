@@ -135,7 +135,8 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
     const failure = (responseKind: 'missing_result' | 'invalid_response' | 'result', code = 'bootstrap_effect_unconfirmed') => {
       const details = { kind: 'managedBootstrap' as const, phase: request.mode, response: responseKind,
         exitStatus: response.status, stdoutPresent: Boolean(response.stdout.trim()), stderrPresent: Boolean(response.stderr.trim()),
-        ...(responseKind === 'result' && result ? { resultStatus: result.status } : {}) };
+        ...(responseKind === 'result' && result ? { resultStatus: result.status,
+          ...('failure' in result && result.failure ? { failure: result.failure } : {}) } : {}) };
       // A result reason is a code, never free-form child output. The shared
       // operation schema owns its identifier grammar and public bound.
       const withReason = ManagedBootstrapFailureDetailsV1Schema.safeParse({ ...details,

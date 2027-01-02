@@ -5,9 +5,12 @@ import type { MachineSetupBackend } from './index.js';
 import { MachineAdministratorUsernameV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { readLocalAccount, type NativeRun } from './nativeSystemBackend.js';
 
-const unavailable = () => new MachineSetupEffectError('required_fact_unavailable', {
+const EXISTING_ADMINISTRATOR_REMEDY = "The administrator you chose can't use sudo on that computer. Choose another one who can, or give this one sudo there, then try again.";
+const NEW_ADMINISTRATOR_REMEDY = "Setup found no sudo or wheel group on that computer that gives a new administrator sudo. Choose an existing administrator who can use sudo, or set up such a group there, then try again.";
+
+const unavailable = (remedy: string) => new MachineSetupEffectError('required_fact_unavailable', {
     kind: 'native_check_unavailable', reason: 'required_fact_unavailable', requiredFact: 'administratorSudoGroup',
-    remedy: 'Choose an existing administrator with a password and root sudo permission, or configure the local sudo or wheel policy and create a new administrator.',
+    remedy,
 });
 
 async function isNonRootLocalAccount(run: NativeRun, username: string): Promise<boolean> {
@@ -17,7 +20,7 @@ async function isNonRootLocalAccount(run: NativeRun, username: string): Promise<
 
 export async function verifyExistingNativeAdministrator(run: NativeRun, username: string): Promise<void> {
     if (!MachineAdministratorUsernameV1Schema.safeParse(username).success
-        || !await isNonRootLocalAccount(run, username)) throw unavailable();
+        || !await isNonRootLocalAccount(run, username)) throw unavailable(EXISTING_ADMINISTRATOR_REMEDY);
     await requireRootSudo(run, username);
 }
 
@@ -25,7 +28,7 @@ export async function verifyExistingNativeAdministrator(run: NativeRun, username
 async function readAdministratorSudoGroup(run: NativeRun): Promise<string> {
     const checked = await run('visudo', ['-c'], { LC_ALL: 'C' });
     const main = checked.stdout.match(/^(.+): parsed OK$/m)?.[1];
-    if (checked.code !== 0 || !main) throw unavailable();
+    if (checked.code !== 0 || !main) throw unavailable(NEW_ADMINISTRATOR_REMEDY);
     const visited = new Set<string>();
     const candidates = new Set<string>();
     const inspect = async (path: string): Promise<void> => {
@@ -36,10 +39,10 @@ async function readAdministratorSudoGroup(run: NativeRun): Promise<string> {
             // Native visudo owns syntax validation. Follow the conventional
             // include forms on both implementations; sudo-rs reports only main.
             const include = line.match(/^\s*[@#]include(dir)?\s+(?:"([^"\\]+)"|([^\s"\\]+))\s*(?:#.*)?$/);
-            if (/^\s*[@#]include(?:dir)?\b/.test(line) && !include) throw unavailable();
+            if (/^\s*[@#]include(?:dir)?\b/.test(line) && !include) throw unavailable(NEW_ADMINISTRATOR_REMEDY);
             if (include) {
                 const name = include[2] ?? include[3]!;
-                if (name.includes('%')) throw unavailable();
+                if (name.includes('%')) throw unavailable(NEW_ADMINISTRATOR_REMEDY);
                 const target = resolve(dirname(path), name);
                 if (include[1]) {
                     const entries = (await readdir(target)).filter(name => !name.includes('.') && !name.endsWith('~')).sort();
@@ -51,9 +54,9 @@ async function readAdministratorSudoGroup(run: NativeRun): Promise<string> {
             if (grant) candidates.add(grant[1]!);
         }
     };
-    try { await inspect(main); } catch { throw unavailable(); }
+    try { await inspect(main); } catch { throw unavailable(NEW_ADMINISTRATOR_REMEDY); }
     for (const group of candidates) if (await readLocalAccount(run, 'group', group)) return group;
-    throw unavailable();
+    throw unavailable(NEW_ADMINISTRATOR_REMEDY);
 }
 
 /** Resolve the host prerequisite before creating the account. The caller only invokes the returned effect after creation. */
@@ -91,6 +94,6 @@ async function establishNativeAdministrator(run: NativeRun, username: string, pa
 async function requireRootSudo(run: NativeRun, username: string): Promise<void> {
     // Native sudo remains the authority for effective rules, including later denials.
     if ((await run('sudo', ['-n', '-l', '-U', username, '-u', 'root', '--', process.execPath], { LC_ALL: 'C' })).code !== 0) {
-        throw unavailable();
+        throw unavailable(EXISTING_ADMINISTRATOR_REMEDY);
     }
 }

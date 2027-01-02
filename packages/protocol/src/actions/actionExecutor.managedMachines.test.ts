@@ -361,6 +361,23 @@ describe('managed Machine Action executor', () => {
     expect(invalid).not.toHaveProperty('details');
     expect(JSON.stringify(invalid)).not.toContain('PRIVATE_BOOTSTRAP_TOKEN');
   });
+  it('says the remedy of a typed bootstrap refusal and keeps the refusal in its details', async () => {
+    const remedy = 'Choose another administrator, then try again.';
+    let details: unknown = { kind: 'managedBootstrap', phase: 'apply', response: 'result', exitStatus: 1, stdoutPresent: true, stderrPresent: false,
+      resultStatus: 'failed', reason: 'required_fact_unavailable',
+      failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable', requiredFact: 'administratorSudoGroup', remedy } };
+    // The installed controller is an external host boundary of Protocol's executor.
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error('token=PRIVATE_BOOTSTRAP_TOKEN'), { code: 'bootstrap_effect_failed', details });
+    } } as ActionExecutorDeps);
+    const retry = async () => await executor.execute('machines.managed.bootstrap.retry',
+      { homeId: 'home', managedId: 'managed', expectedIntentRevision: 1 },
+      { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'machines.managed.bootstrap.retry' } });
+    expect(await retry()).toMatchObject({ ok: false, errorCode: 'bootstrap_effect_failed', error: remedy, details });
+    // Output that is not the typed refusal never becomes the sentence.
+    details = { ...details as object, failure: { kind: 'native_check_unavailable', remedy, stderr: 'private interpreter stderr' } };
+    expect(await retry()).toMatchObject({ errorCode: 'bootstrap_effect_failed', error: 'bootstrap_effect_failed' });
+  });
   it.each(['native_resource_unavailable', 'native_action_failed'])('keeps terminal native bootstrap reasons without forwarding diagnostics (%s)', async code => {
     let entered = false;
     const executor = createActionExecutor({ managedMachineAction: async () => {

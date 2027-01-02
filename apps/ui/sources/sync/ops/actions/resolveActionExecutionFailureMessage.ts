@@ -156,7 +156,7 @@ export function describeMachineNativeFailureCode(code: unknown, details?: unknow
     if (restartBlocked) return restartBlocked;
     const wrapped = asRecord(details);
     const elevation = MachineElevationFailureV1Schema.safeParse(failure
-        ?? (wrapped?.kind === 'machineSetup' ? wrapped.failure : undefined));
+        ?? (wrapped?.kind === 'machineSetup' || wrapped?.kind === 'managedBootstrap' ? wrapped.failure : undefined));
     const missing = elevation.success ? describeMissingMachinePrograms(elevation.data.missingPrograms) : null;
     if (missing) return missing;
     if (elevation.success && elevation.data.remedy) return elevation.data.remedy;

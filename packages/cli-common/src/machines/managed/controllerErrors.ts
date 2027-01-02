@@ -23,7 +23,8 @@ export class ManagedMachineControllerError extends Error {
         const retainedCause = cause ?? (code === 'cancelled'
             ? { ok: false, errorCode: code, error: code } satisfies ActionExecuteFailure
             : undefined);
-        super(code, retainedCause ? { cause: retainedCause } : undefined);
+        // A setup refusal that names its remedy says it wherever only the message travels: SSH tasks and the terminal.
+        super((details?.kind === 'managedBootstrap' ? details.failure?.remedy : undefined) ?? code, retainedCause ? { cause: retainedCause } : undefined);
         this.name = 'ManagedMachineControllerError';
     }
 

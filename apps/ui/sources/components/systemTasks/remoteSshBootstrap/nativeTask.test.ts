@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readNativeSshTaskCredentials, runNativeRemoteSshBootstrapTask } from './nativeTask';
 
-import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
+import { SystemTaskResultSchema, type SystemTaskResult, type SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import type { NativeSshModule } from '@happier-dev/ssh-native';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -18,6 +18,9 @@ import { ManagedMachineEnrollmentIdentityV1Schema } from '@happier-dev/protocol/
 import { checkMachineSetupEffectPlan, applyMachineSetupEffectPlans, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
 import { MachineEffectInternalRequestSchema, MachineAdministratorEstablishFrameSchema } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { firstPartyRuntime } from '@happier-dev/cli-common';
+import { verifyExistingNativeAdministrator } from '../../../../../../packages/cli-common/src/machineSetup/nativeAdministrator.js';
+import { createNativeSshBridge } from '../createNativeSshBridge';
+import { resolveSystemTaskFailureMessage } from '../resolveSystemTaskFailureMessage';
 import { createCliPayloadFixture } from '../../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture.js';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createNativeSshHomePayload, isNativeSshArchivePromotion, readNativeSshPayloadProcessResult } from './nativeSshHomePayload.testkit';
@@ -275,6 +278,56 @@ describe('runNativeRemoteSshBootstrapTask', () => {
         expect(events.filter(event => event && typeof event === 'object' && 'stepId' in event && event.stepId === 'native-dedicated-ready')).toHaveLength(1);
         expect(JSON.stringify([spec, commands, events])).not.toContain(password);
         expect(stdoutListeners.size).toBe(0);
+    });
+
+    it('tells the person on the phone that the chosen administrator has no sudo and what to do', async () => {
+        const backend: MachineSetupBackend = {
+            observe: async step => {
+                const facts: Awaited<ReturnType<MachineSetupBackend['observe']>>['facts'] = step.kind === 'user'
+                    ? { present: true, username: step.username, uid: 1002 } : {};
+                return { stepId: step.id, status: 'satisfied', facts };
+            },
+            apply: async () => undefined,
+            // Only the commands on the other computer are replaced.
+            verifyExistingAdministrator: username => verifyExistingNativeAdministrator(async executable => executable === 'getent'
+                ? { code: 0, stdout: 'operator:x:1002:1002::/home/operator:/bin/bash\n', stderr: '' }
+                : { code: 1, stdout: '', stderr: 'private sudo output' }, username),
+        };
+        const nativeModule = {
+            getAvailability: () => ({ available: true, platform: 'android', engine: 'russh', moduleVersion: '0.0.0',
+                supportsLoopbackTunnel: true, supportsPersistentHostKeyStorage: false } as const),
+            addListener: () => ({ remove: () => undefined }),
+            cancelRequest: async () => undefined,
+            exec: async request => {
+                const ok = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
+                const payloadCommand = readNativeSshPayloadProcessResult(request.command);
+                if (payloadCommand) return { exitCode: payloadCommand.status, stdout: payloadCommand.stdout, stderr: payloadCommand.stderr };
+                if (request.input) {
+                    const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(request.input.trim()));
+                    const result = frame.mode === 'check' && 'steps' in frame
+                        ? { status: 'checked', plan: await checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
+                        : 'plans' in frame ? await applyMachineSetupEffectPlans({ plans: frame.plans, backend }) : undefined;
+                    return { exitCode: frame.mode === 'apply' ? 1 : 0, stdout: JSON.stringify({ type: 'result', result }) + '\n', stderr: 'private native output' };
+                }
+                if (request.command === 'uname -s') return ok('Linux\n');
+                if (request.command.includes('/etc/os-release')) return ok('ubuntu\nnoble\namd64\n');
+                if (request.command === 'id -u happier') return ok('1001\n');
+                const installation = readInstallationTextResult(request.command);
+                return installation ? { exitCode: installation.status, stdout: installation.stdout, stderr: installation.stderr } : ok();
+            },
+        } satisfies NativeSshModule;
+        const bridge = createNativeSshBridge({ nativeModule, interruptionStore: null,
+            capability: { available: true, supportedTaskKinds: ['remote.ssh.bootstrapMachine.v1'] } });
+        const taskId = await bridge.start(createRemoteBootstrapSpec({ params: {
+            ...createRemoteBootstrapSpec().params as Record<string, unknown>, serviceMode: 'user',
+            enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema.parse({ kind: 'dedicatedDaemonUser', username: 'happier',
+                serviceMode: 'user', role: 'server', adminAccessAtCreation: 'ask', administrator: { username: 'operator' } }),
+        } }));
+        const result = await new Promise<SystemTaskResult>(resolve => {
+            void bridge.subscribe(taskId, { onEvent: () => undefined, onResult: payload => { resolve(SystemTaskResultSchema.parse(payload)); } });
+        });
+        expect(result.ok ? undefined : resolveSystemTaskFailureMessage(result.error)).toBe(
+            "The administrator you chose can't use sudo on that computer. Choose another one who can, or give this one sudo there, then try again.");
     });
 
     it.each(['registered', 'unavailable'] as const)('handles %s auth status without a Home descriptor', async (status) => {

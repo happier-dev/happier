@@ -117,6 +117,102 @@ it('does not turn a caller task id or synthetic managed correlation into standal
   } finally { boundary.run = null; await rm(root, { recursive: true, force: true }); }
 });
 
+const ACL_REMEDY = 'Install the acl package on this Machine, then try again.';
+it.each([
+  ['cli', 'administrator', "The administrator you chose can't use sudo on that computer. Choose another one who can, or give this one sudo there, then try again."],
+  ['hsetup', 'administrator', "The administrator you chose can't use sudo on that computer. Choose another one who can, or give this one sudo there, then try again."],
+  ['cli', 'missing programs', ACL_REMEDY],
+  ['hsetup', 'missing programs', ACL_REMEDY],
+] as const)('tells the person at %s how to get past a refused %s setup', async (entry, refusal, sentence) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-refused-ssh-'));
+  boundary.requests.length = 0;
+  boundary.failure = null;
+  try {
+    const payload = join(root, 'payload');
+    await mkdir(payload);
+    await writeFile(join(payload, 'happier'), '#!/bin/sh\nexit 0\n');
+    vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload);
+    const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: 'srv_ssh_home',
+      canonicalServerUrl: 'https://home.example.test', revision: 1,
+      endpoints: [{ kind: 'https', url: 'https://home.example.test' }] }, authority: 'trusted_enrollment' });
+    const archivePath = '/v1/runtime/guest-cli/payloads/linux/x64';
+    const archiveContent = 'archive handed to the native SSH boundary';
+    vi.stubGlobal('fetch', async (url: string) => url.endsWith(archivePath) ? new Response(archiveContent)
+      : Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [
+        { target: { os: 'linux', arch: 'x64' }, sha256: createHash('sha256').update(archiveContent).digest('hex'), url: archivePath },
+      ] } } }));
+    // The real administrator check; only the commands it runs on that computer are replaced.
+    const native = machineSetup.createMachineSetupNativeBackend({ run: async command => command.executable === 'getent'
+      ? { code: 0, stdout: 'operator:x:1002:1002::/home/operator:/bin/bash\n', stderr: '' }
+      : command.executable === 'sudo' ? { code: 1, stdout: '', stderr: 'private sudo output' }
+      : { code: 127, stdout: '', stderr: '' } });
+    const backend: machineSetup.MachineSetupBackend = {
+      observe: async step => {
+        const missing = refusal === 'missing programs' && step.id === 'bootstrap-isolation-packages';
+        const facts: Awaited<ReturnType<machineSetup.MachineSetupBackend['observe']>>['facts'] = missing
+          ? { requiredFact: 'commandExecutable', missingPrograms: ['setfacl'], remedy: ACL_REMEDY }
+          : step.kind === 'user' ? { present: true, username: step.username, uid: 1002 } : {};
+        return missing ? { stepId: step.id, status: 'unavailable', reason: 'required_fact_unavailable', facts }
+          : { stepId: step.id, status: 'satisfied', facts };
+      },
+      apply: async () => {},
+      verifyExistingAdministrator: native.verifyExistingAdministrator,
+    };
+    boundary.run = async request => {
+      const command = request.remoteCommand.at(-1)!.slice(1, -1).replaceAll("'\"'\"'", "'");
+      const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+      if (command.includes('effect-internal')) {
+        const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(String(request.input).trim().split('\n')[0]!));
+        const result = frame.mode === 'check' && 'steps' in frame && 'basis' in frame
+          ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
+          : 'plans' in frame ? await machineSetup.applyMachineSetupEffectPlans({ plans: frame.plans, backend }) : undefined;
+        return { status: frame.mode === 'apply' ? 1 : 0, stdout: JSON.stringify({ type: 'result', result }) + '\n', stderr: 'private native output' };
+      }
+      if (command.includes('/etc/os-release')) return ok('ubuntu\nnoble\namd64\n');
+      if (command === 'uname -s') return ok('Linux\n');
+      if (command === 'id -u happier') return ok('1001\n');
+      if (command.includes('"arch"')) return ok(JSON.stringify({ platform: 'linux', arch: 'x86_64' }));
+      if (command === 'mktemp -d /tmp/happier-bootstrap-upload.XXXXXXXX') return ok('/tmp/happier-bootstrap-upload.test\n');
+      if (command.includes('bootstrap-upload.') && command.includes('mktemp -d')) return ok('/tmp/happier-bootstrap-upload.test\nversions_absent\n');
+      if (command.includes('current_target##*/')) return ok('current=test\nprevious=\nversion=test\n');
+      return ok('{}\n');
+    };
+    if (entry === 'hsetup') {
+      const desktop = await runDesktopTask({
+        ssh: { target: 'root@example.test', auth: 'agent' }, knownHostsMode: 'system',
+        relay: { relayUrl: homeTarget.applicationUrl }, homeTarget,
+        enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server',
+          adminAccessAtCreation: 'ask', administrator: { username: 'operator' } },
+      }, 'refused-task');
+      expect(desktop.result, boundary.failure ?? undefined).toMatchObject({ ok: false, error: { message: sentence } });
+      expect(desktop.stdout).not.toContain('private');
+      return;
+    }
+    const printed: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation(line => { printed.push(String(line)); });
+    vi.spyOn(console, 'error').mockImplementation(line => { printed.push(String(line)); });
+    const runner = createSystemTasksRunner({ kinds: { 'remote.ssh.bootstrapMachine.v1': createLiveRemoteSshBootstrapTaskKind() } });
+    await handleMachineCommand(['enroll', '--ssh', 'root@example.test', '--role', 'server', '--admin-access', 'ask', '--administrator', 'operator',
+      '--known-hosts-path', join(root, 'known_hosts'), '--trusted-host-key', hostKey, '--yes'], {
+      resolveHomeTarget: async () => homeTarget,
+      readRelaySelection: () => ({ relayUrl: homeTarget.applicationUrl, webappUrl: homeTarget.webappUrl }),
+      createRunner: () => ({ start: ({ spec }) => runner.start({ taskId: 'refused-task', kind: spec.kind, params: spec.params }),
+        poll: async input => {
+          const snapshot = await runner.poll(input);
+          return { ...snapshot, pendingPrompt: snapshot.pendingPrompt ? { kind: snapshot.pendingPrompt.kind,
+            data: snapshot.pendingPrompt.data as SystemTaskJsonObject } : null };
+        }, respond: async input => { await runner.respond(input); }, cancel: runner.cancel }),
+      isInteractiveTerminal: () => true, sleep: async () => { await new Promise(resolve => setImmediate(resolve)); },
+    });
+    // The frame wraps long lines; the person reads the words in order.
+    const text = printed.join('\n').replace(/\u001b\[[0-9;]*m/gu, '').replace(/[^\p{L}\p{N}\p{P}]+/gu, ' ');
+    expect(text, boundary.failure ?? undefined).toContain(sentence);
+    expect(text).not.toContain('bootstrap_effect');
+    expect(text).not.toContain('private');
+    expect(process.exitCode).toBe(1);
+  } finally { boundary.run = null; await rm(root, { recursive: true, force: true }); }
+});
+
 it.each(['task', 'cli', 'hsetup', 'hsetup-ask'] as const)('uses admitted standalone %s authority for the same dedicated bootstrap before pairing', async entry => {
   const root = await mkdtemp(join(tmpdir(), 'happier-standalone-ssh-'));
   boundary.requests.length = 0;

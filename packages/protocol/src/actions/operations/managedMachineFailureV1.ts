@@ -1,5 +1,6 @@
 import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { MachineElevationFailureV1Schema } from '../../machines/adminAccessV1.js';
 import { MachineAgentIsolationPolicyV1Schema, MachineAgentIsolationUnavailableStatusV1Schema } from '../../machines/agentIsolationV1.js';
 import { MachineProvisionerNativeCauseV1Schema, ManagedGuestHomeNetworkHintV1Schema } from '../../machines/managed/providerFactsV1.js';
 import { SessionSpawnNewActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
@@ -34,9 +35,11 @@ export const ManagedBootstrapFailureDetailsV1Schema = lazyZodSchema(() => z.stri
   stderrPresent: z.boolean(),
   resultStatus: z.optional(z.enum(['checked', 'applied', 'plan_changed', 'unsupported', 'unavailable', 'failed', 'cancelled', 'outcome_unknown'])),
   reason: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_]*$/i), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1))),
+  /** The interpreter's own typed refusal, with the remedy a person reads. */
+  failure: z.optional(MachineElevationFailureV1Schema),
 }).check(z.refine(value => value.response === 'result'
   ? value.resultStatus !== undefined
-  : value.resultStatus === undefined && value.reason === undefined)));
+  : value.resultStatus === undefined && value.reason === undefined && value.failure === undefined)));
 export type ManagedBootstrapFailureDetailsV1 = Readonly<z.infer<typeof ManagedBootstrapFailureDetailsV1Schema>>;
 /** Service CLI failures carry closed JSON facts; retain stored/native-process tails. */
 export const ManagedServiceFailureDetailsV1Schema = lazyZodSchema(() => z.union([z.strictObject({
