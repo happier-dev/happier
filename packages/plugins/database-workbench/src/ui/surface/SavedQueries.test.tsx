@@ -2044,10 +2044,12 @@ describe('saved queries in the Console', () => {
   });
 
   it.each([
+    { name: 'first save with a different default', nextDefault: 'south', override: true, keepPage: false, firstSave: true },
+    { name: 'first save with the same default', nextDefault: 'north', override: true, keepPage: true, firstSave: true },
     { name: 'changed inherited default', nextDefault: 'south', override: false, keepPage: false },
     { name: 'override across a changed default', nextDefault: 'south', override: true, keepPage: true },
     { name: 'unchanged inherited default', nextDefault: 'north', override: false, keepPage: true },
-  ])('adopts a Save after a pageable raw Run ($name)', async ({ nextDefault, override, keepPage }) => {
+  ])('adopts a Save after a pageable raw Run ($name)', async ({ nextDefault, override, keepPage, firstSave }) => {
     const sql = 'SELECT id FROM items WHERE region = ?1 ORDER BY id';
     const draft = sql.replace('SELECT id', 'SELECT id AS report_id');
     const { page, control, remote, instance, targetKey } = await mountConsole({
@@ -2063,7 +2065,7 @@ describe('saved queries in the Console', () => {
       parameters: [{ name: 'region', defaultValue: { type: 'text', value: 'north' } }],
     }));
     const console = instance.console(targetKey);
-    await act(async () => { await console.openSaved({ ...original, sql }); });
+    if (!firstSave) await act(async () => { await console.openSaved({ ...original, sql }); });
     await act(async () => { await console.setText(draft); });
     await settle();
     if (override) {
@@ -2081,14 +2083,15 @@ describe('saved queries in the Console', () => {
     expect(result()).not.toHaveProperty('provenance.savedQuery');
     expect(control.presentation('Next page')).toBeDefined();
 
-    await page.press(await page.getByRole('button', { name: 'More' }));
+    if (!firstSave) await page.press(await page.getByRole('button', { name: 'More' }));
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
+    if (firstSave) await act(async () => typeInto('Name', 'New report range'));
     await act(async () => typeInto('Value of ?1', nextDefault));
     await act(async () => control.press('Save query'));
     await settle();
     expect(console.saved.get('saved')).toMatchObject({
-      revision: 2, sql: draft, parameters: [{ defaultValue: { type: 'text', value: nextDefault } }],
+      revision: firstSave ? 1 : 2, sql: draft, parameters: [{ defaultValue: { type: 'text', value: nextDefault } }],
     });
 
     if (keepPage) {
@@ -2103,7 +2106,7 @@ describe('saved queries in the Console', () => {
       await act(async () => control.press('Run'));
       await settle();
       expectRow(String(-(CONSOLE_RESULT_PAGE_ROWS + 1)));
-      expect(result()).toMatchObject({ provenance: { savedQuery: { revision: 2 } } });
+      expect(result()).toMatchObject({ provenance: { savedQuery: { revision: firstSave ? 1 : 2 } } });
     }
   });
 

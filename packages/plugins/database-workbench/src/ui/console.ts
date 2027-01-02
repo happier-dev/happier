@@ -478,6 +478,16 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             const run = execution.get('run');
             const pinned = originalRead && 'savedQuery' in originalRead ? originalRead.savedQuery : undefined;
             const adopted = { ...query, sql };
+            const firstInputs = !saved.get('saved') ? parameterInputs.get('parameters')[0] : undefined;
+            if (firstInputs?.size && matchesSavedQuerySql(adopted, text.get().sql)) {
+                // A first save turns the raw draft's values into defaults. Keep inputs only for slots left without one.
+                const defaults = readParameterDefinitions(statementLayout(), adopted);
+                const remaining = new Map(firstInputs);
+                for (const [key, definition] of defaults ?? []) {
+                    if (definition.defaultValue !== undefined) remaining.delete(key);
+                }
+                if (remaining.size !== firstInputs.size) parameterInputs.set('parameters', [remaining]);
+            }
             if ((pinned && pinned.rowId !== query.rowId) || (ranSql !== undefined && !matchesSavedQuerySql(adopted, ranSql))
                 || rawParametersChanged(adopted)) {
                 keepWriteFailure(run.error);
