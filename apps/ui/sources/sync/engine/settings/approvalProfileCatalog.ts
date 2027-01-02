@@ -28,7 +28,7 @@ export type ApprovalProfileDescriptor = Readonly<Pick<ReadableApprovalProfileV1[
 type Snapshot = Readonly<{ rows: readonly ReadableApprovalProfileV1[] | null;
     descriptors: Readonly<Record<string, ApprovalProfileDescriptor | null>>; stale: boolean; unavailable: boolean }>;
 type Entry = { target: Target; snapshot: Snapshot; changedIds: Set<string> | null; listeners: Set<() => void>;
-    descriptorIds: Set<string>; fullDemand: boolean; stopObservation?: () => void };
+    descriptorDemand: Map<string, number>; fullDemand: boolean; stopObservation?: () => void };
 const entries = new Map<string, Entry>();
 const emptyRows: readonly ReadableApprovalProfileV1[] = Object.freeze([]);
 const kinds = [APPROVAL_PROFILE_ARTIFACT_KIND_V1];
@@ -54,7 +54,7 @@ function entryFor(scope: ServerAccountScope, lifetime: ServerAccountScopeLifetim
     if (previous?.target.lifetime === lifetime) return previous;
     const entry: Entry = { target: { key: `approval-profiles:${key}`, serverId: scope.serverId, scope, lifetime },
         snapshot: { rows: null, descriptors: copyDescriptors(), stale: true, unavailable: false }, changedIds: null, listeners: new Set(),
-        descriptorIds: new Set(), fullDemand: false };
+        descriptorDemand: new Map(), fullDemand: false };
     entries.set(key, entry);
     lifetime.onRetire(() => {
         if (entries.get(key) !== entry) return;
@@ -83,7 +83,7 @@ const loader = createScopedSnapshotLoader<Target>({
         const entry = entries.get(serverAccountScopeKeySuffix(target.scope));
         return !entry || entry.snapshot.stale || entry.snapshot.unavailable
             || (entry.fullDemand && entry.snapshot.rows === null)
-            || [...entry.descriptorIds].some(id => !Object.hasOwn(entry.snapshot.descriptors, id));
+            || [...entry.descriptorDemand.keys()].some(id => !Object.hasOwn(entry.snapshot.descriptors, id));
     },
     invalidateServer: serverId => {
         for (const entry of entries.values()) if (entry.target.serverId === serverId) {
@@ -101,7 +101,9 @@ const loader = createScopedSnapshotLoader<Target>({
         const exact = event.source !== 'connected' && event.source !== 'snapshot'
             && event.changeKinds?.length === 1 && event.changeKinds[0] === 'artifact' && event.entityIds?.length
             && !artifactKindsMayIncludeKindV1(event.artifactKinds, []);
-        if (exact && !entry.fullDemand && !event.entityIds!.some(id => entry.descriptorIds.has(id))) return false;
+        if (!entry.fullDemand && (exact
+            ? !event.entityIds!.some(id => entry.descriptorDemand.has(id))
+            : entry.descriptorDemand.size === 0)) return false;
         if (exact && entry.snapshot.rows && entry.changedIds !== null) {
             for (const id of event.entityIds!) entry.changedIds.add(id);
         } else if (exact && entry.snapshot.rows && !entry.snapshot.stale && !entry.snapshot.unavailable) {
@@ -115,7 +117,7 @@ const loader = createScopedSnapshotLoader<Target>({
         if (isDemoRuntimeInstalled()) {
             // The Demo Account keeps no approval profiles, and its window has no credentials to read them with.
             const descriptors = copyDescriptors();
-            for (const id of entry.descriptorIds) descriptors[id] = null;
+            for (const id of entry.descriptorDemand.keys()) descriptors[id] = null;
             publish(entry, { rows: emptyRows, descriptors, stale: false, unavailable: false });
             return;
         }
@@ -128,7 +130,7 @@ const loader = createScopedSnapshotLoader<Target>({
             account.assertCurrent();
             if (account.accountId !== target.scope.accountId || !target.lifetime.isCurrent()) return;
             if (!entry.fullDemand) {
-                const ids = [...entry.descriptorIds];
+                const ids = [...entry.descriptorDemand.keys()];
                 const opened = await account.readArtifactHeaders(ids, { signal: context.signal });
                 const descriptors = copyDescriptors(entry.snapshot.descriptors);
                 for (let index = 0; index < ids.length; index += 1) {
@@ -159,7 +161,7 @@ const loader = createScopedSnapshotLoader<Target>({
             } else rows = await loadReadableApprovalProfilesV1(account.workflowArtifacts.list, context.signal);
             account.assertCurrent();
             const descriptors = copyDescriptors();
-            for (const id of entry.descriptorIds) descriptors[id] = null;
+            for (const id of entry.descriptorDemand.keys()) descriptors[id] = null;
             for (const row of rows) descriptors[row.id] = { id: row.id, name: row.profile.name };
             if (context.isCurrent()) publish(entry, { rows, descriptors, stale: false, unavailable: false });
         } catch (error) {
@@ -185,10 +187,9 @@ const loader = createScopedSnapshotLoader<Target>({
     },
 });
 
-function demandCatalog(entry: Entry, full = true): void {
-    // The first real reader activates this held Account catalog. Navigation
-    // releases its UI listener; the credential owner releases push freshness.
-    entry.fullDemand ||= full;
+function demandCatalog(entry: Entry): void {
+    // The full catalog is held for Account policy readers until credential retirement.
+    entry.fullDemand = true;
     entry.stopObservation ??= loader.observe(entry.target);
 }
 
@@ -203,8 +204,8 @@ export async function readApprovalProfileDescriptor(account: Account, id: string
     return readDescriptor(await account.readArtifactHeader(id, { signal, fresh: true }));
 }
 
-/** A collapsed stored selection asks only for its existing Artifact display header. */
-export async function requestApprovalProfileDescriptors(binding: ServerCredentialAccountScopeBinding, ids: readonly string[]): Promise<void> {
+/** A mounted name reader holds only the custom headers it displays. */
+export function subscribeApprovalProfileDescriptors(binding: ServerCredentialAccountScopeBinding, ids: readonly string[]): (() => void) | undefined {
     const artifactIds = [...new Set(ids.map(id => parseApprovalProfileIdV1(id).profileId))]
         .filter((id): id is string => id !== null && getBuiltInApprovalProfileV1(id) === null);
     if (artifactIds.length === 0) return;
@@ -214,18 +215,37 @@ export async function requestApprovalProfileDescriptors(binding: ServerCredentia
     const canReuse = areServerAccountScopesEqual(getActiveServerAccountScope(), binding.scope)
         && areServerAccountScopesEqual(state?.settingsScope, binding.scope);
     const descriptors = copyDescriptors(entry.snapshot.descriptors);
-    let needsRead = entry.snapshot.unavailable || (entry.snapshot.stale && entry.stopObservation !== undefined);
+    const hadDemand = entry.fullDemand || entry.descriptorDemand.size > 0;
+    let needsRead = entry.snapshot.unavailable || (entry.snapshot.stale && hadDemand);
     for (const id of artifactIds) {
-        entry.descriptorIds.add(id);
-        if (Object.hasOwn(descriptors, id)) continue;
-        const artifact = canReuse ? state?.artifacts[id] : undefined;
-        if (artifact?.isDecrypted && artifact.access !== undefined) descriptors[id] = readDescriptor(artifact);
-        else needsRead = true;
+        const readers = entry.descriptorDemand.get(id) ?? 0;
+        entry.descriptorDemand.set(id, readers + 1);
+        if (readers > 0) continue;
+        if (Object.hasOwn(descriptors, id)) {
+            // A retained name no longer heard changes once its last reader left.
+            needsRead ||= !entry.fullDemand;
+        } else if (entry.fullDemand && entry.snapshot.rows !== null && !entry.snapshot.stale) {
+            descriptors[id] = null;
+        } else {
+            const artifact = canReuse ? state?.artifacts[id] : undefined;
+            if (artifact?.isDecrypted && artifact.access !== undefined) descriptors[id] = readDescriptor(artifact);
+            else needsRead = true;
+        }
     }
-    publish(entry, { ...entry.snapshot, descriptors, stale: needsRead ? entry.snapshot.stale : false });
-    demandCatalog(entry, false);
-    if (!needsRead) return;
-    await loader.refresh(entry.target);
+    publish(entry, { ...entry.snapshot, descriptors, stale: needsRead });
+    const stop = loader.observe(entry.target);
+    if (needsRead && hadDemand) {
+        // An in-flight batch may have already captured its IDs.
+        fireAndForget(loader.invalidate(entry.target), { tag: 'ApprovalProfile.descriptor' });
+    }
+    return () => {
+        for (const id of artifactIds) {
+            const readers = entry.descriptorDemand.get(id)!;
+            if (readers === 1) entry.descriptorDemand.delete(id);
+            else entry.descriptorDemand.set(id, readers - 1);
+        }
+        stop();
+    };
 }
 
 /** An explicit refusal can leave the held catalog behind even with no change notification. */

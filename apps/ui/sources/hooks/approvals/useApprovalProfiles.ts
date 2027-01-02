@@ -7,9 +7,8 @@ import type { ApprovalProfileMachineDefault } from '@/components/approvals/Appro
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
-import { requestApprovalProfileCatalog, requestApprovalProfileDescriptors, subscribeApprovalProfileCatalog,
+import { requestApprovalProfileCatalog, subscribeApprovalProfileDescriptors, subscribeApprovalProfileCatalog,
     type ApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { builtInApprovalProfileTitle, withAskMeTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
@@ -65,7 +64,7 @@ export function useApprovalProfiles(approvalProfileId?: string | null, scopeOrHo
     React.useEffect(() => {
         const ids = displayId ? [displayId, ...alsoNamed] : alsoNamed;
         if (!binding || demand || ids.length === 0) return;
-        fireAndForget(requestApprovalProfileDescriptors(binding, ids), { tag: 'ApprovalProfile.descriptor' });
+        return subscribeApprovalProfileDescriptors(binding, ids);
     }, [alsoNamed, binding, demand, displayId]);
     const displayProfiles = React.useMemo<readonly ApprovalProfileDescriptor[]>(() => {
         const rows = ready ? profiles

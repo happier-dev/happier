@@ -8,8 +8,6 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/sele
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
-import { requestApprovalProfileDescriptors } from '@/sync/engine/settings/approvalProfileCatalog';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useProviderSettingsTarget } from '@/providers/hooks/targetMachine';
@@ -221,10 +219,8 @@ export function useApiTokenGrantProfileName(grant: ApiTokenGrantV1): string | nu
 /** The same names for a whole list, read once beside it, so one profile's change redraws only its own keys' rows. */
 export function useApiTokenGrantProfileNames(grants: readonly ApiTokenGrantV1[]): (grant: ApiTokenGrantV1) => string | null {
     const idsKey = [...new Set(grants.map(readApiTokenSavedProfileId).filter((id): id is string => id !== null))].sort().join('\n');
-    const { binding, displayProfiles } = useApprovalProfiles(null, idsKey ? undefined : null, { demand: false });
-    React.useEffect(() => {
-        if (binding && idsKey) fireAndForget(requestApprovalProfileDescriptors(binding, idsKey.split('\n')), { tag: 'ApiTokenGrant.profileNames' });
-    }, [binding, idsKey]);
+    const alsoNamed = React.useMemo(() => idsKey ? idsKey.split('\n') : [], [idsKey]);
+    const { displayProfiles } = useApprovalProfiles(null, idsKey ? undefined : null, { demand: false, alsoNamed });
     const nameById = React.useMemo(
         () => new Map(displayProfiles.map((profile) => [profile.id, profile.name])),
         [displayProfiles],

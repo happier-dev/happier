@@ -77,6 +77,58 @@ describe('approval profile Account data', () => {
             } finally { await hook.unmount(); }
         }
     });
+    it('releases closed Workflow approval reasons and reads the fresh title on reopening', async () => {
+        const { WorkflowApprovalReason } = await import('@/components/approvals/WorkflowApprovalReason');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { artifacts, request, scope } = account = await createSecretSettingsTestHarness({ mode: 'plain' });
+        const first = { id: 'reason-first', name: 'First review' };
+        const second = { id: 'reason-second', name: 'Second review' };
+        for (const profile of [first, second]) artifacts.replaceStoredRow(plainProfileArtifact(profile, scope.accountId));
+        const renderReasons = (...ids: string[]) => <>{ids.map(id => <WorkflowApprovalReason key={id}
+            testID={id} serverId={scope.serverId} origin={{
+                caller: { kind: 'workflowRun', runId: '00000000-0000-4000-8000-000000000001',
+                    authorization: { principal: { kind: 'api', accountId: scope.accountId, principalId: scope.accountId,
+                        credentialId: 'workflow-pat' }, admittedPermissionCeiling: 'default' } },
+                approvalProfileSource: 'trigger', approvalProfileId: id,
+            }} />)}</>;
+        const headerRequests = () => request.mock.calls.flatMap(([url, init]) => {
+            if (new URL(String(url)).pathname !== '/v1/artifacts/read' || typeof init?.body !== 'string') return [];
+            const body = JSON.parse(init.body);
+            return body.projection === 'headers' ? [body.artifactIds] : [];
+        });
+        const rename = async (profile: typeof first, version: number) => {
+            artifacts.replaceStoredRow({ ...plainProfileArtifact(profile, scope.accountId), headerVersion: version });
+            await act(async () => publishHomeAccountChange(scope.serverId, [profile.id], { source: 'socket', changeKinds: ['artifact'],
+                artifactKinds: [encodeArtifactKindV1({ kind: 'other', kindHint: APPROVAL_PROFILE_ARTIFACT_KIND_V1 })] }));
+        };
+        const screen = await renderScreen(renderReasons(first.id, second.id));
+        try {
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain(first.name);
+                expect(screen.getTextContent()).toContain(second.name);
+            });
+            expect(headerRequests().flat()).toEqual(expect.arrayContaining([first.id, second.id]));
+            await screen.update(renderReasons());
+            const beforeClosedChange = headerRequests().length;
+            const renamed = { ...first, name: 'Reopened review' };
+            await rename(renamed, 2);
+            expect(headerRequests().slice(beforeClosedChange)).toEqual([]);
+
+            await screen.update(renderReasons(first.id));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(renamed.name));
+            expect(headerRequests().slice(beforeClosedChange)).toEqual([[first.id]]);
+
+            await screen.update(renderReasons(first.id, second.id));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(second.name));
+            await screen.update(renderReasons(second.id));
+            const beforeOtherReaderChange = headerRequests().length;
+            await rename({ ...first, name: 'Closed again' }, 3);
+            await rename({ ...second, name: 'Still read' }, 2);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Still read'));
+            expect(headerRequests().slice(beforeOtherReaderChange)).toEqual([[second.id]]);
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the held Artifact catalog on demand and reuses it for warm reads and unrelated Artifact pushes', async () => {
         const profile = { id: 'artifact-demand', name: 'Demanded profile' } as const;
         account = await createSecretSettingsTestHarness({ mode: 'plain' });
