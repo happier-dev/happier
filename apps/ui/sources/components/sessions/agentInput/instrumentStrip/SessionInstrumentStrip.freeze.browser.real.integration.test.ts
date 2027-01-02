@@ -16,7 +16,7 @@ beforeAll(async () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing browser test listener');
     origin = `http://127.0.0.1:${address.port}`;
-}, 600_000);
+}, 1_200_000);
 afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
 
 it('returns from phone Files Edit to Chat when a frozen plugin badge resolves, retaining the draft', async () => {

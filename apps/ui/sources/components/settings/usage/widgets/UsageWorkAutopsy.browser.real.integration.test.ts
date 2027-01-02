@@ -58,4 +58,4 @@ it('commits once when a displayed Session changes in the 240-Session Work fixtur
     } finally {
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
-}, 600_000);
+}, 1_200_000);

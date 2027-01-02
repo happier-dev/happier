@@ -23,7 +23,7 @@ beforeAll(async () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Library browser HTTP boundary unavailable');
     origin = `http://127.0.0.1:${address.port}`;
-}, 600_000);
+}, 1_200_000);
 afterAll(async () => { if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); });
 type Harness = { libraryHttpTrace: string[]; libraryHarness: { mount(phone: boolean, theme: 'light' | 'dark', singleDefinition?: boolean, surface?: 'library' | 'artifacts', shell?: 'home' | 'destination', columnVisible?: boolean): Promise<void>; settleDeletion(success: boolean): void; deletionPending(): boolean; switchAccount(): Promise<void>; reactivateRuntime(): void } };
 

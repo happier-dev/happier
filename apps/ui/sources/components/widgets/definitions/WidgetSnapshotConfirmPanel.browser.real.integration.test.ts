@@ -25,7 +25,7 @@ beforeAll(async () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing snapshot browser listener');
     origin = `http://127.0.0.1:${address.port}`;
-}, 600_000);
+}, 1_200_000);
 afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
 
 it('keeps the renderer responsive through one trusted snapshot primary press', async () => {

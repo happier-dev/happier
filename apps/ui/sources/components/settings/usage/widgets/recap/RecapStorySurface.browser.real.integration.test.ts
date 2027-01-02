@@ -114,4 +114,4 @@ it('plays full screen on a phone and as one card on a wide window, by key, tap a
         await browser.close();
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
-}, 600_000);
+}, 1_200_000);

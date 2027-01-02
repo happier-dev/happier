@@ -22,7 +22,7 @@ beforeAll(async () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Editor browser harness did not bind');
     origin = `http://127.0.0.1:${address.port}`;
-}, Number(process.env.EDITOR_FIDELITY_BUILD_TIMEOUT_MS ?? 600_000));
+}, Number(process.env.EDITOR_FIDELITY_BUILD_TIMEOUT_MS ?? 1_200_000));
 afterAll(async () => {
     try {
         if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

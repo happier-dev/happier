@@ -1,7 +1,7 @@
 import type { buildWorkspaceHistoryBrowser } from './buildWorkspaceHistoryBrowser.mjs';
 
 // Existing real Metro startup build budget, also used by its interruption check.
-export const workflowRouteStartupBrowserBuildTimeoutMs = 600_000;
+export const workflowRouteStartupBrowserBuildTimeoutMs = 1_200_000;
 
 export const workflowBrowserNodeBoundaryModules = {
     'node:child_process': 'sources/dev/testkit/render/workflowRouteStartupProcessBoundary.ts',

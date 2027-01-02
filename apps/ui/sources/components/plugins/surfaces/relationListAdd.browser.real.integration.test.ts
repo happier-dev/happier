@@ -44,7 +44,7 @@ beforeAll(async () => {
   if (!address || typeof address === 'string')
     throw new Error('Missing relation list browser listener');
   origin = `http://127.0.0.1:${address.port}`;
-}, 600_000);
+}, 1_200_000);
 afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });

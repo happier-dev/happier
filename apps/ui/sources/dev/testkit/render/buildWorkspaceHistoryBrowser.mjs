@@ -1,9 +1,13 @@
 import { createRequire } from 'node:module';
-import { fork } from 'node:child_process';
+import { execFile, fork } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { SOURCE_UI_ASSET_OUTPUT_PATHS, UI_BROWSER_BUNDLE_PATHS } from '../../../../scripts/sourceUiAssetPaths.mjs';
 
 const uiRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const require = createRequire(path.join(uiRoot, 'package.json'));
@@ -15,6 +19,15 @@ const require = createRequire(path.join(uiRoot, 'package.json'));
 export async function buildWorkspaceHistoryBrowser(options = {}) {
     // Compile outside the existing Vitest heap. Retire the compiler before
     // the browser suite retains its bundle and starts Chromium.
+    // Git ignores what this script generates for the app, so a fresh checkout does not have it yet. It loads TypeScript into its
+    // process, where the app's Expo plugins could then not be read.
+    const generated = [UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb];
+    if (!generated.every(file => existsSync(path.join(uiRoot, file)))) {
+        await promisify(execFile)(process.execPath, ['--conditions=happier-source',
+            '--import', path.join(uiRoot, '../../packages/cli-common/registerSourceRuntime.mjs'),
+            path.join(uiRoot, 'scripts/prepareUiBrowserBundles.mjs'), '--test-assets'],
+        { cwd: path.join(uiRoot, '../..'), maxBuffer: 64 * 1024 * 1024 });
+    }
     const scratch = await mkdtemp(path.join(tmpdir(), 'happier-workspace-browser-'));
     const outputPath = path.join(scratch, 'bundle.js');
     try {

@@ -22,7 +22,7 @@ beforeAll(async () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Browser harness did not bind its HTTP boundary');
     origin = `http://127.0.0.1:${address.port}`;
-}, 600_000);
+}, 1_200_000);
 afterAll(async () => {
     try {
         if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
