@@ -678,6 +678,10 @@ function resolveWorkflowProblemCopy(
         return { ...present(null, { ...GENERIC_SHAPE, repair: 'none', accessibilitySemantics: 'status' }), message: t('workflows.runState.cancelled') };
     const workflowError = error instanceof WorkflowActionError ? error : null;
     const failure = workflowError?.failure;
+    if (failure?.errorCode === 'resume_failed') {
+        return { ...present(code, { ...GENERIC_RUN_FAILURE, repair: 'none' }),
+            message: presentSessionActivationFailure(failure.details).message };
+    }
     if (failure?.errorCode === 'ineligible_state' && failure.details?.reason === WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1) {
         return present(code, { ...workflowProblemShape('ineligible_state'), repair: 'none',
             messageKey: 'sessionWork.workflowCapacity.raiseRefused' });

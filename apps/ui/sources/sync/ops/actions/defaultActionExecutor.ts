@@ -562,7 +562,9 @@ import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featur
 import { resolveSessionForkReplayOptions } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
 import { forksSessionByRecap } from '@/sync/domains/sessionFork/forkUiSupport';
 import { resolveForkFromMessageSemantics } from '@/sync/domains/sessionFork/forkFromMessageSemantics';
-import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { PendingActivationFailureDetailsV1Schema, PendingActivationRuntimeFailureReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { isSessionReplayEnabled } from '@happier-dev/protocol/sessions/fork';
 import { resolveSelectedForkMessageBoundary, type SessionForkPoint } from '@happier-dev/protocol/sessions/forkPoint';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
@@ -2366,7 +2368,19 @@ function deferActionPort<T>(create: () => T): () => T {
         surface: parent.surface, authority: parent.authority, expectedAccountId: accountContext.accountId,
         serverId: accountContext.serverId, signal: parent.signal,
       });
-      if (!opened.ok) return opened;
+      if (!opened.ok) {
+        const activation = PendingActivationFailureDetailsV1Schema.safeParse(opened.details).data;
+        const code = readSpawnSessionRefusalCode(normalizeSpawnSessionErrorDetail(readRecord(opened.details).errorDetail))
+          // Some daemon replies carry only the missing-program code.
+          ?? (opened.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? opened.errorCode : undefined);
+        const details = activation ?? PendingActivationFailureDetailsV1Schema.safeParse({ reason: code }).data;
+        const spawnErrorCode = SpawnSessionErrorCodeSchema.safeParse(code).data;
+        const runtimeReason = PendingActivationRuntimeFailureReasonV1Schema.safeParse(code).data;
+        const refusal = details ?? (spawnErrorCode || runtimeReason
+          ? { reason: 'spawn-rejected' as const, ...(spawnErrorCode ? { spawnErrorCode } : {}), ...(runtimeReason ? { runtimeReason } : {}) }
+          : undefined);
+        return refusal ? { ...opened, errorCode: 'resume_failed', error: 'resume_failed', details: refusal } : opened;
+      }
       accountContext.assertCurrent();
       parent.signal?.throwIfAborted();
       await sync.restoreDiscardedPendingMessage(sessionId, localId, {

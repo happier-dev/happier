@@ -194,7 +194,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || result.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'
     || result.errorCode === 'plugin_account_execution_artifact_unavailable' || result.errorCode === 'session_data_key_unavailable'
-    || result.errorCode === 'permission_denied' || result.errorCode === 'review_not_found') return result;
+    || result.errorCode === 'permission_denied' || result.errorCode === 'resume_failed'
+    || result.errorCode === 'review_not_found') return result;
   if (result.errorCode === 'action_forbidden' || result.errorCode === 'credential_scope_denied') {
     return result.errorCode === 'credential_scope_denied' && result.error !== result.errorCode ? result
       : { ...result, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied.text };

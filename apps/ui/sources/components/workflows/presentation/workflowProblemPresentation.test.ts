@@ -48,14 +48,21 @@ import {
 } from './workflowProblemPresentation';
 
 it('explains a retained Session start refusal in the Workflow step', () => {
-    expect(describeWorkflowStepEnding({
+    const message = describeWorkflowStepEnding({
         reason: { code: 'spawn-rejected' },
         execution: { kind: 'action', actionId: 'session.message.send', actionRequestId: 'request',
             localInputId: 'input', input: { sessionId: 'session', reply: 'none' } },
         result: { status: 'failed', code: 'resume_failed', localId: 'input',
             admissionResult: { status: 'accepted', localId: 'input' },
             errorDetail: { kind: 'launch_error', code: 'spawn-rejected', message: 'raw startup error' } },
-    })).toBe('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted');
+    });
+    expect(message).toBe('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted');
+    const failure = WorkflowActionFailureV1Schema.parse({
+        ok: false, errorCode: 'resume_failed', error: 'resume_failed', details: { reason: 'spawn-rejected' },
+    });
+    expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+        message: failure.error, rawCode: failure.errorCode, failure,
+    }), 'run')).toMatchObject({ message, repair: 'none' });
 });
 
 function actionError(rawCode: string | null, message = 'server-internal reason'): WorkflowActionError {

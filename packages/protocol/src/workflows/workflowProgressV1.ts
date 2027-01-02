@@ -35,6 +35,7 @@ import { WorkflowPaidWorkObservationV1Schema, WorkflowRunReportOutcomeV1Schema, 
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { settlePublishedWorkflowStepImageReceipt } from './workflowResultFieldsV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
+import { PendingActivationFailureDetailsV1Schema, type PendingActivationFailureDetailsV1 } from '../sessions/pending/pendingActivationAuthorizationV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 export { WORKFLOW_SKIPPED_REASONS_V1, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from './workflowSkippedReasonV1.js';
 export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailableReasonV1,
@@ -1649,6 +1650,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
   // remain closed by the owning variant below.
   const envelope = z.omit(ActionExecuteFailureSchema, { errorCode: true, details: true });
+  const sessionResumeFailureDetails: z.ZodMiniType<PendingActivationFailureDetailsV1> = PendingActivationFailureDetailsV1Schema;
   return z.discriminatedUnion('errorCode', [
   z.extend(envelope, StartAgentUnavailableFailureFieldsV1Schema.shape),
   z.extend(envelope, {
@@ -1674,6 +1676,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('permission_denied'),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('resume_failed'),
+    details: sessionResumeFailureDetails,
   }),
   z.extend(envelope, {
     errorCode: z.literal('review_not_found'),

@@ -1,6 +1,6 @@
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -153,7 +153,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json' | 'session-mcp-tool', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; inferenceUrl?: string; captureReviewSignIn?: true; ownerClaudeKey?: string }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; holdSessionStart?: true; inferenceUrl?: string; captureReviewSignIn?: true; ownerClaudeKey?: string }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
@@ -263,6 +263,31 @@ syncBuiltinESMExports();
 `);
     policyEnv = { NODE_OPTIONS: [fixture.sourceOptions, '--import', pathToFileURL(preload).href].join(' '),
       TEST_MACHINE_POLICY_DOCUMENT: policyDocument };
+  }
+  if (guestJourney?.holdSessionStart) {
+    const preload = join(testDir, 'hold-session-start.mjs');
+    await writeFile(preload, `import { existsSync, watch, writeFileSync } from 'node:fs';
+import { Server } from 'node:http';
+const directory = ${JSON.stringify(testDir)};
+const armed = directory + '/hold-session-start';
+const emit = Server.prototype.emit;
+Server.prototype.emit = function(event, ...args) {
+  if (event !== 'request' || args[0].method !== 'POST' || args[0].url !== '/session-started' || !existsSync(armed)) {
+    return emit.call(this, event, ...args);
+  }
+  const check = () => {
+    if (existsSync(armed)) return;
+    watcher.close();
+    if (!args[1].destroyed) emit.call(this, event, ...args);
+  };
+  const watcher = watch(directory, check);
+  args[1].once('close', () => watcher.close());
+  writeFileSync(directory + '/session-start-held', '');
+  check();
+  return true;
+};
+`);
+    policyEnv.NODE_OPTIONS = [policyEnv.NODE_OPTIONS ?? fixture.sourceOptions, '--import', pathToFileURL(preload).href].join(' ');
   }
   // Pairing from the owner's recovery-key device signs the proof required for scoped encrypted Runs.
   const approver = guestJourney?.approveInstallationWithRecoveryKey
@@ -1882,6 +1907,145 @@ it.each([
   } finally {
     db.close();
   }
+}, 900_000);
+
+it.each([
+  { mode: 'e2ee', requester: 'encrypted guest', ownComputer: undefined },
+  { mode: 'plain', requester: 'plain guest', ownComputer: undefined },
+  { mode: 'e2ee', requester: 'owner', ownComputer: true },
+] as const)('retried Workflow input follows a slow Session start for the $requester', async ({ mode, ownComputer }) => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode, ownComputer, holdSessionStart: true });
+  const { fixture, guest, agent, machine, testDir } = shared;
+  const { baseUrl } = fixture.server;
+  const initial = `Before Retry ${randomUUID()}`;
+  const message = `After Retry ${randomUUID()}`;
+  const sessionId = await guest.withPersonActionClient(async execute => {
+    const { start, act } = guestCalls(execute, shared);
+    const id = await start({ permissionMode: 'default' });
+    expect(await act('session.message.send', { sessionId: id, message: initial, reply: 'none' }))
+      .toMatchObject({ status: 'accepted' });
+    const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, value => value.includes(initial)));
+    await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId: id })).includes(answer),
+      { timeoutMs: 65_000, context: 'the original Agent answer was saved' });
+    return id;
+  });
+  const missingProgram = `${agent.executablePath}.missing`;
+  await machine.restart();
+  await waitFor(async () => !(await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
+    { timeoutMs: 65_000, context: 'the previous Session runtime ended with the computer restart' });
+  await rename(agent.executablePath, missingProgram);
+  const gate = join(testDir, 'hold-session-start');
+  await guest.withPersonActionClient(async execute => {
+    const act = (id: ActionId, input: unknown) => execute(id, input, {
+      executionRunTargetMachineId: machine.target.machineId,
+      externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+        project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
+    });
+    const result = async (id: ActionId, input: unknown) => {
+      const answer = await act(id, input);
+      if (!answer.ok) throw new Error(`${id} refused: ${JSON.stringify(answer)}`);
+      return answer.result;
+    };
+    const { run } = WorkflowRunStartResultV1Schema.parse(await result('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
+        version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'send-message',
+          actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+            sessionId: { kind: 'literal', value: sessionId },
+            message: { kind: 'literal', value: message },
+            reply: { kind: 'literal', value: 'none' },
+          } }],
+      } },
+    }));
+    const wait = async () => WorkflowRunWaitResultV1Schema.parse(await result('workflow.run.wait', {
+      runId: run.id, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+    }));
+    const readInvocations = async () => WorkflowInvocationListResultV1Schema.parse(await result('workflow.run.invocations.list', {
+      runId: run.id, includeContent: true,
+    }));
+    const readStep = async () => {
+      const listed = await readInvocations();
+      const failed = listed.invocationDetails?.find(detail => detail.progress.invocationPath.blockId === 'send-message'
+        && detail.index.lifecycle === 'failed');
+      if (!failed) throw new Error('Missing failed Session message attempt');
+      return WorkflowInvocationGetResultV1Schema.parse(await result('workflow.run.invocations.get', {
+        runId: run.id, invocationId: failed.index.id,
+      })).invocation;
+    };
+    const readRetry = async () => {
+      const step = await readStep();
+      const retry = step.recoveryAvailability?.retry;
+      if (retry?.kind !== 'available') throw new Error('The failed message step cannot be retried');
+      return { runId: run.id, expectedRevision: step.parentRevision, invocation: { recordId: step.index.id },
+        causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' } };
+    };
+    const initialFailure = await wait();
+    const first = await readStep();
+    expect(initialFailure.run.state).toBe('interrupted');
+    const refused = SessionMessageSendResultV1Schema.parse(first.progress.result);
+    expect(refused).toMatchObject({
+      status: 'failed', localId: expect.stringMatching(/^workflow-input-v2:/u),
+      code: 'resume_failed', errorDetail: { kind: 'launch_error', code: 'spawn-rejected' },
+    });
+    if (refused.status !== 'failed' || refused.code !== 'resume_failed') throw new Error('Missing retained start refusal');
+    const broken = await execute('workflow.run.invocations.retry', await readRetry());
+    expect.soft(broken).toMatchObject({ ok: false, errorCode: 'resume_failed', details: { reason: 'spawn-rejected' } });
+    if (mode === 'plain' || ownComputer) {
+      expect.soft(broken).toMatchObject({ details: { spawnErrorCode: 'agent_cli_missing' } });
+    }
+    expect((await readStep()).index.id).toBe(first.index.id);
+    const readPendingInput = async () => {
+      const { status, data } = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId, includeDiscarded: true });
+      expect(status).toBe(200);
+      return data.pending?.find(row => row.localId === refused.localId);
+    };
+    const pendingBeforeRetry = await readPendingInput();
+    expect(pendingBeforeRetry).toBeDefined();
+
+    await writeFile(gate, '');
+    await rename(missingProgram, agent.executablePath);
+    const retryInput = await readRetry();
+    const actionRequestId = randomUUID();
+    const retry = execute('workflow.run.invocations.retry', retryInput, { actionRequestId });
+    let settled = false;
+    void retry.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await waitFor(async () => Boolean(await readFile(join(testDir, 'session-start-held')).catch(() => undefined)),
+        { timeoutMs: 90_000, context: 'the real daemon received the new Session readiness report' });
+      // Keep readiness behind the gate beyond the 24-second live start.
+      const window = AbortSignal.timeout(35_000);
+      await Promise.race([retry, new Promise<void>(resolve => window.addEventListener('abort', () => resolve(), { once: true }))]);
+      expect.soft(settled, 'the Retry must still be waiting for its Session').toBe(false);
+      expect.soft((await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active).toBe(false);
+      const pendingDuringStart = await readPendingInput();
+      expect.soft(pendingDuringStart?.status).toBe(pendingBeforeRetry?.status);
+      expect.soft(pendingDuringStart?.discardedAt).toBe(pendingBeforeRetry?.discardedAt);
+      expect.soft((await readStep()).index.id).toBe(first.index.id);
+    } finally {
+      await unlink(gate);
+    }
+    const retried = await retry;
+    await waitFor(async () => (await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
+      { timeoutMs: 65_000, context: 'the gated Session started' });
+    const completed = await wait();
+    expect(retried).toMatchObject({ ok: true, result: { disposition: 'accepted' } });
+    expect(completed.run.state).toBe('succeeded');
+    await waitForFakeClaudeUserText(agent.logPath, value => value.includes(message));
+    expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin'
+      && String(event.userText).includes(message))).toHaveLength(1);
+    await waitFor(async () => !(await readPendingInput()),
+      { timeoutMs: 65_000, context: 'the original Pending input finishes delivery' });
+    const beforeReplay = (await readInvocations()).invocationDetails?.filter(
+      detail => detail.progress.invocationPath.blockId === 'send-message',
+    ).map(detail => detail.index.id).sort();
+    expect(beforeReplay).toHaveLength(2);
+    await execute('workflow.run.invocations.retry', retryInput, { actionRequestId });
+    const afterReplay = (await readInvocations()).invocationDetails?.filter(
+      detail => detail.progress.invocationPath.blockId === 'send-message',
+    ).map(detail => detail.index.id).sort();
+    expect(afterReplay).toEqual(beforeReplay);
+    expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin'
+      && String(event.userText).includes(message))).toHaveLength(1);
+  });
 }, 900_000);
 
 it('starts a Session under the lead a plain guest names on a Full computer', async () => {
