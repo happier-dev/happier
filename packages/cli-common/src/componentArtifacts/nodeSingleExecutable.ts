@@ -244,7 +244,15 @@ export async function compileNodeSingleExecutable({
     await rm(outfile, { force: true });
     await copyFile(nodeBinary, outfile);
     await chmod(outfile, 0o755);
-    if (target.os === 'linux') await runCommand('strip', [outfile]);
+    if (target.os === 'linux') {
+      try {
+        await runCommand('strip', [outfile]);
+      } catch (error) {
+        // Stripping is a size optimization. A source build can use the original Node binary.
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
+        console.warn('[component-artifacts] strip is not installed; the Linux executable stays about 30 MB larger');
+      }
+    }
     if (target.os === 'darwin') await runCommand('codesign', ['--remove-signature', outfile]);
     await inject(outfile, 'NODE_SEA_BLOB', await readFile(blobPath), {
       sentinelFuse: NODE_SEA_SENTINEL_FUSE,

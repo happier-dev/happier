@@ -7,6 +7,37 @@ import { tmpdir } from 'node:os';
 
 import { compiledWebVadFixture, prepareWebVadDependencyFixture, webVadModelFixture } from '../../../apps/stack/scripts/testkit/core/web_vad_dependency_fixture.mjs';
 import cliDistBuildManifest from '../cliDistBuildManifest.cjs';
+import { createCliSourceLoader } from '../cliSourceLoader.mjs';
+import { run } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
+
+test('builds a runnable Linux guest executable when strip is absent from PATH', { skip: process.platform !== 'linux' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-guest-sea-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const loader = await createCliSourceLoader('linux-guest-sea-test');
+  t.after(() => loader.unregister());
+  const { compileNodeSingleExecutable } = await loader.import('../src/componentArtifacts/nodeSingleExecutable.ts', import.meta.url);
+  const { CLI_BINARY_TARGETS } = await loader.import('../src/componentArtifacts/targets.ts', import.meta.url);
+  const target = CLI_BINARY_TARGETS.find(({ os, arch }) => os === 'linux' && arch === process.arch);
+  assert(target, 'Linux CLI binary target required');
+  const outfile = join(root, 'happier');
+  const script = join(root, 'probe.cjs');
+  writeFileSync(script, "process.stdout.write('guest ready');\n");
+
+  const compile = () => compileNodeSingleExecutable({
+    repoRoot: join(import.meta.dirname, '../../..'), target, outfile,
+    ensureNodeBinary: async () => process.execPath,
+    runCommand: (command, args, options) => run(command, args, {
+      ...options, env: { ...process.env, PATH: root }, stdio: 'ignore', captureFailureDiagnostic: true,
+      terminateGroupOnExit: true,
+    }),
+  });
+  await compile();
+  assert.equal(execFileSync(outfile, [script], { encoding: 'utf8' }), 'guest ready');
+
+  writeFileSync(join(root, 'strip'), '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+  await assert.rejects(compile, { code: 'EEXIT', exitCode: 7 });
+});
+
 test('CLI dist manifests validate closures beyond five thousand runtime modules', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-cli-large-dist-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
