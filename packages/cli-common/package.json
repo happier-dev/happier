@@ -150,6 +150,12 @@
       "import": "./dist/plugins/http/index.js",
       "default": "./dist/plugins/http/index.js"
     },
+    "./plugins/http/stream": {
+      "happier-source": "./src/plugins/http/stream.ts",
+      "types": "./dist/plugins/http/stream.d.ts",
+      "import": "./dist/plugins/http/stream.js",
+      "default": "./dist/plugins/http/stream.js"
+    },
     "./plugins/http/contracts": {
       "happier-source": "./src/plugins/http/contracts.ts",
       "types": "./dist/plugins/http/contracts.d.ts",
