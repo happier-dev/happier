@@ -8975,7 +8975,7 @@ export function useSessionComposerController({
                                 const result = await submitComposerSnapshot({
                                     snapshot: pendingComposerSnapshot,
                                     heldAttachmentDraftIds,
-                                    signal: composerPluginActionScopeSignal,
+                                    signal: callerSignal,
                                     route: {
                                         kind: 'pendingMessage',
                                         ref: {
@@ -8984,13 +8984,13 @@ export function useSessionComposerController({
                                             localId: activePendingEdit.localId,
                                         },
                                         readCurrentExecutionTarget: () => (
-                                            composerPluginActionScopeSignal.aborted
+                                            callerSignal.aborted
                                                 ? null
                                                 : { serverId: sessionRouteServerId, machineId }
                                         ),
                                         admit: async (snapshot) => {
                                             const isStructuredInputCurrent = (): boolean => {
-                                                if (composerPluginActionScopeSignal.aborted) return false;
+                                                if (callerSignal.aborted) return false;
                                                 const currentEdit = pendingMessageEditRef.current;
                                                 return currentEdit !== null
                                                     && currentEdit.pendingId === activePendingEdit.pendingId
@@ -9027,7 +9027,7 @@ export function useSessionComposerController({
                                                 },
                                                 isCurrent: isStructuredInputCurrent,
                                                 registerApproval: pendingRecoveryApproval.requestApproval,
-                                                signal: composerPluginActionScopeSignal,
+                                                signal: callerSignal,
                                             });
                                             if (edited.status !== 'accepted') {
                                                 if (edited.failure) {
@@ -9450,42 +9450,62 @@ export function useSessionComposerController({
                                     : sendIntent?.preserveDraft ? randomUUID() : attempt?.localId;
                                 if (sessionMessaging.kind !== 'post_update' && !messageLocalId) return;
                                 if (attempt) await saveSessionDraftsForSend({ scope: outboundAccountLifetime.scope });
-                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return;
+                                if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) return;
                                 await submitComposerSnapshot({
                                     snapshot: submittedSnapshot,
                                     attachmentDraftIds: submittedAttachmentDrafts.map(draft => draft.id),
-                                    signal: composerPluginActionScopeSignal,
+                                    // The Session presentation owns Send/Ask across catalog refreshes and picker changes.
+                                    signal: callerSignal,
                                     additionalSendableContent: hasAttachments || hasComposerAttachments || shouldSendReviewComments,
                                     route: { kind: 'session', ref: { kind: 'session', sessionId },
-                                        readCurrentExecutionTarget: () => composerPluginActionScopeSignal.aborted
+                                        readCurrentExecutionTarget: () => callerSignal.aborted
                                             ? null : { serverId: sessionRouteServerId, machineId },
                                         admit: async (snapshot, handoff) => {
-                                            if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) {
+                                            if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) {
                                                 return { status: 'rejected' };
                                             }
                                             const captured = messageLocalId ? await captureSessionComposerMessageAttachments({
                                                 structuredInput, sourceComposerRef: snapshot.ref, messageLocalId,
-                                                signal: composerPluginActionScopeSignal, isCurrent: outboundAccountLifetime.isCurrent,
+                                                signal: callerSignal, isCurrent: outboundAccountLifetime.isCurrent,
                                             }) : null;
-                                            if (messageLocalId && !captured) return { status: 'rejected' };
+                                            if (messageLocalId && !captured) {
+                                                submissionResult = {
+                                                    ok: false,
+                                                    errorCode: 'session_input_target_unavailable',
+                                                    error: t('errors.failedToSendMessage'),
+                                                };
+                                                if (outboundAccountLifetime.isCurrent() && !callerSignal.aborted) {
+                                                    if (sessionMessaging.kind === 'ask_new_session') {
+                                                        setModelAskFailure({
+                                                            sessionId,
+                                                            scopeKey: serverAccountScopeKeySuffix(outboundAccountLifetime.scope),
+                                                            intentSignature: JSON.stringify(sessionMessaging),
+                                                            message: t('errors.failedToSendMessage'),
+                                                        });
+                                                    } else {
+                                                        Modal.alert(t('common.error'), t('errors.failedToSendMessage'));
+                                                    }
+                                                }
+                                                return { status: 'rejected' };
+                                            }
                                             try {
                                             const targetedExecute = hasAttachments || captured?.structuredInput?.composerAttachments?.length
                                                 ? createSessionDraftMessageExecute({
                                                     sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
                                                     sourceComposerRef: snapshot.ref, isCurrent: outboundAccountLifetime.isCurrent,
                                                     drafts: hasAttachments ? submittedAttachmentDrafts : [], config: attachmentsUploadConfig,
-                                                    originalMessage: outboundMessage, signal: composerPluginActionScopeSignal,
+                                                    originalMessage: outboundMessage, signal: callerSignal,
                                                 }) : createFrontDoorActionExecute(actionExecutor);
                                             const result = sessionMessaging.kind === 'post_update'
                                                 ? await createFrontDoorActionExecute(actionExecutor)('session.update.post', { summary: snapshot.text }, {
                                                     surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
-                                                    expectedAccountId: outboundAccountLifetime.scope.accountId, signal: composerPluginActionScopeSignal,
+                                                    expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal,
                                                 })
                                                 : await submitSessionComposerMessagingAction({ execute: targetedExecute,
                                                     scope: outboundAccountLifetime.scope, sessionId, localId: messageLocalId!,
                                                     preserveDraft: sendIntent?.preserveDraft,
                                                     text: snapshot.text, intent: sessionMessaging,
-                                                    isCurrent: () => outboundAccountLifetime.isCurrent() && !composerPluginActionScopeSignal.aborted,
+                                                    isCurrent: () => outboundAccountLifetime.isCurrent() && !callerSignal.aborted,
                                                     isAccountCurrent: acceptedOutboundAccountLifetime.isCurrent,
                                                     actionInput: {
                                                     ...(sessionMessaging.kind !== 'ask_new_session' ? { sessionId: sessionMessaging.target } : {}), message: reviewedMessage,
@@ -9499,14 +9519,14 @@ export function useSessionComposerController({
                                                         ...(sessionMessaging.timeoutSeconds ? { timeoutSeconds: sessionMessaging.timeoutSeconds } : {}),
                                                     } : { reply: 'none' }),
                                                 }, context: { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
-                                                    expectedAccountId: outboundAccountLifetime.scope.accountId, signal: composerPluginActionScopeSignal } });
+                                                    expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal } });
                                             submissionResult = result;
                                             const outcome = sessionMessaging.kind === 'post_update' ? null : readSessionComposerMessagingOutcome(result);
                                             const admitted = outcome === null
                                                 ? result.ok && SessionUpdatePostOutputV1Schema.safeParse(result.result).success
                                                 : outcome.kind === 'accepted';
                                             if (!admitted) {
-                                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return { status: 'rejected' };
+                                                if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) return { status: 'rejected' };
                                                 // The draft and its retry identity stay; say what actually happened.
                                                 if (sessionMessaging.kind === 'ask_new_session' && outcome?.kind !== 'approval_pending') {
                                                     setModelAskFailure({ sessionId, scopeKey: serverAccountScopeKeySuffix(outboundAccountLifetime.scope),
@@ -9904,7 +9924,7 @@ export function useSessionComposerController({
                             outbound: Readonly<{ text: string; displayText?: string; metaOverrides?: Record<string, unknown>; localId?: string }>,
                             onAccepted: () => void,
                         ): Promise<ComposerSubmissionAdmissionOutcome> => {
-                            if (!resetStart || !outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) {
+                            if (!resetStart || !outboundAccountLifetime.isCurrent() || callerSignal.aborted) {
                                 return { status: 'rejected' };
                             }
                             const cancellation = new AbortController();
@@ -9920,7 +9940,7 @@ export function useSessionComposerController({
                                         allowedModels: embedded?.allowedModels ?? null,
                                         allowedPermissionModes: embedded?.permissionModePicker ?? null,
                                     });
-                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted
+                                if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted
                                     || cancellation.signal.aborted) return { status: 'rejected' };
                                 const result = await createFrontDoorActionExecute(actionExecutor)('session.pending.resetStart.set', {
                                     sessionId, localId: prepared.localId, reset: resetStart,
@@ -9938,7 +9958,7 @@ export function useSessionComposerController({
                                     recordOutboundAccepted();
                                     return { status: 'accepted' };
                                 }
-                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted
+                                if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted
                                     || cancellation.signal.aborted) return { status: 'rejected' };
                                 if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
                                     Modal.alert(t('usage.board.plans.resetStartTitle'), t('usage.board.plans.waitingApproval'));
@@ -9947,7 +9967,7 @@ export function useSessionComposerController({
                                 Modal.alert(t('common.error'), result.ok ? t('usage.board.plans.resetStartFailed') : usageResetStartFailureMessage(result));
                                 return { status: 'rejected' };
                             } catch (error) {
-                                if (outboundAccountLifetime.isCurrent() && !composerPluginActionScopeSignal.aborted
+                                if (outboundAccountLifetime.isCurrent() && !callerSignal.aborted
                                     && !cancellation.signal.aborted) {
                                     Modal.alert(t('common.error'), error instanceof Error ? error.message : t('usage.board.plans.resetStartFailed'));
                                 }
@@ -9978,7 +9998,7 @@ export function useSessionComposerController({
                                     kind: 'session',
                                     ref: { kind: 'session', sessionId },
                                     readCurrentExecutionTarget: () => (
-                                        composerPluginActionScopeSignal.aborted
+                                        callerSignal.aborted
                                             ? null
                                             : { serverId: sessionRouteServerId, machineId }
                                     ),

@@ -262,17 +262,16 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             && authorityRevisionRef.current === authorityRevision;
         authorityRevisionRef.current = authorityRevision;
         const forceReload = refreshRequested || localeRef.current !== locale;
-        const scopeChanged = hasProjectionScopeRef.current !== hasProjectionScope
+        const targetScopeChanged = hasProjectionScopeRef.current !== hasProjectionScope
             || machineIdRef.current !== machineId
-            || serverIdRef.current !== serverId
-            || stateSectionsKeyRef.current !== sectionsKey;
+            || serverIdRef.current !== serverId;
         stateSectionsKeyRef.current = sectionsKey;
         const previousMachineId = machineIdRef.current;
         const previousServerId = serverIdRef.current;
         const accountLifetimeChanged = stateAccountLifetimeRef.current !== accountLifetime;
-        // A changed scope must settle the render-time fence even when its
+        // A changed target scope must settle the render-time fence even when its
         // cached payload is shared with the previous scope.
-        const publishState = scopeChanged || accountLifetimeChanged ? replaceState : setState;
+        const publishState = targetScopeChanged || accountLifetimeChanged ? replaceState : setState;
         refreshKeyRef.current = params.refreshKey;
         projectionRevisionRef.current = projectionRevision;
         localeRef.current = locale;
@@ -329,7 +328,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         }
         if (cached) {
             stateAccountLifetimeRef.current = accountLifetime;
-            if ((forceReload || !reusable) && cached.kind === 'ready' && sameAuthority && !scopeChanged && !accountLifetimeChanged) {
+            if ((forceReload || !reusable) && cached.kind === 'ready' && sameAuthority && !targetScopeChanged && !accountLifetimeChanged) {
                 // Keep only the ready answer this reader already holds for this Account and scope.
                 const revalidating: DaemonMergedProjectionInputsState = { phase: 'loading', inputs: cached.inputs };
                 publishState(previous => previous.phase === 'ready' ? previous : revalidating);
@@ -352,14 +351,22 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             }
         } else {
             stateAccountLifetimeRef.current = accountLifetime;
-            publishState((previous) => ({
-                phase: 'loading',
-                inputs: params.retainInputsAcrossScopeChange === true
-                    || (!accountLifetimeChanged
-                        && previousMachineId === machineId
-                        && previousServerId === serverId)
-                    ? previous.inputs : null,
-            }));
+            publishState((previous) => {
+                // Widening or narrowing section demand on the same Machine, Account, and authority
+                // keeps the already-ready projection alive while additional sections load.
+                if (!targetScopeChanged && !accountLifetimeChanged && sameAuthority && !forceReload
+                    && previous.phase === 'ready' && previous.inputs !== null) {
+                    return previous;
+                }
+                return {
+                    phase: 'loading',
+                    inputs: params.retainInputsAcrossScopeChange === true
+                        || (!accountLifetimeChanged
+                            && previousMachineId === machineId
+                            && previousServerId === serverId)
+                        ? previous.inputs : null,
+                };
+            });
         }
 
         let alive = true;
@@ -438,13 +445,14 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             inputs: params.retainInputsAcrossScopeChange === true ? state.inputs : null,
         };
     }
-    // Scope/revision changes are first visible during render; the effect that
+    // Target-scope changes are first visible during render; the effect that
     // publishes their loading state runs after commit. Fence that render so a
     // consumer cannot start work for B with A's still-ready projection.
+    // Widening or narrowing sections on the same target keeps the ready state
+    // while additional sections load in the background.
     const scopeChanged = hasProjectionScopeRef.current !== hasProjectionScope
         || machineIdRef.current !== machineId
-        || serverIdRef.current !== serverId
-        || stateSectionsKeyRef.current !== sectionsKey;
+        || serverIdRef.current !== serverId;
     if (scopeChanged) {
         return {
             phase: 'loading',
