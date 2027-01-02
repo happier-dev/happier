@@ -10,6 +10,8 @@ import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popove
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
+// Ready before the first press, so a case measures the press and not the cold load of the editor.
+import '@/components/workflows/preview/WorkflowStepDetailsPage';
 
 vi.mock('@/text', async () => await import('@/components/artifacts/publicViewerText'));
 vi.mock('@/registries/readDesignIllustrationsCatalog', () => ({
@@ -73,6 +75,15 @@ async function openPreview(width = 390) {
     return { screen, page: () => screen.findHostByTestId('workflow-preview-step') };
 }
 
+/** The page of a step arrives a moment after the press. */
+async function openStep(screen: Awaited<ReturnType<typeof openPreview>>['screen']) {
+    await screen.pressByTestIdAsync('workflow-flow-node-publish');
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(screen.findHostByTestId('workflow-preview-step')).not.toBeNull();
+    });
+}
+
 describe('a step of a Workflow in the native read-only preview', () => {
     beforeEach(() => {
         removal.current = null;
@@ -89,7 +100,7 @@ describe('a step of a Workflow in the native read-only preview', () => {
         expect(page()).toBeNull();
         const step = screen.findByTestId('workflow-flow-node-publish');
         expect(step?.props.accessibilityRole ?? step?.props.role).toBe('button');
-        await screen.pressByTestIdAsync('workflow-flow-node-publish');
+        await openStep(screen);
 
         expect(page()).not.toBeNull();
         const text = screen.getTextContent();
@@ -111,7 +122,7 @@ describe('a step of a Workflow in the native read-only preview', () => {
 
     it('shows another step in the same pane when it is pressed beside it on a tablet', async () => {
         const { screen, page } = await openPreview(1024);
-        await screen.pressByTestIdAsync('workflow-flow-node-publish');
+        await openStep(screen);
         await screen.pressByTestIdAsync('workflow-flow-node-draft');
         expect(page()).not.toBeNull();
         expect(screen.getTextContent()).toContain('Step 1 of 2');
@@ -123,7 +134,7 @@ describe('a step of a Workflow in the native read-only preview', () => {
     it('goes back to the same list from its Back line', async () => {
         const { screen, page } = await openPreview();
         const list = screen.findHostByTestId('workflow-flow-node-draft');
-        await screen.pressByTestIdAsync('workflow-flow-node-publish');
+        await openStep(screen);
         await screen.pressByTestIdAsync('workflow-preview-step-close');
         expect(page()).toBeNull();
         // Never unmounted, so its scroll position never moved.
@@ -134,7 +145,7 @@ describe('a step of a Workflow in the native read-only preview', () => {
     it('spends the swipe or header Back on the step, then lets the screen go', async () => {
         const { screen, page } = await openPreview();
         expect(removal.current).toBeNull();
-        await screen.pressByTestIdAsync('workflow-flow-node-publish');
+        await openStep(screen);
         await act(async () => removal.current?.({ data: { action: { type: 'GO_BACK' } } }));
         expect(page()).toBeNull();
         expect(removal.current).toBeNull();
@@ -146,7 +157,7 @@ describe('a step of a Workflow in the native read-only preview', () => {
         onTestFinished(() => { Object.defineProperty(Platform, 'OS', { configurable: true, writable: true, value: platform }); });
         const { screen, page } = await openPreview();
         const before = hardwareBack.length;
-        await screen.pressByTestIdAsync('workflow-flow-node-publish');
+        await openStep(screen);
         await act(async () => { expect(hardwareBack.at(-1)?.({} as never)).toBe(true); });
         expect(page()).toBeNull();
         expect(hardwareBack).toHaveLength(before);

@@ -6,7 +6,6 @@ import { WorkflowDefinitionArtifactBodyV1ReadSchema } from '@happier-dev/protoco
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
-import { WorkflowStepDetailsPage } from '@/components/workflows/preview/WorkflowStepDetailsPage';
 import { projectWorkflowPreview } from '@/components/workflows/preview/workflowStepDetails';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
@@ -14,6 +13,12 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ArtifactProseBody } from './ArtifactProseBody';
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer';
+
+// The page brings the Workflow editor, which leads back to the transcript's tool views. A question's card reaches this
+// preview too, so an import here would register that card before it exists.
+const WorkflowStepDetailsPage = React.lazy(async () => ({
+    default: (await import('@/components/workflows/preview/WorkflowStepDetailsPage')).WorkflowStepDetailsPage,
+}));
 
 /**
  * What a read-only viewer opens: an opened Artifact, or a frozen copy held only in memory (a Store payload under
@@ -102,14 +107,14 @@ function NativeWorkflowReadOnlyPreview({
                 const node = map.nodes.find(candidate => candidate.nodeId === nodeId);
                 if (node) setOpenStep(readBlockId(node));
             }} />
-        {open === undefined ? null : <WorkflowStepDetailsPage
+        {open === undefined ? null : <React.Suspense fallback={null}><WorkflowStepDetailsPage
             details={open}
             workflowName={title || t('workflows.page.untitled')}
             compact={isPhone}
             onClose={closeStep}
             {...(index > 0 ? { onPrevious: () => setOpenStep(steps[index - 1]!) } : {})}
             {...(index < steps.length - 1 ? { onNext: () => setOpenStep(steps[index + 1]!) } : {})}
-        />}
+        /></React.Suspense>}
     </>;
 }
 
