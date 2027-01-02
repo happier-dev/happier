@@ -262,15 +262,15 @@ describe('Design media mutation', () => {
         }
     });
 
-    it('copies supported images from the selected repo folder into an Account Work', async () => {
+    it.each(['editable', 'keep-original'] as const)('reports checkout folder SVG conversion and stores the requested bytes (%s)', async svgMode => {
         const signal = new AbortController().signal;
         const artifactId = 'import-work';
         const revision = { headerVersion: 1, bodyVersion: 1 };
         const header = { kind: 'design_work.v1', title: 'Imported' };
         const snapshot = JSON.stringify({ v: 1, kind: header.kind, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] });
         const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
-        const svg = new TextEncoder().encode('<svg onload="bad()"><path d="M0 0L1 1"/></svg>');
-        const source = { kind: 'repo-folder', workspaceId: 'selected-checkout', machineId: 'selected-machine', path: 'media/icons' };
+        const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L1 1"/><text><textPath>Fixture label</textPath></text></svg>');
+        const source = { kind: 'repo-folder', workspaceId: 'selected-checkout', machineId: 'selected-machine', path: 'media/icons', svgMode };
         const readFiles = vi.fn(async () => [png, svg]);
         const listDirectory = vi.fn(async () => [
             { name: 'mark.PNG', kind: 'file' }, { name: 'logo.svg', kind: 'file' },
@@ -302,7 +302,15 @@ describe('Design media mutation', () => {
         expect(JSON.parse(saved.snapshot).assets).toEqual(result.assetIds);
         expect([...saved.assets.values()].map(({ mime }) => mime)).toEqual(['image/png', 'image/svg+xml']);
         expect([...saved.assets.values()][0]?.bytes).toEqual(png);
-        expect(new TextDecoder().decode([...saved.assets.values()][1]?.bytes)).not.toContain('onload');
+        const converted = [...saved.assets.values()][1]?.bytes;
+        if (svgMode === 'editable') {
+            expect(new TextDecoder().decode(converted)).not.toContain('Fixture label');
+            expect(result).toMatchObject({ diagnostics: [expect.objectContaining({ path: 'media/icons/logo.svg',
+                message: 'Unsupported element <textPath>.' })] });
+        } else {
+            expect(converted).toEqual(svg);
+            expect(result).not.toHaveProperty('diagnostics');
+        }
 
         const denial = Object.assign(new Error('Checkout access denied'), { code: 'access_denied' });
         admitCheckout.mockRejectedValueOnce(denial);

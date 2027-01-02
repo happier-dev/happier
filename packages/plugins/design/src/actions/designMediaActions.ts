@@ -10,7 +10,7 @@ import {
 } from '../artifacts/designPackageV1.js';
 import {
     createDesignImageAsset, decodeDesignImageAsset, DESIGN_SVG_IMPORT_MODES, DesignUploadedImageV1Schema, readDesignWorkspaceImageFolder,
-    readGoogleFontAssets,
+    readGoogleFontAssets, type DesignSvgImportDiagnostic,
 } from '../artifacts/designMediaImport.js';
 import { readDesignAssetImportFilesV1, type DesignAssetImportDiagnosticV1 } from '../artifacts/designAssetImportFiles.js';
 import { designId } from '../artifacts/designMarkup.js';
@@ -31,7 +31,7 @@ type AcquiredMedia = Readonly<{
     diagnostics?: readonly ImportDiagnostic[];
 }>;
 
-type ImportDiagnostic = DesignAssetImportDiagnosticV1 | Readonly<{ path: string; code: 'invalid_image' }>;
+type ImportDiagnostic = DesignAssetImportDiagnosticV1 | DesignSvgImportDiagnostic | Readonly<{ path: string; code: 'invalid_image' }>;
 
 export async function addDesignPackageMedia<T>(input: Readonly<{
     snapshot: Pick<ReturnType<typeof decodeDesignPackageV1>, 'snapshot' | 'assets' | 'fontFaces'>;
@@ -188,7 +188,7 @@ export const designMediaActions = {
                 const { source } = input;
                 const checkout = destination?.ref.workspaceId === source.workspaceId && destination.ref.machineId === source.machineId
                     ? destination.checkout : await admitDesignRepoCheckout(context, source, 'read');
-                return { assets: await readDesignWorkspaceImageFolder(checkout, source.path, source.svgMode), faces: [] };
+                return { ...await readDesignWorkspaceImageFolder(checkout, source.path, source.svgMode), faces: [] };
             });
         },
     },

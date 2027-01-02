@@ -4082,7 +4082,7 @@ it('places imported checkout uploads after reopening even though the scene has n
   await mkdir(join(directory, 'icons'));
   const icon = decodeBase64(PNG_2PX);
   await writeFile(join(directory, 'icons/one.png'), icon);
-  await writeFile(join(directory, 'icons/two.png'), Uint8Array.of(...icon, 1));
+  await writeFile(join(directory, 'icons/two.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/><text><textPath>Label</textPath></text></svg>');
 
   const accountScope = { serverId: 'home', accountId: 'designer' };
   const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
@@ -4114,6 +4114,8 @@ it('places imported checkout uploads after reopening even though the scene has n
     await Promise.resolve();
     await expect(imported).resolves.toMatchObject({ assetIds: [expect.any(String), expect.any(String)] });
   });
+  expect(form.textContent).toContain('Unsupported element <textPath>.');
+  await act(async () => button(form, 'Close').click());
   const importedInOpenPicker = () => [...uploads.querySelectorAll<HTMLButtonElement>('button[aria-label="Image"]')];
   await vi.waitFor(() => expect(importedInOpenPicker(), 'CHECKOUT_UPLOADS_USE_IMPORTED_UNBOUND_MEDIA').toHaveLength(2));
 

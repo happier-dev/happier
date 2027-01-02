@@ -3916,7 +3916,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets,
                 ...(input.hostApi?.openResource ? { onOpenPack: (artifactId, signal) => input.hostApi!.openResource!({ kind: 'artifact', artifactId }, { signal }) } : {}),
               },
-              ...(mediaCheckout ? { onImportRepoFolder: (path: string, mode: DesignSvgImportMode, onImported: () => void) => importRepoFolder(mediaCheckout, path, mode, onImported) }
+              ...(mediaCheckout ? { onImportRepoFolder: (path: string, mode: DesignSvgImportMode, onImported: (dropped: readonly string[]) => void) => importRepoFolder(mediaCheckout, path, mode, onImported) }
                 : input.copyToRepo?.hasCheckout ? { chooseRepoFolderImport: chooseRepoFolderImport, hasRepoFolderCheckout: input.copyToRepo.hasCheckout } : {}),
               onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
               insertSources,
@@ -4337,11 +4337,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function chooseRepoFolderImport(signal: AbortSignal) {
     const checkout = await input.copyToRepo?.chooseCheckout(signal);
     if (!checkout || signal.aborted) return;
-    return (path: string, mode: DesignSvgImportMode, onImported: () => void) => importRepoFolder(checkout, path, mode, onImported);
+    return (path: string, mode: DesignSvgImportMode, onImported: (dropped: readonly string[]) => void) => importRepoFolder(checkout, path, mode, onImported);
   }
 
   async function importRepoFolder(checkout: Pick<CopyRepoCheckout, 'workspaceId' | 'machineId'>, path: string,
-    svgMode: DesignSvgImportMode, onImported: () => void) {
+    svgMode: DesignSvgImportMode, onImported: (dropped: readonly string[]) => void) {
     if (!editable() || !canWrite()) return;
     const source = { kind: 'repo-folder', workspaceId: checkout.workspaceId, machineId: checkout.machineId, path,
       ...(svgMode === 'keep-original' ? { svgMode } : {}) };
@@ -4363,10 +4363,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         throw new Error(say('plugins.design.ui.theImportedAssetsCouldNot', 'The imported assets could not be read.'));
       }
       const count = result.assetIds.length;
+      const dropped = Array.isArray(result.diagnostics) ? result.diagnostics.flatMap(item =>
+        isRecord(item) && item.code === 'svg_feature_dropped' && typeof item.path === 'string' && typeof item.message === 'string'
+          ? [`${item.path} ${item.message}`] : []) : [];
       const finish = () => {
         if (stopped()) return;
         input.onStatus(sayCount(count, ['plugins.design.ui.imported1AssetIntoThis', 'Imported 1 asset into this design.'], ['plugins.design.ui.importedAssetsIntoThisWork', 'Imported {count} assets into this design.']));
-        onImported();
+        onImported(dropped);
       };
       if (repo) {
         acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);

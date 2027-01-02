@@ -360,7 +360,7 @@ export type DesignCanvasEditorProps = Readonly<{
     onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget, onPlaced: () => void,
       keepRetry: (retry: () => Promise<void>) => void): Promise<readonly string[] | undefined>;
   }>;
-  onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode, onImported: () => void) => Promise<void>;
+  onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode, onImported: (dropped: readonly string[]) => void) => Promise<void>;
   chooseRepoFolderImport?: (signal: AbortSignal) => Promise<DesignCanvasEditorProps['onImportRepoFolder']>;
   hasRepoFolderCheckout?: (signal: AbortSignal) => Promise<boolean>;
   onInsertMediaSource?: (
@@ -3055,17 +3055,21 @@ function DesignAssetImportForm({ onImport, onClose }: Readonly<{
   onClose(): void;
 }>) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [feedback, setFeedback] = useState<{ error: string } | { dropped: readonly string[] }>();
   return <DesignForm aria-label={say('plugins.design.ui.importAssets', 'Import assets')} className="dce-libsave" onSubmit={form => {
     const data = new FormData(form);
     const path = String(data.get('folder') ?? '').trim();
     const svgMode = data.get('folder-svg-mode') === 'keep-original' ? 'keep-original' : 'editable';
     if (!path || busy) return;
     setBusy(true);
-    setError(undefined);
-    void onImport(path, svgMode, () => {
-      if (form.isConnected) onClose();
-    }).catch(reason => setError(errorMessage(reason, say('plugins.design.ui.theRepoFolderCouldNot', 'The repo folder could not be imported.')))).finally(() => setBusy(false));
+    setFeedback(undefined);
+    void onImport(path, svgMode, dropped => {
+      if (!form.isConnected) return;
+      if (dropped.length) setFeedback({ dropped });
+      else onClose();
+    }).catch(reason => setFeedback({
+      error: errorMessage(reason, say('plugins.design.ui.theRepoFolderCouldNot', 'The repo folder could not be imported.')),
+    })).finally(() => setBusy(false));
   }}>
     <div className="dce-libsave-head">
       <h2>{say('plugins.design.ui.importAssets', 'Import assets')}</h2>
@@ -3082,7 +3086,11 @@ function DesignAssetImportForm({ onImport, onClose }: Readonly<{
           <option value="keep-original">{say('plugins.design.ui.keepOriginal', 'Keep original')}</option>
         </select>
       </label>
-      {error ? <p role="alert">{error}</p> : null}
+      {feedback && 'error' in feedback ? <p role="alert">{feedback.error}</p> : null}
+      {feedback && 'dropped' in feedback ? <div role="status">
+        <p>{say('plugins.design.ui.dropped', '{count} dropped', { count: feedback.dropped.length })}</p>
+        <ul>{feedback.dropped.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      </div> : null}
     </div>
     <div className="dce-libsave-foot">
       <button type="submit" className="dce-btn primary" disabled={busy} aria-busy={busy}>{busy ? say('plugins.design.ui.importing', 'Importing…') : say('plugins.design.text.import', 'Import')}</button>

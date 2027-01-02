@@ -28,9 +28,9 @@ export const DesignUploadedImageV1Schema = z.strictObject({
 export const DesignPickedImageV1Schema = z.strictObject(pickedImageFields);
 export type DesignPickedImageV1 = z.infer<typeof DesignPickedImageV1Schema>;
 
-export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
+export function sanitizeDesignSvgBytes(bytes: Uint8Array, report?: Parameters<typeof importDesignSvg>[1]): Uint8Array {
     try {
-        const tree = importDesignSvg(UTF8_FATAL_DECODER.decode(bytes));
+        const tree = importDesignSvg(UTF8_FATAL_DECODER.decode(bytes), report);
         return UTF8_ENCODER.encode(serializeDesignMarkup(tree, { syntax: 'xml' }));
     } catch {
         throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' });
@@ -64,11 +64,12 @@ export function createDesignImageAsset(
     mime: DesignImageMime,
     bytes: Uint8Array,
     svgMode: DesignSvgImportMode = 'editable',
+    report?: Parameters<typeof importDesignSvg>[1],
 ): DesignPackageAssetV1 {
     if (mime === 'image/svg+xml') {
         const svgBytes = svgMode === 'keep-original'
             ? validateKeepOriginalSvgBytes(bytes)
-            : sanitizeDesignSvgBytes(bytes);
+            : sanitizeDesignSvgBytes(bytes, report);
         return createDesignPackageAssetV1(mime, svgBytes);
     }
     if (!isRasterImage(mime, bytes)) {
@@ -176,6 +177,8 @@ export function designImageMimeFromFilename(filename: string): DesignImageMime |
 type WorktreeEnvironment = NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>;
 type Checkout = NonNullable<Awaited<ReturnType<NonNullable<WorktreeEnvironment['admitCheckout']>>>>;
 
+export type DesignSvgImportDiagnostic = Readonly<{ path: string; code: 'svg_feature_dropped'; message: string }>;
+
 export async function readDesignWorkspaceImageFolder(
     checkout: Pick<Checkout, 'listDirectory' | 'readFiles'>,
     path: string,
@@ -191,12 +194,16 @@ export async function readDesignWorkspaceImageFolder(
         throw new PluginError({ code: 'design_package_invalid', message: 'The selected folder has no supported images.' });
     }
     const contents = await checkout.readFiles(files.map(file => file.path));
-    return files.map((file, index) => {
+    const diagnostics: DesignSvgImportDiagnostic[] = [];
+    const assets = files.map((file, index) => {
         const bytes = contents[index];
         if (!bytes) throw new PluginError({ code: 'design_source_unavailable', message: 'An image in the selected folder is unavailable.',
             details: { path: file.path } });
-        return createDesignImageAsset(file.mime, bytes, svgMode ?? 'editable');
+        return createDesignImageAsset(file.mime, bytes, svgMode, (_offset, message) => {
+            diagnostics.push({ path: file.path, code: 'svg_feature_dropped', message });
+        });
     });
+    return { assets, diagnostics };
 }
 
 type FontFaceSource = Omit<DesignPackageFontFaceV1, 'assetId' | 'family'> & Readonly<{ url: string }>;
