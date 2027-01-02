@@ -34,12 +34,14 @@ import {
   resolveHomeTargetFromDescriptor,
   type HomeTargetInput,
 } from '@happier-dev/cli-common/homeTarget';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { openCliPrivateLabelForAccount } from '@/api/privateLabels';
 import { confirmSignInRemoval } from '@/cli/commands/auth/confirmSignInRemoval';
@@ -101,6 +103,7 @@ type CliHomeEnrollmentTransport = Extract<
   Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>,
   { ok: true }
 >;
+type DirectoryHomeEnrollmentTransport = CliHomeEnrollmentTransport & Readonly<{ profileId: string }>;
 type CliHomeEnrollmentCredential = ReturnType<typeof HomeLoginCredentialPayloadV1Schema.parse>;
 type CliHomeEnrollmentCommit = Readonly<{
   profileId: string;
@@ -111,7 +114,7 @@ type CliHomeSignInRefusal = Extract<CliAccountServiceHomeEntryOutcome, { kind: '
 type CliHomeEnrollmentCommitResult = CliHomeEnrollmentCommit | CliHomeSignInRefusal;
 type CliHomeEnrollmentAdapters = AccountServiceHomeEnrollmentAdapters<
   Uint8Array,
-  CliHomeEnrollmentTransport,
+  DirectoryHomeEnrollmentTransport,
   CliHomeEnrollmentCredential,
   CliHomeEnrollmentCommitResult
 >;
@@ -337,7 +340,7 @@ type CliAccountServiceDiscoveryResult =
       kind: 'ready';
       service: CliAccountServiceSelection;
       /** The service endpoint also publishes a Home, i.e. the dual-role deployment. */
-      serviceIsAlsoHome: boolean;
+      serviceHomeDescriptor?: HomeConnectionDescriptorV1;
       methods: PublishedMethods;
     }>
   | Readonly<{ kind: 'account_service_unavailable' }>
@@ -399,7 +402,7 @@ async function discoverService(
   return {
     kind: 'ready',
     service: { ...authority, advertisedMethods: methods.advertisedMethods },
-    serviceIsAlsoHome: Boolean(snapshot.features.homeConnectionDescriptor),
+    serviceHomeDescriptor: snapshot.features.homeConnectionDescriptor,
     methods,
   };
 }
@@ -699,7 +702,9 @@ export async function runCliAccountServiceSetupEntry(
     ? selfTarget!.homeServerIdentityId ?? undefined
     : effectiveService.expectedServerIdentityId;
   try {
-    await prepareConfiguredManagedCertificateForUrl(requestOrigin, 'accountService', { signal: input.signal });
+    const managedServiceTransport = prepareConfiguredManagedCertificateForUrl(requestOrigin, 'accountService', { signal: input.signal });
+    await managedServiceTransport;
+    const certificateReader = configuration.readHomeClientCertificateForUrl;
     const discovery = await discoverService({
       ...input,
       endpoint: canonicalEndpoint,
@@ -716,6 +721,13 @@ export async function runCliAccountServiceSetupEntry(
     return input.signal?.aborted ? { kind: 'cancelled' } : { kind: discovery.kind };
   }
   const service = discovery.service;
+  const serviceHomeAddress = normalizeAccountServiceEndpoint(requestOrigin);
+  const serviceHomeProfileId = !useHomeTransport && !managedServiceTransport
+    && configuration.readHomeClientCertificateForUrl === certificateReader
+    && discovery.serviceHomeDescriptor?.homeServerIdentityId === service.serverIdentityId
+    && normalizeAccountServiceEndpoint(resolveDescriptorApplicationOrigin(discovery.serviceHomeDescriptor)) === serviceHomeAddress
+    ? certificateReader.exactAccountServiceProfileId(requestOrigin, service.serverIdentityId)
+    : undefined;
   const usesTargetDerivedService = context.kind !== 'none' && input.endpoint === undefined;
   const storedCredential = await session.readCredential(service);
   let existingAuthentication: Extract<
@@ -958,12 +970,18 @@ export async function runCliAccountServiceSetupEntry(
           announce("Some Homes are listed by address because their names can't be read here.");
         }
         const directory = { ...rawDirectory, homes };
+        const withDirectoryHomeHttp = <T>(transport: DirectoryHomeEnrollmentTransport, run: () => T): T =>
+          runWithServerHttpBaseUrl({ serverId: transport.profileId, serverApiUrl: transport.runtime.runtimeOrigin }, run);
         const acquireDirectoryHomeTransport = (
+          profileId: string,
           descriptor: HomeConnectionDescriptorV1,
           kept: CliKeptHomeEnrollment | null,
           signal?: AbortSignal,
           preferredTransport?: Parameters<typeof acquireTerminalAuthEnrollmentRuntime>[1],
-        ) => acquireTerminalAuthEnrollmentRuntime(
+        ) => runWithServerHttpBaseUrl({
+          serverId: profileId,
+          serverApiUrl: kept?.applicationUrl ?? resolveDescriptorApplicationOrigin(descriptor) ?? descriptor.canonicalServerUrl,
+        }, () => acquireTerminalAuthEnrollmentRuntime(
           kept
             ? {
               target: resolveHomeTargetFromDescriptor({ descriptor, authority: 'trusted_enrollment' }),
@@ -972,7 +990,7 @@ export async function runCliAccountServiceSetupEntry(
             : descriptor,
           preferredTransport,
           signal,
-        );
+        ));
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
           homeServerIdentityId: string;
           runtimeOrigin: string;
@@ -981,7 +999,9 @@ export async function runCliAccountServiceSetupEntry(
           materialConflict: boolean;
           redirect?: 'error';
           signal?: AbortSignal;
-        }>): Promise<CliHomeEnrollmentCommit> => {
+        }>): Promise<CliHomeEnrollmentCommit> => runWithServerHttpBaseUrl({
+          serverId: inputValue.profileId, serverApiUrl: inputValue.runtimeOrigin,
+        }, async () => {
           let mode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>>;
           try {
             mode = await readAccountEncryptionModeOnce({
@@ -1048,7 +1068,7 @@ export async function runCliAccountServiceSetupEntry(
             if (error instanceof CredentialRequestRedirectError) throw error;
             return { profileId: inputValue.profileId, material: 'ready', machineRegistered: false };
           }
-        };
+        });
         const retryCommittedHomeMaterial = async (inputValue: Readonly<{
           homeServerIdentityId: string;
           profileId: string;
@@ -1061,16 +1081,16 @@ export async function runCliAccountServiceSetupEntry(
           if (target.homeServerIdentityId !== inputValue.homeServerIdentityId || !target.descriptor) {
             throw new Error('Committed Home target identity is unavailable');
           }
-          const acquired = await acquireDirectoryHomeTransport(target.descriptor, kept, retrySignal, target.preferredTransport);
+          const acquired = await acquireDirectoryHomeTransport(inputValue.profileId, target.descriptor, kept, retrySignal, target.preferredTransport);
           if (!acquired.ok) throw acquired.error;
           try {
             retrySignal?.throwIfAborted();
-            const snapshot = await fetchServerFeaturesSnapshot({
+            const snapshot = await withDirectoryHomeHttp({ ...acquired, profileId: inputValue.profileId }, () => fetchServerFeaturesSnapshot({
               serverUrl: acquired.runtime.runtimeOrigin,
               token: inputValue.credential.token,
               redirect: acquired.runtime.featuresRedirect,
               signal: retrySignal,
-            });
+            }));
             verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
             return await completeCommittedHomeCredential({
               homeServerIdentityId: inputValue.homeServerIdentityId,
@@ -1099,19 +1119,21 @@ export async function runCliAccountServiceSetupEntry(
             )),
             openHomeTransport: async (home) => {
               const profileId = profileIds.get(home.homeServerIdentityId);
-              const kept = profileId
-                ? (await resolveCliHomeEnrollmentSelection(
-                  { kind: 'saved_profile', profileRef: profileId }, home.connectionDescriptor,
-                )).keptEnrollment
-                : null;
-              const acquired = await acquireDirectoryHomeTransport(home.connectionDescriptor, kept, operationSignal);
+              if (!profileId) throw new Error('Home profile was not adopted');
+              const { keptEnrollment: kept } = await resolveCliHomeEnrollmentSelection(
+                { kind: 'saved_profile', profileRef: profileId }, home.connectionDescriptor,
+              );
+              const acquired = await acquireDirectoryHomeTransport(profileId, home.connectionDescriptor, kept, operationSignal);
               if (!acquired.ok) throw acquired.error;
-              return { transport: acquired, authenticatedCredentialDestination: acquired.runtime.authenticatedCredentialDestination! };
+              return {
+                transport: { ...acquired, profileId },
+                authenticatedCredentialDestination: acquired.runtime.authenticatedCredentialDestination!,
+              };
             },
-            observeHomeBeforeRedemption: async ({ transport, home }) => {
-              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+            observeHomeBeforeRedemption: async ({ transport }) => {
+              const observed = transport.publicFeaturesSnapshot ?? await withDirectoryHomeHttp(transport, () => fetchServerFeaturesSnapshot({
                 serverUrl: transport.runtime.runtimeOrigin, redirect: transport.runtime.featuresRedirect, signal: operationSignal,
-              });
+              }));
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -1119,17 +1141,17 @@ export async function runCliAccountServiceSetupEntry(
                 provenance: observed.provenance ?? 'public',
               };
             },
-            redeemAssertion: async ({ transport, assertion, approvalId }) => HomeLoginRedemptionResultV1Schema.parse(await jsonRequest(
+            redeemAssertion: async ({ transport, assertion, approvalId }) => HomeLoginRedemptionResultV1Schema.parse(await withDirectoryHomeHttp(transport, () => jsonRequest(
               endpointUrl(transport.runtime.runtimeOrigin, HOME_LOGIN_HTTP_PATH_V1),
               { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, assertion, ...(approvalId ? { approvalId } : {}) }), signal: operationSignal },
               fetchWithConfiguredHomeTransport,
-            )),
+            ))),
             decodeHomeCredential: openDirectoryHomeLoginToken,
             observeAuthenticatedHome: async ({ transport, credential }) => {
-              const observed = await fetchServerFeaturesSnapshot({
+              const observed = await withDirectoryHomeHttp(transport, () => fetchServerFeaturesSnapshot({
                 serverUrl: transport.runtime.runtimeOrigin, token: credential.token,
                 redirect: transport.runtime.featuresRedirect, signal: operationSignal,
-              });
+              }));
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Authenticated Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -1151,9 +1173,9 @@ export async function runCliAccountServiceSetupEntry(
                 const signedOut = await confirmAccountSignInLogout(
                   credential.token,
                   AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs),
-                  (path, init) => fetchWithCredentialRedirectRefusal(
+                  (path, init) => withDirectoryHomeHttp(transport, () => fetchWithCredentialRedirectRefusal(
                     endpointUrl(transport.runtime.runtimeOrigin, path), init, fetchWithConfiguredHomeTransport,
-                  ),
+                  )),
                 );
                 if (!signedOut) announce('Could not confirm sign-out of the incomplete Home sign-in.');
               };
@@ -1387,7 +1409,12 @@ export async function runCliAccountServiceSetupEntry(
           // Keep the observed URL-only profile's route until authenticated reconciliation.
           const selectedProfileId = contextTarget?.homeServerIdentityId === null
             && observedContextHomeIdentity === home.homeServerIdentityId ? contextTarget.profileId : null;
-          const profileId = selectedProfileId ?? (await adoptServerProfileHomeConnectionDescriptor({
+          // The exact service observation proved its own Home at the address
+          // configured for these files. The Directory alone cannot bind them.
+          const certificateProfileId = home.homeServerIdentityId === service.serverIdentityId
+            && normalizeAccountServiceEndpoint(resolveDescriptorApplicationOrigin(home.connectionDescriptor)) === serviceHomeAddress
+            ? serviceHomeProfileId : undefined;
+          const profileId = selectedProfileId ?? certificateProfileId ?? (await adoptServerProfileHomeConnectionDescriptor({
             descriptor: home.connectionDescriptor, suggestedName: home.label ?? undefined, observation: 'advisory',
           })).profile.id;
           profileIds.set(home.homeServerIdentityId, profileId);
@@ -1422,7 +1449,7 @@ export async function runCliAccountServiceSetupEntry(
               kind: 'account_connected_no_homes',
               // A dual-role service is a Home as well, so the no-Homes state can
               // offer that Home instead of dead-ending the journey.
-              ...(discovery.serviceIsAlsoHome
+              ...(discovery.serviceHomeDescriptor
                 ? { availableHome: { canonicalServerUrl: service.canonicalServerUrl } }
                 : {}),
             };

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { createServerAddressComparableKey, createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -95,7 +96,7 @@ export function createServerSelectionCertificateReader(
   activeServerId: string,
   apiServerUrl: string,
   options: Readonly<{ unboundHomeAddress: boolean; organizationPolicy: OrganizationPolicyLoadResult }>,
-): (targetUrl: string, scope?: 'home' | 'accountService', serverId?: string) => unknown {
+) {
   const { organizationPolicy, unboundHomeAddress } = options;
   const homeLocked = getOrganizationPolicyLock(organizationPolicy, 'home') !== null;
   const useOtherSavedOrigins = !unboundHomeAddress && !homeLocked;
@@ -107,7 +108,7 @@ export function createServerSelectionCertificateReader(
   const association = active?.clientCertificate;
   const activeOrigin = association === undefined ? undefined
     : readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(apiServerUrl);
-  const savedByOrigin = new Map<string, unknown>();
+  const savedByOrigin = new Map<string, PersistedServerProfile | undefined>();
   if (persisted && (useOtherSavedOrigins || separateServiceOrigin)) {
     // Resolve the original sign-in address without applying the announced route.
     // Removing that address's certificate must leave it without a personal binding.
@@ -120,10 +121,10 @@ export function createServerSelectionCertificateReader(
       const origin = readDeclaredHomeCertificateOrigin(profile.clientCertificate);
       if (!origin || origin === activeOrigin || origin === signInOrigin) continue;
       if (!useOtherSavedOrigins && origin !== separateServiceOrigin) continue;
-      savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile.clientCertificate);
+      savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile);
     }
   }
-  return (targetUrl, scope = 'home', serverId) => {
+  const selectProfile = (targetUrl: string, scope: 'home' | 'accountService', serverId?: string) => {
     const origin = readHomeHttpsOrigin(targetUrl);
     if (!origin) return undefined;
     if (scope === 'home' && serverId !== undefined) {
@@ -132,12 +133,26 @@ export function createServerSelectionCertificateReader(
       if (!profile || profile.clientCertificate === undefined) return undefined;
       const profileOrigin = readDeclaredHomeCertificateOrigin(profile.clientCertificate)
         ?? readHomeHttpsOrigin(resolveServerProfileApiUrl(profile));
-      return origin === profileOrigin ? profile.clientCertificate : undefined;
+      return origin === profileOrigin ? profile : undefined;
     }
-    if (origin === activeOrigin) return association;
+    if (origin === activeOrigin) return active;
     if (useOtherSavedOrigins || (scope === 'accountService' && origin === separateServiceOrigin)) return savedByOrigin.get(origin);
     return undefined;
   };
+  return Object.assign(
+    (targetUrl: string, scope: 'home' | 'accountService' = 'home', serverId?: string) =>
+      selectProfile(targetUrl, scope, serverId)?.clientCertificate,
+    {
+      exactAccountServiceProfileId(endpoint: string, homeServerIdentityId: string): string | undefined {
+        const profile = selectProfile(endpoint, 'accountService');
+        if (!profile || !readHomeHttpsOrigin(endpoint)) return undefined;
+        const identity = profile.homeConnectionDescriptor?.homeServerIdentityId;
+        if (identity && identity !== homeServerIdentityId) return undefined;
+        return normalizeAccountServiceEndpoint(resolveServerProfileApiUrl(profile)) === normalizeAccountServiceEndpoint(endpoint)
+          ? profile.id : undefined;
+      },
+    },
+  );
 }
 
 function normalizeServerUrl(url: string): string {

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -5,13 +6,20 @@ import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
+import { createHomeCredentialDestinationDigestV1, encodeBase64 } from '@happier-dev/protocol';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import {
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
   AccountDirectoryHomePutRequestV1Schema,
+  buildAccountDirectoryHomeLoginAssertionHttpPathV1,
+  getHomeLoginAdmissionId,
+  HomeLoginAssertionV1Schema,
   AccountDirectoryLinkPutRequestV1Schema,
   buildAccountDirectoryHomeHttpPathV1,
   buildAccountDirectoryLinkHttpPathV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -22,7 +30,8 @@ import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAc
 import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeStoredCredentialsForServerId } from '@/persistence';
-import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, removeServerProfile } from '@/server/serverProfiles';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, listServerProfiles, removeServerProfile } from '@/server/serverProfiles';
+import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -39,7 +48,7 @@ const directoryHomePath = buildAccountDirectoryHomeHttpPathV1(homeServerIdentity
 const access = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-fixture', exp: 1 })).toString('base64url')}.fixture`;
 
 async function withCertificateGateway(
-  options: { mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  options: { preferredMountedHome?: () => string; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
   run: (input: { origin: string; homeDir: string; otherOrigin: string; replacementOrigin: string; replacementCalls: string[]; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
   const [server, client, unrelatedClient] = await Promise.all([
@@ -64,6 +73,57 @@ async function withCertificateGateway(
   let savedKeyPath = '';
   const otherRequests: boolean[] = [];
   const homeLinks: unknown[] = [];
+  const mountedHomeDescriptor = (address: string, identity: string) => ({
+    v: 1 as const, homeServerIdentityId: identity, canonicalServerUrl: address, revision: 1,
+    endpoints: [{ kind: 'https' as const, url: address }],
+  });
+  const replyMountedHome = async (
+    path: string, body: unknown, address: string, identity: string, request: IncomingMessage, response: ServerResponse,
+  ) => {
+    const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+    const descriptor = mountedHomeDescriptor(address, identity);
+    const homeAccess = `fixture.${Buffer.from(JSON.stringify({
+      sub: 'account-fixture', iss: identity,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.fixture`;
+    if (path === '/v1/features' || path === '/v1/features/authenticated') {
+      return json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
+        server: { canonicalServerUrl: address } }, homeConnectionDescriptor: descriptor });
+    }
+    if (path === '/v1/auth/home-login') {
+      const assertion = HomeLoginAssertionV1Schema.parse((body as { assertion: unknown }).assertion);
+      const recipient = readHomeEnrollmentTokenRecipient(assertion.clientBoxPublicKeyBase64);
+      if (!recipient) throw new Error('Invalid requester key');
+      const now = Date.now();
+      const sealed = await sealHomeEnrollmentTokenOther({
+        purpose: 'home-directory-approval',
+        admission: { homeId: identity, accountId: 'account-fixture', admissionId: getHomeLoginAdmissionId(assertion) },
+        plaintext: new TextEncoder().encode(JSON.stringify({ token: homeAccess })),
+        maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+        recipientPublicKey: recipient.publicKey,
+        randomBytes,
+      });
+      return json({ v: 1, homeServerIdentityId: identity, homeAccountId: 'account-fixture',
+        sealedHomeTokenBase64Url: encodeBase64(sealed, 'base64url'), issuedAtMs: now, expiresAtMs: now + 30_000 });
+    }
+    if (path === '/probe') return response.writeHead(204).end();
+    if (request.headers.authorization !== `Bearer ${homeAccess}`) return response.writeHead(403).end();
+    if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+    if (path === homeLinkPath && request.method === 'PUT') {
+      const { relink: _relink, ...link } = AccountDirectoryLinkPutRequestV1Schema.parse(body);
+      homeLinks.push(link);
+      return json(link);
+    }
+    if (path === homeLinkPath && request.method === 'DELETE') {
+      return json({ v: 1, deleted: true, issuerServerIdentityId: serverIdentityId });
+    }
+    if (path === '/v1/machines' && request.method === 'POST') {
+      const { id, metadata, dataEncryptionKey } = body as Record<string, unknown>;
+      return json({ machine: { id, metadata, dataEncryptionKey, daemonState: null, active: false,
+        createdAt: 1, updatedAt: 1, metadataVersion: 1, daemonStateVersion: 0 } });
+    }
+    return response.writeHead(404).end();
+  };
   const other = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: false }, async (request, response) => {
     otherRequests.push(Object.keys((request.socket as TLSSocket).getPeerCertificate()).length > 0);
     const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
@@ -92,6 +152,13 @@ async function withCertificateGateway(
   });
   const serveAccountService = async (request: IncomingMessage, response: ServerResponse, replacement: boolean) => {
     const requestPath = request.url ?? '';
+    if (options.preferredMountedHome && requestPath.startsWith('/other/')) {
+      otherRequests.push(Object.keys((request.socket as TLSSocket).getPeerCertificate()).length > 0);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown : null;
+      return replyMountedHome(requestPath.slice('/other'.length), body, otherOrigin, homeServerIdentityId, request, response);
+    }
     const mount = replacement ? '' : (options.mount ?? '');
     if (!requestPath.startsWith(`${mount}/`)) return response.writeHead(404).end();
     const path = requestPath.slice(mount.length);
@@ -109,6 +176,18 @@ async function withCertificateGateway(
     if (refusal) {
       return response.writeHead(refusal.status, { 'Content-Type': 'application/json' }).end(refusal.body);
     }
+    if (options.preferredMountedHome && [serverIdentityId, homeServerIdentityId].some(identity =>
+      path === buildAccountDirectoryHomeLoginAssertionHttpPathV1(identity))) {
+      const identity = path === buildAccountDirectoryHomeLoginAssertionHttpPathV1(serverIdentityId) ? serverIdentityId : homeServerIdentityId;
+      const descriptor = mountedHomeDescriptor(identity === serverIdentityId ? origin : otherOrigin, identity);
+      const { clientBoxPublicKeyBase64 } = body as { clientBoxPublicKeyBase64: string };
+      const now = Date.now();
+      return json({ v: 1, purpose: 'happier.home-login', issuerServerIdentityId: serverIdentityId,
+        issuerSubjectId: 'account-fixture', audienceHomeServerIdentityId: identity,
+        credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(descriptor),
+        clientBoxPublicKeyBase64, issuedAtMs: now, expiresAtMs: now + 120_000,
+        keyId: 'a'.repeat(64), signatureBase64Url: 'A'.repeat(4412) });
+    }
     switch (path) {
       case '/redirect': return response.writeHead(307, { location: otherOrigin }).end();
       case '/same-origin-307': return response.writeHead(307, { location: '/same-origin-308' }).end();
@@ -121,7 +200,9 @@ async function withCertificateGateway(
           server: { canonicalServerUrl: serviceEndpoint },
           accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
             homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } },
-        } });
+        }, ...(options.preferredMountedHome ? {
+          homeConnectionDescriptor: mountedHomeDescriptor(origin, serverIdentityId),
+        } : {}) });
       case '/v1/auth/entry': {
         const tuple = { methodId: 'mtls', action: options.action ?? 'login', mode: 'keyless' };
         return json({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: tuple,
@@ -134,21 +215,33 @@ async function withCertificateGateway(
       case ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1: return json({ token: access, refreshCredential: 'fixture-refresh' });
       case '/v1/account-directory/me': return json({ v: 1, accountId: 'account-fixture', encryptionMode: 'plain',
         displayName: null, avatar: null, linkedAuthenticationMethods: [] });
-      case '/v1/account-directory/homes': return json({ v: 1, homes: [], preferredHomeServerIdentityId: null });
+      case '/v1/account-directory/homes': {
+        const preferred = options.preferredMountedHome?.();
+        const homes = preferred ? [mountedHomeDescriptor(origin, serverIdentityId), mountedHomeDescriptor(otherOrigin, homeServerIdentityId)]
+          .map(connectionDescriptor => ({
+            v: 1, homeServerIdentityId: connectionDescriptor.homeServerIdentityId,
+            canonicalServerUrl: connectionDescriptor.canonicalServerUrl, connectionDescriptor,
+            label: null, preferred: connectionDescriptor.homeServerIdentityId === preferred, createdAtMs: 1, updatedAtMs: 1,
+          })) : [];
+        return json({ v: 1, homes, preferredHomeServerIdentityId: preferred ?? null });
+      }
       case ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH:
         if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
         return json({ contentEncryptionMode: 'plain', recipients: [] });
-      case directoryHomePath: {
+      case directoryHomePath:
+      case buildAccountDirectoryHomeHttpPathV1(serverIdentityId): {
         if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
         const { connectionDescriptor, label } = AccountDirectoryHomePutRequestV1Schema.parse(body);
-        return json({ v: 1, homeServerIdentityId, canonicalServerUrl: otherOrigin, connectionDescriptor,
+        return json({ v: 1, homeServerIdentityId: connectionDescriptor.homeServerIdentityId, canonicalServerUrl: connectionDescriptor.canonicalServerUrl, connectionDescriptor,
           label: { content: label.content, recipientEnvelope: null }, preferred: false, createdAtMs: 1, updatedAtMs: 1 });
       }
-      default: return response.writeHead(404).end();
+      default: return options.preferredMountedHome
+        ? replyMountedHome(path, body, origin, serverIdentityId, request, response)
+        : response.writeHead(404).end();
     }
   };
   const mutualTls = { cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: true };
-  const gateway = createServer(mutualTls, (request, response) => serveAccountService(request, response, false));
+  const gateway = createServer({ ...mutualTls, rejectUnauthorized: !options.preferredMountedHome }, (request, response) => serveAccountService(request, response, false));
   const replacementGateway = options.replacementService
     ? createServer(mutualTls, (request, response) => serveAccountService(request, response, true))
     : null;
@@ -162,6 +255,7 @@ async function withCertificateGateway(
     if (replacementGateway) replacementOrigin = `https://127.0.0.1:${(replacementGateway.address() as AddressInfo).port}`;
     otherOrigin = `https://127.0.0.1:${(other.address() as AddressInfo).port}`;
     origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}${options.mount ?? ''}`;
+    if (options.preferredMountedHome) otherOrigin = `${new URL(origin).origin}/other`;
     setDefaultCACertificates([...trust, serverCA]);
     await withTempDir('happier-directory-certificate-files-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
@@ -172,7 +266,7 @@ async function withCertificateGateway(
         : options.failure === 'unreadable' ? homeDir : client.leafCertificatePath;
       savedKeyPath = join(homeDir, 'client-key.pem');
       await copyFile(client.privateKeyPath, savedKeyPath);
-      await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
+      await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: options.initiallyActive ?? true,
         clientCertificate: { origin: new URL(origin).origin, certificatePath, keyPath: savedKeyPath } });
       if (replacementOrigin) {
         await addServerProfile({ name: 'Replacement Service', serverUrl: replacementOrigin, webappUrl: replacementOrigin, use: false,
@@ -193,6 +287,63 @@ async function withCertificateGateway(
     await Promise.all([server, client, unrelatedClient].map(fixture => fixture.cleanup()));
   }
 }
+
+it('keeps the proven service Home certificate through directory setup and later commands', async () => {
+  let preferred = serverIdentityId;
+  await withCertificateGateway({ mount: '/service', initiallyActive: false, preferredMountedHome: () => preferred },
+    async ({ origin, otherOrigin, otherRequests, calls }) => {
+      const saved = (await listServerProfiles()).find(profile => profile.serverUrl === origin);
+      if (!saved?.clientCertificate) throw new Error('Expected the saved certificate profile');
+      await handleAuthServiceCommand(['use', origin], undefined, {
+        isInteractiveTerminal: () => true, promptInput: async () => '',
+      });
+      expect(process.exitCode).toBeUndefined();
+      const { handleSetupCommand } = await import('./setup');
+      const setupThroughDirectory = async () => {
+        reloadConfiguration();
+        await handleSetupCommand(['--skip-daemon', '--skip-providers'], {
+          readCredentialsFn: async () => null,
+          isInteractiveTerminalFn: () => true,
+          listInstalledAgentIdsFn: async () => [],
+          promptInputFn: async prompt => prompt.includes('How would you like to set up this computer?') ? 'f' : 'x',
+        });
+      };
+      await setupThroughDirectory();
+      const profiles = await listServerProfiles();
+      expect(profiles.filter(profile => profile.serverUrl === origin).map(profile => profile.id)).toEqual([saved.id]);
+      expect(process.exitCode).toBeUndefined();
+      expect(profiles.filter(profile => profile.serverUrl === origin)).toEqual([
+        expect.objectContaining({ id: saved.id, clientCertificate: saved.clientCertificate,
+          homeConnectionDescriptor: expect.objectContaining({ homeServerIdentityId: serverIdentityId }) }),
+      ]);
+      expect(calls.map(call => call.path)).toEqual(expect.arrayContaining([
+        '/v1/auth/home-login', '/v1/features/authenticated', '/v1/account/encryption', '/v1/machines',
+      ]));
+      const other = profiles.find(profile => profile.serverUrl === otherOrigin);
+      if (!other) throw new Error('Expected the other directory Home');
+      expect(other.clientCertificate).toBeUndefined();
+      const probe = (id: string, url: string) => runWithServerProfileSelection(id, async () =>
+        (await fetchWithConfiguredHomeTransport(`${url}/probe`)).status);
+      await expect(probe(saved.id, origin)).resolves.toBe(204);
+      await expect(probe(other.id, otherOrigin)).resolves.toBe(204);
+
+      await setupThroughDirectory();
+      expect(process.exitCode).toBeUndefined();
+      expect((await getActiveServerProfile()).id).toBe(saved.id);
+      expect((await listServerProfiles()).filter(profile => profile.serverUrl === origin)).toHaveLength(1);
+      await expect(linkCliHomeToAccountService({ homeServerIdentityId: serverIdentityId, relink: false }))
+        .resolves.toMatchObject({ kind: 'linked' });
+      await expect(unlinkCliHomeFromAccountService({ homeServerIdentityId: serverIdentityId }))
+        .resolves.toMatchObject({ kind: 'unlinked' });
+
+      preferred = homeServerIdentityId;
+      await setupThroughDirectory();
+      expect(process.exitCode).toBeUndefined();
+      expect((await getActiveServerProfile()).id).toBe(other.id);
+      expect(otherRequests.length).toBeGreaterThan(1);
+      expect(otherRequests).not.toContain(true);
+    });
+}, 60_000);
 
 it('finds Homes through the retained sign-in service when the build has no default', async () => {
   await withCertificateGateway({}, async ({ origin, calls }) => {
