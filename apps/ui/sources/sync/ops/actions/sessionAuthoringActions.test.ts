@@ -542,6 +542,56 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     expect(readPresentationNotice()).toBeNull();
   });
 
+  it('opens one credited New Session draft from an approved plugin handoff', async () => {
+    const active = lifetime();
+    const pluginId = 'happier.design';
+    const contributionLocalId = 'studio';
+    const note = 'Ask about this checkout layer.';
+    const selection = {
+      attachmentLocalId: 'refinement-selection',
+      value: { key: 'checkout-layer', value: { frameId: 'checkout', nodeId: 'header' }, presentation: { label: 'Design selection' } },
+    };
+    await homes.requireActionApproval(serverId, 'session.input.handoff', 'plugin');
+    const proposed = await dispatchPluginSurfaceAction({
+      action: 'session.input.handoff',
+      input: { v: 1, sessionChoice: { kind: 'new' }, newSession: { kind: 'new', seed: {} }, delivery: 'compose',
+        input: { text: note, attachments: [selection] }, idempotencyKey: 'checkout-layer-ask' },
+      activeMountedUi: true,
+      actionAccountLifetime: active,
+      callerPageOrigin: { kind: 'account' },
+      callerPluginId: pluginId,
+      callerContributionLocalId: contributionLocalId,
+      callerBinding: { pluginId, contributionLocalId, occurrenceId: 'studio-ask',
+        sourceCustody: { kind: 'development', registeredRootId: 'test-design' } },
+      hostAction: { execute: createFrontDoorActionExecute(),
+        context: { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: active.scope.accountId } },
+    });
+    expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+    if (!proposed.ok) throw new Error('Studio could not request approval');
+    const { artifactId } = proposed.result as { artifactId: string };
+    expect(navigation.push).not.toHaveBeenCalled();
+
+    await decideApprovalAsInbox(serverId, artifactId, 'approve');
+    const receipts = createPluginSurfaceApprovalResultStore(active, pluginId);
+    try {
+      const receipt = await receipts.getEntry({ hostRead: 'approval.result',
+        input: { artifactId, actionId: 'session.input.handoff' } }).refresh();
+      if (!receipt.value) throw new Error('Studio could not read its approval');
+      const observed = JSON.parse(new TextDecoder().decode(receipt.value.bytes));
+      expect(observed).toMatchObject({ settled: true, result: { ok: true,
+        result: { kind: 'authoringResult', result: { kind: 'opened', draftId: expect.any(String) } } } });
+      const draftId: string = observed.result.result.result.draftId;
+      const owner = createNewSessionComposerDocumentOwner({ scope: active.scope, ref: { kind: 'newSession', instanceId: draftId } });
+      expect(owner.read().document.text).toBe(note);
+      expect(readNewSessionDraftFromRepository({ scope: active.scope, draftId })?.composerAttachmentSeeds)
+        .toEqual([expect.objectContaining({ pluginId, ...selection })]);
+      await decideApprovalAsInbox(serverId, artifactId, 'approve');
+      expect(navigation.push).toHaveBeenCalledOnce();
+    } finally {
+      receipts.dispose();
+    }
+  });
+
   it('says why when the person turned the Action off, and opens nothing', async () => {
     await homes.setActionPolicy(
       serverId,

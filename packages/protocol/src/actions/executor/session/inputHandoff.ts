@@ -62,18 +62,18 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
     // Native Action outputs have already been validated by their canonical owner.
     return result as SessionInputHandoffEffectV1<T>;
   };
+  // An approval runs here as the person, yet the reviewed input keeps its requesting plugin.
+  const reviewedPluginCaller = context.approvedActionReplay?.personDecision && isPresentUserHostInvocation(context)
+    && context.approvedActionReplay.origin?.caller?.kind === 'plugin' ? context.approvedActionReplay.origin.caller : undefined;
   return completeActionResult(await runSessionInputHandoffV1(input, {
     send: ({ session, input: content, idempotencyKey }) => {
       let sendContext = { ...childContext, serverId: session.serverId, [sessionInputEnqueue]: 'handoff' as const };
-      const replay = context.approvedActionReplay;
-      const pluginCaller = replay?.origin?.caller;
-      if (resolvedSession && content.attachments?.length && replay?.personDecision
-        && pluginCaller?.kind === 'plugin' && isPresentUserHostInvocation(context)) {
+      if (resolvedSession && content.attachments?.length && reviewedPluginCaller) {
         // The person reviewed the handoff input, which must name one exact Session and Home.
         const claim = createConfirmedSessionSendClaimV1(resolvedSession, args.sameHome);
         const presentUserSessionSend = claim(SESSION_INPUT_HANDOFF_ACTION_ID_V1, input, undefined);
         if (presentUserSessionSend) {
-          sendContext = { ...sendContext, actionCaller: pluginCaller, authority: 'account_automation',
+          sendContext = { ...sendContext, actionCaller: reviewedPluginCaller, authority: 'account_automation',
             surface: 'plugin', presentUserSessionSend };
         }
       }
@@ -92,7 +92,7 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
         ...composerSeed,
         ...(content.attachments?.length ? { attachments: content.attachments } : {}),
         ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
-      } });
+      } }, reviewedPluginCaller ? { ...childContext, actionCaller: reviewedPluginCaller } : childContext);
       if (!nativeAuthor) return { ok: false, errorCode: 'composerUnavailable', error: 'composerUnavailable' };
       // The parent already admitted native draft presentation with this private media occurrence.
       // A portable child request could not carry its custody through an approval replay.
