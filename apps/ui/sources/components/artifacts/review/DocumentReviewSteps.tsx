@@ -177,6 +177,8 @@ export function useDocumentReviewParts(input: Readonly<{
                     title={t('runs.runDetails.savedReviewUnavailable')} accessibilitySemantics="status" />
                 : offered ? <ReviewedEditionLine testID="document-review" edition={edition} unsure={review.unsure} shownVersion={version} action={action}
                     onOpen={edition && reviewId ? () => router.push(reviewViewRoute(reviewId, { serverId, roundOrdinal }) as never) : undefined} /> : null}
+            {review.alsoReading.map(other => <ReviewedEditionLine key={other.reviewId} testID={`document-review:running:${other.reviewId}`} edition={other.edition} shownVersion={version}
+                onOpen={() => router.push(reviewViewRoute(other.reviewId, { serverId, roundOrdinal: other.roundOrdinal }) as never)} />)}
             {review.running && input.lifetime ? <ReviewRoundStop {...review.running} lifetime={input.lifetime} title={t('common.stop')} onAction={setStop} /> : null}
             {newRound.startFailure ? <Text testID="document-review:not-started" variant="label" style={{ color: theme.colors.state.danger.foreground }}>{newRound.startFailure.message}</Text> : null}
             {[input.approval, newRound.approval].map((approval, index) => approval?.approvalPending && approval.approvalId && serverId
@@ -220,7 +222,7 @@ export function useDocumentReviewParts(input: Readonly<{
     if (!foot) return { end, bar: null, steps: null, have: startable, asking: false };
     const row = <RoundButtonSizeScope size={phone ? 'large' : 'normal'} presentation="uniform"><View style={styles.foot}>{foot}</View></RoundButtonSizeScope>;
     const requested = asking !== null || change.asked !== null;
-    return { end, have: startable, asking: requested, steps: requested ? null : { ask, onAsk, fix, reading: edition?.state === 'running' && edition.version === version }, bar: input.column
+    return { end, have: startable, asking: requested, steps: requested ? null : { ask, onAsk, fix, reading: (edition?.state === 'running' && edition.version === version) || review.alsoReading.length > 0 }, bar: input.column
         ? <PagePinnedBar testID="document-review:foot" style={styles.barEdge}>
             <PageFrame column={input.column} content="column" style={styles.barColumn}>{row}</PageFrame>
         </PagePinnedBar>

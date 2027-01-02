@@ -30,6 +30,7 @@ import type { DocumentReviewFindings } from './useDocumentReviewMargin';
 type Round = ReviewArtifactV1['rounds'][number];
 type Reading = Pick<DocumentReviewRound, 'reviewId' | 'round' | 'owningTask'> & Readonly<{ rounds: readonly Round[]; openedArtifact?: DocumentReviewRound['openedArtifact'] }>;
 
+const NO_READINGS: readonly Reading[] = [];
 const DOCUMENT_REVIEWS: ReviewListRequestV1 = { subjectKind: 'document', limit: 1 };
 const NOTHING: readonly ReviewCommentV1[] = [];
 const NO_PEOPLE: readonly ReviewNewRoundReviewer[] = [];
@@ -43,24 +44,32 @@ const saves = (saved: Promise<boolean>, lifetime: ServerAccountScopeLifetime | n
     else Modal.alert(t('common.error'), fallbackMessage);
 }), { tag: 'documentReview.decide' });
 const ended = (round: Round) => round.state === 'completed' || round.state === 'partial';
+const movedAt = (round: Round) => round.finishedAt ?? round.startedAt;
 
 /**
  * What stands beside a version: its own latest reading, else the last finished one of an earlier version. A reading that
  * broke off says nothing about a later version, and a later version's reading says nothing about an earlier one.
+ * Of one Review its last round counts; of several Reviews the one that moved last, as in the lists of results. A stopped
+ * Review doesn't take the place of what another one found.
  */
 export function readingBeside(readings: readonly Reading[], shownVersion: number): Reading | null {
-    let own: Reading | null = null;
+    const own = new Map<string, Reading>();
     let before: Reading | null = null;
     for (const reading of readings) {
         const version = reading.round.subject!.bodyVersion;
-        const later = (than: Reading | null) => than === null || reading.round.startedAt > than.round.startedAt;
-        if (version === shownVersion) { if (later(own)) own = reading; }
-        else if (version < shownVersion && ended(reading.round)) {
+        const later = (than: Reading | null) => than === null || movedAt(reading.round) > movedAt(than.round);
+        if (version === shownVersion) {
+            const last = own.get(reading.reviewId);
+            if (!last || reading.round.ordinal > last.round.ordinal) own.set(reading.reviewId, reading);
+        } else if (version < shownVersion && ended(reading.round)) {
             const best = before?.round.subject!.bodyVersion ?? 0;
             if (version > best || (version === best && later(before))) before = reading;
         }
     }
-    return own ?? before;
+    const last = [...own.values()];
+    const found = last.some(({ round }) => ended(round));
+    return last.filter(({ round }) => !found || round.state !== 'cancelled')
+        .reduce<Reading | null>((newest, reading) => newest && movedAt(newest.round) >= movedAt(reading.round) ? newest : reading, null) ?? before;
 }
 
 /**
@@ -120,11 +129,13 @@ export function useDocumentReview(input: Readonly<{
     const enabled = input.enabled && scope !== null && shownVersion !== undefined;
     const addressedReviewId = reviewAddress?.reviewId;
     const addressedOrdinal = reviewAddress?.roundOrdinal;
-    const list = useDocumentReadings(artifactId, scope, enabled && addressedReviewId === undefined);
+    const list = useDocumentReadings(artifactId, scope, enabled);
     const { readings } = list;
-    const candidate = React.useMemo(() => enabled && addressedReviewId === undefined ? readingBeside(taskId === undefined ? readings
-        : readings.filter(reading => reading.owningTask?.taskId === taskId && reading.owningTask.ownerAccountId === ownerAccountId), shownVersion) : null,
-    [addressedReviewId, enabled, readings, shownVersion, taskId, ownerAccountId]);
+    const offered = React.useMemo(() => !enabled ? NO_READINGS : taskId === undefined ? readings
+        : readings.filter(reading => reading.owningTask?.taskId === taskId && reading.owningTask.ownerAccountId === ownerAccountId),
+    [enabled, readings, taskId, ownerAccountId]);
+    const candidate = React.useMemo(() => shownVersion === undefined || addressedReviewId !== undefined ? null : readingBeside(offered, shownVersion),
+        [addressedReviewId, offered, shownVersion]);
     const detail = useReviewDetail(addressedReviewId ?? candidate?.reviewId ?? '', {
         scope, enabled: enabled && (addressedReviewId !== undefined || candidate !== null),
         includeRecord: true, openedArtifact: candidate?.openedArtifact,
@@ -186,6 +197,20 @@ export function useDocumentReview(input: Readonly<{
         findings: loaded ? found : null, open: loaded ? openHere : null, stillOpen: loaded && open.length > 0 },
     [found, loaded, open.length, openHere, readBy, reading]);
 
+    // The reading this page names doesn't hide another one that still goes on in the same version.
+    const namedReviewId = addressedReviewId ?? reviewId;
+    const namedOrdinal = addressedOrdinal ?? reading?.round.ordinal;
+    const alsoReading = React.useMemo(() => offered.filter(({ reviewId: id, round }) => !(id === namedReviewId && round.ordinal === namedOrdinal)
+        && round.state === 'running' && round.subject!.bodyVersion === shownVersion).map(({ reviewId: id, round, rounds: itsRounds }) => {
+        const itsRoster = reviewRosterOf(itsRounds);
+        const running: ReviewedEdition = { version: round.subject!.bodyVersion, state: round.state, at: round.startedAt, findings: null, open: null,
+            readers: round.reviewerIds.map(reviewerId => {
+                const { name, agentId } = reviewRoundReviewerIdentity(round, reviewerId, itsRoster);
+                return { name, agentId };
+            }) };
+        return { reviewId: id, roundOrdinal: round.ordinal, edition: running };
+    }), [namedOrdinal, namedReviewId, offered, shownVersion]);
+
     const { lifetime } = detail;
     const findings = React.useMemo((): DocumentReviewFindings | null => {
         if (!reading || !projected || comments.comments.length === 0) return null;
@@ -211,12 +236,12 @@ export function useDocumentReview(input: Readonly<{
         /** Who read this Document isn't known yet. */
         settling: addressedReviewId === undefined ? list.settling : enabled && addressedRecord === undefined,
         /** Some Review couldn't be opened here, so it isn't certain that nobody read it. */
-        unsure: list.unsure,
+        unsure: addressedReviewId === undefined && list.unsure,
         addressedUnreadable: addressedReviewId !== undefined && addressedRecord !== undefined && addressedReading === null,
         failure: addressedReviewId === undefined ? list.failure ?? (candidate ? detail.error : null)
             : detail.error ?? detail.data?.recordFailure ?? null,
         retry: async () => { await Promise.all([list.refresh(), detail.refresh(), comments.refresh()]); },
-        ...(admitted?.review.owningTask ? { owningTask: admitted.review.owningTask } : {}), reviewId, roundOrdinal: reading?.round.ordinal, edition, findings, newRound,
+        ...(admitted?.review.owningTask ? { owningTask: admitted.review.owningTask } : {}), reviewId, roundOrdinal: reading?.round.ordinal, edition, alsoReading, findings, newRound,
         wanted: readVersion === shownVersion ? open : NOTHING,
         /** The round that reads right now, for its Stop. */
         running: canEdit && reviewId && reading?.round.state === 'running'

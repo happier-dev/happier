@@ -34,8 +34,8 @@ await import('@/components/reviews/finding/ReviewFindingBody');
 const { useArtifact } = await import('@/sync/store/hooks');
 
 /** The page as its route opens it: with the row the App holds. */
-function LetterPage({ bodyVersion }: Readonly<{ bodyVersion?: number }>) {
-    return <ArtifactView artifactId="letter" artifact={useArtifact('letter')} presentation="page" bodyVersion={bodyVersion} />;
+function LetterPage({ bodyVersion, reviewAddress }: Readonly<{ bodyVersion?: number; reviewAddress?: React.ComponentProps<typeof ArtifactView>['reviewAddress'] }>) {
+    return <ArtifactView artifactId="letter" artifact={useArtifact('letter')} presentation="page" bodyVersion={bodyVersion} reviewAddress={reviewAddress} />;
 }
 
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
@@ -63,6 +63,7 @@ function letterRound(ordinal: number, version: number, name: string, startedAt: 
 /** A Home with a letter and a Review that read version 2. */
 async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[]; reportedAgain?: boolean;
     earlierReturn?: Readonly<{ onReviewBodyRead: (reviewId: string) => void }>;
+    /** The rounds of another Review of the same letter. */ beside?: readonly Record<string, unknown>[];
     /** Another page over the same Home, and a finding somebody took on there. */
     page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; /** Stored as a saved prompt: the words lie in an envelope. */ prompt?: boolean; /** One more finding, about no single sentence. */ whole?: boolean; /** Its newest version waits to be accepted. */ onAccept?: (path: string) => void; /** Version 2 was accepted before anything was opened here. */ acceptedBefore?: boolean; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
     const serverUrl = `https://${input.name}.test`;
@@ -106,7 +107,7 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
         buildPlainArtifactRevisionFrameV1({ artifactId: 'letter', bodyVersion, provenance: { returned: EARLIER_RETURN } })) } : {};
     const review = makeReview('check', rounds);
     const reviews = input.earlierReturn
-        ? [makeReview('another-check', [letterRound(1, 2, 'Sam', 3)]), review] : [review];
+        ? [makeReview('another-check', [letterRound(1, 2, 'Sam', 3)]), review] : input.beside ? [makeReview('another-check', input.beside), review] : [review];
     fixture = await createSessionFilesViewFixture({ serverUrl, request: async (url, init) => {
         const { pathname: path, searchParams } = new URL(String(url));
         if (path === '/v1/reviews/list') {
@@ -249,6 +250,38 @@ it('takes a finding the person leaves out of what is asked for', async () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.fix', { count: 2 })));
         expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 2 }));
     } finally { await screen.unmount(); }
+});
+
+it('keeps another Review that still reads this version in sight, with a way to it, after a later one finished', async () => {
+    const push = vi.fn();
+    const page = inReviewTab(<LetterPage />, { push, replace: vi.fn(), back: vi.fn() });
+    const screen = await openLetter({ name: 'two-reviews', newest: 2, page, rounds: [letterRound(1, 2, 'Claude', 5)],
+        beside: [{ ...letterRound(1, 2, 'Sam', 1), state: 'running', finishedAt: null }] });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 3 })));
+    expect(screen.getTextContent()).toContain(t('documentReview.reading', { name: 'Sam', version: 2, count: 1 }));
+    await screen.pressByTestIdAsync('document-review:running:another-check:open');
+    const opened = new URL(String(push.mock.lastCall?.[0]), 'https://app.test');
+    expect(opened.pathname).toBe('/reviews/another-check');
+});
+
+it('names the Review that ended last, also when it started first', async () => {
+    const screen = await openLetter({ name: 'ended-last', newest: 2, rounds: [{ ...letterRound(1, 2, 'Claude', 1), finishedAt: 9 }],
+        beside: [letterRound(1, 2, 'Sam', 5)] });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 3 })));
+});
+
+it('does not let a stopped Review replace what another one found', async () => {
+    const screen = await openLetter({ name: 'stopped-last', newest: 2, rounds: [letterRound(1, 2, 'Claude', 1)],
+        beside: [{ ...letterRound(1, 2, 'Sam', 5), state: 'cancelled' }] });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 3 })));
+});
+
+it('also shows the Review that still reads when the page was opened for the finished one', async () => {
+    const page = <LetterPage bodyVersion={2} reviewAddress={{ reviewId: 'check', roundOrdinal: 1 }} />;
+    const screen = await openLetter({ name: 'from-row', newest: 2, page, rounds: [letterRound(1, 2, 'Claude', 5)],
+        beside: [{ ...letterRound(1, 2, 'Sam', 1), state: 'running', finishedAt: null }] });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.reading', { name: 'Sam', version: 2, count: 1 })));
+    expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 3 }));
 });
 
 it('never calls a check that failed a check, and offers it again', async () => {

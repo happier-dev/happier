@@ -66,8 +66,11 @@ const FINDINGS = [
     finding('order', null, 'What hosts have to do comes last.', 'Most of them have nothing to do. Say that first.', 'low'),
 ];
 const CLAUDE = { name: 'Claude', agentId: 'claude' };
+/** Another Review of the same version, started before the one that already ended. */
+const STILL_READING: DocumentReview['alsoReading'][number] = { reviewId: 'dev-second-review', roundOrdinal: 1,
+    edition: { version: 2, state: 'running', at: Date.now() - 600_000, readers: [{ name: 'Codex', agentId: 'codex' }], findings: null, open: null } };
 
-export const DOCUMENT_REVIEW_SCENES = ['unread', 'read', 'left', 'running', 'failed', 'partial', 'ask', 'asked', 'newer', 'again', 'earlier', 'opened', 'openedNewer', 'finding',
+export const DOCUMENT_REVIEW_SCENES = ['unread', 'read', 'left', 'running', 'twoReviews', 'failed', 'partial', 'ask', 'asked', 'newer', 'again', 'earlier', 'opened', 'openedNewer', 'finding',
     'accepted', 'acceptedByWorkflow', 'acceptedEarlier', 'acceptedViewOnly', 'acceptRefused'] as const;
 export type DocumentReviewScene = typeof DOCUMENT_REVIEW_SCENES[number];
 
@@ -116,7 +119,7 @@ function DocumentScene(props: Readonly<{ scene: Exclude<DocumentReviewScene, 'fi
     const session = { sessionId: 'dev-session', serverId: 'dev', name: 'Move to the new booking page' };
     const { end, bar, steps } = useDocumentReviewParts({
         artifact: { id: DOCUMENT_ID, title: 'Letter to the hosts', header: { kind: 'markdown', title: 'Letter to the hosts' }, bodyVersion: version } as DecryptedArtifact,
-        review: { settling: false, unsure: false, failure: null, retry: async () => {}, reviewId: edition ? 'dev-document-review' : null, roundOrdinal: 1, edition, findings: null, wanted: open, running: null,
+        review: { settling: false, unsure: false, failure: null, retry: async () => {}, reviewId: edition ? 'dev-document-review' : null, roundOrdinal: 1, edition, alsoReading: scene === 'twoReviews' ? [STILL_READING] : [], findings: null, wanted: open, running: null,
             newRound: { available: true, open: async () => {}, starting: false, startFailure: null, startResult: null, approval: { approvalPending: false, approvalId: null } } } as unknown as DocumentReview,
         change: { asking: scene === 'ask' ? { edition: { artifactId: DOCUMENT_ID, version, lifetime: null }, request: { session, signal: new AbortController().signal, send: async () => {}, held: () => false }, text: written, failure: null, sending: false, settle: noop } : null,
             preparing: null, asked: scene === 'asked' ? session : null, start: async () => {}, send: async () => {}, write: setWritten },
