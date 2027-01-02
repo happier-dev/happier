@@ -709,8 +709,14 @@ export function demandedDaemonProjectionSections(manifest: DaemonProjectionDefer
   // A Session token or opt-in narrow section falls back to whole/plugin-sliced sections on older manifests.
   const demand = requested.flatMap(id => {
     if (id === DAEMON_PROJECTION_LIST_EXTENSIONS && manifest.listExtensions === undefined) return ['familiesById.pluginUi'];
-    if (id === DAEMON_PROJECTION_SESSION_ACTIONS && manifest.sessionActions === undefined) return expandSessionToken('actionsById');
-    if (id === DAEMON_PROJECTION_SESSION_PLUGIN_UI && manifest.sessionPluginUi === undefined) return expandSessionToken('familiesById.pluginUi');
+    if (id === DAEMON_PROJECTION_SESSION_ACTIONS || id === DAEMON_PROJECTION_SESSION_PLUGIN_UI) {
+      // The producer lists the owners of the Session contributions. An explicitly
+      // empty list needs no Action or UI body, including on narrow-section manifests.
+      if (manifest.sessionPluginIds?.length === 0) return [];
+      if (readDaemonProjectionSectionIndexDigest(manifest, id) === undefined) {
+        return expandSessionToken(id === DAEMON_PROJECTION_SESSION_ACTIONS ? 'actionsById' : 'familiesById.pluginUi');
+      }
+    }
     if (id === DAEMON_PROJECTION_SESSION_INBOX_RESOURCES && manifest.sessionInboxResources === undefined) return ['resourcesById'];
     const { section, pluginId } = parsePluginSectionId(id);
     if (pluginId !== DAEMON_PROJECTION_SESSION_PLUGINS) return [id];
