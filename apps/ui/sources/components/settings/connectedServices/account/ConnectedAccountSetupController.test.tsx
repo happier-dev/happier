@@ -1274,6 +1274,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
 
     beforeEach(async () => {
         await loadSyncSingletonForTests();
+        // Load the receiving review with the real Action executor, before waiting for a press to present it.
+        await import('@/components/approvals/ActionConfirmationReview');
         // IndexedDB is the genuine browser persistence boundary; domain record owners remain real.
         vi.stubGlobal('indexedDB', indexedDB);
         vi.stubGlobal('IDBKeyRange', IDBKeyRange);
