@@ -200,6 +200,7 @@ async function createSupportIdentityFixture(root: string, { nativeSupport = true
     join(root, 'apps', 'cli', 'tools', 'archives', 'fixture-tool.tar.gz'),
     'tool-one\n',
   );
+  await writeFixtureFile(join(root, 'apps', 'cli', 'tools', 'licenses', 'fixture-LICENSE'), 'license\n');
   await writeFixtureFile(
     join(root, 'apps', 'cli', 'scripts', 'unpack-tools.cjs'),
     `
@@ -1434,7 +1435,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     },
   );
 
-  it('ships the Windows x64 ripgrep and Zellij executables with their licenses', async () => {
+  it('ships the Windows x64 ripgrep and Zellij executables and the licenses of every tool', async () => {
     const sourceCli = fileURLToPath(new URL('../../../../apps/cli/', import.meta.url));
     const root = await makeTempRepo();
     const cliRoot = join(root, 'apps', 'cli');
@@ -1450,6 +1451,9 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       await copyFile(join(sourceCli, 'tools', 'archives', name), join(archivesDir, name));
     }
 
+    const licenses = join(sourceCli, 'tools', 'licenses');
+    await cp(licenses, join(cliRoot, 'tools', 'licenses'), { recursive: true });
+
     const payloadDir = join(root, 'payload');
     await copyCliRuntimeTools(root, payloadDir, {
       os: 'windows', arch: 'x64', exeExt: '.exe', bunTarget: 'bun-windows-x64',
@@ -1458,6 +1462,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     expect(await readdir(join(payloadDir, 'tools', 'unpacked'))).toEqual(expect.arrayContaining([
       'rg.exe', 'ripgrep-LICENSE', 'zellij.exe', 'zellij-LICENSE',
     ]));
+    expect(await readdir(join(payloadDir, 'tools', 'licenses'))).toEqual(await readdir(licenses));
     expect(existsSync(join(payloadDir, 'tools', 'archives'))).toBe(false);
   });
 

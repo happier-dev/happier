@@ -470,6 +470,12 @@ export function readCliBinaryArtifactSupportIdentity({
   hashRequiredSupportInputPath({
     hash,
     repoRoot,
+    sourcePath: join(repoRoot, 'apps', 'cli', 'tools', 'licenses'),
+    label: 'tools:licenses',
+  });
+  hashRequiredSupportInputPath({
+    hash,
+    repoRoot,
     sourcePath: join(repoRoot, 'apps', 'cli', 'scripts', 'unpack-tools.cjs'),
     label: 'tools:unpack-script',
   });
@@ -575,6 +581,10 @@ export async function copyCliRuntimeTools(
   await rm(targetArchivesDir, { recursive: true, force: true });
   await cp(join(sourceToolsDir, 'archives'), targetArchivesDir, {
     recursive: true,
+  });
+  await cp(join(sourceToolsDir, 'licenses'), join(targetToolsDir, 'licenses'), {
+    recursive: true,
+    dereference: true,
   });
 
   const unpackToolsScript = join(

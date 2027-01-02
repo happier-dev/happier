@@ -274,7 +274,7 @@ async function retainLocalGuestPayload({ repoDir, checkoutDir, commit, env, rete
   });
 }
 
-export const SOURCE_GUEST_TOOL_ARCHIVES = 'apps/cli/tools/archives';
+export const SOURCE_GUEST_TOOL_INPUTS = ['apps/cli/tools/archives', 'apps/cli/tools/licenses'];
 
 export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention, cargoTargetDir, commit }) {
   const nativeTarget = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS });
@@ -299,15 +299,16 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
     HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: installedSource || sourceRepoDir };
   const previousContext = Object.fromEntries(Object.keys(captureContext).map(key => [key, process.env[key]]));
   const captureEnv = { ...env, ...captureContext };
-  // Vendor tool archives retain their installed-input lifecycle. Every authored
+  // Vendor tool archives and their licenses retain their installed-input lifecycle. Every authored
   // compiler/tool script and every first-party native source comes from repoDir.
   let loader;
   try {
     Object.assign(process.env, captureContext);
-    const archives = join(repoDir, SOURCE_GUEST_TOOL_ARCHIVES);
-    if (!existsSync(archives)) {
-      await mkdir(dirname(archives), { recursive: true });
-      await symlink(join(sourceRepoDir, SOURCE_GUEST_TOOL_ARCHIVES), archives, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const path of SOURCE_GUEST_TOOL_INPUTS) {
+      const tools = join(repoDir, path);
+      if (existsSync(tools)) continue;
+      await mkdir(dirname(tools), { recursive: true });
+      await symlink(join(sourceRepoDir, path), tools, process.platform === 'win32' ? 'junction' : 'dir');
     }
     const { createCliSourceLoader } = await import(pathToFileURL(join(repoDir, 'packages/cli-common/cliSourceLoader.mjs')).href);
     loader = await createCliSourceLoader('source-runtime-guest-payload');

@@ -8,7 +8,7 @@ import { prepareCommittedSourceRuntimeComponents, prepareSourceTreeRuntimeCompon
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { readSourceRuntimeBundleRecord, projectRemoteGuestCliPayloadEnvironment } from '../runtime/shared/source_bundle_record.mjs';
-import { chmod, copyFile, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
@@ -161,6 +161,8 @@ async function createGuestPayloadFixture(t, { admission = true } = {}) {
   await writeFile(join(cliDir, 'native/processcustody/README.md'), 'native compiler fixture');
   await mkdir(join(cliDir, 'tools/archives'), { recursive: true });
   await writeFile(join(cliDir, 'tools/archives/.gitkeep'), 'fixture tool archive boundary');
+  await mkdir(join(cliDir, 'tools/licenses'), { recursive: true });
+  await writeFile(join(cliDir, 'tools/licenses/fixture-LICENSE'), 'fixture license');
   // Tool acquisition is an OS boundary. Keep capture, graph emission, support
   // staging, finalization and canonical manifest construction real.
   await writeFile(join(cliDir, 'scripts/unpack-tools.cjs'), `
@@ -414,6 +416,9 @@ test('source Home registers native archives alongside its own payload without cr
     env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } };
   const ordinary = await build(options);
   assert.deepEqual(ordinary.guestPayload.archives.map(archive => archive.target), [{ os: target.os, arch: target.arch }]);
+  const licenses = join(ordinary.guestPayload.root, 'tools/licenses');
+  assert.ok((await lstat(licenses)).isDirectory(), 'the payload holds the licenses themselves, not a link into the checkout');
+  assert.equal(await readFile(join(licenses, 'fixture-LICENSE'), 'utf8'), 'fixture license');
   // Bytes received from the native Mac compiler/archive process are an external
   // build boundary. Linux capture, payload production, registration and retention stay real.
   const archivePath = fixture.path('mac-host/darwin-arm64.tar.gz');

@@ -90,7 +90,7 @@ async function buildDirectGuestPackage({ sourceRepoDir, directStackBaseDir }, si
   const { mkdir, mkdtemp, rm } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { captureSourceWebBuildInputs } = await import('./build_source_runtime.mjs');
-  const { buildSourceGuestPayload, readSourceGuestPayloadTargets, SOURCE_GUEST_TOOL_ARCHIVES, sourceGuestPayloadEnvironment } = await import('./source_guest_payload.mjs');
+  const { buildSourceGuestPayload, readSourceGuestPayloadTargets, SOURCE_GUEST_TOOL_INPUTS, sourceGuestPayloadEnvironment } = await import('./source_guest_payload.mjs');
   const { BuildInputDriftError, readBuildInputIdentity, withBuildInputDependencies, withSingleTrailingBuildPass } = await import('../../../../scripts/workspaces/buildInputConvergence.mjs');
   const { canResolveSourceRevisions, readSourceRevisionGit: git, resolveSourceCommit } = await import('./source_revision_selection.mjs');
   const { readSourceComponentBuildInputs, readWorkspaceBuildInputs } = await import('../utils/fs/workspaceBuildInputs.mjs');
@@ -104,8 +104,8 @@ async function buildDirectGuestPackage({ sourceRepoDir, directStackBaseDir }, si
   const scratchDir = await mkdtemp(join(cacheDir, 'guest-capture-'));
   try {
     return await withBuildInputDependencies({ sourceDir: sourceRepoDir, component: 'daemon', env, signal }, async (env, dependencies) => {
-      const readArchiveFiles = () => readWorkspaceBuildInputs(sourceRepoDir, {
-        includeRootInputs: false, sourceRoots: [], additionalInputPaths: [SOURCE_GUEST_TOOL_ARCHIVES],
+      const readToolFiles = () => readWorkspaceBuildInputs(sourceRepoDir, {
+        includeRootInputs: false, sourceRoots: [], additionalInputPaths: SOURCE_GUEST_TOOL_INPUTS,
       });
       const hasGit = await canResolveSourceRevisions({ repoDir: sourceRepoDir, env });
       const readCommit = async () => hasGit ? (await resolveSourceCommit({ repoDir: sourceRepoDir })).revision : undefined;
@@ -114,7 +114,7 @@ async function buildDirectGuestPackage({ sourceRepoDir, directStackBaseDir }, si
         const revision = await readCommit();
         const captured = await captureSourceWebBuildInputs({ repoDir: sourceRepoDir, component: 'daemon',
           outputDir: join(scratchDir, trailing ? 'trailing-workspace' : 'workspace'), env, signal,
-          readAdditionalInputFiles: readArchiveFiles });
+          readAdditionalInputFiles: readToolFiles });
         const capturedFiles = new Set(captured.files);
         const commit = revision ? { revision, overlayPaths: [
           ...(await listed(['diff', '--name-only', '--no-renames', '-z', revision, '--']))
@@ -122,17 +122,17 @@ async function buildDirectGuestPackage({ sourceRepoDir, directStackBaseDir }, si
           ...(await listed(['ls-files', '--others', '--exclude-standard', '-z'])).filter(path => capturedFiles.has(path)),
         ] } : undefined;
         const { files } = await readSourceComponentBuildInputs({ repoDir: sourceRepoDir, component: 'daemon' });
-        const inputIdentity = await readBuildInputIdentity({ sourceDir: sourceRepoDir, files: [...files, ...readArchiveFiles()] });
+        const inputIdentity = await readBuildInputIdentity({ sourceDir: sourceRepoDir, files: [...files, ...readToolFiles()] });
         if (captured.inputIdentity !== inputIdentity || revision !== await readCommit()) {
           throw new BuildInputDriftError('[guest-package] the checkout changed during capture');
         }
         return { captured, commit };
       } });
-      if (!existsSync(join(captured.repoDir, SOURCE_GUEST_TOOL_ARCHIVES))) {
-        throw new Error('[guest-package] the capture is missing its tool archives');
+      if (!SOURCE_GUEST_TOOL_INPUTS.every(path => existsSync(join(captured.repoDir, path)))) {
+        throw new Error('[guest-package] the capture is missing its tool archives or their licenses');
       }
       const supportFingerprint = await readBuildInputIdentity({ sourceDir: captured.repoDir,
-        files: captured.files.filter(path => path.startsWith(SOURCE_GUEST_TOOL_ARCHIVES + '/')) });
+        files: captured.files.filter(path => SOURCE_GUEST_TOOL_INPUTS.some(root => path.startsWith(root + '/'))) });
       const sourceCapture = { revision: commit?.revision, inputIdentity: captured.inputIdentity, capturedAt: captured.capturedAt };
       const payload = await buildSourceGuestPayload({ repoDir: captured.repoDir, sourceRepoDir, targets,
         sourceCapture, commit, env, signal, onTiming,
