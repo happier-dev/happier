@@ -776,6 +776,7 @@ describe('Workflow inputs through real Action option resolution', () => {
         const { PluginProjectionV2Schema, DaemonPluginUiArtifactBytesReadResponseSchema} = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { computePluginUiArtifactSha256DigestV1, computePluginUiArtifactFileSetSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
         const { encodeBase64 } = await import('@/encryption/base64');
+        const { derivePluginReactNativeBundleCacheKey } = await import('@/components/plugins/reactNative/bundleCache');
         const nativeBytes = new TextEncoder().encode('exports.renderSurface = function () { return null; };');
         const nativeEntry = 'react-native/review-picker/entry.cjs.bundle';
         const nativeIdentity = { pluginId: repositoryInputTypeRef.pluginId, contributionId: 'review-native',
@@ -791,6 +792,15 @@ describe('Workflow inputs through real Action option resolution', () => {
         const optionsResourceId = repositoryInputTypes.repository.options.resource;
         const optionsResource = repositoryResources[optionsResourceId]!;
         if (optionsResource.source !== 'dynamic') throw new Error('The public repository options Resource must be dynamic');
+        const nativeBundle = { id: `reactNativeBundle:${repositoryInputTypeRef.pluginId}:review-native`,
+            pluginId: repositoryInputTypeRef.pluginId, occurrenceId: 'occurrence-1',
+            contributionKind: 'reactNativeBundle', contributionId: 'review-native', generatedV2: true,
+            artifactSelectionOwner: 'daemonProjection',
+            pluginVersion: '1.0.0', artifactGraph: nativeGraph,
+            hostApi: { minVersion: '1.0.0', methods: ['context', 'settleEphemeralInput'] },
+            runtime: { decision: { state: 'load', reason: 'compatible', diagnostics: [] },
+                loadPolicy: { source: 'installedArtifact' }, cacheKey: derivePluginReactNativeBundleCacheKey(nativeIdentity),
+                cacheIdentity: { artifactDigest: nativeIdentity.artifactDigest } } };
         const pickerProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
                 resourcesById: { [`${repositoryInputTypeRef.pluginId}/${optionsResourceId}`]: {
                     id: optionsResourceId, pluginId: repositoryInputTypeRef.pluginId,
@@ -800,6 +810,8 @@ describe('Workflow inputs through real Action option resolution', () => {
                     id: repositoryInputTypeRef.pluginId, displayName: 'Review assistant', version: '1.0.0', enabled: true,
                     occurrenceId: 'occurrence-1', source: { kind: 'bundled', locator: repositoryInputTypeRef.pluginId },
                 } }, familiesById: {
+                // A computer declares the bundle among the plugin's UI entries, as well as beside the picker that uses it.
+                pluginUi: { family: 'pluginUi', entriesById: { [nativeBundle.id]: nativeBundle } },
                 inputTypes: { family: 'inputTypes', entriesById: { [`${repositoryInputTypeRef.pluginId}/repository`]: {
                     id: `${repositoryInputTypeRef.pluginId}/repository`, pluginId: repositoryInputTypeRef.pluginId,
                     pluginVersion: '1.0.0', occurrenceId: 'occurrence-1', definition: projectedType,
@@ -808,15 +820,7 @@ describe('Workflow inputs through real Action option resolution', () => {
                         rendererChain: [{ pluginId: repositoryInputTypeRef.pluginId, localId: 'review-native' }],
                         selectedRenderer: { identity: { pluginId: repositoryInputTypeRef.pluginId, localId: 'review-native' },
                             renderer: { kind: 'reactNative', contributionId: 'review-native' },
-                            artifactProjection: { id: `reactNativeBundle:${repositoryInputTypeRef.pluginId}:review-native`,
-                                pluginId: repositoryInputTypeRef.pluginId, occurrenceId: 'occurrence-1',
-                                contributionKind: 'reactNativeBundle', contributionId: 'review-native', generatedV2: true,
-                                artifactSelectionOwner: 'daemonProjection',
-                                pluginVersion: '1.0.0', artifactGraph: nativeGraph,
-                                hostApi: { minVersion: '1.0.0', methods: ['context', 'settleEphemeralInput'] },
-                                runtime: { decision: { state: 'load', reason: 'compatible', diagnostics: [] },
-                                    loadPolicy: { source: 'installedArtifact' }, cacheKey: 'review-picker-native',
-                                    cacheIdentity: { artifactDigest: nativeIdentity.artifactDigest } } },
+                            artifactProjection: nativeBundle,
                             availability: { state: 'available', reason: 'available', diagnostics: [] } },
                         executionOrigin: { serverIdentityId: 'srv_inputs', materializationRef: {
                             machineId: 'input-relay', materializationId: 'review-current', pluginId: repositoryInputTypeRef.pluginId } },
@@ -878,6 +882,10 @@ describe('Workflow inputs through real Action option resolution', () => {
         applyPluginAccountAvailabilityProjectionRefresh(availability!);
         const { sync } = await import('@/sync/sync');
         await sync.refreshMachines();
+        // The App shell reads every connected computer's plugins and keeps their bundles in use; this screen alone doesn't.
+        const { usePluginUiProjectionCurrentness } = await import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness');
+        const shell = await renderHook(() => usePluginUiProjectionCurrentness({ machineId: 'input-relay', serverId }));
+        await waitForHomeGovernance(() => expect(shell.getCurrent().phase).toBe('current'));
         const onChangeValues = vi.fn();
         const composer = await renderScreen(<WorkflowRunComposer inputs={typed} values={{}}
             optionsConsumer={{ kind: 'workflow', workflow }}
