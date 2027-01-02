@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createVoiceSendRecipientRepair, decodeVoiceAssistantActions, getVoiceActionFunctionTool } from './actions.js';
+import { createVoiceSendRecipientRepair, decodeVoiceAssistantActions, getVoiceActionFunctionTool, INVALID_VOICE_ACTION_MESSAGE } from './actions.js';
 import { getActionSpec, listVoiceActionBlockSpecs } from '../actions/actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 
@@ -29,6 +29,185 @@ describe('Voice carrier advertisement cost', () => {
 describe('Voice Session send recipient repair', () => {
   const send = (args: Record<string, unknown>, message: unknown = 'Read the report.') =>
     ({ t: 'sendSessionMessage', args: { ...args, message } });
+
+  it('refuses swapped messages and gives the model both original pairs before admitting a reordered repair', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow', serverId: 'north', sessionId: 'willow-1' };
+    const birch = { sessionTitle: 'Birch' };
+    const cedar = { sessionTitle: 'Cedar' };
+    expect(decode(send(willow, 'Inspect logs'), send(birch, 'Run tests'), send(cedar, 17)).actions).toEqual([]);
+
+    const swapped = decode(send(willow, 'Run tests'), send(birch, 'Inspect logs'), send(cedar, 'Check notes'));
+    expect(swapped).toMatchObject({ actions: [], stopRepair: false });
+    expect(swapped.failure).toMatchObject({ details: { issues: [
+      expect.objectContaining({ message: expect.stringContaining(JSON.stringify(willow)) }),
+      expect.objectContaining({ message: expect.stringContaining(JSON.stringify(birch)) }),
+    ] } });
+    expect(JSON.stringify(swapped.failure)).toContain('repeat the first valid message and heldItem you gave for it unchanged');
+    expect(JSON.stringify(swapped.failure)).not.toMatch(/Inspect logs|Run tests/u);
+
+    const reordered = [send(cedar, 'Check notes'), send(birch, 'Run tests'), send(willow, 'Inspect logs')];
+    expect(decode(...reordered).actions).toEqual(reordered);
+  });
+
+  it('admits both distinct messages for the same recipient and remembers the omitted open send', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    const logs = send(willow, 'Inspect logs');
+    const tests = send(willow, 'Run tests');
+    const open = send({ sessionTitle: null }, 'Check notes');
+    expect(decode(logs, tests, send({ sessionTitle: null, reply: 'later' }, 'Check notes')).actions).toEqual([]);
+
+    expect(decode(tests, logs).actions).toEqual([tests, logs]);
+    expect(decode(send({ sessionTitle: null }, 'Look at the notes')).actions).toEqual([]);
+    expect(decode(open).actions).toEqual([open]);
+  });
+
+  it.each([
+    { name: 'rewording', recipient: { sessionTitle: 'Willow' }, message: 'Inspect the logs', path: 'message' },
+    { name: 'a different Session', recipient: { sessionTitle: 'Birch' }, message: 'Inspect logs', path: 'sessionTitle' },
+  ])('stops a second repair with $name and clears the held pair when the person speaks', ({ recipient, message, path }) => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    expect(decode(send({ ...willow, reply: 'later' }, 'Inspect logs')).actions).toEqual([]);
+
+    const wrong = send(recipient, message);
+    const refusal = decode(wrong);
+    expect(refusal).toMatchObject({
+      actions: [], stopRepair: false,
+      failure: { details: { issues: [expect.objectContaining({ path: [path], message: expect.stringContaining('Willow') })] } },
+    });
+    const stopped = decode(wrong);
+    expect(stopped).toMatchObject({ actions: [], stopRepair: true });
+    expect(stopped.assistantText).toBe(path === 'message' ? INVALID_VOICE_ACTION_MESSAGE : 'Which session?');
+
+    repair.complete();
+    expect(decode(wrong).actions).toEqual([wrong]);
+  });
+
+  it.each([false, true])('holds the complete send for equal titles across Homes (reverse: %s)', reverse => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const north = { sessionTitle: 'Willow', serverId: 'north', sessionId: 'willow-1' };
+    const south = { sessionTitle: 'Willow', serverId: 'south', sessionId: 'willow-1' };
+    const picture = { kind: 'picture' };
+    const recording = { kind: 'recording', recordingId: 'recording-1' };
+    const order = <T>(first: T, second: T) => reverse ? [second, first] : [first, second];
+    const intended = order(send({ ...north, heldItem: picture }, 'Inspect logs'),
+      send({ ...south, heldItem: recording }, 'Run tests'));
+    const bad = send({ sessionTitle: 'Cedar' }, 17);
+    const corrected = send({ sessionTitle: 'Cedar' }, 'Check notes');
+    expect(decode(...intended, bad).actions).toEqual([]);
+
+    const swapped = decode(...order(send({ ...north, heldItem: recording }, 'Run tests'),
+      send({ ...south, heldItem: picture }, 'Inspect logs')), corrected);
+    expect(swapped).toMatchObject({ actions: [], stopRepair: false });
+    expect(swapped.failure?.details?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: expect.stringContaining(JSON.stringify(north)) }),
+      expect.objectContaining({ message: expect.stringContaining(JSON.stringify(south)) }),
+    ]));
+    expect(JSON.stringify(swapped.failure)).not.toMatch(/Inspect logs|Run tests|recording-1/u);
+    expect(decode(...order(send({ ...north, heldItem: recording }, 'Inspect logs'),
+      send({ ...south, heldItem: picture }, 'Run tests')), corrected)).toMatchObject({
+      actions: [], stopRepair: true, assistantText: INVALID_VOICE_ACTION_MESSAGE,
+    });
+    expect(decode(corrected, ...intended.toReversed()).actions).toEqual([corrected, ...intended.toReversed()]);
+  });
+
+  it('repairs malformed text without dropping its picture or substituting an explicit open recipient', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const picture = { heldItem: { kind: 'picture' } };
+    expect(decode(send(picture, 17)).actions).toEqual([]);
+    expect(decode(send({ ...picture, sessionTitle: null }, 'Read the report.'))).toMatchObject({
+      actions: [], stopRepair: true, assistantText: 'Which session?',
+    });
+    const willow = { sessionTitle: 'Willow' };
+    expect(decode(send(willow, 'Read the report.')).actions).toEqual([]);
+    const corrected = send({ ...willow, ...picture }, 'Read the report.');
+    expect(decode(corrected).actions).toEqual([corrected]);
+  });
+
+  it('keeps already-valid text while correcting a malformed held item', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    expect(decode(send({ ...willow, heldItem: { kind: 'recording' } }, 'Inspect logs')).actions).toEqual([]);
+    const heldItem = { kind: 'recording', recordingId: 'recording-1' };
+    expect(decode(send({ ...willow, heldItem }, 'Inspect the logs')).actions).toEqual([]);
+    const corrected = send({ ...willow, heldItem }, 'Inspect logs');
+    expect(decode(corrected).actions).toEqual([corrected]);
+  });
+
+  it('lets a refused send move its picture from an unrecognized field to heldItem', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    const picture = { kind: 'picture' };
+    expect(decode(send({ ...willow, attachments: [picture] }, 'Inspect this.')).actions).toEqual([]);
+
+    const corrected = send({ ...willow, heldItem: picture }, 'Inspect this.');
+    expect(decode(corrected).actions).toEqual([corrected]);
+  });
+
+  it('keeps the complete content of an omitted send out of a loose repair for another recipient', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    const birch = send({ sessionTitle: 'Birch' }, 'Run tests');
+    const corrected = send(willow, 'Run tests');
+    expect(decode(send(willow, 17), birch).actions).toEqual([]);
+
+    expect(decode(corrected)).toMatchObject({ actions: [], stopRepair: false });
+    expect(decode(corrected, birch).actions).toEqual([corrected, birch]);
+  });
+
+  it('retains the corrected content of paired sends when another send blocks their answer', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    const cedar = { sessionTitle: 'Cedar' };
+    const dogwood = { sessionTitle: 'Dogwood' };
+    const logs = send(willow, 'Inspect logs');
+    const notes = send(cedar, 'Check notes');
+    const tests = send(dogwood, 'Run tests');
+    expect(decode(logs, send(cedar, 17), send(dogwood, 19)).actions).toEqual([]);
+    expect(decode(send(willow, 'Inspect the logs'), notes, tests)).toMatchObject({ actions: [], stopRepair: false });
+
+    expect(decode(logs, send(cedar, 'Run tests'), send(dogwood, 'Check notes'))).toMatchObject({
+      actions: [], stopRepair: true, assistantText: INVALID_VOICE_ACTION_MESSAGE,
+    });
+    expect(decode(tests, logs, notes).actions).toEqual([tests, logs, notes]);
+  });
+
+  it('gives a later send its own silent round after the held sends finish', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    const birch = { sessionTitle: 'Birch' };
+    const logs = send(willow, 'Inspect logs');
+    expect(decode(send({ ...willow, reply: 'later' }, 'Inspect logs')).actions).toEqual([]);
+    expect(decode(send(willow, 'Inspect the logs'))).toMatchObject({ actions: [], stopRepair: false });
+    expect(decode(logs).actions).toEqual([logs]);
+
+    const wrong = send(birch, 'Run the tests');
+    expect(decode(send({ ...birch, reply: 'later' }, 'Run tests')).actions).toEqual([]);
+    expect(decode(wrong)).toMatchObject({ actions: [], stopRepair: false });
+    expect(decode(wrong)).toMatchObject({ actions: [], stopRepair: true, assistantText: INVALID_VOICE_ACTION_MESSAGE });
+  });
 
   it('keeps three refusals independently, including equal titles on different Homes and a held picture', () => {
     const repair = createVoiceSendRecipientRepair();

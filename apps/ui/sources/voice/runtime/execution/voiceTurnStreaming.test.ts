@@ -1253,12 +1253,120 @@ describe('Voice streaming through retained initialization, execution transport a
             expect(heard).toEqual(transport === 'Local' ? [expect.stringMatching(/^Queued for Willow\.? Queued for Birch$/u)] : []);
         });
 
+        it('keeps swapped repair texts out of all Sessions and only gives the model one more silent round', async () => {
+            const f = await createSessionSendTurnFixture(false, true);
+            const first = [
+                repairSend('first-willow', 'Willow', 'Inspect logs'),
+                repairSend('first-birch', 'Birch', 'Run tests'),
+                repairSend('bad-cedar', 'Cedar', 17),
+            ];
+            const swapped = [
+                repairSend('swap-willow', 'Willow', 'Run tests'),
+                repairSend('swap-birch', 'Birch', 'Inspect logs'),
+                repairSend('repair-cedar', 'Cedar', 'Check notes'),
+            ];
+            const secondSwap = swapped.map(call => ({ ...call, id: call.id + '-again' }));
+            const repaired = [
+                repairSend('cedar', 'Cedar', 'Check notes'),
+                repairSend('birch', 'Birch', 'Run tests'),
+                repairSend('willow', 'Willow', 'Inspect logs'),
+            ];
+            const heard: string[] = [];
+            const checkSilentRefusal = (feedback: unknown) => {
+                expect(deliveries(f)).toEqual([]);
+                expect(heard).toEqual([]);
+                const serialized = JSON.stringify(feedback);
+                expect(serialized).toContain('Willow');
+                expect(serialized).toContain('Birch');
+                expect(serialized).not.toMatch(/Inspect logs|Run tests/u);
+            };
+
+            if (transport === 'Local') {
+                const run = (words: string) => f.run(words, {
+                    onAssistantTurn: ({ assistantText }) => {
+                        if (assistantText && assistantText !== 'Answer from the provider.') heard.push(assistantText);
+                    },
+                });
+                const intermediate: Array<{ delivered: string[][]; spoken: string[]; feedback: unknown }> = [];
+                const nextWave = (calls: typeof swapped) => async () => {
+                    const outputs = f.daemon.bodies.at(-1)?.input.filter(item => item.type === 'function_call_output');
+                    intermediate.push({ delivered: deliveries(f), spoken: [...heard], feedback: outputs });
+                    return proposeActions(calls);
+                };
+                const checkIntermediate = () => {
+                    const snapshot = intermediate.at(-1);
+                    expect(snapshot).toMatchObject({ delivered: [], spoken: [] });
+                    const serialized = JSON.stringify(snapshot?.feedback);
+                    expect(serialized).toContain('Willow');
+                    expect(serialized).toContain('Birch');
+                    expect(serialized).not.toMatch(/Inspect logs|Run tests/u);
+                };
+                f.daemon.script.push(async () => proposeActions(first), async () => proposeActions(swapped), nextWave(secondSwap));
+                await run('Ask Willow to inspect logs, Birch to run tests, and Cedar to check notes.');
+                expect(deliveries(f)).toEqual([]);
+                expect(f.daemon.bodies).toHaveLength(3);
+                checkIntermediate();
+                expect(heard).toEqual([invalidVoiceRequest]);
+
+                heard.length = 0;
+                f.daemon.script.push(async () => proposeActions(first), async () => proposeActions(swapped), nextWave(repaired));
+                await run('Try those three messages again.');
+                checkIntermediate();
+            } else {
+                const { run, decisionLedger, continuations } = await createHostedSendRepair(f, heard);
+                const turn = decisionLedger.beginPersonTurn();
+                await run('initial', turn, first);
+                expect(deliveries(f)).toEqual([]);
+                checkSilentRefusal((await run('swapped', turn, swapped)).results[0]?.errorDetails);
+                expect(continuations.mock.calls).toEqual([[undefined, undefined], [undefined, undefined]]);
+                await run('swapped-again', turn, secondSwap);
+                expect(deliveries(f)).toEqual([]);
+                expect(continuations.mock.calls).toHaveLength(3);
+                expect(heard).toEqual([invalidVoiceRequest]);
+
+                heard.length = 0;
+                const newTurn = decisionLedger.beginPersonTurn();
+                await run('new-initial', newTurn, first);
+                checkSilentRefusal((await run('new-swapped', newTurn, swapped)).results[0]?.errorDetails);
+                await run('repaired', newTurn, repaired);
+            }
+            expect(deliveries(f)).toEqual([
+                ['streaming-target', 'Check notes'], ['birch', 'Run tests'], ['willow', 'Inspect logs'],
+            ]);
+            expect([...f.pendingBySession.values()].map(({ enqueued }) => enqueued.size)).toEqual([1, 1, 1]);
+        });
+
         it('stops stalled content with the invalid-request sentence for a known Session', async () => {
             const f = await createSessionSendTurnFixture(false, true);
             const heard = await runWaves(f, [[badWillow], [repairSend('still-bad', 'Willow', 23)], [willow]]);
             expect(deliveries(f)).toEqual([]);
             expect(heard).toEqual([invalidVoiceRequest]);
         });
+    });
+
+    it.each([
+        { name: 'a path', message: 'Look at docs/testing.md.' },
+        { name: 'a line break', message: 'Run the tests.\nThen stop.' },
+    ])('gives Hosted Voice content-free repair instructions for a message with $name', async ({ message }) => {
+        const f = await createSessionSendTurnFixture(false, true);
+        const { run, decisionLedger, continuations } = await createHostedSendRepair(f, []);
+        const turn = decisionLedger.beginPersonTurn();
+        await run('initial', turn, [repairSend('willow', 'Willow', message), repairSend('bad-cedar', 'Cedar', 17)]);
+        const retry = await run('reworded', turn, [repairSend('reworded-willow', 'Willow', 'Please do this instead.')]);
+        expect(f.received).toEqual([]);
+        expect(continuations.mock.calls).toEqual([[undefined, undefined], [undefined, undefined]]);
+        expect(JSON.stringify(retry.results)).not.toMatch(/Look at|docs\/testing|path_redacted|Run the tests|Then stop/u);
+        expect(retry.results[0]?.errorDetails).toMatchObject({ issues: [
+            expect.objectContaining({ message: expect.stringContaining('For {"sessionTitle":"Willow"}, repeat the first valid message and heldItem you gave for it unchanged') }),
+            expect.anything(),
+        ] });
+
+        const admitted = await run('unchanged', turn, [repairSend('unchanged-willow', 'Willow', message)]);
+        expect(admitted.results).toMatchObject([{ status: 'success' }]);
+        expect(f.received).toMatchObject([{ sessionId: 'willow', message }]);
+        expect([...f.pendingBySession.get('willow')!.enqueued.values()]).toMatchObject([
+            { content: { t: 'plain', v: { content: { text: message } } } },
+        ]);
     });
 
     it.each(['named tool', 'wrapped Action'] as const)(

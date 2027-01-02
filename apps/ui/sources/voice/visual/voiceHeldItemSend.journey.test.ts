@@ -22,6 +22,7 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { decodeVoiceAssistantActions } from '@happier-dev/protocol/voice/actions';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
@@ -36,6 +37,7 @@ import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/extern
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
@@ -87,7 +89,7 @@ const TARGET_TITLE = 'Blue notes';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
 async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false,
-    targetSleeps = false, unnamed = true, secondHome = false, announceAnswers = false } = {}) {
+    targetSleeps = false, unnamed = true, secondHome = false, announceAnswers = false, queueSends = false } = {}) {
     const { createComputerRoutes } = await import('../../../../cli/src/daemon/computer/routes');
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
@@ -113,7 +115,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const otherIdentityId = 'srv_voice_held_other';
     const otherServerId = secondHome ? await home.addHome({ name: 'Other', serverUrl: 'https://voice-held-other.test',
         serverIdentityId: otherIdentityId, accountId: otherAccountId, currentAccount: true }) : undefined;
-    const otherTitle = 'Other Home notes';
+    const otherTitle = queueSends ? TARGET_TITLE : 'Other Home notes';
     const metadataFor = (id: string) => ({ path: '/work', host: 'target', machineId: TARGET_MACHINE,
         summary: { text: id === TARGET ? TARGET_TITLE : id === OPEN ? 'Open notes' : 'Drafted notes', updatedAt: 1 } });
     const targetId = unnamed ? TARGET : OPEN;
@@ -376,11 +378,41 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     }
     const received: Record<string, any>[] = []; // The JSON the Session's Machine receives.
     const receivedByHome: string[] = [];
+    const pendingByHome = new Map<string, ReturnType<typeof createSessionPendingHttpBoundary>>();
+    if (queueSends) for (const id of otherServerId ? [serverId, otherServerId] : [serverId]) {
+        pendingByHome.set(id, createSessionPendingHttpBoundary(TARGET));
+    }
     let responseAfter: Promise<void> | undefined;
     const timeouts = new Map<string, () => Promise<unknown>>();
     const receive = async (message: Record<string, any>, home: string, requestId?: string) => {
         received.push(message);
         receivedByHome.push(home);
+        if (queueSends) {
+            const { SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+            const send = SessionSendMessageInputSchema.parse(message);
+            if (typeof send.sessionId !== 'string' || !('message' in send)) {
+                throw new Error('Expected the authored input for a fixture Session');
+            }
+            const pending = pendingByHome.get(home);
+            if (!pending) throw new Error('Expected the destination Home Pending boundary');
+            const localId = send.localId ?? `action-request:${requestId}`;
+            const response = pending.handle(new URL(`/v2/sessions/${send.sessionId}/pending`, 'https://voice-pending.test'), {
+                method: 'POST',
+                body: JSON.stringify({
+                    localId, requestedAction: send.requestedAction ?? { v: 1, kind: 'steer_if_active' },
+                    content: { t: 'plain', v: {
+                        role: 'user', content: { type: 'text', text: send.message },
+                        meta: { ...send.messageMeta, ...(send.structuredInput ? {
+                            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: send.structuredInput,
+                        } : {}) },
+                    } },
+                }),
+            });
+            if (!response?.ok) throw new Error('Expected the Home Pending response');
+            const receipt: { pending?: { localId?: string } } = await response.json();
+            return receipt.pending?.localId === localId ? { status: 'accepted', localId }
+                : { status: 'outcomeUnknown', localId, code: 'session_input_pending' };
+        }
         const timeout = timeouts.get(message.sessionId);
         if (timeout) return await timeout();
         if (responseAfter) await responseAfter;
@@ -687,6 +719,20 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                 home.answer(serverId, `/v2/sessions/${TARGET}${query}`, { body: { session } });
             }
         },
+        pendingByHome,
+        createSendBarrier() {
+            const barrier = createRealtimeToolBarrierForVoiceHandlers({
+                handlers, decisionLedger: ledger, readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
+                submitResults: async () => {}, continueResponse: async () => {},
+            });
+            onTestFinished(barrier.dispose);
+            return (responseId: string, inputs: readonly VoiceRealtimeJsonValue[]) =>
+                barrier.run({ responseId, personTurnSeq: turn, turnOrigin: 'person',
+                    calls: inputs.map((args, order) => ({
+                        v: 1, responseId, callId: `${responseId}-${order}`, order,
+                        toolName: 'sendSessionMessage', arguments: args,
+                    })) });
+        },
         call, send: (heldItem: unknown) => call('sendSessionMessage', { ...recipient, message: 'What is this?', reply: 'wait', heldItem }),
         drafts() {
             const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document;
@@ -899,6 +945,59 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(text).toContain('"status":"replied"');
         expect(text).not.toContain('It is the Save button.');
         expect(text).toContain('Settings, Voice, Privacy & data');
+    });
+
+    it.each([false, true])('sends the original marked picture and text to the right Home after refusing a swap (reverse: %s)', async reverse => {
+        await held.end();
+        held = await startCall({ unnamed: false, secondHome: true, queueSends: true });
+        installImageAnnotationCanvasBoundary();
+        held.share.marks.present({ id: 'still', image: { width: 40, height: 30, scale: 1 }, uri: 'data:image/png;base64,AQID' });
+        held.share.marks.update(held.share.marks.read()!.picture, 'person', [
+            { id: 'box', kind: 'rectangle', rect: { x: 10, y: 10, width: 8, height: 8 }, color: 'red', size: 's' },
+        ]);
+        const run = held.createSendBarrier();
+        const north = { serverId: held.serverId, sessionTitle: TARGET_TITLE, reply: 'none' };
+        const south = { serverId: held.otherServerId!, sessionTitle: TARGET_TITLE, reply: 'none' };
+        const picture = { kind: 'picture' };
+        const originalNorth = { ...north, message: 'Inspect the picture.', heldItem: picture };
+        const originalSouth = { ...south, message: 'Run the tests.' };
+        const bad = { sessionTitle: 'Drafted notes', message: 17 };
+        const order = (first: VoiceRealtimeJsonValue, second: VoiceRealtimeJsonValue) =>
+            reverse ? [second, first] : [first, second];
+        const pending = (serverId: string) => [...held.pendingByHome.get(serverId)!.enqueued.values()];
+        await run('refused', [...order(originalNorth, originalSouth), bad]);
+        const swapped = await run('swapped', order(
+            { ...south, message: originalNorth.message, heldItem: picture },
+            { ...north, message: originalSouth.message },
+        ));
+        expect(held.received).toEqual([]);
+        expect(held.waiting()).toEqual([]);
+        expect(upload).not.toHaveBeenCalled();
+        expect(pending(held.serverId)).toEqual([]);
+        expect(pending(south.serverId)).toEqual([]);
+
+        const feedback = JSON.stringify(swapped.results.map(result => result.errorDetails));
+        expect(feedback).toContain('repeat the first valid message and heldItem you gave for it unchanged');
+        expect(feedback).not.toContain(originalNorth.message);
+
+        const retried = run('original', [originalSouth, originalNorth]);
+        const card = await held.card();
+        held.replyEnds();
+        await card.approve();
+        await retried;
+        expect((await held.ending()).text).toContain('"status":"accepted"');
+        expect(pending(held.serverId)).toHaveLength(1);
+        expect(pending(south.serverId)).toHaveLength(1);
+        expect(pending(held.serverId)).toMatchObject([{ content: { t: 'plain', v: {
+            content: { text: originalNorth.message },
+            meta: { happierStructuredInputV1: { sessionAttachments: [{ sessionId: TARGET, id: 'uploaded-1' }] } },
+        } } }]);
+        expect(pending(south.serverId)).toMatchObject([{ content: { t: 'plain', v: { content: { text: originalSouth.message } } } }]);
+        expect(pending(south.serverId)[0]?.content).not.toHaveProperty('v.meta.happierStructuredInputV1.sessionAttachments');
+        expect(upload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionTarget: { ...held.scope, sessionId: TARGET },
+            file: expect.objectContaining({ bytes: Uint8Array.of(9, 8, 7), mimeType: 'image/png' }),
+        }));
     });
 
     it.each(['named', 'unnamed'] as const)('sends the marked picture with covers and marks drawn in, and brings the answer back (%s)', async route => {
