@@ -7646,6 +7646,72 @@ describe("external Action execution authorization", () => {
                     expect(refused.statusCode, JSON.stringify(change)).toBe(403);
                 }
 
+                if (accessClass === 'restricted') {
+                    const readLoans = (query: Record<string, unknown>) => signedByMachine('POST', discoveries, query);
+                    const teamAsLoan = await readLoans({ ...exactDiscovery, teamIds: [], includeAccountShares: true });
+                    expect(teamAsLoan.statusCode, teamAsLoan.body).toBe(403);
+
+                    const loanOptions = {
+                        recipientAccountId: requester.accountId, homeServerIdentityId: homeId,
+                        personalShare: true, deliveryMode: 'brokered', seedRecipientDeclaration: false,
+                    } as const;
+                    const firstLoan = await createTeamDirectActionMaterialFixture(loanOptions);
+                    const secondLoan = await createTeamDirectActionMaterialFixture(loanOptions);
+                    const personalPick = {
+                        ...pick, slot: { kind: 'provider_model' }, teamId: null,
+                        resourceId: firstLoan.resource.id, expectedResourceRevision: firstLoan.resource.revision, deliveryMode: 'brokered',
+                    };
+                    const pickedLoan = await send({ operation: 'pick', teamCredentialBindings: [personalPick] });
+                    expect(pickedLoan.json(), pickedLoan.body).toEqual({ ok: true, grants: [] });
+
+                    const resourceIds = [firstLoan.resource.id, secondLoan.resource.id];
+                    const personalDiscovery = {
+                        ...exactDiscovery, teamIds: [], resourceIds: [firstLoan.resource.id], includeAccountShares: true,
+                    };
+                    const allLoans = await app.inject({ method: 'POST', url: discoveries,
+                        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` },
+                        payload: { ...personalDiscovery, resourceIds },
+                    });
+                    expect(allLoans.statusCode, allLoans.body).toBe(200);
+                    expect(allLoans.json().resources.map((loan: { id: string }) => loan.id).sort()).toEqual([...resourceIds].sort());
+
+                    const personalPage = await readLoans(personalDiscovery);
+                    expect(personalPage.statusCode, personalPage.body).toBe(200);
+                    expect(personalPage.json()).toMatchObject({
+                        resources: [{ id: firstLoan.resource.id, teamId: null }], failures: [], nextCursor: null,
+                    });
+
+                    const binding = await db.sessionTeamCredentialBinding.findFirstOrThrow({
+                        where: { sessionId, resourceId: firstLoan.resource.id },
+                        select: { slotKind: true, slotKey: true, resourceId: true, resourceRevision: true },
+                    });
+                    await db.session.update({ where: { id: othersSession.id }, data: {
+                        runtimeMachineTarget: { homeId, accountId: classic.id, sessionId: othersSession.id, machineId, installationId },
+                    } });
+                    await db.sessionTeamCredentialBinding.create({ data: { ...binding, sessionId: othersSession.id } });
+                    const { includeAccountShares: _includeAccountShares, ...withoutAccountShares } = personalDiscovery;
+                    const loanQueries = {
+                        'another loan': { ...personalDiscovery, resourceIds: [secondLoan.resource.id] },
+                        'without asking for personal loans': withoutAccountShares,
+                        'two loans': { ...personalDiscovery, resourceIds },
+                        "another person's Session": { ...personalDiscovery, sessionId: othersSession.id },
+                    };
+                    for (const [label, query] of Object.entries(loanQueries)) {
+                        const answer = await readLoans(query);
+                        expect(answer.statusCode, `${label}: ${answer.body}`).toBe(403);
+                    }
+
+                    await db.teamCredentialAccountGrant.delete({
+                        where: { resourceId_accountId: { resourceId: firstLoan.resource.id, accountId: requester.accountId } },
+                    });
+                    const withdrawnLoan = await readLoans(personalDiscovery);
+                    expect(withdrawnLoan.statusCode, withdrawnLoan.body).toBe(200);
+                    expect(withdrawnLoan.json()).toMatchObject({ resources: [], failures: [], nextCursor: null });
+
+                    expect((await send({ operation: 'pick', teamCredentialBindings: [{ ...pick, slot: { kind: 'provider_model' } }] })).json())
+                        .toEqual({ ok: true, grants: [] });
+                }
+
                 // The Machine's owner is outside that Team; the read answers for the person who started the Session.
                 const readTeam = async () => {
                     const body = { operation: 'read' as const, sessionId, machineId, installationId };

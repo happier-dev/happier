@@ -63,6 +63,7 @@ it.each([
   { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'Team', exercise: 'restart' },
   { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'reopen' },
   { deliveryMode: 'direct', accessClass: 'restricted', loan: 'personal', exercise: 'reopen' },
+  { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'personal', exercise: 'reopen' },
   { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'switch' },
   { deliveryMode: 'direct', accessClass: 'full', loan: 'Team', exercise: 'switch' },
 ] as const)("runs an encrypted member's $deliveryMode $loan model on a $accessClass computer of somebody outside the Team ($exercise)", async ({ deliveryMode, accessClass, loan, exercise }) => {

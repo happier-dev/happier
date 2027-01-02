@@ -250,9 +250,11 @@ export async function admitRestrictedMachineActionRoute(
         } else {
             if (body.executionMachineId !== machineId || body.cursor !== undefined || body.observeSource !== undefined) return false;
             if (request.url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
-                if (body.plannedSession !== undefined || !Array.isArray(body.teamIds) || body.teamIds.length !== 1
+                if (body.plannedSession !== undefined || !Array.isArray(body.teamIds)
                     || !Array.isArray(body.resourceIds) || body.resourceIds.length !== 1) return false;
-                [teamId] = body.teamIds;
+                if (body.teamIds.length === 1) [teamId] = body.teamIds;
+                else if (body.teamIds.length === 0 && body.includeAccountShares === true) teamId = null;
+                else return false;
                 [resourceId] = body.resourceIds;
             } else if (request.url !== TEAM_MODEL_OFFER_ROUTE) return false;
         }
