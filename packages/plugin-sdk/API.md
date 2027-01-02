@@ -3444,11 +3444,13 @@
 | `./protocol` | `WorkflowMetricPeriodV1ProtocolSchema` | value | any |
 | `./protocol` | `WorkflowMetricSeriesResultV1ProtocolSchema` | value | any |
 | `./protocol` | `WorkflowReadingBindingV1` | type | any |
+| `./protocol` | `WorkflowReadingDeclarationV1` | type | any |
 | `./protocol` | `WorkflowReadingV1` | type | any |
 | `./protocol` | `WorkflowReadingV1ProtocolSchema` | value | any |
 | `./protocol` | `admitSelectedTaskStartsV1` | value | any |
 | `./protocol` | `applyDeploymentPreviewHeadV1` | value | any |
 | `./protocol` | `areDeploymentSourceLabelsEqualV1` | value | any |
+| `./protocol` | `bindWorkflowReadingV1` | value | any |
 | `./protocol` | `buildComposerExpressionAttachmentV1` | value | any |
 | `./protocol` | `buildDeploymentPreviewEnvironmentQueryV1` | value | any |
 | `./protocol` | `buildDiscussionPublicReviewDisplayV1` | value | any |

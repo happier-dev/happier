@@ -1190,6 +1190,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/connect/connected-service-limit-category',
     '@happier-dev/protocol/connect/connected-service-schemas',
     '@happier-dev/protocol/connect/connectedAccountAccessModeV1',
+    '@happier-dev/protocol/connect/connectedAccountAgentToolOutput',
     '@happier-dev/protocol/connect/connectedAccountCatalogSchemasV1',
     '@happier-dev/protocol/connect/connectedAccountCatalogUnavailableReasonV1',
     '@happier-dev/protocol/connect/connectedAccountCatalogV1',
