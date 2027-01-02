@@ -253,6 +253,7 @@ function BuiltVersion(props: PageProps & Readonly<{
         return () => observer.disconnect();
     }, []);
     const missed = !older ? controls.missed : undefined;
+    const missedHere = missed && (!pair || missed.appliesTo?.(pair.id) !== false);
     const mayDecide = Boolean(controls.onFine || controls.onRepair || controls.onChangeDesign);
     const missing = Boolean(pair && (!pair.built || !pair.design));
     const own = pair?.built?.source?.kind === 'added';
@@ -363,12 +364,12 @@ function BuiltVersion(props: PageProps & Readonly<{
     const lookShape = Math.max(natural, phone ? 1 : 0.8);
     const look = drawn ? drawn.length && pair?.built ? designDrawingLook(drawn, pair.built) : undefined : seen && pair ? designBuiltLook(seen, pair, lookShape) : undefined;
     const looks = !look ? {} : own ? { before: seen?.designLook, after: look } : { before: look, after: look };
-    const canDraw = Boolean(controls.prepareSay && pair?.built && !own && !missed);
+    const canDraw = Boolean(controls.prepareSay && pair?.built && !own && !missedHere);
     // Under the pictures stays room for the first difference and its answers, and above them for a note.
     const tall = Math.min(640, Math.max(340, room - (missed || drawn && older ? 244 : 164)));
     const comments = opened?.comments?.filter(({ viewId }) => viewId === pair?.id) ?? [];
     const agent = controls.working?.agent ?? version.by?.name;
-    const repairing = !missed && Boolean(controls.working || observations.some(({ state }) => state === 'repairing'));
+    const repairing = !missedHere && Boolean(controls.working || observations.some(({ state }) => state === 'repairing'));
     const changedBy = controls.designChanged;
     // It is looked at beside the version it was built from.
     const lookAgain = fine.length && controls.onFine ? <button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run('look', async () => {

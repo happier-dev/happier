@@ -42,6 +42,8 @@ export function setBuildFollowup(current: BuildDecisionBasis, update: NonNullabl
     remove: boolean): DesignBuildDecisionsV1 | null {
     const record = current.decisions ?? { v: 1 as const, decisions: {} };
     if (update.kind === 'failedLook') {
+        const previous = record.failedLook;
+        if (previous && pluginJsonValuesEqual(previous, { ...update, at: previous.at })) return record;
         return { ...record, failedLook: update };
     }
     if ('observationId' in update && !current.manifest.observations?.some(observation => observation.id === update.observationId)) return null;

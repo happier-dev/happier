@@ -36,17 +36,22 @@ const savedBuild = { designArtifactRef, number: 1, viewId: 'mobile', intent: 're
     feedback: { kind: 'observation' as const, observationId: mobileObservation.id } };
 
 async function fixture({ legacyPersonSave = false, includeSource = false, viewer = false,
-    beforeAction, sessionSendRefusal, reviewedHandoffInput, observationText = mobileObservation.text, firstObservations, saveSecond = true, firstOrigin }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
+    beforeAction, sessionSendRefusal, reviewedHandoffInput, refuseDecisionWrite = false, observationText = mobileObservation.text, firstObservations, saveSecond = true, firstOrigin }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
     & { legacyPersonSave?: boolean; includeSource?: boolean; viewer?: boolean; observationText?: string;
-        firstObservations?: Observations; saveSecond?: boolean; firstOrigin?: string } = {}) {
+        firstObservations?: Observations; saveSecond?: boolean; firstOrigin?: string; refuseDecisionWrite?: boolean } = {}) {
     // The test transport retains the exact manifest produced by built/save. Dispatch
     // passes through the real contributed action and the native Session handoff.
     const retained: SavedBuild[] = [];
     let lastNumber = 0;
     const decisions = new Map<number, NonNullable<SavedBuild['decisionSnapshot']>>();
+    const savedRequests = new Map<string, number>();
+    const decisionWrites: number[] = [];
     const designBuilds: BuildService = {
         async save(input) {
+            const previous = savedRequests.get(input.requestId);
+            if (previous !== undefined) return { number: previous };
             const number = ++lastNumber;
+            savedRequests.set(input.requestId, number);
             const manifest = input.manifest({ kind: 'person', accountId: 'requester' }, input.images.map((_, index) => ({
                 ...imageMetadata, blobId: `3a2eb97c-be3e-4547-bf38-86f6f006cd3${index}`,
             })));
@@ -68,6 +73,8 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
         },
         async list() { return [...retained].reverse(); },
         async putDecisions(input) {
+            decisionWrites.push(input.number);
+            if (refuseDecisionWrite) throw new PluginError({ code: 'artifact_design_build_decisions_conflict' });
             if (viewer) throw new PluginError({ code: 'artifact_view_only' });
             decisions.set(input.number, { version: input.expectedVersion + 1, decisions: input.decisions });
         },
@@ -115,7 +122,7 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
             ...(includeSource ? { source: { workFolder: '/home/person/later-checkout' } } : {}),
         });
     }
-    return Object.assign(f, { first, seedFailedLook(number: number, failedLook: DesignBuildFailedLookV1) {
+    return Object.assign(f, { first, decisionWrites, seedFailedLook(number: number, failedLook: DesignBuildFailedLookV1) {
         decisions.set(number, { version: 1, decisions: { v: 1, decisions: {}, failedLook } });
     } });
 }
@@ -763,6 +770,111 @@ it('retains a failed look on the newest Built without appending a comparison', a
             .resolves.toMatchObject({ failedLook: { ...failedLook, kind: 'failedLook', sessionId: session.sessionId, at: expect.any(Number) } });
         await expect(f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 3 }))
             .rejects.toMatchObject({ code: 'artifact_design_build_not_found' });
+    } finally { await f.dispose(); }
+});
+
+const failedMobile = { id: mobile.id, frameId: mobile.frameId, viewportId: mobile.viewportId, modeId: mobile.modeId,
+    reference: mobile.reference, missing: { built: 'HTTP 404' } };
+const partialLook = { title: 'The mobile view did not open', reason: 'The route returned 404', viewIds: [mobile.id] };
+
+it('reopens a partial Built and retries only its failed view on that Built', async () => {
+    const f = await fixture({ saveSecond: false });
+    try {
+        const partial = { ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3d',
+            observations: [{ ...siblingMark, next: 'repair' as const }], failedLook: partialLook, views: [desktop, failedMobile] };
+        await expect.soft(f.invoke(DESIGN_ACTION_IDS.builtSave, partial)).resolves.toEqual({ number: 2, failedLook: partialLook });
+        await expect.soft(f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 2 })).resolves.toMatchObject({
+            failedLook: { ...partialLook, targets: { views: [{
+                id: mobile.id, frameId: mobile.frameId, viewportId: mobile.viewportId, modeId: mobile.modeId,
+            }] } },
+        });
+        const watchers = new Map<string, () => void>();
+        const { page, signal } = buildPage(f, {
+            read: async () => ({ working: false }),
+            watch: (id, changed) => { watchers.set(id, changed); },
+        });
+        const open = async (number: number) => {
+            await page.refresh();
+            return page.controls()!.open(number, signal);
+        };
+        const opened = await open(2);
+        expect.soft(opened.observations).toMatchObject([{ id: siblingMark.id, state: 'open' }]);
+        expect(opened.pairs).toMatchObject([
+            { id: desktop.id, built: { width: image.width } },
+            { id: mobile.id, missing: { built: 'HTTP 404' } },
+        ]);
+        expect.soft(page.controls()!.missed).toMatchObject({ title: partialLook.title, reason: partialLook.reason });
+        const retry = async (attempt: number) => {
+            await page.controls()!.onTryAgain!();
+            const sent = f.sends[attempt]!.input;
+            expect(sent.text).toContain('- mobile:');
+            expect(sent.text).not.toContain('- desktop:');
+            const [resolved] = (await f.resolveAttachment(sent.attachments![0]!)).attachments;
+            expect(resolved?.status).toBe('ready');
+            expect(resolved?.status === 'ready' && JSON.parse(resolved.context!)).toMatchObject({
+                savedBuild: { viewId: mobile.id, targets: { views: [{ id: mobile.id }] } },
+            });
+            watchers.get(session.sessionId)!();
+            await vi.waitFor(() => expect(page.controls()!.working).toBeUndefined());
+        };
+        await retry(0);
+
+        const { failedLook: _failedLook, ...next } = partial;
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...next, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3e', views: [desktop],
+        });
+        await open(3);
+        expect(page.controls()!.missed).toBeUndefined();
+        expect(page.controls()!.onTryAgain).toBeUndefined();
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 2, projection: 'failedLook' }))
+            .resolves.toMatchObject({ failedLook: partialLook });
+
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...next, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3f', observations: [], views: [mobile],
+        });
+        await open(4);
+        expect(page.controls()!.missed).toBeUndefined();
+        expect(page.controls()!.onTryAgain).toBeUndefined();
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...next, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd40', views: [desktop],
+        });
+        await open(5);
+        expect(page.controls()!.missed).toBeUndefined();
+    } finally { await f.dispose(); }
+});
+
+it('lets the open partial Built retry at the same address after the Agent repeats its save', async () => {
+    const f = await fixture({ saveSecond: false });
+    const clock = vi.spyOn(Date, 'now');
+    try {
+        const input = { ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3d',
+            observations: [], failedLook: partialLook, views: [desktop, failedMobile] };
+        const now = Date.now();
+        clock.mockReturnValue(now);
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, input);
+        const { page, signal } = buildPage(f);
+        await page.refresh();
+        await page.controls()!.open(2, signal);
+        const retry = page.controls()!.onTryAgain!;
+        clock.mockReturnValue(now + 100);
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, input)).resolves.toEqual({ number: 2, failedLook: partialLook });
+        await expect.soft(retry()).resolves.toBeUndefined();
+        expect.soft(f.decisionWrites).toEqual([2]);
+        expect(f.sends).toHaveLength(1);
+    } finally { clock.mockRestore(); await f.dispose(); }
+});
+
+it('returns the saved number when keeping the partial look fails', async () => {
+    const f = await fixture({ saveSecond: false, refuseDecisionWrite: true });
+    try {
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3d',
+            observations: [], failedLook: partialLook, views: [desktop, failedMobile],
+        })).resolves.toEqual({ number: 2 });
+        const opened = await f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 2 });
+        expect(opened).toMatchObject({ manifest: { views: [{ id: desktop.id, built: imageMetadata }, { id: mobile.id }] } });
+        expect(opened).not.toHaveProperty('failedLook');
+        expect(f.decisionWrites).toEqual([2]);
     } finally { await f.dispose(); }
 });
 

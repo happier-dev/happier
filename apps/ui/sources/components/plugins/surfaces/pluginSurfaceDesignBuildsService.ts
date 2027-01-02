@@ -5,7 +5,10 @@ import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Answ
 import { ArtifactDesignBuildAdmissionResultV1AnswerSchema, ArtifactDesignBuildAudienceWidenedV1Schema,
     ArtifactDesignBuildUploadV1Schema, type ReviewedArtifactDesignBuildAudienceV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { resolveWorkspacePathBasenameV1, resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1, type BinaryUploadSegmentV1 } from '@happier-dev/transfers';
@@ -40,6 +43,7 @@ import { renderLocallyMountedDesign } from './mountedRenderReceiver';
 type AudienceApproval = ReturnType<typeof ReviewedArtifactDesignBuildAudienceV1Schema.parse>;
 type DesignBuilds = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
 type DesignAddress = Parameters<DesignBuilds['read']>[0];
+type DesignBuildSave = NonNullable<DesignBuilds['save']>;
 
 const unavailable = () => new PluginError({ code: 'artifact_content_unavailable' });
 
@@ -48,6 +52,40 @@ function referenceUnavailable(error: unknown) {
     const refusal = isPluginError(error) ? error : undefined;
     return new PluginError({ code, details: { reason: refusal?.code ?? code },
         effectAttempted: false, failureCause: refusal?.data.failureCause });
+}
+
+function referenceComputerOffline(reason: unknown) {
+    return isMachineRequestReachabilityFailureV1({ code: reason }) || reason === MACHINE_RPC_UNREACHABLE_ERROR_CODE;
+}
+
+export function designBuildReferenceFailureCopy(reason: unknown) {
+    if (referenceComputerOffline(reason)) return t('artifacts.browser.designBuild.designComputerOffline');
+    if (reason === 'access-denied') return t('projects.deployments.overviewStatus.computerNotShared', { machine: null });
+    if (reason === 'source_unavailable' || reason === 'access_denied') return t('artifacts.browser.designBuild.designRepositoryUnavailable');
+    return t('artifacts.browser.designBuild.designNotDrawn');
+}
+
+// These failures end the whole Save, including pictures that were already drawn.
+function stopsBuildSave(error: PluginError) {
+    const cause = error.data.failureCause;
+    if (cause?.httpStatus === 401 || cause?.httpStatus === 403
+        || (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === RESTRICTED_MACHINE_REASON)) return true;
+    switch (error.code) {
+        case 'access-denied':
+        case 'access_denied':
+        case 'source_access_denied':
+        case RPC_ERROR_CODES.FORBIDDEN:
+        case 'credential_scope_denied':
+        case 'action_forbidden':
+        case 'invalid_token':
+        case 'cancelled':
+        case 'aborted':
+        case 'action_account_scope_changed':
+        case PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE:
+            return true;
+        default:
+            return false;
+    }
 }
 
 async function readBuildResponse(response: Response): Promise<unknown> {
@@ -205,12 +243,14 @@ export function createPluginSurfaceDesignBuildsService(
             return ArtifactDesignBuildNumberResultV1Schema.parse(await readBuildResponse(response));
         } finally { await upload.dispose(); }
     };
-    const save: NonNullable<DesignBuilds['save']> = ({
-        design, requestId, sessionId, images, manifest, renderReferences = [], sizeNames = [],
+    const save: DesignBuildSave = ({
+        design, requestId, sessionId, images, manifest, renderReferences = [], hasCompletePair, sizeNames = [],
     }) => withAccount(design, async account => {
         if (sessionId !== admittedSaveSessionId) throw unavailable();
         const admission = await readAdmission(account, design.artifactId, { requestId, sessionId }, signal);
-        if ('savedBuildNumber' in admission && admission.savedBuildNumber !== undefined) return { number: admission.savedBuildNumber };
+        if ('savedBuildNumber' in admission && admission.savedBuildNumber !== undefined) {
+            return { number: admission.savedBuildNumber, alreadySaved: true };
+        }
         const parent = await readUploadParent(account, design.artifactId);
         const render = renderReferences.length ? await import('@happier-dev/plugins-design/render-actions') : undefined;
         const screenshots = renderReferences.map(reference => {
@@ -219,10 +259,10 @@ export function createPluginSurfaceDesignBuildsService(
                 const target = render?.DesignRepoRenderTargetSchema.safeParse(input);
                 return { reference, input, repo: target?.success ? target.data.ref : undefined };
             } catch (error) {
-                throw referenceUnavailable(error);
+                return { reference, error };
             }
         });
-        const repo = screenshots[0]?.repo;
+        const repo = screenshots.find(screenshot => screenshot.repo)?.repo;
         const state = getStorage().getState();
         const sessionMachine = repo && readSessionTargetOwnerMetadataFromState(state, { ...scope, sessionId })?.machineId;
         let repositoryMessage: string | undefined;
@@ -279,8 +319,14 @@ export function createPluginSurfaceDesignBuildsService(
         }
         signal.throwIfAborted();
         const originals: BuildUpload['images'][number][] = await Promise.all(images.map(image => readBuildImage(image, sessionId, scope, signal)));
-        for (const { reference, input } of screenshots) {
+        const referenceFailures: NonNullable<Awaited<ReturnType<DesignBuildSave>>['referenceFailures']>[number][] = [];
+        let firstFailure: PluginError | undefined;
+        for (const screenshot of screenshots) {
+            const { reference } = screenshot;
+            signal.throwIfAborted();
             try {
+                if ('error' in screenshot) throw screenshot.error;
+                const { input } = screenshot;
                 const local = await render?.captureMountedDesignScreenshot(input, {
                     requesterAccountId: scope.accountId, signal, reverse: request => renderLocallyMountedDesign(request, signal),
                 });
@@ -304,15 +350,25 @@ export function createPluginSurfaceDesignBuildsService(
                             throw new PluginError({ code: 'access-denied' });
                         }
                     }
-                    throw new PluginError({ code: code === 'unavailable' ? outcome.reason : code });
+                    const reason = code === 'unavailable' ? outcome.reason : code;
+                    throw new PluginError({ code: reason, failureCause });
                 }
-                originals.splice(reference.index, 0, reference.openScreenshot(outcome.result));
+                originals.splice(reference.index - referenceFailures.length, 0, reference.openScreenshot(outcome.result));
             } catch (error) {
                 signal.throwIfAborted();
-                throw referenceUnavailable(error);
+                const failure = referenceUnavailable(error);
+                if (!isPluginError(error) || !account.accountLifetime.isCurrent() || stopsBuildSave(error)) throw failure;
+                firstFailure ??= failure;
+                referenceFailures.push({ index: reference.index, title: t('artifacts.browser.designBuild.notLookedAt'),
+                    reason: designBuildReferenceFailureCopy(error.code) });
             }
         }
-        return uploadBuild(account, { design, requestId, sessionId, images: originals, manifest, audienceApproval }, parent);
+        signal.throwIfAborted();
+        if (firstFailure && referenceFailures.length === screenshots.length && !hasCompletePair) throw firstFailure;
+        const saved = await uploadBuild(account, { design, requestId, sessionId, images: originals, audienceApproval,
+            manifest: (author, pictures) => manifest(author, pictures, referenceFailures),
+        }, parent);
+        return referenceFailures.length ? { ...saved, referenceFailures } : saved;
     });
     return {
         ...(admittedSaveSessionId ? {

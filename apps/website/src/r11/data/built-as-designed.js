@@ -82,7 +82,7 @@ export default {
       ...scene(dusk, [
         ['A question in the way', '“Allow notifications?” covers half the screen. The agent leaves the answer to you and names what was behind it.'],
         ['It says what would help', 'Which screen it couldn’t open, and what you can do: start the app, connect the computer, or add a picture yourself.'],
-        ['Nothing gets lost', 'A look that didn’t work is no version. The last good pair stays, and Try again is right there.'],
+        ['Nothing gets lost', 'A look that didn’t work is no version. The last good pair stays, and Try again is right there. If only one size failed, the others are saved, and the card in the chat names the missing one and says why.'],
         ['Secrets stay out', 'If a page shows a protected field with something in it, no picture is kept.'],
       ]),
     },

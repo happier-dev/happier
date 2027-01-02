@@ -208,7 +208,7 @@ it('says what is being repaired while its Session works on the newest build, and
     changed();
     await vi.waitFor(() => expect(source.controls()!.working).toBeUndefined());
     expect(source.controls()!.open).not.toBe(before);
-    expect(source.controls()!.missed).toEqual({ title: 'The app didn’t start', reason: 'An address is missing.' });
+    expect(source.controls()!.missed).toMatchObject({ title: 'The app didn’t start', reason: 'An address is missing.' });
     expect((await source.controls()!.open(3, stop.signal)).observations[0]).toMatchObject({ id: 'one', state: 'repaired' });
 });
 

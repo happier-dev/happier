@@ -26,7 +26,7 @@ async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     onTestFinished(() => act(async () => root.unmount()));
-    const render = (built: DesignBuiltControls, chrome: DesignCanvasEditorProps['chrome'] = options.chrome ?? 'studio') => act(async () => root.render(<DesignCanvasEditor work={work} title="Pricing" exportRevision={5} built={built} {...options} chrome={chrome} onEdit={() => {}} />));
+    const render = (built: DesignBuiltControls, chrome: DesignCanvasEditorProps['chrome'] = options.chrome ?? 'studio') => act(async () => root.render(<DesignCanvasEditor work={work} title="Pricing" exportRevision={5} built={built} {...options} chrome={chrome} readCode={async () => ''} onEdit={() => {}} />));
     await render(controls);
     const button = (name: string) => [...container.querySelectorAll<HTMLElement>('button,[role=button],[role=menuitem],[role=menuitemradio]')]
         .find((item) => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name || item.querySelector('b')?.textContent === name);
@@ -291,7 +291,7 @@ it.each(['More', 'Pricing: rename or link to a Project'])('shows the design with
 });
 
 it('keeps More in its place on a phone while its sheet is open, and closes the sheet with it', async () => {
-    const page = await open({}, { chrome: 'touch', share: [{ id: 'link', label: 'Share', onSelect() {} }] });
+    const page = await open({}, { chrome: 'touch', share: [{ id: 'link', label: 'Share', description: 'Get a link', icon: 'link', onSelect() {} }] });
     const corner = () => page.container.querySelector('.dce-ttop > button:last-child')?.getAttribute('aria-label');
     const sheet = () => page.container.querySelector('[role=dialog][aria-label="More"]');
     expect(corner()).toBe('More');
@@ -345,6 +345,16 @@ it('offers no drawing on a person’s own picture, nor while the last look faile
     expect((await open({ prepareSay }, { initialBuilt: 3 })).button('Draw on it')).toBeDefined();
     expect((await open({ prepareSay, open: async () => ({ pairs: [own], observations: [] }) }, { initialBuilt: 3 })).button('Draw on it')).toBeUndefined();
     expect((await open({ prepareSay, missed: { title: 'The app didn’t start', reason: 'It stopped.' } }, { initialBuilt: 3 })).button('Draw on it')).toBeUndefined();
+});
+
+it('allows drawing and keeps Repair on a good view beside a failed one', async () => {
+    const missed = { title: 'The app didn’t start', reason: 'It stopped.', appliesTo: (id: string) => id === 'phone' };
+    const prepareSay = vi.fn(() => async () => {});
+    const page = await open({ prepareSay, missed, onRepair: async () => {} }, { initialBuilt: 3 });
+    expect(page.button('Repair')).toBeDefined();
+    expect(page.button('Draw on it')).toBeDefined();
+    await page.press('Phone');
+    expect(page.button('Draw on it')).toBeUndefined();
 });
 
 it('keeps the place of a comment on the design', async () => {

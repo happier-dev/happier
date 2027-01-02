@@ -4,18 +4,16 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
-import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpc/errors';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { HappierPictureComparison, HappierPressable, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/presentation';
 import { designBuiltPairPicture, type DesignBuiltPairPicture } from '@happier-dev/plugins-design/build-pair';
-import { DesignBuildSaveResultV1Schema, loadDesignBuildPairModel, type DesignBuildActionResultReference as Reference, type DesignBuildPairModel } from '@happier-dev/plugins-design/build-result';
+import { DesignBuildSaveResultV1Schema, designBuildResultPairNumber, hasDesignBuildPicturePair, loadDesignBuildPairModel, type DesignBuildActionResultReference as Reference, type DesignBuildPairModel } from '@happier-dev/plugins-design/build-result';
 import { z } from 'zod';
 
 import { ArtifactPicturePreview } from '@/components/artifacts/ArtifactCardPreview';
 import { createPluginSurfaceActionFailureError, type PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/actionFailure';
-import { readDesignBuildSaveAdmission } from '@/components/plugins/surfaces/pluginSurfaceDesignBuildsService';
+import { designBuildReferenceFailureCopy, readDesignBuildSaveAdmission } from '@/components/plugins/surfaces/pluginSurfaceDesignBuildsService';
 import { runDesignPreviewAction } from '@/components/sharing/documents/runDesignPreviewAction';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -30,6 +28,7 @@ import { useArtifact } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import { readDesignBuildActionResultReference, type WaitingDesignBuildSave } from './designBuildActionResultModel';
 import { useDesignStudioOpener } from './useDesignStudioOpener';
@@ -76,12 +75,7 @@ function buildSaveFailureCopy({ code, details }: Extract<PluginSurfaceActionDisp
     if (code === 'artifact_design_build_reference_elsewhere') return t('artifacts.browser.designBuild.designElsewhere');
     if (code === 'artifact_design_build_reference_unavailable') {
         const reason = isJsonObject(details) ? details.reason : undefined;
-        if (isMachineRequestReachabilityFailureV1({ code: reason }) || reason === MACHINE_RPC_UNREACHABLE_ERROR_CODE) {
-            return t('artifacts.browser.designBuild.designComputerOffline');
-        }
-        if (reason === 'access-denied') return t('projects.deployments.overviewStatus.computerNotShared', { machine: null });
-        if (reason === 'source_unavailable' || reason === 'access_denied') return t('artifacts.browser.designBuild.designRepositoryUnavailable');
-        return t('artifacts.browser.designBuild.designNotDrawn');
+        return designBuildReferenceFailureCopy(reason);
     }
     return t('artifacts.browser.designBuild.saveFailed');
 }
@@ -89,25 +83,28 @@ function buildSaveFailureCopy({ code, details }: Extract<PluginSurfaceActionDisp
 function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
     binding: ServerCredentialAccountScopeBinding; input: WaitingDesignBuildSave['input']; contentDemand: boolean;
 }>) {
-    const [access, setAccess] = React.useState<{ number?: number } | { code: string }>();
+    const [access, setAccess] = React.useState<{ saved?: Reference } | { code: string }>();
     const [failure, setFailure] = React.useState<string>();
     const press = React.useRef<AbortController | null>(null);
     const [saving, setSaving] = React.useState(false);
     const design = input.designArtifactRef;
     const { artifactId } = design;
     const { sessionId, requestId } = input;
+    const readSavedNumber = React.useCallback(async (signal: AbortSignal) => {
+        const result = await readDesignBuildSaveAdmission(binding.scope, artifactId, { sessionId, requestId }, signal, { waitForAccountReadiness: true });
+        return 'savedBuildNumber' in result ? result.savedBuildNumber : undefined;
+    }, [artifactId, binding, requestId, sessionId]);
     React.useEffect(() => {
         if (!contentDemand || access) return;
         const reading = new AbortController();
         const current = () => !reading.signal.aborted && binding.isCurrent();
-        void readDesignBuildSaveAdmission(binding.scope, artifactId, { sessionId, requestId }, reading.signal,
-            { waitForAccountReadiness: true }).then(result => {
-            if (current()) setAccess({ number: 'savedBuildNumber' in result ? result.savedBuildNumber : undefined });
+        void readSavedNumber(reading.signal).then(number => {
+            if (current()) setAccess(number === undefined ? {} : { saved: { designArtifactRef: design, number, readStoredFailedLook: true } });
         }, error => {
             if (current()) setAccess({ code: isPluginError(error) ? error.code : 'artifact_content_unavailable' });
         });
         return () => reading.abort();
-    }, [access, artifactId, binding, contentDemand, requestId, sessionId]);
+    }, [access, binding, contentDemand, design, readSavedNumber]);
     React.useEffect(() => () => press.current?.abort(), [binding]);
 
     const save = async () => {
@@ -129,8 +126,12 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
                 return;
             }
             const result = DesignBuildSaveResultV1Schema.safeParse(outcome.result);
-            if (result.success && result.data.number !== undefined) setAccess({ number: result.data.number });
-            else setFailure(t('artifacts.browser.designBuild.saveFailed'));
+            if (result.success) {
+                // If the reference had to be drawn first, only a matching receipt proves this Save kept that pair.
+                const kept = result.data.number !== undefined && (!('failedLook' in result.data) || hasDesignBuildPicturePair(input.views)
+                    || await readSavedNumber(attempt.signal) === result.data.number);
+                if (current()) setAccess({ saved: { designArtifactRef: design, ...result.data, ...(kept ? { savedPair: true } : {}) } });
+            } else setFailure(t('artifacts.browser.designBuild.saveFailed'));
         } catch {
             if (current()) setFailure(t('artifacts.browser.designBuild.saveFailed'));
         } finally {
@@ -142,7 +143,7 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
         return <SurfaceStateCard kind="unavailable" size="line" title={access.code === ARTIFACT_VIEW_ONLY_V1
             ? t('session.sharing.viewOnly') : t('common.unavailable')} />;
     }
-    if (access?.number !== undefined) return <BuildPair reference={{ designArtifactRef: design, number: access.number }} contentDemand={contentDemand} />;
+    if (access?.saved) return <BuildPair reference={access.saved} contentDemand={contentDemand} />;
     if (!input.views.some(view => view.built)) return <View style={styles.row}><View style={styles.card}><NotLookedAt design={design} /></View></View>;
     return <WaitingPair design={design} ready={access !== undefined} saving={saving} failure={failure} onSave={() => void save()} />;
 }
@@ -174,7 +175,7 @@ function WaitingPair({ design, ready, saving, failure, onSave }: Readonly<{
 
 function BuildPair({ reference, contentDemand }: Readonly<{ reference: Reference; contentDemand: boolean }>) {
     const design = reference.designArtifactRef;
-    const number = 'number' in reference ? reference.number : undefined;
+    const pairNumber = designBuildResultPairNumber(reference);
     const { binding } = useServerCredentialAccountScopeBinding(design.serverId);
     const [model, setModel] = React.useState<DesignBuildPairModel | null>(null);
     const { open, refusal } = useDesignStudioOpener(design, 'transcript.design-build.open');
@@ -188,29 +189,34 @@ function BuildPair({ reference, contentDemand }: Readonly<{ reference: Reference
         return () => reading.abort();
     }, [binding, contentDemand, model, reference]);
 
-    const pair = React.useMemo(() => model?.kind === 'ready' ? readPair(model) : null, [model]);
+    const picture = React.useMemo(() => model?.kind === 'ready' ? readPairPicture(model) : null, [model]);
     if (model?.kind === 'unavailable') return <SurfaceStateCard kind="unavailable" size="line" title={t('common.unavailable')} />;
-    if (!binding || (model && !pair)) return null;
-    const missed = pair?.kind === 'not-looked-at';
-    const picture = pair?.kind === 'pair' ? pair.picture : null;
-    const content = missed || number === undefined ? <NotLookedAt design={design} />
-        : <Pair design={design} number={number} picture={picture} binding={binding} demand={contentDemand} />;
+    if (!binding || (pairNumber !== undefined && model && !picture)) return null;
+    const failed = model?.kind === 'ready' ? model.failed : undefined;
+    const failedNames = failed ? joinList(failed.names) : '';
+    const content = pairNumber === undefined ? <NotLookedAt design={design} /> : <>
+        <Pair design={design} number={pairNumber} picture={picture} binding={binding} demand={contentDemand} />
+        {failed ? <View style={styles.save}><View style={styles.saveSays}>
+            {failedNames ? <Text variant="body" emphasis="semiBold">{failedNames}</Text> : null}
+            <Text variant="meta" style={styles.refusal}>{failed.title}</Text>
+            <Text variant="meta" style={styles.refusal}>{failed.reason}</Text>
+        </View></View> : null}
+    </>;
+    const label = pairNumber === undefined ? t('artifacts.browser.designBuild.notLookedAt') : t('artifacts.browser.designBuild.compare', { n: pairNumber });
     return <View style={styles.row}>
         {open ? <HappierPressable accessibilityRole="button" testID="transcript-design-build" style={({ hovered, pressed }) => [styles.card, hovered || pressed ? styles.cardHovered : null]}
-            accessibilityLabel={number === undefined ? t('artifacts.browser.designBuild.notLookedAt') : t('artifacts.browser.designBuild.compare', { n: number })}
-            onPress={() => open(number === undefined ? {} : { built: { number, ...(picture ? { viewId: picture.viewId } : {}) } })}>{content}</HappierPressable>
+            accessibilityLabel={failed ? [label, failedNames, failed.title, failed.reason].filter(Boolean).join('. ') : label}
+            onPress={() => open(pairNumber === undefined ? {} : { built: { number: pairNumber, ...(picture ? { viewId: picture.viewId } : {}) } })}>{content}</HappierPressable>
             : <View testID="transcript-design-build" style={styles.card}>{content}</View>}
         {refusal ? <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{refusal}</Text> : null}
     </View>;
 }
 
-function readPair({ cards, build }: Ready) {
-    if (cards.some(card => card.state === 'failed-look')) return { kind: 'not-looked-at' as const };
+function readPairPicture({ cards, build }: Ready) {
     const settled = cards.flatMap(card => card.state === 'repaired' || card.state === 'dropped'
         ? card.observation && card.current ? [{ ...card.observation, viewId: card.current.view.id }] : [] : []);
     const known = new Set(cards.flatMap(card => card.state !== 'failed-look' && card.continuedObservation ? [card.continuedObservation.id] : []));
-    const picture = build && designBuiltPairPicture(build, settled, known);
-    return picture ? { kind: 'pair' as const, picture } : null;
+    return build ? designBuiltPairPicture(build, settled, known) : null;
 }
 
 type Design = Reference['designArtifactRef'];

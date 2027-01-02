@@ -167,25 +167,27 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
     const canRender = context.services.designBuilds?.renderMissingReferences;
     const recoverReferences = canRender?.(selection.kind === 'repo' ? selection.ref.machineId : undefined) === true;
     const needsRender = (view: typeof views[number]) => recoverReferences && !view.reference && !!view.built;
-    if (!hasDesignBuildPicturePair(views) && !views.some(needsRender)) {
+    const unknownView = failedLook?.viewIds.findIndex(id => !viewIds.has(id)) ?? -1;
+    if (unknownView !== -1) invalidDesignBuildInput(`failedLook.viewIds[${unknownView}]`, 'Identify a view in views');
+    const recordFailedLook = async (number: number, failed: NonNullable<typeof failedLook>, candidates: typeof views) => {
+        const failedIds = new Set(failed.viewIds);
+        const targets = {
+            selection: projectNativeJsonValueForTransport(selection),
+            views: candidates.filter(({ id }) => !failedIds.size || failedIds.has(id))
+                .map(({ id, frameId, viewportId, modeId, state }) => ({
+                    id, frameId, viewportId, modeId, ...(state === undefined ? {} : { state }),
+                })),
+        };
+        await writeDesignBuildDecision({
+            designArtifactRef, number,
+            update: { ...failed, kind: 'failedLook', sessionId, at: Date.now(), ...(targets.views.length ? { targets } : {}) },
+        }, context);
+    };
+    const hasCompletePair = hasDesignBuildPicturePair(views);
+    if (!hasCompletePair && !views.some(needsRender)) {
         if (failedLook) {
-            const unknownView = failedLook.viewIds.findIndex(id => !viewIds.has(id));
-            if (unknownView !== -1) invalidDesignBuildInput(`failedLook.viewIds[${unknownView}]`, 'Identify a view in views');
             const number = await readNewestBuildNumber(buildHost(context), designArtifactRef);
-            if (number !== undefined) {
-                const failedIds = new Set(failedLook.viewIds);
-                const targets = {
-                    selection: projectNativeJsonValueForTransport(selection),
-                    views: views.filter(({ id }) => !failedIds.size || failedIds.has(id))
-                        .map(({ id, frameId, viewportId, modeId, state }) => ({
-                            id, frameId, viewportId, modeId, ...(state === undefined ? {} : { state }),
-                        })),
-                };
-                await writeDesignBuildDecision({
-                    designArtifactRef, number,
-                    update: { ...failedLook, kind: 'failedLook', sessionId, at: Date.now(), ...(targets.views.length ? { targets } : {}) },
-                }, context);
-            }
+            if (number !== undefined) await recordFailedLook(number, failedLook, views);
             return { ...(number === undefined ? {} : { number }), failedLook };
         }
         const renderedViews = views.filter(view => view.built);
@@ -211,10 +213,12 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
     ]);
     type RenderReference = NonNullable<Parameters<typeof save>[0]['renderReferences']>[number];
     const renderReferences: RenderReference[] = [];
+    const referenceSlots = new Map<string, number>();
     let index = 0;
     for (const view of views) {
         if (needsRender(view)) {
             const { frameId, viewportId, modeId } = view;
+            referenceSlots.set(view.id, index);
             renderReferences.push({
                 index,
                 screenshotInput(): JsonValue {
@@ -239,9 +243,11 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
         }
         index += Number(!!view.reference) + Number(!!view.built);
     }
-    return save({
+    type ReferenceFailures = Awaited<ReturnType<typeof save>>['referenceFailures'];
+    const indexFailures = (failures: ReferenceFailures) => new Map(failures?.map(failure => [failure.index, failure]));
+    const { referenceFailures, alreadySaved, ...saved } = await save({
         design: designArtifactRef, requestId, sessionId, images: picturesToSave.map(({ image }) => image),
-        ...(renderReferences.length ? { renderReferences } : {}),
+        ...(renderReferences.length ? { renderReferences, ...(hasCompletePair ? { hasCompletePair: true } : {}) } : {}),
         ...(canRender ? { sizeNames: [...new Set(views.flatMap(({ label }) => label === undefined ? [] : [label]))] } : {}),
         reusableReferences(value) {
             const prior = DesignBuildManifestV1Schema.safeParse(value);
@@ -254,24 +260,60 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
                     && view.modeId === referenceView.modeId && view.state === referenceView.state ? view.reference : undefined;
             });
         },
-        manifest(author, pictures) {
+        manifest(author, pictures, referenceFailures) {
+            const failedBySlot = indexFailures(referenceFailures);
             let at = 0;
             return DesignBuildManifestV1Schema.parse({
                 v: 1, design: designArtifactRef, author, sessionId, selection: savedSelection, ...facts,
-                views: views.map(({ reference, built, capture, wholePage, seen, measuredViewport, ...view }) => ({
-                    ...view,
-                    ...(reference || needsRender({ ...view, built, reference }) ? { reference: pictures[at++] } : {}),
-                    ...(built ? { built: {
-                        ...pictures[at++],
-                        ...(capture === undefined ? {} : { capture }),
-                        ...(wholePage === undefined ? {} : { wholePage }),
-                        ...(seen === undefined ? {} : { seen }),
-                        ...(measuredViewport === undefined ? {} : { measuredViewport }),
-                    } } : {}),
-                })),
+                views: views.map(({ reference, built, capture, wholePage, seen, measuredViewport, ...view }) => {
+                    const slot = referenceSlots.get(view.id);
+                    const failure = slot === undefined ? undefined : failedBySlot.get(slot);
+                    const hasReference = reference || (slot !== undefined && !failure);
+                    return {
+                        ...view,
+                        ...(hasReference ? { reference: pictures[at++] } : {}),
+                        ...(built ? { built: {
+                            ...pictures[at++],
+                            ...(capture === undefined ? {} : { capture }),
+                            ...(wholePage === undefined ? {} : { wholePage }),
+                            ...(seen === undefined ? {} : { seen }),
+                            ...(measuredViewport === undefined ? {} : { measuredViewport }),
+                        } } : {}),
+                        ...(failure ? { missing: { ...view.missing, reference: failure.reason } } : {}),
+                    };
+                }),
             });
         },
     });
+    if (alreadySaved) {
+        const { failedLook } = await readDesignBuild({ designArtifactRef, number: saved.number, projection: 'failedLook' }, context);
+        return failedLook ? { ...saved, failedLook: { title: failedLook.title, reason: failedLook.reason, viewIds: failedLook.viewIds } } : saved;
+    }
+    if (!failedLook && !referenceFailures?.length) return saved;
+    const failedBySlot = indexFailures(referenceFailures);
+    const failedIds = new Set(failedLook?.viewIds);
+    const reasons = new Set<string>();
+    const failedViews = views.filter(view => {
+        const slot = referenceSlots.get(view.id);
+        const failure = slot === undefined ? undefined : failedBySlot.get(slot);
+        if (failure) {
+            reasons.add(failure.reason);
+            return true;
+        }
+        if (!failedLook || (failedIds.size && !failedIds.has(view.id)) || (view.built && (view.reference || slot !== undefined))) return false;
+        reasons.add(failedLook.reason);
+        return true;
+    });
+    const title = referenceFailures?.[0]?.title ?? failedLook?.title;
+    if (!failedViews.length || title === undefined) return saved;
+    const failure = { title, reason: [...reasons].join(' '), viewIds: failedViews.map(({ id }) => id) };
+    try {
+        await recordFailedLook(saved.number, failure, failedViews);
+        return { ...saved, failedLook: failure };
+    } catch {
+        // Built is already saved. Return only the result that was kept.
+        return saved;
+    }
 }
 
 async function listDesignBuilds(

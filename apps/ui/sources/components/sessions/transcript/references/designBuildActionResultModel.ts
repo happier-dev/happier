@@ -1,7 +1,7 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { DESIGN_BUILD_SAVE_REQUIRES_PERSON, DesignBuildAddressV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema,
-    type DesignBuildActionResultReference } from '@happier-dev/plugins-design/build-result';
+    hasDesignBuildPicturePair, type DesignBuildActionResultReference } from '@happier-dev/plugins-design/build-result';
 import { readContributedActionCall } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -41,7 +41,13 @@ export function readDesignBuildActionResultReference(tool: ToolCall): DesignBuil
         if (tool.state === 'error') continue;
         const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
         const result = DesignBuildSaveResultV1Schema.safeParse(output);
-        if (result.success) return { ...address.data, ...result.data };
+        if (!result.success) continue;
+        if ('failedLook' in result.data && result.data.number !== undefined) {
+            // The Agent's computer keeps only pairs it was handed; with none, the number is an older Build's.
+            const save = DesignBuildSaveInputV1Schema.safeParse(input);
+            if (save.success && hasDesignBuildPicturePair(save.data.views)) return { ...address.data, ...result.data, savedPair: true };
+        }
+        return { ...address.data, ...result.data };
     }
     return null;
 }

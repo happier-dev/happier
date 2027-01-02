@@ -18,6 +18,7 @@ export type ArtifactDesignBuildImageSource = SessionImageMediaReferenceV1 &
     Readonly<{ file: NonNullable<SessionImageMediaReferenceV1['file']> }>;
 export type ArtifactDesignBuildImage = ArtifactBlobReferenceV1 & Readonly<{ width: number; height: number }>;
 export type ArtifactDesignBuildPickedImage = Readonly<{ bytes: Uint8Array; width: number; height: number; mime: string }>;
+export type ArtifactDesignBuildReferenceFailure = Readonly<{ index: number; title: string; reason: string }>;
 export type OpenedArtifactDesignBuild = Readonly<{
     number: number;
     createdAt: number;
@@ -49,10 +50,18 @@ export type ArtifactDesignBuildsService = Readonly<{
             screenshotInput: () => JsonValue;
             openScreenshot(result: unknown): ArtifactDesignBuildPickedImage;
         }>[];
+        /** A complete pair already in the Session images, before drawing any references. */
+        hasCompletePair?: true;
         sizeNames?: readonly string[];
         reusableReferences?: (manifest: unknown) => readonly (ArtifactDesignBuildImage | undefined)[];
-        manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[]) => JsonValue;
-    }>): Promise<Readonly<{ number: number }>>;
+        manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[],
+            referenceFailures?: readonly ArtifactDesignBuildReferenceFailure[]) => JsonValue;
+    }>): Promise<Readonly<{
+        number: number;
+        /** The admission found an existing Build for this Save. No pictures were saved in this call. */
+        alreadySaved?: true;
+        referenceFailures?: readonly ArtifactDesignBuildReferenceFailure[];
+    }>>;
     savePicked?(input: Readonly<{
         design: ArtifactDesignBuildAddress;
         requestId: string;

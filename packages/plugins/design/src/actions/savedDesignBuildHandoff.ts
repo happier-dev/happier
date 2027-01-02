@@ -63,10 +63,14 @@ export function savedDesignBuildProjection(request: SavedDesignBuildRequest) {
     return request.intent === 'try_again' && request.failedLookAt !== undefined ? 'failedLook' : 'manifest';
 }
 
+export function failedLookAppliesToView(failedLook: Pick<DesignBuildFailedLookV1, 'targets' | 'viewIds'>, viewId: string): boolean {
+    if (failedLook.targets) return failedLook.targets.views.some(({ id }) => id === viewId);
+    return failedLook.viewIds.length === 0 || failedLook.viewIds.includes(viewId);
+}
+
 export function failedLookViewIds(failedLook: DesignBuildFailedLookV1, views: readonly { id: string }[]) {
     if (failedLook.targets) return failedLook.targets.views.map(({ id }) => id);
-    const failed = new Set(failedLook.viewIds);
-    return views.filter(({ id }) => !failed.size || failed.has(id)).map(({ id }) => id);
+    return views.filter(({ id }) => failedLookAppliesToView(failedLook, id)).map(({ id }) => id);
 }
 
 export function readSavedDesignBuildRetry(request: SavedDesignBuildRequest, manifest: DesignBuildManifestV1, failedLook?: DesignBuildFailedLookV1) {

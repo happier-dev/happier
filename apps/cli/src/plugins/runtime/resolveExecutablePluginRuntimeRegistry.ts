@@ -6096,7 +6096,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 (await (bound ??= bindDesignBuildArtifactStore(context, invocation, hostScope))).run(invoke);
             return {
                 save: async input => {
-                    if (hostScope?.savedBuildNumber !== undefined) return { number: hostScope.savedBuildNumber };
+                    if (hostScope?.savedBuildNumber !== undefined) return { number: hostScope.savedBuildNumber, alreadySaved: true as const };
                     return run(service => service.save(input));
                 },
                 newestNumber: design => run(service => service.newestNumber(design)),

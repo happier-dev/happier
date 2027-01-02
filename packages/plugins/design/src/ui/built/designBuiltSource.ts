@@ -4,14 +4,14 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
 import { z } from 'zod';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { failedLookViewIds } from '../../actions/savedDesignBuildHandoff.js';
+import { failedLookAppliesToView, failedLookViewIds } from '../../actions/savedDesignBuildHandoff.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { readBuildRepairState, retryDesignBuildDecisionConflict, savedDesignBuildOrigin } from '../../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
 import type { SavedDesignBuildRequest } from './savedDesignBuildHandoff.js';
-import { designBuiltScreen, designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
+import { designBuiltScreen, designBuiltTop, designBuiltViewName, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
 
 const ListedSchema = z.object({ builds: z.array(z.object({
     number: z.number(), createdAt: z.number(), bytes: z.number(),
@@ -366,7 +366,8 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 ...(repair ? { repair } : {}),
                 ...(onOpen ? { onOpen: () => onOpen(asked) } : {}),
             } }
-                : failedLook ? { missed: { title: failedLook.title, reason: failedLook.reason } } : {}),
+                : failedLook ? { missed: { title: failedLook.title, reason: failedLook.reason,
+                    appliesTo: (viewId: string) => failedLookAppliesToView(failedLook, viewId) } } : {}),
         };
         if (!signal.aborted) input.onChange();
     }
@@ -437,18 +438,18 @@ const repairSessions = (build: SavedDesignBuild) => {
 
 function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly DesignBuiltThread[],
     working: (sessionId: string) => boolean | undefined = () => undefined): DesignBuiltOpened {
-    const { failedLook } = build;
+    const failedLookFor = (viewId: string | undefined) =>
+        viewId !== undefined && build.failedLook && failedLookAppliesToView(build.failedLook, viewId) ? build.failedLook : undefined;
     const origin = savedDesignBuildOrigin(build);
     const titles = new Set(build.views.map(({ frameId }) => frameId));
     return {
         pairs: build.views.map((view): DesignBuiltPair => {
             const screen = designBuiltScreen(view);
-            const size = `${screen.width}`;
             const { built } = view;
             const kind = built?.capture?.kind;
             return {
                 id: view.id, frameId: view.frameId, viewportId: view.viewportId, modeId: view.modeId,
-                label: view.label ?? (titles.size > 1 && view.frameTitle ? `${view.frameTitle}, ${size}` : size),
+                label: designBuiltViewName(view, titles.size > 1),
                 screen,
                 ...(view.reference ? { design: { width: view.reference.width, height: view.reference.height } } : {}),
                 ...(built ? { built: {
@@ -470,13 +471,14 @@ function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly Des
                 return {
                     id, viewId, text, ...(rightSince === undefined ? {} : { rightSince }),
                     state: decided?.state === 'accepted' ? 'fine' : readBuildRepairState({
-                        rightSince, repairs, announcedBy: next === 'repair' ? origin : undefined, failedLook, working,
+                        rightSince, repairs, announcedBy: next === 'repair' ? origin : undefined, failedLook: failedLookFor(viewId), working,
                     }), ...(reason ? { reason } : {}), ...where,
                     ...(decided?.state === 'to_confirm' ? { fineBefore: { number: decided.fromBuild, ...(decided.note ? { note: decided.note } : {}) } } : {}),
                 };
             }).concat((build.repairs ?? []).flatMap(({ at, sessionId, drawing, rightSinceBuild }): DesignBuiltObservation[] => drawing ? [{
                 id: `drawing-${at}`, viewId: drawing.viewId ?? build.views[0]!.id, text: drawing.words, place: drawing.place, drawing: drawing.strokes.map(linePoints),
-                state: readBuildRepairState({ rightSince: rightSinceBuild, repairs: [{ sessionId, at }], failedLook, working }), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
+                state: readBuildRepairState({ rightSince: rightSinceBuild, repairs: [{ sessionId, at }],
+                    failedLook: failedLookFor(drawing.viewId ?? build.views[0]?.id), working }), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
             }] : [])),
         ...(build.decisionsIncomplete || build.rightSinceIncomplete ? { answersMissing: true as const } : {}),
         ...(threads?.length ? { comments: threads.map(({ id, viewId, strokes, text, mine, cleared, canClear }) => ({

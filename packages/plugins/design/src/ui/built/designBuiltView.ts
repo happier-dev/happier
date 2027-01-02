@@ -34,6 +34,15 @@ export function designBuiltScreen({ reference, built }: Readonly<{
     return { width, height };
 }
 
+/** What a view is called, down to its saved viewport when neither picture was taken. */
+export function designBuiltViewName(view: Parameters<typeof designBuiltScreen>[0] & Readonly<{ label?: string; frameTitle?: string; viewportId: string }>,
+    severalFrames: boolean): string {
+    if (view.label?.trim()) return view.label;
+    const width = view.reference || view.built ? `${designBuiltScreen(view).width}` : undefined;
+    const parts = [severalFrames || !width ? view.frameTitle : undefined, width].filter(Boolean);
+    return parts.length ? parts.join(', ') : view.viewportId;
+}
+
 /** One screen at one size: the design it was given and the picture of the work. */
 export type DesignBuiltPair = Readonly<{
     id: string;
@@ -115,7 +124,7 @@ export type DesignBuiltControls = Readonly<{
         onOpen?: () => void;
     }>;
     /** A look that didn't work, after the newest version. */
-    missed?: Readonly<{ title: string; reason: string }>;
+    missed?: Readonly<{ title: string; reason: string; appliesTo?(viewId: string): boolean }>;
     /** This person may not edit the design, so the page says who decides. */
     onlyLook?: true;
     onBuild?: () => Promise<void>;

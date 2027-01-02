@@ -77,3 +77,64 @@ it.each([
 ])('keeps the card unavailable when read %i reports %s', async (number, code) => {
     await expect(openAfterReadFailure(number, code)).resolves.toEqual({ kind: 'unavailable' });
 });
+
+it.each([
+    { targets: ['phone', 'reference-only', 'built-only', 'unnamed'], names: ['Design only', 'Built only', 'narrow'] },
+    { targets: ['phone'], names: [] },
+])('reopens a numbered Build with its legacy warning for $targets', async ({ targets, names }) => {
+    const warning = { kind: 'failedLook', at: 1, sessionId: 'save-session', title: 'Some sizes did not open', reason: 'Simulator unavailable',
+        viewIds: targets } as const;
+    const manifest = {
+        v: 1, design, author: { kind: 'agent', accountId: 'viewer' },
+        selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+        views: [phone,
+            { ...phone, id: 'reference-only', label: 'Design only', built: undefined },
+            { ...phone, id: 'built-only', label: 'Built only', reference: undefined },
+            { ...phone, id: 'unnamed', label: undefined, reference: undefined, built: undefined },
+            { ...phone, id: 'unaffected', label: 'Other size', reference: undefined, built: undefined }],
+    } satisfies DesignBuildManifestV1;
+    const reads: [number, string][] = [];
+    const card = await loadDesignBuildPairModel({ designArtifactRef: design, number: 2, readStoredFailedLook: true }, {
+        async readBuild({ number, projection }) {
+            reads.push([number, projection]);
+            return { number, manifest, ...(projection === 'failedLook' ? { failedLook: warning } : {}) };
+        },
+        canOpenDesign: async () => true,
+    });
+    expect(card).toMatchObject({ kind: 'ready', failed: { names, title: warning.title, reason: warning.reason } });
+    expect(reads).toEqual([[2, 'failedLook'], [1, 'manifest']]);
+});
+
+it('keeps a saved pair apart from a failed attempt on an older Build', async () => {
+    const reason = 'The simulator did not start';
+    const missing = { reference: 'Not captured', built: 'Simulator unavailable' };
+    const manifest = {
+        v: 1, design, author: { kind: 'agent', accountId: 'viewer' },
+        selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+        views: [phone,
+            { ...phone, id: 'tablet', label: 'Tablet landscape', reference: undefined, built: undefined, missing },
+            { ...phone, id: 'watch', frameId: 'watch', frameTitle: 'Watch checkout', reference: undefined, built: undefined, missing },
+            { ...phone, id: 'wide', built: undefined, reference: { ...picture, width: 1440 }, missing },
+            { ...phone, id: 'built-only', label: 'Built only', reference: undefined },
+            { ...phone, id: 'unnamed', viewportId: 'narrow', reference: undefined, built: undefined, missing }],
+    } satisfies DesignBuildManifestV1;
+    const load = (viewIds: string[], savedPair?: true, targets?: { selection: typeof manifest.selection; views: { id: string; frameId: string; viewportId: string; modeId: string }[] }) => loadDesignBuildPairModel(
+        { designArtifactRef: design, number: 1, failedLook: { title: 'Some sizes did not open', reason, viewIds, ...(targets ? { targets } : {}) }, ...(savedPair ? { savedPair } : {}) }, {
+            readBuild: async ({ number }) => ({ number, manifest }),
+            canOpenDesign: async () => true,
+        });
+    expect.soft(await load(['tablet', 'watch', 'wide', 'unnamed'], true)).toMatchObject({
+        cards: [{ state: 'first', current: { number: 1, view: { id: 'phone' } } }],
+        // The Built page names them the same way; the look's own title says what went wrong.
+        failed: { names: ['Tablet landscape', 'Watch checkout', '1440', 'narrow'], title: 'Some sizes did not open', reason },
+    });
+    // A stored target is the selected size. Legacy decisions omit targets and use their view IDs.
+    const targets = { selection: manifest.selection, views: [{ id: 'watch', frameId: 'watch', viewportId: phone.viewportId, modeId: phone.modeId }] };
+    expect.soft(await load(['tablet'], true, targets)).toMatchObject({ failed: { names: ['Watch checkout'] } });
+    expect.soft(await load(['tablet'], true)).toMatchObject({ failed: { names: ['Tablet landscape'] } });
+    // Complete pairs stay out of the list, even when the warning still applies to the Build.
+    expect.soft(await load(['phone'], true)).toMatchObject({ failed: { names: [], title: 'Some sizes did not open', reason } });
+    expect.soft(await load([], true)).toMatchObject({ failed: { names: ['Tablet landscape', 'Watch checkout', '1440', 'Built only', 'narrow'] } });
+    expect(await load(['unnamed'], true)).toMatchObject({ failed: { names: ['narrow'], title: 'Some sizes did not open', reason } });
+    expect(await load(['tablet'])).toMatchObject({ cards: [{ state: 'failed-look' }] });
+});
