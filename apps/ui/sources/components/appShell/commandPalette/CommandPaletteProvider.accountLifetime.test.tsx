@@ -1,3 +1,4 @@
+import { SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -335,7 +336,6 @@ it('keeps a routed Session Action form through Search dismissal and focused Acco
                     { path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true },
                 ] } } },
         } });
-    const demandedSections = ['actionsById', 'familiesById.pluginUi', 'familiesById.inputTypes', 'resourcesById'];
     const sectionReads: string[] = [];
     let manifests = 0;
     const optionsMethod = RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE;
@@ -384,7 +384,7 @@ it('keeps a routed Session Action form through Search dismissal and focused Acco
     const publish = async (next: typeof projection) => {
         projection = next;
         await act(async () => { await loadDaemonMergedProjectionInputs({ machineId: machine.id,
-            serverId: routedHome, accountLifetime: lifetime, staleMs: 0, sections: demandedSections }); });
+            serverId: routedHome, accountLifetime: lifetime, staleMs: 0, sections: SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS }); });
         await flushHookEffects();
     };
     const noise = (arrival: number) => DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
