@@ -91,11 +91,9 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   const [chosenId, setChosenId] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState<Readonly<{
     checkoutId?: string;
-    subscribedAtOpen: boolean;
     onReturnReceipt?: ReturnedCheckout['onResult'];
   }> | null>(() => props.returnedCheckout ? {
     checkoutId: props.returnedCheckout.checkoutId,
-    subscribedAtOpen: false,
     onReturnReceipt: props.returnedCheckout.onResult,
   } : null);
   const [busy, setBusy] = React.useState<'pay' | 'manage' | null>(null);
@@ -126,7 +124,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   const nextOffer = planned === undefined ? heldOffer : plannedOffer;
   const offer = offers.find((candidate) => candidate.offerId === chosenId) ?? (subscription ? nextOffer : offers[0]);
   const keeps = offer !== undefined && offer === heldOffer && planned !== undefined;
-  const screen = pending && (pending.subscribedAtOpen || !subscription) ? 'pending' : subscription ? 'active' : 'offer';
+  const screen = pending && !subscription ? 'pending' : subscription ? 'active' : 'offer';
   // That size is nothing to press for, unless its subscription ends and choosing it renews it.
   const changes = Boolean(subscription && offer && (offer !== nextOffer || subscription.renews === false));
 
@@ -142,12 +140,12 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     setBusy('pay');
     setError(null);
     try {
-      if (!keeps) {
+      if (!subscription) {
         const checkout = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context);
         if (!scope.isCurrent()) return;
         if (checkout.ok) {
           const { checkoutId } = BillingCheckoutOpenResultV1Schema.parse(checkout.result);
-          setPending({ ...(checkoutId ? { checkoutId } : {}), subscribedAtOpen: subscription !== undefined });
+          setPending(checkoutId ? { checkoutId } : {});
           return;
         }
         if (checkout.errorCode !== 'polar_subscription_active') {
@@ -155,7 +153,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
           return;
         }
       }
-      const plan = keeps ? undefined : await readCurrentAccountPlan();
+      const plan = subscription ? data : await readCurrentAccountPlan();
       if (!scope.isCurrent()) return;
       const current = keeps ? subscription : plan?.backupVaultSubscription;
       const next = keeps ? offer : plan?.offers?.backupVault?.find((item) => item.offerId === offerId);
@@ -216,9 +214,8 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     pending.onReturnReceipt?.(result);
     if (result.status === 'refused' || result.status === 'ended') setPending(null);
     // A first Vault awaiting plan publication stays pending.
-    if (result.status === 'settled' && pending.subscribedAtOpen) setPending(null);
     if (result.status === 'refused' || result.status === 'failed') {
-      setError({ message: result.message, resolvedBy: result.status === 'failed' && !pending.subscribedAtOpen ? 'activation' : undefined });
+      setError({ message: result.message, resolvedBy: result.status === 'failed' ? 'activation' : undefined });
     }
   });
 

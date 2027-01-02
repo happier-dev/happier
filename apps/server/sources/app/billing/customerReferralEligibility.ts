@@ -6,7 +6,7 @@ import { db, isPrismaErrorCode } from '@/storage/db';
 
 import { readCustomerReferral } from './accountReferralAttribution';
 import { isPolarOrderOfCustomer, provePolarCustomer } from './polarCheckoutReceipt';
-import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient } from './polarClient';
+import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarSubscription, type PolarTeamClient } from './polarClient';
 import { resolvePolarBillingProductKind } from './polarProductFacts';
 
 export function hasCustomerReferralPrice(config: PlansConfigV1 | null): boolean {
@@ -16,6 +16,7 @@ export function hasCustomerReferralPrice(config: PlansConfigV1 | null): boolean 
 
 export async function readNewPayingCustomerStatus(
     polar: Pick<PolarClient, 'listOrdersForRef' | 'listSubscriptionsForRef'>, accountId: string, config: PlansConfigV1,
+    knownSubscriptions?: readonly PolarSubscription[],
 ): Promise<'existing' | 'new'> {
     const planIds = new Set(config.plans.map(({ id }) => id));
     const planPrices = config.plans.flatMap(({ prices }) => prices);
@@ -35,7 +36,7 @@ export async function readNewPayingCustomerStatus(
         }),
         polar.listOrdersForRef(accountId),
         // The Account's own subscriptions prove a reused Polar customer's earlier plan orders.
-        polar.listSubscriptionsForRef(accountId),
+        knownSubscriptions ?? polar.listSubscriptionsForRef(accountId),
     ]);
     if (!account || priorStorePurchase || teamDiscount || (account.plan && ['polar', 'app_store', 'play'].includes(account.planSource ?? ''))) return 'existing';
     const customer = provePolarCustomer(accountId, { subscriptions, orders });
@@ -58,12 +59,13 @@ export async function readPolarCustomerFirstMonthDiscount(
     polar: PolarCustomerFirstMonthClient,
     config: PlansConfigV1,
     input: FirstMonthInput,
+    knownSubscriptions?: readonly PolarSubscription[],
 ) {
     if (input.currency.toLowerCase() !== 'usd' || input.amountMinor <= 1) return;
     const referral = await readCustomerReferral(input.accountId);
     if (!referral) return;
     try {
-        if (await readNewPayingCustomerStatus(polar, input.accountId, config) !== 'new') return;
+        if (await readNewPayingCustomerStatus(polar, input.accountId, config, knownSubscriptions) !== 'new') return;
         if (input.teamId) {
             if (!polar.listOrdersForTeam) throw new PolarRequestError('Cannot verify Team payment history', null);
             const orders = await polar.listOrdersForTeam(input.teamId);

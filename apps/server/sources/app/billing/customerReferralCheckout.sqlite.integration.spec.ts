@@ -339,12 +339,20 @@ describe('customer referral admission and first-month checkout', () => {
             expect(yearlyCheckout).toMatchObject({ products: [plusYearlyProductId] });
             expect(yearlyCheckout).not.toHaveProperty('discount_id');
             expect(discounts).toHaveLength(0);
+            const nativeCheckoutStart = fetchImpl.mock.calls.length;
             expect((await checkout(friend.id, 'plan:max:month', 'happier:///settings/plan')).statusCode).toBe(200);
+            const subscriptionRefsSince = (start: number) => fetchImpl.mock.calls.slice(start)
+                .map(([input]) => new URL(String(input)))
+                .filter(url => url.pathname === '/v1/subscriptions/')
+                .map(url => url.searchParams.get('metadata[reference_id]'));
+            expect.soft(subscriptionRefsSince(nativeCheckoutStart)).toEqual([friend.id]);
             expect(checkouts[0]).toMatchObject({
                 discount_id: discountId, success_url: 'https://cloud.happier.dev/settings/plan',
                 metadata: { reference_id: friend.id },
             });
+            const webCheckoutStart = fetchImpl.mock.calls.length;
             expect((await checkout(friend.id, 'plan:plus:month')).statusCode).toBe(200);
+            expect.soft(subscriptionRefsSince(webCheckoutStart)).toEqual([friend.id]);
             expect(discounts).toEqual([
                 expect.objectContaining({ duration: 'once', type: 'fixed', amounts: { usd: 1000 }, products: [maxProductId], max_redemptions: 1 }),
                 expect.objectContaining({ duration: 'once', type: 'fixed', amounts: { usd: 349 }, products: [plusProductId], max_redemptions: 1 }),
@@ -392,6 +400,21 @@ describe('customer referral admission and first-month checkout', () => {
             expect(afterPurchase.statusCode, afterPurchase.body).toBe(200);
             expect(CustomerReferralClaimResultV1Schema.parse(afterPurchase.json())).toEqual({ ok: true });
             expect((await quote(friend.id, 'month')).json()).toMatchObject({ checkout: null });
+
+            const reusedSubscription = { ...pastSubscriptions.get(reusedCustomer.id), metadata: { reference_id: friend.id } };
+            pastOrders.set(friend.id, pastOrders.get(reusedCustomer.id)!);
+            pastSubscriptions.set(friend.id, reusedSubscription);
+            const returningCheckoutStart = fetchImpl.mock.calls.length;
+            expect((await checkout(friend.id, 'plan:plus:month')).statusCode).toBe(200);
+            expect.soft(subscriptionRefsSince(returningCheckoutStart)).toEqual([friend.id]);
+            expect(checkouts.at(-1)).not.toHaveProperty('discount_id');
+
+            pastSubscriptions.set(friend.id, { ...reusedSubscription, status: 'active', product_id: plusProductId });
+            const activeCheckoutStart = fetchImpl.mock.calls.length;
+            const active = await checkout(friend.id, 'plan:plus:month');
+            expect(active.statusCode, active.body).toBe(409);
+            expect(active.json()).toEqual({ error: 'polar_subscription_active' });
+            expect(subscriptionRefsSince(activeCheckoutStart)).toEqual([friend.id]);
             expect(discounts).toHaveLength(2);
         } finally {
             await app.close();

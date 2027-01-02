@@ -833,6 +833,7 @@ describe('PlanSupporterScreen', () => {
             }
             await vi.waitFor(() => expect(modal.alert!.mock.calls)
                 .toEqual([[t('planSurface.addOnVaultTitle'), t(`planSurface.${copy}`)]]));
+            expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(0);
             // The confirmation says that an ending subscription renews again; the Home gets that yes.
             expect(modal.confirm!.mock.lastCall?.[1]).toContain(t('planSurface.vaultChangeNote'));
             expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input))
@@ -944,6 +945,7 @@ describe('PlanSupporterScreen', () => {
         const plannedSize = { nextStorageLimitBytes: small.storageBytes };
         let endsBeforeChange = false;
         let sizeChangesBeforeKeep = false;
+        const dismissal = createDeferred<boolean>();
         const confirmation = createDeferred<boolean>();
         homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: (input) => {
             if (unconfirmed) return { status: 503, body: { error: 'plan_change_unconfirmed' } };
@@ -1034,16 +1036,26 @@ describe('PlanSupporterScreen', () => {
             expect(sheet.getTextContent()).toContain(t('planSurface.vaultSheet.renew', { price: `${formatMinorAmount(1500, 'usd')}${t('planSurface.perMonthShort')}` }));
             expect(modal.alert).not.toHaveBeenCalled();
 
-            subscription = { ...ending, ...plannedSize };
-            modal.confirm!.mockImplementationOnce(() => confirmation.promise);
+            await publish({ ...ending, ...plannedSize });
+            modal.confirm!.mockImplementationOnce(() => dismissal.promise);
             await sheet.pressByTestIdAsync('backup-vault-confirm');
             await vi.waitFor(() => expect(modal.confirm!.mock.calls).toHaveLength(confirmations + 1));
             expect(modal.confirm!.mock.lastCall?.[1]).toContain(t('planSurface.vaultChangeNote'));
             expect(requests()).toHaveLength(4);
+            await act(async () => dismissal.resolve(false));
+            expect(requests()).toHaveLength(4);
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(ending));
 
+            modal.confirm!.mockImplementationOnce(() => confirmation.promise);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(modal.confirm!.mock.calls).toHaveLength(confirmations + 2));
+            expect(requests()).toHaveLength(4);
             await act(async () => confirmation.resolve(true));
             await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(formatBackupVaultSubscription(renewing)));
-            expect(requests().at(-1)).toEqual({ ...keepInput, renewalShown: true });
+            expect(row()).toContain(formatBackupVaultSubscription(renewing));
+            expect(getAccountPlanEntry().data?.backupVaultSubscription).toEqual(renewing);
+            expect(requests().slice(4)).toEqual([{ ...keepInput, renewalShown: true }]);
+            expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(0);
 
             await publish({ ...renewing, ...plannedSize });
             await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
@@ -1056,6 +1068,7 @@ describe('PlanSupporterScreen', () => {
             expect(sheet.getTextContent()).not.toContain(line);
             expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
         } finally {
+            dismissal.resolve(false);
             confirmation.resolve(false);
             await sheet?.unmount();
             await screen.unmount();

@@ -35,11 +35,11 @@ import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 
-import { type createPolarClient, PolarChangeUnconfirmedError, PolarRequestError, readPolarConfig } from "./polarClient";
+import { type createPolarClient, PolarChangeUnconfirmedError, PolarRequestError, type PolarSubscription, readPolarConfig } from "./polarClient";
 import { readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
-import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription, switchPolarSubscriptionProduct, writePolarSubscriptionChange } from "./accountPlanSubscription";
+import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, switchPolarSubscriptionProduct, writePolarSubscriptionChange } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
-import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
+import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier, selectPolarAccountPlanSubscription } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
 import { readAccountReferral } from './accountReferralAttribution';
 import { preparePolarCustomerReferralCredit, readPolarCustomerReferralCredit } from './customerReferralRewards';
@@ -81,6 +81,7 @@ function resolvePolarPlanPrice(config: PlansConfigV1, product: string) {
 async function readPlanCheckoutDiscount(
     polar: ReturnType<typeof createPolarClient>, config: PlansConfigV1, accountId: string,
     price: PlanPriceV1, productId: string, destination: URL | null,
+    subscriptions?: readonly PolarSubscription[],
 ) {
     const affonsoReferral = destination && isWebPlanReturnUrl(destination) ? await readAccountReferral(accountId) : null;
     if (affonsoReferral) return { kind: 'affiliate', affonsoReferral } as const;
@@ -88,7 +89,7 @@ async function readPlanCheckoutDiscount(
     if (destination) {
         const friend = await readPolarCustomerFirstMonthDiscount(polar, config, {
             accountId, productId, amountMinor: price.amountMinor, currency: price.currency,
-        });
+        }, subscriptions);
         if (friend) return { kind: 'friend', friend } as const;
     }
     const credit = await readPolarCustomerReferralCredit(accountId, productId, config);
@@ -520,14 +521,17 @@ export function registerPolarSessions(
             let affonsoReferral: string | null = null;
             let discountId: string | undefined;
             if (isPlan && plansConfig) {
-                const existing = await readPolarAccountPlanSubscription(polar, request.userId, plansConfig, requestEnv);
+                const subscriptions = await polar.listSubscriptionsForRef(request.userId);
+                const existing = selectPolarAccountPlanSubscription(subscriptions, plansConfig, requestEnv, readVoicePacksConfig(requestEnv));
                 if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
                 if (existing.status !== "none") return reply.code(409).send({ error: "polar_subscription_active" });
                 if (plan && !await makeAccountSubscriberAdmission(env, plan.id, productId)(undefined)) {
                     return reply.code(409).send({ error: "plan_capacity_reached" });
                 }
                 if (price && isServerFeatureEnabledForRequest('plans', requestEnv)) {
-                    const discount = await readPlanCheckoutDiscount(polar, plansConfig, request.userId, price, productId, returnUrl ? destination : null);
+                    const discount = await readPlanCheckoutDiscount(
+                        polar, plansConfig, request.userId, price, productId, returnUrl ? destination : null, subscriptions,
+                    );
                     if (discount?.kind === 'affiliate') affonsoReferral = discount.affonsoReferral;
                     if (discount?.kind === 'friend') {
                         if (discount.friend.kind === 'unavailable') throw discount.friend.error;
