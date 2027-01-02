@@ -511,7 +511,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const actionDraftAccountScope = props.actionAccountLifetime?.isCurrent() === true
     ? props.actionAccountLifetime.scope
     : null;
-  const projectPickerScope = !props.commandsOnly && session.active && isSessionAccessOwner(session.access, session.accessLevel)
+  // A stopped Session keeps its Machine at the Home, and takes its Project there as a running one does.
+  const projectPickerScope = !props.commandsOnly && session.archivedAt == null && isSessionAccessOwner(session.access, session.accessLevel)
     && actionDraftAccountScope && sessionServerId
     && areServerProfileIdentifiersEquivalent(actionDraftAccountScope.serverId, sessionServerId)
     ? actionDraftAccountScope

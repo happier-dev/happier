@@ -941,12 +941,12 @@ describe('SessionHeaderActionMenu handoff', () => {
       })]));
   });
 
-  it('offers the Project picker from the guest’s running Session on a shared Machine', async () => {
+  it.each([true, false])('offers the Project picker from the guest’s own Session on a shared Machine (running = %s)', async active => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
     const show = vi.mocked((await import('@/modal')).Modal.show);
     show.mockClear();
     const session = createSessionFixture({
-      id: 'sess_project', active: true, serverId: 'server_a', encryptionMode: 'e2ee',
+      id: 'sess_project', active, serverId: 'server_a', encryptionMode: 'e2ee',
     });
     const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
     canonicalStorage.setState({
@@ -971,6 +971,29 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(show).toHaveBeenCalledWith(expect.objectContaining({
       chrome: expect.objectContaining({ testID: 'session-project-picker' }),
     }));
+  });
+
+  it('omits Change project in an archived Session, whose Home no longer keeps it on a Machine', async () => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const session = createSessionFixture({
+      id: 'sess_project', active: false, archivedAt: 1, serverId: 'server_a', encryptionMode: 'e2ee',
+    });
+    const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+    canonicalStorage.setState({
+      machineListByServerId: { server_a: [createMachineFixture({ isShared: true })] },
+    });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId={session.id}
+      session={session}
+      actionAccountLifetime={{
+        scope: { serverId: 'server_a', accountId: 'account_a' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+      }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as React.ElementType);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).not.toContain('header.changeProject');
   });
 
   it.each([false, undefined])('omits Change project when this Home records the Machine as shared = %s', async isShared => {

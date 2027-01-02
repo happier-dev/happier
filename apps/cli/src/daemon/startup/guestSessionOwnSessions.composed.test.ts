@@ -3969,16 +3969,16 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   } })).toMatchObject({ status: 'updated' });
   const installation = readInstallationIdentityIfExistsSync()!;
   const installationXWingPublicKey = decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url');
-  const selectProject = async (sessionKey: Uint8Array) => {
+  const selectProject = async (sessionKey: Uint8Array, sessionId = actions.sessionId) => {
     const grant = await sealMachineSessionSecretGrantV1({
       issuer: { homeId: home.serverId, accountId: guest.accountId }, sessionCipher: createSessionDataKeyCipher(sessionKey),
-      subject: { v: 1, kind: 'session', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+      subject: { v: 1, kind: 'session', sessionId, machineId: home.machineId, installationId: home.installationId,
         credential: { kind: 'startProject', workspaceRef: selectedRef } },
       installationXWingPublicKey,
       content: { kind: 'startProject', project: { rows: { workspaceRefs: [changedWorkspace] } } }, randomBytes,
     });
-    const selected = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
-      operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+    const selected = await axios.post(`${home.baseUrl}/v1/sessions/${sessionId}/machine-secret-grants`, {
+      operation: 'set', sessionId, machineId: home.machineId, installationId: home.installationId,
       project: selectedRef, grants: [grant],
     }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
     expect(selected.data, JSON.stringify(selected.data)).toMatchObject({ ok: true });
@@ -4101,6 +4101,66 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
     await tampered.edit;
     expect(await readFile(join(changedWorkspace.rootPath, file))).toEqual(beforeClearBytes);
   }
+
+  // Stopped, the Session takes another Project at the Home. Their next message starts it, and its Agent works there.
+  // The guest lets their Agent edit Office files without asking.
+  await device.saveActions({}, { [editId]: ['agent'] });
+  await device.sendAnyRequest();
+  const stoppedKey = randomBytes(32);
+  const stoppedTracking = legacyPidSessionTrackingKey(12_375);
+  const restarted = await openSessionActions(fixture, guest, {
+    key: stoppedKey, directory: workspace.rootPath,
+    actionChoices: projectRequesterActionChoicesV1(normalizeActionsSettingsV1({
+      v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {},
+      approvalWaivedSurfaces: { [editId]: ['agent'] },
+    }), 3), // Newer than "Ask first" above: the computer keeps the newest choice.
+    beforeBootstrap: async sessionId => {
+      const { keepRunner } = await startSessionHere(fixture, guest, true, 12_375,
+        { sessionId, key: stoppedKey, directory: workspace.rootPath, project: { rows: { workspaceRefs: [workspace] } } });
+      const { removeSessionMarker } = await import('../sessionRegistry');
+      await removeSessionMarker(stoppedTracking);
+      await db.session.update({ where: { id: sessionId }, data: { active: false } });
+      await selectProject(stoppedKey, sessionId);
+      const message = await axios.post(`${home.baseUrl}/v2/sessions/${sessionId}/pending`, { localId: 'go-on',
+        ciphertext: encryptSessionPayload({ ctx: { encryptionKey: stoppedKey, encryptionVariant: 'dataKey' },
+          payload: { role: 'user', content: { type: 'text', text: 'Go on in the other Project.' } } }),
+        messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true },
+      { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
+      expect(message.status, JSON.stringify(message.data)).toBe(200);
+      const { ApiClient } = await import('@/api/api');
+      const { commitDaemonLaunchSession } = await import('@/daemon/spawn/commitDaemonLaunchSession');
+      const api = await ApiClient.create(ownerCredentials);
+      const started: Awaited<ReturnType<typeof commitDaemonLaunchSession>>[] = [];
+      await reopenWaitingScopedSessions({ token: ownerCredentials.token, serverId, machineId: home.machineId, serverHttpBaseUrl: home.baseUrl,
+        spawnSession: async options => {
+          const launch = await runWithServerHttpBaseUrl(home.baseUrl, () =>
+            commitDaemonLaunchSession({ api, credentials: ownerCredentials, options, directory: options.directory }));
+          started.push(launch);
+          return launch.ok ? { type: 'success', sessionId: launch.session.sessionId } : launch.result;
+        } });
+      expect(started, JSON.stringify({ started, refused: fixture.refused })).toMatchObject([{ ok: true, session: { sessionId, created: false } }]);
+      await db.session.update({ where: { id: sessionId }, data: { active: true } });
+      await keepRunner(12_375);
+    },
+  });
+  const inNewProject = await inspect({ workspaceId: changedWorkspace.id }, restarted.run);
+  expect.soft(inNewProject, JSON.stringify(inNewProject)).toMatchObject({ ok: true, result: { kind: 'inspected', pptxText: { text: accessClass === 'full' ? 'Edited current Project' : 'Slide one' } } });
+  if (inNewProject.ok) {
+    const target = OfficeInspectResultSchema.parse(inNewProject.result);
+    if (!('pptxText' in target)) throw new Error('Office did not return the slide text of the new Project');
+    const before = await readFile(join(workspace.rootPath, file));
+    const asksBefore = await db.artifact.count({ where: { accountId: guest.accountId } });
+    const change = await restarted.run(ACTION_INVOKE_ACTION_ID_V1, {
+      action: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.edit },
+      input: { address: target.address, operations: [{ kind: 'replaceText', place: target.operationPlace, text: 'After the restart' }] },
+    });
+    expect.soft(change, JSON.stringify(change)).toMatchObject({ ok: true });
+    expect.soft(await db.artifact.count({ where: { accountId: guest.accountId } }), JSON.stringify(change)).toBe(asksBefore);
+    const changed = await inspect({ workspaceId: changedWorkspace.id }, restarted.run);
+    expect.soft(changed, JSON.stringify(changed)).toMatchObject({ ok: true, result: { pptxText: { text: 'After the restart' } } });
+    expect.soft(await readFile(join(workspace.rootPath, file))).toEqual(before);
+  }
+  expect.soft(await inspect({}, restarted.run), 'the Project it started in').toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
 
   const secondGuest = await addGuest(fixture, 'e2ee', 'admin', accessClass, true);
   const secondKey = randomBytes(32);

@@ -1012,6 +1012,12 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await renewFolderProject()).toEqual({ ok: true, grants: [] });
         expect(await read()).toEqual({ ok: true, grants: [grant] });
         expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionB.id) }))).toEqual({ ok: true, grants: [] });
+        // A stopped Session keeps its Machine, so its guest chooses a Project there too.
+        await db.session.update({ where: { id: target.sessionId }, data: { active: false } });
+        const reselected = { ...grant, sealedContent: "sealed-after-stop" };
+        expect(await select({ ...firstSelection, grants: [reselected] })).toEqual({ ok: true, grants: [reselected] });
+        expect(await read()).toEqual({ ok: true, grants: [reselected] });
+        await db.session.update({ where: { id: target.sessionId }, data: { active: true } });
 
         const accountToken = await auth.createToken(f.account.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
         await withAuthenticatedTestApp(sessionRoutes, async app => {
