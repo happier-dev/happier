@@ -27684,6 +27684,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         deviceDraftPrivateValues: 'Gib alle privaten Werte erneut ein, bevor du diesen wiederhergestellten Entwurf speicherst.',
         triggerDraftChanged: 'Deine Auslöser haben sich geändert, während dieser Entwurf geschlossen war. Verwirf die Änderungen an den Auslösern, um die aktuellen zu verwenden.',
         triggerDraftRestoreFailed: 'Die Änderungen an deinen Auslösern konnten nicht wiederhergestellt werden. Verwirf sie, um die aktuellen Auslöser zu verwenden.',
+        triggerDraftWaiting: 'Deine Änderungen an den Auslösern kommen zurück, sobald die aktuellen Auslöser geladen sind.',
         deleteTitle: 'Diesen Workflow löschen?',
         deleteBody: 'Bestehende Workflows und Läufe sind nicht betroffen und funktionieren weiter.',
         unsupportedAttachment: 'Häng Medien über eine dauerhafte Referenz an, bevor du diesen Workflow speicherst.',

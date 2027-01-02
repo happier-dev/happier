@@ -1500,6 +1500,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     let heldArtifactRead: ((response: Response) => Promise<Response>) | null = null;
     let artifactReadUnavailable = false;
     let automationUpdatesUnavailable = false;
+    let failedWorkflowTriggerReads = 0;
     let nextAutomationWrite: { issued: ReturnType<typeof createDeferred<void>>; response: ReturnType<typeof createDeferred<Response>> } | null = null;
     const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-mcp.test',
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
@@ -1604,6 +1605,13 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
                     launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } },
                 recipients: [] } });
         }
+        if (failedWorkflowTriggerReads > 0 && request.method === 'POST' && request.path === '/v3/automations/query'
+            && request.body !== null && typeof request.body === 'object'
+            && 'workflowDefinitionId' in request.body && request.body.workflowDefinitionId === SAVED_TRIGGER_WORKFLOW_ID
+            && 'details' in request.body && request.body.details === true) {
+            failedWorkflowTriggerReads -= 1;
+            return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+        }
         if (nextAutomationWrite && isAutomationSetWrite(request)) {
             const { issued, response } = nextAutomationWrite;
             nextAutomationWrite = null;
@@ -1707,6 +1715,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
             return { issued: issued.promise, resolve: response.resolve };
         },
         setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; },
+        failNextWorkflowTriggerReads: (count: number) => { failedWorkflowTriggerReads = count; },
         setAutomationUpdatesUnavailable: (unavailable: boolean) => { automationUpdatesUnavailable = unavailable; }, holdNextUpdate: () => {
         updateGate = createDeferred<void>();
         updateIssued = createDeferred<void>();
@@ -7201,6 +7210,128 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.saveConflict).toBeNull();
         await afterSave.unmount();
     });
+    it.each([
+        { scenario: 'same revision', failures: 1, triggerEdited: true, advanced: false },
+        { scenario: 'newer revision', failures: 1, triggerEdited: true, advanced: true },
+        { scenario: 'two failures and a later edit', failures: 2, triggerEdited: true, advanced: false },
+        { scenario: 'definition-only draft', failures: 1, triggerEdited: false, advanced: false },
+    ])('recovers after a failed first When read ($scenario)', async ({ failures, triggerEdited, advanced }) => {
+        const boundary = await serveMountedDraftActionHome();
+        setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const open = () => renderScreen(<WorkflowEditorHostScreen source={source} />);
+        const when = () => {
+            const section = readBodyProps()?.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) {
+                throw new Error('Expected Workflow trigger editing');
+            }
+            return section.props;
+        };
+        const stepText = () => readBodyProps()?.draftStore.get().blocks[0];
+        const editStep = async (text: string) => {
+            const editor = readBodyProps()!;
+            const draft = editor.draftStore.get();
+            await act(async () => editor.onChange({ ...draft, blocks: draft.blocks.map(block => block.kind === 'step'
+                ? { ...block, document: { ...block.document, text } } : block) }));
+        };
+        const schedule = (hour: number) => ({ kind: 'schedule' as const, enabled: false,
+            schedule: { kind: 'cron' as const, scheduleExpr: `0 ${hour} * * *`, everyMs: null, timezone: 'UTC' } });
+        const editSchedule = async (clientId: string, hour: number) => {
+            const section = when();
+            await act(async () => section.onChangeDraft(editWorkflowTriggerDraft(section.draft, {
+                kind: 'add', clientId, trigger: schedule(hour),
+            })));
+        };
+        const triggerRows = () => readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings.triggers.rows;
+        const first = await open();
+        await vi.waitFor(() => expect(when().status).toBe('ready'));
+        await act(async () => readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/repo' }));
+        await editSchedule('saved-schedule', 8);
+        await first.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        const [set] = [...boundary.automations.values()];
+        expect(set).toMatchObject({ templateVersion: 1, triggers: [expect.objectContaining({ schedule: schedule(8).schedule })] });
+        await editStep('Recovered step prompt');
+        if (triggerEdited) await editSchedule('recovered-schedule', 9);
+        await first.unmount();
+
+        if (advanced) {
+            boundary.automations.set(set!.id, { ...set!, templateVersion: 2,
+                executionRecipe: { ...set!.executionRecipe!, templateVersion: 2 } });
+        }
+        boundary.failNextWorkflowTriggerReads(failures);
+        // Reopening a cold editor must ask Home even if the previous editor had settled this query.
+        await act(async () => publishHomeAccountChange(boundary.scope.serverId, [set!.id],
+            { feedPageConsumed: true, changeKinds: ['automation'] }));
+        getStorage().setState({ workflowTriggerSetsById: {}, workflowTriggerSetIdsByQuery: {} });
+        const reopened = await open();
+        await vi.waitFor(() => expect(when().status).toBe('failed'));
+        expect(stepText()).toMatchObject({ document: { text: 'Recovered step prompt' } });
+        await act(async () => reopened.root.findByType(WorkflowEditorBody).props.onChangeView('steps'));
+        const retry = 'workflow-editor-triggers-read-retry';
+        if (!reopened.findByTestId(retry)) await reopened.pressByTestIdAsync('workflow-editor-when-toggle');
+        expect(reopened.findByTestId(retry)).not.toBeNull();
+
+        if (!triggerEdited) {
+            expect(reopened.findByTestId('workflow-editor-device-draft-warning')).toBeNull();
+            await reopened.pressByTestIdAsync('workflow-editor-save');
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+            expect(boundary.updates).toHaveLength(1);
+            await reopened.unmount();
+            return;
+        }
+
+        expect(reopened.getTextContent()).toContain(t('workflows.save.triggerDraftWaiting'));
+        expect(reopened.findByTestId('workflow-editor-recovery-discard')).toBeNull();
+        for (let attempt = 1; attempt < failures; attempt += 1) {
+            await reopened.pressByTestIdAsync(retry);
+            await vi.waitFor(() => expect(when().status).toBe('failed'));
+            expect(triggerRows()).toEqual([]);
+            await editStep('Newer step edit during failed When read');
+        }
+        await reopened.pressByTestIdAsync('workflow-editor-recovery-retry');
+        await vi.waitFor(() => expect(when().status).toBe('ready'));
+        if (advanced) {
+            expect(reopened.getTextContent()).toContain(t('workflows.save.triggerDraftChanged'));
+            expect(reopened.findByTestId('workflow-editor-recovery-discard')).not.toBeNull();
+            expect(triggerRows()).toMatchObject([{ trigger: schedule(8) }]);
+            await saveDirectlyFromUi();
+            expect(boundary.updates).toHaveLength(0);
+            expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(1);
+            await reopened.unmount();
+            return;
+        }
+
+        const expectedStep = failures === 1 ? 'Recovered step prompt' : 'Newer step edit during failed When read';
+        expect(stepText()).toMatchObject({ document: { text: expectedStep } });
+        expect(triggerRows()).toMatchObject([{ trigger: schedule(8) }, { trigger: schedule(9) }]);
+        const expectedHour = failures === 1 ? 9 : 10;
+        if (failures > 1) {
+            await editSchedule('recovered-schedule', expectedHour);
+            // A later failure and Retry must not replay the already applied recovery.
+            boundary.failNextWorkflowTriggerReads(1);
+            await act(async () => when().onRetry());
+            const retryWithRetainedRows = 'workflow-editor-triggers-read-action';
+            await vi.waitFor(() => expect(reopened.findByTestId(retryWithRetainedRows)).not.toBeNull());
+            await reopened.pressByTestIdAsync(retryWithRetainedRows);
+            await vi.waitFor(() => expect(when().status).toBe('ready'));
+            expect(triggerRows()).toMatchObject([{ trigger: schedule(8) }, { trigger: schedule(expectedHour) }]);
+        }
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        expect(boundary.updates).toHaveLength(1);
+        expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(2);
+        expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX))).toEqual([]);
+        await reopened.unmount();
+
+        const afterSave = await open();
+        await vi.waitFor(() => expect(when().status).toBe('ready'));
+        expect(stepText()).toMatchObject({ document: { text: expectedStep } });
+        expect(triggerRows()).toMatchObject([{ trigger: schedule(8) }, { trigger: schedule(expectedHour) }]);
+        await afterSave.unmount();
+    });
+
     it('continues a Save that stopped after its first trigger, without calling that Save someone else\'s', async () => {
         const boundary = await serveMountedDraftActionHome();
         setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);

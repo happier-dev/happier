@@ -28115,6 +28115,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         deviceDraftPrivateValues: 'Vuelve a introducir los valores privados antes de guardar este borrador recuperado.',
         triggerDraftChanged: 'Tus desencadenadores cambiaron mientras este borrador estaba cerrado. Descarta estos cambios para usar los desencadenadores actuales.',
         triggerDraftRestoreFailed: 'No se pudieron recuperar los cambios en tus desencadenadores. Descártalos para usar los desencadenadores actuales.',
+        triggerDraftWaiting: 'Tus cambios en los desencadenadores volverán cuando se carguen los desencadenadores actuales.',
         deleteTitle: '¿Eliminar este flujo de trabajo?',
         deleteBody: 'Los flujos de trabajo y las ejecuciones existentes no se ven afectadas y siguen funcionando.',
         unsupportedAttachment: 'Adjunta los archivos mediante una referencia duradera antes de guardar este flujo de trabajo.',

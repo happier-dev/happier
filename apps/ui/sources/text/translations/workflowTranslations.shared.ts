@@ -1433,6 +1433,7 @@ export const en = {
         deviceDraftPrivateValues: 'Re-enter any private values before saving this recovered draft.',
         triggerDraftChanged: 'Your triggers changed while this draft was closed. Discard these trigger edits to use your current triggers.',
         triggerDraftRestoreFailed: 'Your trigger edits could not be restored. Discard them to use your current triggers.',
+        triggerDraftWaiting: 'Your trigger edits come back once your current triggers have loaded.',
         deleteTitle: 'Delete this workflow?',
         deleteBody: 'Existing Workflows and runs are unaffected and keep working.',
         unsupportedAttachment: 'Attach media through a durable reference before saving this workflow.',

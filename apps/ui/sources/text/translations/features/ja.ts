@@ -28112,6 +28112,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         deviceDraftPrivateValues: '復元した下書きを保存する前に、非公開の値を入力し直してください。',
         triggerDraftChanged: 'この下書きを閉じている間にトリガーが変更されました。現在のトリガーを使うには、下書きのトリガーの編集内容を破棄してください。',
         triggerDraftRestoreFailed: 'トリガーの編集内容を復元できませんでした。現在のトリガーを使うには、その編集内容を破棄してください。',
+        triggerDraftWaiting: '現在のトリガーを読み込むと、トリガーの編集内容が元に戻ります。',
         deleteTitle: 'このワークフローを削除しますか？',
         deleteBody: '既存のワークフローと実行には影響せず、そのまま動き続けます。',
         unsupportedAttachment: 'このワークフローを保存する前に、メディアは永続的な参照で添付してください。',

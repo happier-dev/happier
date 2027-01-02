@@ -575,7 +575,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const deviceDraftBasisRef = React.useRef<Readonly<{ key: string | null; draft: WorkflowDeviceDraft }> | null>(null);
     const [handledRecoveryKey, setHandledRecoveryKey] = React.useState<string | null>(null);
     const [warnPrivateRecovery, setWarnPrivateRecovery] = React.useState(false);
-    const [triggerRecoveryIssue, setTriggerRecoveryIssue] = React.useState<'changed' | 'restore_failed' | null>(null);
+    const [triggerRecoveryIssue, setTriggerRecoveryIssue] = React.useState<'pending' | 'changed' | 'restore_failed' | null>(null);
     const persistDeviceDraft = deviceDraft.write;
     const deviceDraftKey = deviceDraft.key;
     const moveDeviceDraft = deviceDraft.moveTo;
@@ -1127,53 +1127,57 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const recoveryPending = hasRecoveredDraft && handledRecoveryKey !== deviceDraft.key;
     const applyDeviceRecovery = useEventCallback(() => {
         const stored = deviceDraft.recovered;
-        if (!recoveryPending || stored === null || initializedKey !== initializationKey
+        if ((!recoveryPending && triggerRecoveryIssue !== 'pending') || stored === null || initializedKey !== initializationKey
             || contentScopeKey !== accountScopeKey || !accessResolved) return;
         if (sourceKind === 'saved' && saved === null) return;
         if (stored.triggerBaseRevision !== undefined && triggers.status === 'loading') return;
 
-        setHandledRecoveryKey(deviceDraft.key);
-        const baseline = savedDraftRef.current;
-        const revision = saved?.revision ?? null;
-        const sameRevision = pluginJsonValuesEqual(stored.baseRevision, revision);
-        const recovered = restoreDeviceDraftActionInputs(stored, baseline, sameRevision);
-        const snapshot = recovered.snapshot;
+        if (recoveryPending) {
+            setHandledRecoveryKey(deviceDraft.key);
+            const baseline = savedDraftRef.current;
+            const revision = saved?.revision ?? null;
+            const sameRevision = pluginJsonValuesEqual(stored.baseRevision, revision);
+            const recovered = restoreDeviceDraftActionInputs(stored, baseline, sameRevision);
+            const snapshot = recovered.snapshot;
+            if (canEditDefinition && !sameRevision) {
+                setSaveConflict({ currentDraft: baseline, currentDescription: savedDescriptionRef.current, currentRevision: revision,
+                    savedBy: saved?.savedBy, savedAt: saved?.savedAt });
+            }
+            deviceDraftBasisRef.current = { key: deviceDraft.key, draft: recovered };
+            pendingRunIdRef.current = recovered.pendingComputerRunId ?? null;
+            setWarnPrivateRecovery(recovered.omittedPrivateValues);
+            if (sourceKind === 'new' && saved === null && recovered.createOwnerTeamId !== undefined) {
+                setCreateOwner(recovered.createOwnerTeamId === null ? undefined : { kind: 'team', teamId: recovered.createOwnerTeamId });
+            }
+            if (canEditDefinition) {
+                setDraft(snapshot.draft);
+                setDescription(snapshot.description);
+            }
+            setProjectTarget(snapshot.projectTarget);
+            setRunPlaceOverride(recovered.pendingComputerRunPlace ?? null);
+            setRunDefaults(recovered.pendingComputerRunDefaults ?? null);
+            setExecutionTarget(snapshot.executionTarget);
+        }
+
+        // The definition is already restored when a failed trigger read is retried.
         let triggerIssue: typeof triggerRecoveryIssue = null;
-        if (recovered.triggerBaseRevision !== undefined) {
-            if (triggers.status !== 'ready') triggerIssue = 'restore_failed';
-            else if (recovered.triggerBaseRevision !== (triggers.set?.revision ?? null)) triggerIssue = 'changed';
+        if (stored.triggerBaseRevision !== undefined) {
+            if (triggers.status !== 'ready') triggerIssue = 'pending';
+            else if (stored.triggerBaseRevision !== (triggers.set?.revision ?? null)) triggerIssue = 'changed';
             else {
                 try {
-                    if (triggers.restoreSnapshot(snapshot.triggers) === null) triggerIssue = 'restore_failed';
+                    if (triggers.restoreSnapshot(stored.snapshot.triggers) === null) triggerIssue = 'restore_failed';
                 } catch {
                     triggerIssue = 'restore_failed';
                 }
             }
         }
         setTriggerRecoveryIssue(triggerIssue);
-        if (canEditDefinition && !sameRevision) {
-            setSaveConflict({ currentDraft: baseline, currentDescription: savedDescriptionRef.current, currentRevision: revision,
-                savedBy: saved?.savedBy, savedAt: saved?.savedAt });
-        }
-        deviceDraftBasisRef.current = { key: deviceDraft.key, draft: recovered };
-        pendingRunIdRef.current = recovered.pendingComputerRunId ?? null;
-        setWarnPrivateRecovery(recovered.omittedPrivateValues);
-        if (sourceKind === 'new' && saved === null && recovered.createOwnerTeamId !== undefined) {
-            setCreateOwner(recovered.createOwnerTeamId === null ? undefined : { kind: 'team', teamId: recovered.createOwnerTeamId });
-        }
-        if (canEditDefinition) {
-            setDraft(snapshot.draft);
-            setDescription(snapshot.description);
-        }
-        setProjectTarget(snapshot.projectTarget);
-        setRunPlaceOverride(recovered.pendingComputerRunPlace ?? null);
-        setRunDefaults(recovered.pendingComputerRunDefaults ?? null);
-        setExecutionTarget(snapshot.executionTarget);
-        if (triggerIssue === null) triggers.updateIncomplete(() => snapshot.incompleteTriggers);
+        if (triggerIssue === null) triggers.updateIncomplete(() => stored.snapshot.incompleteTriggers);
     });
     React.useLayoutEffect(() => { applyDeviceRecovery(); }, [
         accessResolved, accountScopeKey, applyDeviceRecovery, contentScopeKey, initializationKey,
-        initializedKey, recoveryPending, saved, triggers.status,
+        initializedKey, recoveryPending, saved, triggerRecoveryIssue, triggers.status,
     ]);
 
     const persistSnapshot = useEventCallback((snapshot: WorkflowEditorSnapshot, triggersChanged = false,
@@ -3736,9 +3740,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 title={t(triggerRecoveryIssue !== null ? 'workflows.page.sections.whenTitle'
                     : deviceDraft.failed ? 'workflows.save.deviceDraftUnavailable' : 'workflows.save.deviceDraftPrivateValues')}
                 reason={triggerRecoveryIssue === null ? undefined : t(triggerRecoveryIssue === 'changed'
-                    ? 'workflows.save.triggerDraftChanged' : 'workflows.save.triggerDraftRestoreFailed')}
+                    ? 'workflows.save.triggerDraftChanged' : triggerRecoveryIssue === 'pending'
+                        ? 'workflows.save.triggerDraftWaiting' : 'workflows.save.triggerDraftRestoreFailed')}
                 accessibilitySemantics="status"
-                {...(triggerRecoveryIssue !== null && canManagePersonalTriggers && saved !== null ? { action: {
+                {...(triggerRecoveryIssue === 'pending' ? { action: {
+                    label: t('common.retry'), disabled: triggers.status === 'loading', testID: 'workflow-editor-recovery-retry',
+                    onPress: triggers.retry,
+                } } : triggerRecoveryIssue !== null && canManagePersonalTriggers && saved !== null ? { action: {
                     label: t('common.discardChanges'), disabled: savePending, testID: 'workflow-editor-recovery-discard',
                     onPress: () => presentDraftCommand(WORKFLOW_AUTHORING_ACTION_ID.draftDiscard, t('common.discardChanges')),
                 } } : {})}

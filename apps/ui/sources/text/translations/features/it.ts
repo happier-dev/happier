@@ -28176,6 +28176,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         deviceDraftPrivateValues: 'Inserisci di nuovo i valori privati prima di salvare questa bozza recuperata.',
         triggerDraftChanged: 'I tuoi trigger sono cambiati mentre questa bozza era chiusa. Scarta queste modifiche per usare i trigger attuali.',
         triggerDraftRestoreFailed: 'Non è stato possibile ripristinare le modifiche ai tuoi trigger. Scartale per usare i trigger attuali.',
+        triggerDraftWaiting: 'Le modifiche ai tuoi trigger torneranno quando i trigger attuali saranno caricati.',
         deleteTitle: 'Eliminare questo flusso di lavoro?',
         deleteBody: 'I flussi di lavoro e le esecuzioni esistenti non vengono toccate e continuano a funzionare.',
         unsupportedAttachment: 'Allega i media tramite un riferimento durevole prima di salvare questo flusso di lavoro.',

@@ -28193,6 +28193,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         deviceDraftPrivateValues: 'Torna a introduir els valors privats abans de desar aquest esborrany recuperat.',
         triggerDraftChanged: 'Els teus activadors han canviat mentre aquest esborrany estava tancat. Descarta els canvis als activadors per utilitzar els actuals.',
         triggerDraftRestoreFailed: 'No s’han pogut recuperar els canvis als activadors. Descarta’ls per utilitzar els activadors actuals.',
+        triggerDraftWaiting: 'Els teus canvis als activadors tornaran quan es carreguin els activadors actuals.',
         deleteTitle: 'Vols eliminar aquest flux de treball?',
         deleteBody: 'Els fluxos de treball i les execucions existents no es veuen afectats i continuen funcionant.',
         unsupportedAttachment: 'Adjunta els fitxers amb una referència duradora abans de desar aquest flux de treball.',

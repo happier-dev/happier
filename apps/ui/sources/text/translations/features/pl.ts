@@ -28204,6 +28204,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         deviceDraftPrivateValues: 'Wpisz ponownie wszystkie wartości prywatne, zanim zapiszesz ten odzyskany szkic.',
         triggerDraftChanged: 'Twoje wyzwalacze zmieniły się, gdy szkic był zamknięty. Odrzuć te zmiany, aby użyć bieżących wyzwalaczy.',
         triggerDraftRestoreFailed: 'Nie udało się przywrócić zmian w Twoich wyzwalaczach. Odrzuć je, aby użyć bieżących wyzwalaczy.',
+        triggerDraftWaiting: 'Twoje zmiany w wyzwalaczach wrócą, gdy wczytają się bieżące wyzwalacze.',
         deleteTitle: 'Usunąć ten przepływ pracy?',
         deleteBody: 'Istniejące przepływy pracy i uruchomienia pozostają nienaruszone i działają dalej.',
         unsupportedAttachment: 'Załącz multimedia przez trwałe odniesienie, zanim zapiszesz ten przepływ pracy.',

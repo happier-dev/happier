@@ -28253,6 +28253,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         deviceDraftPrivateValues: 'Saisissez à nouveau les valeurs privées avant d’enregistrer ce brouillon récupéré.',
         triggerDraftChanged: 'Vos déclencheurs ont changé pendant que ce brouillon était fermé. Abandonnez ces modifications pour utiliser les déclencheurs actuels.',
         triggerDraftRestoreFailed: 'Impossible de restaurer les modifications de vos déclencheurs. Abandonnez-les pour utiliser les déclencheurs actuels.',
+        triggerDraftWaiting: 'Vos modifications des déclencheurs reviendront dès que les déclencheurs actuels seront chargés.',
         deleteTitle: 'Supprimer ce flux de travail ?',
         deleteBody: 'Les workflows et les exécutions existantes ne sont pas affectés et continuent de fonctionner.',
         unsupportedAttachment: 'Joins les médias via une référence durable avant d’enregistrer ce flux de travail.',

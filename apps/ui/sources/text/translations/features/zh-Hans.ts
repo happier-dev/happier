@@ -28052,6 +28052,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         deviceDraftPrivateValues: '保存此恢复的草稿之前，请重新输入所有私密值。',
         triggerDraftChanged: '此草稿关闭期间，你的触发器已更改。放弃草稿中的触发器编辑即可使用当前的触发器。',
         triggerDraftRestoreFailed: '无法恢复你对触发器的编辑。放弃这些编辑即可使用当前的触发器。',
+        triggerDraftWaiting: '当前触发器加载完成后，你对触发器的编辑就会恢复。',
         deleteTitle: '要删除这个工作流吗？',
         deleteBody: '现有的工作流和运行记录不受影响，会继续正常工作。',
         unsupportedAttachment: '保存这个工作流之前，请通过持久引用来附加媒体文件。',

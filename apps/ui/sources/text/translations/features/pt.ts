@@ -28161,6 +28161,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         deviceDraftPrivateValues: 'Insira novamente os valores privados antes de salvar este rascunho recuperado.',
         triggerDraftChanged: 'Seus acionadores mudaram enquanto este rascunho estava fechado. Descarte estas alterações para usar os acionadores atuais.',
         triggerDraftRestoreFailed: 'Não foi possível restaurar as alterações nos seus acionadores. Descarte-as para usar os acionadores atuais.',
+        triggerDraftWaiting: 'As suas alterações nos acionadores voltam assim que os acionadores atuais forem carregados.',
         deleteTitle: 'Excluir este fluxo de trabalho?',
         deleteBody: 'Os fluxos de trabalho e as execuções existentes não são afetadas e continuam funcionando.',
         unsupportedAttachment: 'Anexe as mídias por uma referência durável antes de salvar este fluxo de trabalho.',

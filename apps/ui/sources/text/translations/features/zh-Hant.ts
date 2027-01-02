@@ -28073,6 +28073,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         deviceDraftPrivateValues: '儲存此已復原的草稿之前，請重新輸入所有私密值。',
         triggerDraftChanged: '這份草稿關閉期間，你的觸發器已變更。放棄草稿中的觸發器編輯即可使用目前的觸發器。',
         triggerDraftRestoreFailed: '無法還原你對觸發器的編輯。放棄這些編輯即可使用目前的觸發器。',
+        triggerDraftWaiting: '目前的觸發器載入後，你對觸發器的編輯就會恢復。',
         deleteTitle: '要刪除這個工作流程嗎？',
         deleteBody: '現有的工作流程與執行紀錄不受影響，會繼續正常運作。',
         unsupportedAttachment: '儲存這個工作流程之前，請透過持久參照來附加媒體檔案。',
