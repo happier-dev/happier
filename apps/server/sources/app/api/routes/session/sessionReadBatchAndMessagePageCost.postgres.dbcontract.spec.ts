@@ -341,6 +341,110 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             }
         });
 
+        it('batches sparse explicit turnIds ordinals (2 vs 20, ties and no-ties) on PostgreSQL with Q(20) - Q(2) = 0', async () => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const totalTurns = 300;
+            try {
+                const session = await db.session.create({
+                    data: {
+                        accountId: owner.id,
+                        tag: randomUUID(),
+                        metadata: '{}',
+                        encryptionMode: 'plain',
+                        seq: totalTurns * 2,
+                        latestTurnId: `turn-${totalTurns - 1}`,
+                        latestTurnStatus: 'completed',
+                    },
+                });
+                const tieIdForOffset = (base: number, offset: number): string => {
+                    const labels = ['B', 'a', '10', '2'];
+                    return `turn-${String(base).padStart(4, '0')}-tie-${labels[offset]!}`;
+                };
+                const turnRows = Array.from({ length: totalTurns }, (_, i) => {
+                    const inTieA = i >= 40 && i < 44;
+                    const inTieB = i >= 200 && i < 204;
+                    const startedAt = inTieA
+                        ? BigInt(41 * 1_000)
+                        : inTieB
+                            ? BigInt(201 * 1_000)
+                            : BigInt((i + 1) * 1_000);
+                    const turnId = inTieA
+                        ? tieIdForOffset(40, i - 40)
+                        : inTieB
+                            ? tieIdForOffset(200, i - 200)
+                            : `turn-${i}`;
+                    const updatedAt = startedAt + 500n;
+                    return {
+                        id: randomUUID(),
+                        sessionId: session.id,
+                        turnId,
+                        status: 'completed',
+                        startedAt,
+                        updatedAt,
+                        terminalAt: updatedAt,
+                    };
+                });
+                await db.sessionTurn.createMany({ data: turnRows });
+
+                await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+                    const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                    const fullRes = await app.inject({
+                        method: 'POST',
+                        url: '/v2/sessions/read-batch',
+                        headers,
+                        payload: { sessionIds: [session.id], includeSnapshot: true, includeTurns: true, includeMessages: false },
+                    });
+                    expect(fullRes.statusCode, fullRes.body).toBe(200);
+                    const fullTurns = SessionReadBatchResponseV1Schema.parse(fullRes.json()).results[0]?.turns;
+                    expect(fullTurns?.status).toBe(200);
+                    const expectedNumberById = new Map(
+                        (fullTurns?.status === 200 ? fullTurns.body.turns : []).map(t => [t.turnId, t.turnNumber] as const),
+                    );
+                    expect(expectedNumberById.size).toBe(totalTurns);
+
+                    const runSparse = async (turnIds: readonly string[]) => {
+                        const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                            method: 'POST',
+                            url: '/v2/sessions/read-batch',
+                            headers,
+                            payload: {
+                                sessionIds: [session.id],
+                                includeSnapshot: true,
+                                includeTurns: true,
+                                includeMessages: false,
+                                turnIds: [...turnIds],
+                            },
+                        }));
+                        expect(result.statusCode, result.body).toBe(200);
+                        const parsed = SessionReadBatchResponseV1Schema.parse(result.json());
+                        const turns = parsed.results[0]?.turns?.status === 200 ? parsed.results[0].turns.body.turns : [];
+                        for (const turn of turns) {
+                            expect(turn.turnNumber).toBe(expectedNumberById.get(turn.turnId));
+                        }
+                        return { turns, sqlCount: summary?.sqlCount ?? -1 };
+                    };
+
+                    const noTie2 = await runSparse(['turn-5', 'turn-250']);
+                    const noTie20 = await runSparse(Array.from({ length: 20 }, (_, i) => `turn-${10 + i * 12}`));
+                    expect(noTie2.sqlCount).toBeGreaterThan(0);
+                    expect(noTie20.sqlCount - noTie2.sqlCount).toBe(0);
+
+                    const tie2 = await runSparse([tieIdForOffset(40, 1), tieIdForOffset(200, 3)]);
+                    const tie20 = await runSparse([
+                        tieIdForOffset(40, 0), tieIdForOffset(40, 1), tieIdForOffset(40, 2), tieIdForOffset(40, 3),
+                        tieIdForOffset(200, 0), tieIdForOffset(200, 1), tieIdForOffset(200, 2), tieIdForOffset(200, 3),
+                        ...Array.from({ length: 12 }, (_, i) => `turn-${50 + i * 10}`),
+                    ]);
+                    expect(tie20.sqlCount - tie2.sqlCount).toBe(0);
+                    expect(tie20.sqlCount).toBe(noTie20.sqlCount);
+                });
+            } finally {
+                await db.sessionTurn.deleteMany({ where: { session: { accountId: owner.id } } });
+                await db.session.deleteMany({ where: { accountId: owner.id } });
+                await db.account.delete({ where: { id: owner.id } });
+            }
+        });
+
     },
 );
 

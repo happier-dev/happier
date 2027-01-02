@@ -215,4 +215,162 @@ describe('POST /v2/sessions/read-batch windowed and targeted turns', () => {
             await app.close();
         }
     }, 60_000);
+
+    it('batches sparse explicit turnIds ordinals (2 vs 20, ties and no-ties, and >999 bind crossing) with Q(20) - Q(2) = 0', async () => {
+        const app = createAuthenticatedTestApp();
+        registerSessionReadBatchRoute(app);
+        await app.ready();
+
+        const account = await db.account.create({
+            data: { publicKey: `wt-sparse-${randomUUID()}`, encryptionMode: 'plain' },
+        });
+        const sessionId = randomUUID();
+        const totalTurns = 1_050;
+        const now = Date.now();
+        await db.session.create({
+            data: {
+                id: sessionId,
+                accountId: account.id,
+                tag: `wt-sparse-${randomUUID()}`,
+                encryptionMode: 'plain',
+                metadata: JSON.stringify({ t: 'plain', v: { path: '/work/repo', host: 'dev', flavor: 'claude' } }),
+                seq: totalTurns * 2,
+                active: true,
+                lastActiveAt: new Date(now),
+                latestTurnId: `turn-1049`,
+                latestTurnStatus: 'completed',
+            },
+        });
+
+        // Seed 1,050 turns including tied startedAt clusters (e.g. indices 40..43 and 400..403 share startedAt with mixed-case/digit turnIds).
+        const tieIdForOffset = (base: number, offset: number): string => {
+            const labels = ['B', 'a', '10', '2'];
+            return `turn-${String(base).padStart(4, '0')}-tie-${labels[offset]!}`;
+        };
+        const turnRows = Array.from({ length: totalTurns }, (_, i) => {
+            const inTieA = i >= 40 && i < 44;
+            const inTieB = i >= 400 && i < 404;
+            const startedAt = inTieA
+                ? BigInt(41 * 1_000)
+                : inTieB
+                    ? BigInt(401 * 1_000)
+                    : BigInt((i + 1) * 1_000);
+            const turnId = inTieA
+                ? tieIdForOffset(40, i - 40)
+                : inTieB
+                    ? tieIdForOffset(400, i - 400)
+                    : `turn-${i}`;
+            const updatedAt = startedAt + 500n;
+            return {
+                id: randomUUID(),
+                sessionId,
+                turnId,
+                status: 'completed',
+                startedAt,
+                updatedAt,
+                terminalAt: updatedAt,
+                transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: i * 2 + 1, finalAssistantMessageSeq: i * 2 + 2 }),
+                transcriptAnchorProjectionVersion: 1,
+                transcriptAnchorMinSeq: i * 2 + 1,
+                transcriptAnchorMaxSeq: i * 2 + 2,
+            };
+        });
+        for (let i = 0; i < turnRows.length; i += 150) {
+            await db.sessionTurn.createMany({ data: turnRows.slice(i, i + 150) });
+        }
+
+        const headers = {
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            'x-test-user-id': account.id,
+        };
+
+        try {
+            // Reference full unwindowed numbering from the canonical full-read path.
+            const fullRes = await app.inject({
+                method: 'POST',
+                url: '/v2/sessions/read-batch',
+                headers,
+                payload: { sessionIds: [sessionId], includeSnapshot: true, includeTurns: true, includeMessages: false },
+            });
+            expect(fullRes.statusCode).toBe(200);
+            const fullParsed = SessionReadBatchResponseV1Schema.parse(fullRes.json());
+            const fullTurns = fullParsed.results[0]?.turns?.status === 200 ? fullParsed.results[0].turns.body.turns : [];
+            expect(fullTurns).toHaveLength(totalTurns);
+            const expectedNumberById = new Map(fullTurns.map(t => [t.turnId, t.turnNumber] as const));
+
+            const runSparse = async (turnIds: readonly string[]) => {
+                let totalSql = 0;
+                let turnOrdinalSql = 0;
+                const stopObs = observeSqliteRequests({
+                    after: (req) => {
+                        totalSql += 1;
+                        if (
+                            (req.model === 'SessionTurn' && (req.action === 'count' || req.action === 'groupBy'))
+                            || (req.rawSql && req.rawSql.includes('"SessionTurn"'))
+                        ) {
+                            turnOrdinalSql += 1;
+                        }
+                    },
+                });
+                const res = await app.inject({
+                    method: 'POST',
+                    url: '/v2/sessions/read-batch',
+                    headers,
+                    payload: {
+                        sessionIds: [sessionId],
+                        includeSnapshot: true,
+                        includeTurns: true,
+                        includeMessages: false,
+                        turnIds: [...turnIds],
+                    },
+                });
+                stopObs();
+                expect(res.statusCode).toBe(200);
+                const parsed = SessionReadBatchResponseV1Schema.parse(res.json());
+                const turns = parsed.results[0]?.turns?.status === 200 ? parsed.results[0].turns.body.turns : [];
+                for (const turn of turns) {
+                    expect(turn.turnNumber).toBe(expectedNumberById.get(turn.turnId));
+                }
+                return { turns, totalSql, turnOrdinalSql };
+            };
+
+            // 1. Paired 2 vs 20 sparse non-tied turnIds: Q(20) - Q(2) = 0!
+            const noTie2Ids = ['turn-5', 'turn-800'];
+            const noTie20Ids = Array.from({ length: 20 }, (_, i) => `turn-${10 + i * 50}`);
+            const noTie2 = await runSparse(noTie2Ids);
+            const noTie20 = await runSparse(noTie20Ids);
+            expect(noTie2.turns.length).toBeGreaterThanOrEqual(2);
+            expect(noTie20.turns.length).toBeGreaterThanOrEqual(20);
+            expect({ q2: noTie2.totalSql, q20: noTie20.totalSql, delta: noTie20.totalSql - noTie2.totalSql }).toEqual({
+                q2: noTie2.totalSql,
+                q20: noTie2.totalSql,
+                delta: 0,
+            });
+            expect(noTie20.turnOrdinalSql).toBe(1);
+
+            // 2. Paired 2 vs 20 sparse turnIds including tied startedAt clusters: Q(20) - Q(2) = 0 and exact tie order!
+            const tie2Ids = [tieIdForOffset(40, 1), tieIdForOffset(400, 3)];
+            const tie20Ids = [
+                tieIdForOffset(40, 0), tieIdForOffset(40, 1), tieIdForOffset(40, 2), tieIdForOffset(40, 3),
+                tieIdForOffset(400, 0), tieIdForOffset(400, 1), tieIdForOffset(400, 2), tieIdForOffset(400, 3),
+                ...Array.from({ length: 12 }, (_, i) => `turn-${100 + i * 50}`),
+            ];
+            const tie2 = await runSparse(tie2Ids);
+            const tie20 = await runSparse(tie20Ids);
+            expect({ q2: tie2.totalSql, q20: tie20.totalSql, delta: tie20.totalSql - tie2.totalSql }).toEqual({
+                q2: tie2.totalSql,
+                q20: tie2.totalSql,
+                delta: 0,
+            });
+            expect(tie20.turnOrdinalSql).toBe(1);
+
+            // 3. Cross the SQLite 999 bind limit (>999 sparse explicit turnIds) with exact turnNumber parity!
+            const crossIds = turnRows.slice(0, 1_005).map(r => r.turnId);
+            const cross = await runSparse(crossIds);
+            expect(cross.turns.length).toBeGreaterThanOrEqual(1_005);
+            expect(cross.turnOrdinalSql).toBe(2);
+        } finally {
+            await app.close();
+        }
+    }, 60_000);
 });

@@ -8,6 +8,7 @@ import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, parse
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { resolveSessionAccessForRowsInTx } from '@/app/session/access/sessionAccess';
 type TurnsInput = Readonly<{
     userId: string;
@@ -58,6 +59,7 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: ReadSessionTurn
     const turnNumbersBySession = isPartial && input.includeTurnNumbers !== false
         ? await resolvePartialTurnNumbersInTx(tx, uniqueSessionIds, access, bySession, {
             explicitTurnIds: input.turnIds ? new Set(input.turnIds) : undefined,
+            isExactTurnsOnly: input.exactTurns !== undefined && input.seqRangeBySessionId === undefined && input.updatedAfter === undefined,
             seqRangeBySessionId: input.seqRangeBySessionId,
             updatedAfter: input.updatedAfter,
             totalCountBySession,
@@ -396,6 +398,111 @@ type PartialTurnNumberRow = SessionTurnStoredRow & Readonly<{
     transcriptAnchorMaxSeq?: number | null;
 }>;
 
+type SparseTurnNumberTarget = Readonly<{
+    sessionId: string;
+    rows: readonly PartialTurnNumberRow[];
+    map: Map<string, number>;
+}>;
+
+async function resolveSparseTurnNumbersInTx(
+    tx: Tx,
+    sparseTargets: readonly SparseTurnNumberTarget[],
+): Promise<void> {
+    if (sparseTargets.length === 0) return;
+    if (typeof (tx as { $queryRaw?: unknown }).$queryRaw !== 'function') {
+        for (const target of sparseTargets) {
+            for (const row of target.rows) {
+                const startedAt = toTurnStartBigInt(row.startedAt);
+                const strictlyBefore = await tx.sessionTurn.count({
+                    where: { sessionId: target.sessionId, startedAt: { lt: startedAt } },
+                });
+                const sameStartCount = await tx.sessionTurn.count({
+                    where: { sessionId: target.sessionId, startedAt },
+                });
+                if (sameStartCount <= 1) {
+                    target.map.set(row.turnId, strictlyBefore + 1);
+                    continue;
+                }
+                const sameStart = await tx.sessionTurn.findMany({
+                    where: { sessionId: target.sessionId, startedAt },
+                    select: { turnId: true },
+                });
+                let tiesBefore = 0;
+                for (const tied of sameStart) {
+                    if (tied.turnId < row.turnId) tiesBefore++;
+                }
+                target.map.set(row.turnId, strictlyBefore + tiesBefore + 1);
+            }
+        }
+        return;
+    }
+
+    const { sql, identifier, dialect } = storageSql();
+    const table = identifier('SessionTurn');
+    const colSessionId = identifier('sessionId');
+    const colTurnId = identifier('turnId');
+    const colStartedAt = identifier('startedAt');
+    const colTurnNumber = identifier('turnNumber');
+    const tieComparison = dialect === 'postgres'
+        ? sql.sql`s2.${colTurnId} COLLATE "C" < t.${colTurnId} COLLATE "C"`
+        : dialect === 'mysql'
+            ? sql.sql`CAST(s2.${colTurnId} AS BINARY) < CAST(t.${colTurnId} AS BINARY)`
+            : sql.sql`s2.${colTurnId} < t.${colTurnId}`;
+
+    const maxBindings = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 0 });
+    const mapBySession = new Map<string, Map<string, number>>();
+    const batches: Array<Array<Readonly<{ sessionId: string; turnIds: readonly string[] }>>> = [];
+    let currentBatch: Array<Readonly<{ sessionId: string; turnIds: readonly string[] }>> = [];
+    let currentBindings = 0;
+
+    for (const target of sparseTargets) {
+        mapBySession.set(target.sessionId, target.map);
+        const uniqueTurnIds = [...new Set(target.rows.map(row => row.turnId))];
+        if (uniqueTurnIds.length === 0) continue;
+        for (const chunk of portableQueryChunks({ values: uniqueTurnIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const neededBindings = 1 + chunk.length;
+            if (currentBatch.length > 0 && currentBindings + neededBindings > maxBindings) {
+                batches.push(currentBatch);
+                currentBatch = [];
+                currentBindings = 0;
+            }
+            currentBatch.push({ sessionId: target.sessionId, turnIds: chunk });
+            currentBindings += neededBindings;
+        }
+    }
+    if (currentBatch.length > 0) batches.push(currentBatch);
+
+    for (const batch of batches) {
+        const predicates = batch.map(entry =>
+            sql.sql`(t.${colSessionId} = ${entry.sessionId} AND t.${colTurnId} IN (${sql.join(entry.turnIds, ',')}))`,
+        );
+        const numbered = await tx.$queryRaw<Array<{ sessionId: string; turnId: string; turnNumber: number | bigint | string }>>(sql.sql`
+            SELECT
+                t.${colSessionId} AS ${colSessionId},
+                t.${colTurnId} AS ${colTurnId},
+                1
+                + (
+                    SELECT COUNT(*)
+                    FROM ${table} s1
+                    WHERE s1.${colSessionId} = t.${colSessionId}
+                      AND s1.${colStartedAt} < t.${colStartedAt}
+                )
+                + (
+                    SELECT COUNT(*)
+                    FROM ${table} s2
+                    WHERE s2.${colSessionId} = t.${colSessionId}
+                      AND s2.${colStartedAt} = t.${colStartedAt}
+                      AND ${tieComparison}
+                ) AS ${colTurnNumber}
+            FROM ${table} t
+            WHERE ${sql.join(predicates, ' OR ')}
+        `);
+        for (const entry of numbered) {
+            mapBySession.get(entry.sessionId)?.set(entry.turnId, Number(entry.turnNumber));
+        }
+    }
+}
+
 async function resolvePartialTurnNumbersInTx(
     tx: Tx,
     sessionIds: readonly string[],
@@ -403,12 +510,14 @@ async function resolvePartialTurnNumbersInTx(
     bySession: ReadonlyMap<string, readonly PartialTurnNumberRow[]>,
     options?: Readonly<{
         explicitTurnIds?: ReadonlySet<string>;
+        isExactTurnsOnly?: boolean;
         seqRangeBySessionId?: ReadonlyMap<string, SessionTurnsSeqRange>;
         updatedAfter?: number;
         totalCountBySession?: ReadonlyMap<string, number>;
     }>,
 ): Promise<ReadonlyMap<string, ReadonlyMap<string, number>>> {
     const numbersBySession = new Map<string, ReadonlyMap<string, number>>();
+    const sparseTargets: SparseTurnNumberTarget[] = [];
     const clusterTargets: Array<Readonly<{
         sessionId: string;
         clusterMinStartedAt: bigint;
@@ -438,32 +547,14 @@ async function resolvePartialTurnNumbersInTx(
         }
         const map = new Map<string, number>();
         numbersBySession.set(sessionId, map);
-        const countBefore = async (startedAt: bigint, turnId: string) => {
-            const strictlyBefore = await tx.sessionTurn.count({
-                where: { sessionId, startedAt: { lt: startedAt } },
-            });
-            const sameStartCount = await tx.sessionTurn.count({
-                where: { sessionId, startedAt },
-            });
-            if (sameStartCount <= 1) return strictlyBefore + 1;
-            const sameStart = await tx.sessionTurn.findMany({
-                where: { sessionId, startedAt },
-                select: { turnId: true },
-            });
-            let tiesBefore = 0;
-            for (const row of sameStart) {
-                if (row.turnId < turnId) tiesBefore++;
-            }
-            return strictlyBefore + tiesBefore + 1;
-        };
-        if (rows.length <= 8) {
-            for (const row of rows) {
-                map.set(row.turnId, await countBefore(toTurnStartBigInt(row.startedAt), row.turnId));
-            }
-            continue;
-        }
         const seqRange = options?.seqRangeBySessionId?.get(sessionId);
         const updatedAfterBig = options?.updatedAfter !== undefined ? BigInt(options.updatedAfter) : undefined;
+        const isSparseOnly = options?.isExactTurnsOnly === true
+            || (options?.explicitTurnIds !== undefined && seqRange === undefined && updatedAfterBig === undefined);
+        if (rows.length <= 8 || isSparseOnly) {
+            sparseTargets.push({ sessionId, rows, map });
+            continue;
+        }
         const isContiguousWindowRow = (row: PartialTurnNumberRow): boolean => {
             if (seqRange) return isRowInSeqRange(row, seqRange);
             if (updatedAfterBig !== undefined) return toTurnStartBigInt(row.updatedAt) >= updatedAfterBig;
@@ -481,21 +572,25 @@ async function resolvePartialTurnNumbersInTx(
             const clusterMinStartedAt = toTurnStartBigInt(windowRows[0]!.startedAt);
             const clusterMaxStartedAt = toTurnStartBigInt(windowRows[windowRows.length - 1]!.startedAt);
             const needed = new Set(windowRows.map(row => row.turnId));
+            const outsideOutliers: PartialTurnNumberRow[] = [];
             for (const outlier of outlierRows) {
                 const startedAt = toTurnStartBigInt(outlier.startedAt);
                 if (startedAt >= clusterMinStartedAt && startedAt <= clusterMaxStartedAt) {
                     needed.add(outlier.turnId);
                 } else {
-                    map.set(outlier.turnId, await countBefore(startedAt, outlier.turnId));
+                    outsideOutliers.push(outlier);
                 }
+            }
+            if (outsideOutliers.length > 0) {
+                sparseTargets.push({ sessionId, rows: outsideOutliers, map });
             }
             clusterTargets.push({ sessionId, clusterMinStartedAt, clusterMaxStartedAt, neededTurnIds: needed, map });
         } else {
-            for (const outlier of outlierRows) {
-                map.set(outlier.turnId, await countBefore(toTurnStartBigInt(outlier.startedAt), outlier.turnId));
-            }
+            sparseTargets.push({ sessionId, rows: outlierRows, map });
         }
     }
+
+    await resolveSparseTurnNumbersInTx(tx, sparseTargets);
 
     if (clusterTargets.length > 0) {
         const beforeBySession = new Map<string, number>();
