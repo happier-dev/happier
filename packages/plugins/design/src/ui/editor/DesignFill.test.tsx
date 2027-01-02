@@ -1834,6 +1834,83 @@ describe('Design Fill', () => {
     expect(downloaded).toBe(code());
   });
 
+  it.each([
+    { change: 'a renamed and relabelled field', header: 'headline', kept: true },
+    { change: 'a renamed field with the same label', header: 'headline', kept: false },
+    { change: 'another field removed', header: 'headline', kept: false },
+    { change: 'a field added', header: 'strapline', kept: false },
+    { change: 'the same fields', header: 'headline', kept: false },
+  ] as const)('Bulk: reconciles a pending file when somebody else saves $change', async ({ change, header, kept }) => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    let notify!: (value: typeof revision) => void;
+    let latest = createFillTemplate();
+    const created: typeof latest[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          return { artifact: { artifactId: 'kit', access: 'owner', revision: next,
+            header: { kind: latest.kind, title: 'Launch kit' }, body: JSON.stringify(latest) } };
+        }
+        if (id === 'artifact.create') {
+          const copy = ArtifactActionInputSchemasV1[id].parse(value);
+          if (!('body' in copy) || typeof copy.body !== 'string') throw new Error('Expected a Design snapshot create');
+          created.push(DesignWorkV1Schema.parse(JSON.parse(copy.body)));
+          return { artifactId: `saved-${created.length}`, revision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => {
+      work.assets = [];
+      work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
+      latest = DesignWorkV1Schema.parse(structuredClone(work));
+      if (change.startsWith('a renamed')) latest = editDesignWorkLayers(latest, 'og', [{ op: 'rename_parameter', from: 'headline', to: 'peerTitle' }], next.bodyVersion).work;
+      if (change === 'a renamed and relabelled field') {
+        latest.parameters = latest.parameters!.map(parameter => parameter.key === 'peerTitle' ? { ...parameter, label: 'Peer title' } : parameter);
+      }
+      if (change === 'another field removed') latest.parameters = latest.parameters!.filter(parameter => parameter.key !== 'badge');
+      if (change === 'a field added') latest.parameters = [...latest.parameters!, { key: 'strapline', kind: 'text', label: 'Strapline', required: false, defaultValue: '' }];
+    }, {
+      templateApply: true,
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true }),
+      },
+      async dispatch(id, value) {
+        if (id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+        return designActions[id].run(value, context);
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const accepted = await chooseBulkFile(kit, 'accepted.csv');
+    await act(async () => accepted.resolve('headline,subhead\nSpring,Spring details\nSummer,Summer details'));
+    const held = await chooseBulkFile(kit, 'replacement.csv');
+    await act(async () => notify(next));
+    await act(async () => held.resolve(`${header},subhead\nOld,Old details\nOlder,Older details\nOldest,Oldest details`));
+    const rows = [...kit.host.querySelectorAll('button[aria-label^="Row "][aria-label$=" subhead"]')]
+      .map(cell => cell.textContent);
+    expect(rows).toEqual(kept ? ['Spring details', 'Summer details'] : ['Old details', 'Older details', 'Oldest details']);
+    const problem = () => kit.host.querySelector('.dcf-src [role="alert"]')?.textContent?.trim();
+    if (kept) expect(problem()).toContain('Choose the file again.');
+    else expect(problem()).toBeUndefined();
+    // The file's own name for the field reaches the field it means now.
+    if (!kept) expect(kit.host.querySelector(`button[aria-label="Row 1 ${header}"]`)?.textContent).toBe('Old');
+    await kit.press(kept ? 'Create 2 slides' : 'Create 3 slides');
+    const texts = (work: typeof latest) => Object.values(work.frames).flatMap(frame =>
+      Object.values(frame.layerTree.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []));
+    expect(created).toHaveLength(1);
+    expect(texts(created[0]!)).toEqual(expect.arrayContaining(kept || header !== 'headline' ? rows : ['Old', 'Older', 'Oldest', ...rows]));
+    const fresh = await chooseBulkFile(kit, 'fresh.csv');
+    await act(async () => fresh.resolve(`${change.startsWith('a renamed') ? 'peerTitle' : 'headline'}\nChosen after reopening`));
+    expect(problem()).toBeUndefined();
+    await kit.press('Create 1 slide');
+    expect(created).toHaveLength(2);
+    expect(texts(created[1]!)).toContain('Chosen after reopening');
+  });
+
   it('keeps Fill usable when a peer snapshot retires a typed key and drops a pending picture', async () => {
     const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
     let notify: ((value: typeof revision) => void) | undefined;

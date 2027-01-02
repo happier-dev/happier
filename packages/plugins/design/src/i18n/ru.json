@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "Заменить",
   "plugins.design.ui.replace2": "Заменить: {label}",
   "plugins.design.ui.theseRowsCouldNotBe": "Не удалось прочитать эти строки.",
+  "plugins.design.ui.theFieldsChangedWhileThis": "Поля этого дизайна изменились, пока файл читался. Выберите файл ещё раз.",
   "plugins.design.ui.replaceFile": "Заменить файл",
   "plugins.design.ui.chooseFile": "Выбрать файл",
   "plugins.design.ui.pasteRows": "Вставить строки",

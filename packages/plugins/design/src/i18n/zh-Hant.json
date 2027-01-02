@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "取代",
   "plugins.design.ui.replace2": "取代{label}",
   "plugins.design.ui.theseRowsCouldNotBe": "無法讀取這些列。",
+  "plugins.design.ui.theFieldsChangedWhileThis": "讀取檔案期間，此設計的欄位發生了變化。請重新選擇檔案。",
   "plugins.design.ui.replaceFile": "取代檔案",
   "plugins.design.ui.chooseFile": "選擇檔案",
   "plugins.design.ui.pasteRows": "貼上列",

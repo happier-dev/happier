@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "Ersetzen",
   "plugins.design.ui.replace2": "{label} ersetzen",
   "plugins.design.ui.theseRowsCouldNotBe": "Diese Zeilen konnten nicht gelesen werden.",
+  "plugins.design.ui.theFieldsChangedWhileThis": "Die Felder dieses Designs haben sich geändert, während die Datei gelesen wurde. Wähle die Datei noch einmal.",
   "plugins.design.ui.replaceFile": "Datei ersetzen",
   "plugins.design.ui.chooseFile": "Datei auswählen",
   "plugins.design.ui.pasteRows": "Zeilen einfügen",

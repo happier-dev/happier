@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "置き換える",
   "plugins.design.ui.replace2": "{label} を置き換える",
   "plugins.design.ui.theseRowsCouldNotBe": "これらの行を読み取れませんでした。",
+  "plugins.design.ui.theFieldsChangedWhileThis": "ファイルの読み取り中にこのデザインのフィールドが変更されました。ファイルをもう一度選択してください。",
   "plugins.design.ui.replaceFile": "ファイルを置き換える",
   "plugins.design.ui.chooseFile": "ファイルを選択",
   "plugins.design.ui.pasteRows": "行を貼り付け",

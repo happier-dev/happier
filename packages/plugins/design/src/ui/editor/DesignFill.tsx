@@ -626,6 +626,14 @@ type FillDraft = Readonly<{
   socialError?: string | undefined;
 }>;
 
+/** Whether every column that had a field when the file was chosen still has one. */
+function bulkColumnsStillFit(text: string, name: string, chosen: readonly DesignParameterV1[], current: readonly DesignParameterV1[]) {
+  const { columns } = parseDesignBulkRows(text, name);
+  const before = designBulkMapping(columns, chosen);
+  const now = designBulkMapping(columns, current);
+  return columns.every(column => before[column] === null || now[column] !== null);
+}
+
 /** Keep the Work's Fill input and settlement across changes of surface. */
 export function createDesignFillDraft(currentParameters: () => DesignWorkV1['parameters']) {
   let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, bulkImportProblem: null, creating: false, submitted: undefined,
@@ -675,13 +683,24 @@ export function createDesignFillDraft(currentParameters: () => DesignWorkV1['par
       if (edits.some(edit => edit.op === 'rename_parameter' && edit.from !== edit.to)) cancelBulkFileRead();
     },
     async readBulkFile(file: File, load: LoadBulkRows) {
+      const chosen = currentParameters() ?? [];
       const read = file.text();
       bulkFileRead = read;
       const result = await read.then(text => ({ text }), (error: unknown) => ({ error }));
       if (bulkFileRead !== read) return;
       bulkFileRead = undefined;
-      if ('text' in result) loadBulkRows(result.text, file.name, load, currentParameters() ?? []);
-      else reportBulkImportProblem(result.error);
+      if ('error' in result) {
+        reportBulkImportProblem(result.error);
+        return;
+      }
+      const current = currentParameters() ?? [];
+      loadBulkRows(result.text, file.name, (text, name, sourceParameters) => {
+        // Somebody else changed the fields during the read: a file that lost a column doesn't replace accepted rows.
+        if (draft.bulk && current !== chosen && !bulkColumnsStillFit(text, name, chosen, current)) {
+          throw new Error(say('plugins.design.ui.theFieldsChangedWhileThis', 'The fields of this design changed while the file was being read. Choose the file again.'));
+        }
+        return load(text, name, sourceParameters);
+      }, current);
     },
     pasteBulkRows(text: string, load: LoadBulkRows) {
       cancelBulkFileRead();

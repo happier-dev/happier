@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "Replace",
   "plugins.design.ui.replace2": "Replace {label}",
   "plugins.design.ui.theseRowsCouldNotBe": "These rows could not be read.",
+  "plugins.design.ui.theFieldsChangedWhileThis": "The fields of this design changed while the file was being read. Choose the file again.",
   "plugins.design.ui.replaceFile": "Replace file",
   "plugins.design.ui.chooseFile": "Choose file",
   "plugins.design.ui.pasteRows": "Paste rows",

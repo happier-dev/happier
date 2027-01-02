@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "Substitueix",
   "plugins.design.ui.replace2": "Substitueix {label}",
   "plugins.design.ui.theseRowsCouldNotBe": "No s’han pogut llegir aquestes files.",
+  "plugins.design.ui.theFieldsChangedWhileThis": "Els camps d’aquest disseny han canviat mentre es llegia el fitxer. Torna a triar el fitxer.",
   "plugins.design.ui.replaceFile": "Substitueix el fitxer",
   "plugins.design.ui.chooseFile": "Tria un fitxer",
   "plugins.design.ui.pasteRows": "Enganxa files",

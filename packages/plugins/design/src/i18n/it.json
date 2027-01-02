@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "Sostituisci",
   "plugins.design.ui.replace2": "Sostituisci {label}",
   "plugins.design.ui.theseRowsCouldNotBe": "Impossibile leggere queste righe.",
+  "plugins.design.ui.theFieldsChangedWhileThis": "I campi di questo design sono cambiati durante la lettura del file. Scegli di nuovo il file.",
   "plugins.design.ui.replaceFile": "Sostituisci file",
   "plugins.design.ui.chooseFile": "Scegli file",
   "plugins.design.ui.pasteRows": "Incolla righe",

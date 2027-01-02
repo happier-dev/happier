@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "Zastąp",
   "plugins.design.ui.replace2": "Zastąp: {label}",
   "plugins.design.ui.theseRowsCouldNotBe": "Nie udało się odczytać tych wierszy.",
+  "plugins.design.ui.theFieldsChangedWhileThis": "Pola tego projektu zmieniły się podczas odczytywania pliku. Wybierz plik ponownie.",
   "plugins.design.ui.replaceFile": "Zastąp plik",
   "plugins.design.ui.chooseFile": "Wybierz plik",
   "plugins.design.ui.pasteRows": "Wklej wiersze",

@@ -751,6 +751,7 @@
   "plugins.design.ui.replace": "替换",
   "plugins.design.ui.replace2": "替换{label}",
   "plugins.design.ui.theseRowsCouldNotBe": "无法读取这些行。",
+  "plugins.design.ui.theFieldsChangedWhileThis": "读取文件期间，此设计的字段发生了变化。请重新选择文件。",
   "plugins.design.ui.replaceFile": "替换文件",
   "plugins.design.ui.chooseFile": "选择文件",
   "plugins.design.ui.pasteRows": "粘贴行",
