@@ -3168,6 +3168,14 @@ pins its settings for recovery and reuse. Matching 0.3 hosts and Home read
 the accepted revision range as a batch. A save replay still addresses its
 individual receipt by ID.
 
+## Workflow recovery receipts and Session history (unreleased 0.3)
+
+Upgrade the App and computers together. Successful Workflow recovery and
+invocation retry Action receipts can carry `createdByRequest` when the request
+created replacement invocations. Older strict readers can reject this field.
+Replayed receipts keep their control result without adding a Session Allow
+history entry.
+
 ## Workflow observation checkpoints (unreleased 0.3)
 
 A check-first Run that finishes successfully with no failed steps records its

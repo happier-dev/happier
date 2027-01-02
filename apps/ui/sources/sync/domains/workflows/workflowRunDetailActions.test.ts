@@ -676,12 +676,15 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
             serverIdentityId: 'srv_workflow_detail', accountId: 'detail-owner', machineId: 'machine-1',
             actionId: 'workflow.run.resume', tokenEpoch: 0, execute: (input, context) => {
                 received.push({ input, target: context.target });
-                return { run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'running', revision: 5 }), intent: 'resumed' };
+                return { run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'queued', revision: 5 }),
+                    intent: 'resumed', createdByRequest: true };
             } });
         setRuntimeFetch(async (url, init) => await boundary.handle(new URL(String(url)), init) ?? home.request(url, init));
         const input = { mode: 'recover' as const, runId: 'run-1', expectedRevision: 4, invocations: [{ kind: 'restore_workspace' as const,
             invocation: { recordId: 'inv-1' }, conversation: 'fresh_agent' as const, input: { kind: 'original' as const } }] };
-        await actions.restoreWorkspace(input, 'machine-1');
+        await expect(actions.restoreWorkspace(input, 'machine-1')).resolves.toMatchObject({
+            intent: 'resumed', run: { id: 'run-1', state: 'queued', revision: 5 },
+        });
         expect(received).toEqual([{ input, target: { kind: 'machine', machineId: 'machine-1' } }]);
         expect(home.requestsFor(route)).toEqual([]);
     });

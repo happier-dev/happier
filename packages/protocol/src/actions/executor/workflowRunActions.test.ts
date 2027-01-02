@@ -95,6 +95,7 @@ import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.t
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { ApiTokenGrantV1Schema } from '../../auth/apiTokenGrantSchemaV1.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { projectSessionAllowedOutcome } from './sessionAllowedOutcome.js';
 import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '../../account/notifications/notifyMeV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
@@ -10185,9 +10186,13 @@ definition:
       resolveEncryption: async () => { throw new Error('encrypted_run_key_not_available'); },
       isAcceptedAuthorizationCurrent: async () => { throw new Error('worker_checks_private_authority'); },
     });
-    await expect(owner.execute({ actionId: 'workflow.run.resume',
-      input: { mode: 'boundary', runId, expectedRevision: 3 },
-      context: { surface: 'ui', authority: 'present_user' } })).resolves.toEqual({ run: resumed, intent: 'resumed' });
+    const input = { mode: 'boundary', runId, expectedRevision: 3 } as const;
+    const result = await owner.execute({ actionId: 'workflow.run.resume', input,
+      context: { surface: 'ui', authority: 'present_user' } });
+    expect(result).toEqual({ run: resumed, intent: 'resumed' });
+    expect(projectSessionAllowedOutcome(getActionSpec('workflow.run.resume'), {
+      ok: true, allowedInSession: true, result,
+    }, input)).toBe('done');
     expect(calls).toEqual(['resume']);
   });
 
@@ -10536,7 +10541,8 @@ definition:
       expect(replacementProgress).toBeUndefined();
       return;
     }
-    await expect(owner.execute(args)).resolves.toMatchObject(expected);
+    const first = await owner.execute(args);
+    expect(first).toMatchObject(expected);
     expect(recoveredIds).toEqual(heldRows.map(row => row.index.id));
     if (parallel) {
       expect(rootReadsBeforeRestore).toBe(1);
@@ -10544,7 +10550,12 @@ definition:
       expect(recoveryReadSelections.map(ids => [...ids].sort())).toEqual(inherited ? [selected, selected] : [selected]);
       recoveryReadSelections.length = 0;
     }
-    await expect(owner.execute(args)).resolves.toMatchObject(expected);
+    const replay = await owner.execute(args);
+    expect(replay).toMatchObject(expected);
+    const projectOutcome = (result: typeof first) => projectSessionAllowedOutcome(getActionSpec(args.actionId), {
+      ok: true, allowedInSession: true, result,
+    }, args.input);
+    expect([projectOutcome(first), projectOutcome(replay)]).toEqual(['done', undefined]);
     expect(admissions).toBe(1);
     expect(restorations).toBe(runSandbox || scenario === 'retry_action' ? 0 : 1);
     expect(replacementProgress).toMatchObject({ blockKind: progress.blockKind, attempt: inherited ? '2' : '1', previousAttemptRecordId: recordId,

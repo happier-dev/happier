@@ -5533,6 +5533,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       run: WorkflowRunSummaryV1Reader.parse(body.run),
       invocation: WorkflowRunInvocationIndexV1Reader.parse(invocations[selectedIndex] ?? prior.index),
       disposition,
+      ...(body.disposition === 'accepted' ? { createdByRequest: true } : {}),
     });
   };
 
@@ -5772,7 +5773,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }, signal ? { signal } : {});
     } catch (error) {
       const code = (error as { response?: { data?: { error?: unknown } } })?.response?.data?.error;
-      if (isIndeterminateWrite(error) || code === 'conflict' || code === 'currentness_conflict') {
+      const answerLost = isIndeterminateWrite(error);
+      if (answerLost || code === 'conflict' || code === 'currentness_conflict') {
         const fresh = await openAccepted(args.input.runId, signal);
         const freshEncryption = { accountId: fresh.accountId, enc: fresh.enc };
         const rows = await readRecoveryProgress(args.input.runId,
@@ -5798,13 +5800,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               && sameStrictJsonValue(replacement.progress, prepared.progress);
           })
           && freshCheckpoint?.nextSequence === nextSequence.toString();
-        if (exact) return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({ run: fresh.snapshot.run, intent: 'resumed' });
+        if (exact) return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({
+          run: fresh.snapshot.run,
+          intent: 'resumed',
+          ...(answerLost ? { createdByRequest: true } : {}),
+        });
         throw workflowError('currentness_conflict');
       }
       translateStorageError(error);
     }
     const body = record(stored);
-    return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({ run: WorkflowRunSummaryV1Reader.parse(body.run), intent: 'resumed' });
+    return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({
+      run: WorkflowRunSummaryV1Reader.parse(body.run),
+      intent: 'resumed',
+      ...(body.disposition === 'accepted' ? { createdByRequest: true } : {}),
+    });
   };
 
   type ReviewArgs = Extract<RunArgs, { actionId: 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.complete_review' }>;

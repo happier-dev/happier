@@ -25,6 +25,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
+  WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -309,6 +310,13 @@ const workflowSessionAllowedOutcomes: Partial<Record<WorkflowActionIdV1, PreNorm
     WorkflowActionOutputSchemasV1[WORKFLOW_RUN_START_ACTION_ID_V1], projectSessionAllowedWorkflowStart),
   'workflow.run.pause': sessionAllowedReceipt(WorkflowActionOutputSchemasV1['workflow.run.pause'], receipt =>
     receipt.run.state === 'paused' ? 'done' : undefined),
+  [WORKFLOW_RUN_RESUME_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_RUN_RESUME_ACTION_ID_V1], (receipt, input) =>
+      receipt.intent === 'resumed' && (receipt.createdByRequest
+        || (readRecord(input).mode === 'boundary' && receipt.run.state === 'queued')) ? 'done' : undefined),
+  [WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1], receipt =>
+      receipt.disposition === 'accepted' && receipt.createdByRequest ? 'done' : undefined),
   [WORKFLOW_RUN_CANCEL_ACTION_ID_V1]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_RUN_CANCEL_ACTION_ID_V1], receipt => {
       if (receipt.intent !== 'cancelled' || ('run' in receipt && receipt.run.state !== 'cancelled')) return;

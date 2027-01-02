@@ -1,6 +1,6 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunOwnerCancelResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationCompleteReviewResultV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowInvocationPublishDraftResultV1, type WorkflowInvocationRetryResultV1, type WorkflowRunControlResultV1, type WorkflowRunOwnerCancelResultV1, type WorkflowRunDeleteResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunResumeResultV1Schema, WorkflowRunOwnerCancelResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationCompleteReviewResultV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowInvocationPublishDraftResultV1, type WorkflowInvocationRetryResultV1, type WorkflowRunControlResultV1, type WorkflowRunOwnerCancelResultV1, type WorkflowRunDeleteResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunEditRequestV1Schema, WorkflowRunEditResultV1Schema, WorkflowRunUpdateRequestV1Schema, WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateRequestV1, type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { workflowRunPresentedFailureAt, type WorkflowInvocationLifecycleV1, type WorkflowInvocationRetryInputV1, type WorkflowResumeInputV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -194,12 +194,12 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         pauseRun,
         pauseCurrentRun: (input, isCurrent) => controlCurrentRun(pauseRun, input, isCurrent, run => run.availability.pause),
         resumeRun: (input, signal) =>
-            call('workflow.run.resume', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),
+            call('workflow.run.resume', input, (value) => WorkflowRunResumeResultV1Schema.parse(value), signal),
         restoreWorkspace: (input, machineId, signal) =>
             call(
                 'workflow.run.resume',
                 input,
-                (value) => WorkflowRunControlResultV1Schema.parse(value),
+                (value) => WorkflowRunResumeResultV1Schema.parse(value),
                 signal,
                 { externalActionTarget: { kind: 'machine', machineId } },
             ),

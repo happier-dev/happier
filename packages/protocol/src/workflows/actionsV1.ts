@@ -1250,6 +1250,10 @@ export const WorkflowRunControlResultV1Schema = lazyZodSchema(() => z.strictObje
   run: WorkflowRunSummaryV1Schema,
   intent: z.enum(['pause_requested', 'paused', 'resumed', 'recovery_required', 'unavailable', 'cancel_requested', 'cancelled']),
 }));
+export const WorkflowRunResumeResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunControlResultV1Schema.shape,
+  createdByRequest: z.optional(z.literal(true)),
+}));
 export const WorkflowRunOwnerCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkflowRunControlResultV1Schema.shape,
   onStop: z.optional(z.discriminatedUnion('status', [
@@ -1338,6 +1342,7 @@ export const WorkflowInvocationGetResultV1Schema: z.ZodMiniObject<{
 export const WorkflowInvocationRetryResultV1Schema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema, invocation: WorkflowRunInvocationIndexV1Schema,
   disposition: z.enum(['accepted', 'ineligible', 'conflict']),
+  createdByRequest: z.optional(z.literal(true)),
 }));
 const workflowReviewTargetV1Shape = () => ({
   runId: WorkflowRunIdV1Schema,
@@ -1645,7 +1650,7 @@ export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.run.read_state.set': typeof WorkflowRunReadStateSetResultV1Schema;
   readonly 'workflow.run.wait': typeof WorkflowRunWaitResultV1Schema;
   readonly 'workflow.run.pause': typeof WorkflowRunControlResultV1Schema;
-  readonly 'workflow.run.resume': typeof WorkflowRunControlResultV1Schema;
+  readonly 'workflow.run.resume': typeof WorkflowRunResumeResultV1Schema;
   readonly 'workflow.run.update': typeof WorkflowRunUpdateResultV1Schema;
   readonly 'workflow.run.cancel': typeof WorkflowRunCancelResultV1Schema;
   readonly [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: typeof WorkflowRunHandoverResultV1Schema;
@@ -1687,7 +1692,7 @@ export const WorkflowActionOutputSchemasV1: {
   'workflow.run.wait': WorkflowRunWaitResultV1Schema,
   [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: WorkflowRunEditResultV1Schema,
   'workflow.run.pause': WorkflowRunControlResultV1Schema,
-  'workflow.run.resume': WorkflowRunControlResultV1Schema,
+  'workflow.run.resume': WorkflowRunResumeResultV1Schema,
   'workflow.run.update': WorkflowRunUpdateResultV1Schema,
   'workflow.run.cancel': WorkflowRunCancelResultV1Schema,
   [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: WorkflowRunHandoverResultV1Schema,
