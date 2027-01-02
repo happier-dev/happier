@@ -1202,7 +1202,7 @@ describe('Account Action targeted-contribution services', () => {
                 manifest: readSetSource.manifest, localId: 'read-sessions', occurrenceId: 'machine-source-current', serverId: lifetime.scope.serverId,
                 resolveSessionReference: async ({ sessionId }) => sessionId === 'missing' || !sessionId ? { kind: 'none' }
                     : { kind: 'unique', address: { sessionId, serverId: sessionId === 'foreign' ? 'away' : lifetime.scope.serverId } },
-                handler: async input => {
+                handler: async (input: unknown) => {
                     handlerCalls++;
                     return { accepted: readSetInput.parse(input).sessionIds };
                 },
