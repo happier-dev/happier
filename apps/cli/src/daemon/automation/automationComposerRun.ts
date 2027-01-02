@@ -128,8 +128,11 @@ export async function deliverAutomationComposerRun(params: {
   const authored = { ...composer.input, creationKey: SessionCreationKeyV1Schema.parse(deliveryId) };
   const withStagedFirstInput = stages?.length ? applyFirstMessageTitle(authored, stages.length) : undefined;
   const input = withStagedFirstInput ? { ...withStagedFirstInput, initialInput: undefined } : authored;
+  // A person scheduled this start and its files, which is their yes. An Agent's start would need the Session of the
+  // Agent that asks for it.
   const context: ActionExecutorContext = {
-    surface: 'agent', authority: 'account_automation', actionCaller: caller, actionRequestId: deliveryId, signal,
+    surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+    actionCaller: caller, actionRequestId: deliveryId, signal,
   };
 
   let bornSessionId: string | undefined;

@@ -9,7 +9,11 @@ import { startAutomationWorker } from './automationWorker';
 import fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { resolveSessionSpawnCreationIdentity } from '@happier-dev/protocol/actions';
+import { createActionExecutor, resolveSessionSpawnCreationIdentity } from '@happier-dev/protocol/actions';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { configuration } from '@/configuration';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -411,6 +415,101 @@ describe('scheduled composer Run delivery', () => {
     expect(client.failRun).toHaveBeenCalledWith(expect.objectContaining({
       errorCode: 'session_input_archived', errorDetailEnvelope: null,
     }));
+  });
+
+  const scheduledTarget = { serverId: 'home', machineId };
+  const unset = { value: null, updatedAtMs: 1 };
+  const newSessionPageInput = {
+    executionTarget: scheduledTarget, directory: { kind: 'path', path: '/workspace' },
+    organizationPlacement: { sectionId: null, tagIds: [] as string[] },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    permissionMode: 'default',
+    configuration: { mode: unset, model: unset, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
+    capabilitySelection: {}, transcriptStorage: 'persisted', checkoutCreationDraft: null,
+    initialInput: { text: 'Write the watering plan for July.' },
+  } as const;
+  const sameFolder = { projectFilesSource: { target: scheduledTarget, directory: '/workspace' } } as const;
+  it('takes a scheduled start through its admission to the folder check on the computer', async () => {
+    const target = { serverId: configuration.activeServerId, machineId };
+    const scheduled = { kind: 'sessionStart', destination: 'newSession', input: { ...newSessionPageInput, executionTarget: target,
+      sessionPlacement: { kind: 'machine', target, projectFilesSource: { target, directory: '/workspace' } } } } satisfies AutomationComposerPayloadV1;
+    const { automation, accountCurrentness, run: { resultDelivery: _none, ...run } } = claim(scheduled, null);
+    const claimed = { automation, accountCurrentness, run: { ...run, triggerRetired: false } };
+    let computerAsked = false;
+    const ended: unknown[] = [];
+    let handedOut = false;
+    const home = fastify();
+    home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    home.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    home.get('/v3/automations/worker/assignments', async () => ({
+      assignments: [], settings: { maxActiveRunsPerMachine: 1 }, runLifecycleSources: [],
+    }));
+    home.post('/v3/automations/runs/claim', async () => {
+      if (handedOut) return { run: null, automation: null, accountCurrentness: null };
+      handedOut = true;
+      return claimed;
+    });
+    home.post<{ Body: { accountCurrentness: unknown } }>('/v3/automations/runs/:runId/start',
+      async request => ({ accountCurrentness: request.body.accountCurrentness, run: {
+        id: 'run-1', automationId: 'automation-1', revision: 1, triggerId: null, triggerRetired: false, state: 'running',
+        cause: run.cause, dueAt: 100, claimedAt: 100, startedAt: 100, finishedAt: null, claimedByMachineId: machineId,
+        leaseExpiresAt: run.leaseExpiresAt, attempt: 1, errorCode: null, producedSessionId: null, executionDispatchState: null,
+        executionAttempt: 0, replyHandoffState: 'none', replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 100, updatedAt: 100,
+      } }));
+    home.post('/v3/automations/runs/:runId/fail', async request => { ended.push(request.body); return {}; });
+    home.get(`/v1/machines/${machineId}`, async (_request, reply) => {
+      computerAsked = true;
+      return reply.code(404).send({ error: 'not_found' });
+    });
+    const origin = await home.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      await runWithServerHttpBaseUrl(origin, async () => {
+        const worker = startAutomationWorker({ token: credentials.token, machineId,
+          credentials: { ...credentials, credentialProvenance: 'stored_session' } });
+        try {
+          await worker.resume();
+          await vi.waitFor(() => expect(ended).toHaveLength(1), { timeout: 8_000 });
+          expect(computerAsked, JSON.stringify(ended)).toBe(true);
+        } finally { worker.stop(); }
+      });
+    } finally { await home.close(); }
+  });
+
+  it.each([
+    { files: 'the same folder', placement: sameFolder },
+    { files: 'files copied from another computer',
+      placement: { projectFilesSource: { target: { serverId: 'home', machineId: 'source-machine' }, directory: '/workspace' } } },
+    { files: 'a Git clone', placement: { ...sameFolder, projectFiles: { kind: 'git_clone', branch: 'main', source: {
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' }, protocol: 'https',
+      } } } },
+  ] as const)('admits the Session a person scheduled from the New Session page with $files', async ({ placement }) => {
+    const scheduled = {
+      kind: 'sessionStart', destination: 'newSession',
+      input: { ...newSessionPageInput, sessionPlacement: { kind: 'machine', target: scheduledTarget, ...placement } },
+    } satisfies AutomationComposerPayloadV1;
+    const computer = createCliActionDeps({
+      token: credentials.token, credentials, sessionId: 'daemon', mode: 'plain', ctx: null, serverId: 'home',
+      serverHttpBaseUrl: 'http://home.test', runtimeActionMachineId: machineId,
+    });
+    const birth = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+      type: 'success', disposition: 'created', sessionId, executionTarget: scheduledTarget,
+      organizationPlacement: { sectionId: null, tagIds: [] },
+      initialInput: { status: 'accepted', localId: 'first-input' },
+    }));
+    const client = claimClient();
+    await execute(claim(scheduled, null), client, {
+      actionExecutor: createActionExecutor({ sessionSpawnNew: birth,
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+        prepareHostReviewedChildren: computer.prepareHostReviewedChildren,
+        prepareSessionSpawnProjectFilesReview: computer.prepareSessionSpawnProjectFilesReview }),
+    });
+    expect(client.failRun).not.toHaveBeenCalled();
+    expect(birth).toHaveBeenCalledOnce();
+    expect(birth).toHaveBeenCalledWith(expect.objectContaining({
+      agentTarget: scheduled.input.agentTarget, executionTarget: scheduledTarget, creationKey: 'automation-run:run-1',
+    }));
+    expect(client.succeedRun).toHaveBeenCalledWith(expect.objectContaining({ producedSessionId: sessionId }));
   });
 });
 
