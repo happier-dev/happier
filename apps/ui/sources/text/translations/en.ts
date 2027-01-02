@@ -28400,7 +28400,7 @@ export const en: TranslationStructure = {
       checkInTitle: "Check-in",
       checkInDescription: "When agents keep asking each other with no person involved, they pause and ask you before going on.",
       pauseAfter: "Pause after",
-      pauseAfterDescription: "Turns agents start in each other since you last wrote",
+      pauseAfterDescription: "Turns agents start in each other in one exchange before they wait for you",
       pauseAfterOff: "Off while Never pause is on",
       neverPause: "Never pause",
       neverPauseDescription: "Agents keep going until you stop them",

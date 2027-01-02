@@ -2357,7 +2357,7 @@ export const zhHans: TranslationStructure = {
     checkInTitle: "确认",
     checkInDescription: "当智能体在没有人参与时持续互相请求，会先暂停并询问你再继续。",
     pauseAfter: "暂停于",
-    pauseAfterDescription: "自你上次发言后智能体之间发起的轮次",
+    pauseAfterDescription: "智能体在一次交流中相互发起的轮次，之后会等你",
     pauseAfterOff: "“永不暂停”开启时不生效",
     neverPause: "永不暂停",
     neverPauseDescription: "智能体会一直继续，直到你停止它们",

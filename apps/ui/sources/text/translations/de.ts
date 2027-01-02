@@ -2120,7 +2120,7 @@ export const de: TranslationStructure = {
     checkInTitle: "Rückfrage",
     checkInDescription: "Wenn Agenten sich ohne Person weiter gegenseitig anfragen, pausieren sie und fragen dich, bevor es weitergeht.",
     pauseAfter: "Pause nach",
-    pauseAfterDescription: "Züge, die Agenten seit deiner letzten Nachricht untereinander starten",
+    pauseAfterDescription: "Züge, die Agenten in einem Austausch untereinander starten, bevor sie auf dich warten",
     pauseAfterOff: "Aus, solange „Nie pausieren“ an ist",
     neverPause: "Nie pausieren",
     neverPauseDescription: "Agenten machen weiter, bis du sie stoppst",

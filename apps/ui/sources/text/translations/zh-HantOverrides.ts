@@ -19782,7 +19782,7 @@ settingsSession: {
       checkInTitle: '確認',
       checkInDescription: '當代理在沒有人參與時持續互相請求，會先暫停並詢問你再繼續。',
       pauseAfter: '暫停於',
-      pauseAfterDescription: '自你上次發言後代理之間發起的回合',
+      pauseAfterDescription: '代理在一次交流中相互發起的回合，之後會等你',
       pauseAfterOff: '「永不暫停」開啟時不生效',
       neverPause: '永不暫停',
       neverPauseDescription: '代理會一直繼續，直到你停止它們',

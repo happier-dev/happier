@@ -2326,7 +2326,7 @@ export const ca: TranslationStructure = {
     checkInTitle: "Confirmació",
     checkInDescription: "Quan els agents continuen demanant-se coses sense cap persona, fan una pausa i et pregunten abans de seguir.",
     pauseAfter: "Pausa després de",
-    pauseAfterDescription: "Torns que els agents inicien entre ells des del teu últim missatge",
+    pauseAfterDescription: "Torns que els agents inicien entre ells en un intercanvi abans d’esperar-te",
     pauseAfterOff: "Desactivat mentre «Mai en pausa» és actiu",
     neverPause: "Mai en pausa",
     neverPauseDescription: "Els agents continuen fins que els aturis",

@@ -2359,7 +2359,7 @@ export const it: TranslationStructure = {
     checkInTitle: "Conferma",
     checkInDescription: "Quando gli agenti continuano a chiedersi cose senza nessuna persona, si fermano e ti chiedono prima di proseguire.",
     pauseAfter: "Pausa dopo",
-    pauseAfterDescription: "Turni che gli agenti avviano tra loro dal tuo ultimo messaggio",
+    pauseAfterDescription: "Turni che gli agenti avviano tra loro in uno scambio prima di aspettarti",
     pauseAfterOff: "Disattivato mentre «Mai in pausa» è attivo",
     neverPause: "Mai in pausa",
     neverPauseDescription: "Gli agenti vanno avanti finché non li fermi",

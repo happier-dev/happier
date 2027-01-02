@@ -2377,7 +2377,7 @@ export const pl: TranslationStructure = {
     checkInTitle: "Potwierdzenie",
     checkInDescription: "Gdy agenci dalej o coś się nawzajem proszą bez udziału człowieka, wstrzymują się i pytają ciebie, zanim ruszą dalej.",
     pauseAfter: "Wstrzymaj po",
-    pauseAfterDescription: "Tury, które agenci uruchamiają między sobą od twojej ostatniej wiadomości",
+    pauseAfterDescription: "Tury, które agenci uruchamiają między sobą w jednej wymianie, zanim zaczekają na ciebie",
     pauseAfterOff: "Wyłączone, gdy włączone jest „Nigdy nie wstrzymuj”",
     neverPause: "Nigdy nie wstrzymuj",
     neverPauseDescription: "Agenci działają, dopóki ich nie zatrzymasz",

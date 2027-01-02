@@ -208,7 +208,8 @@ device that can unlock the source Session. Encrypted guest Follow requires a
 source Session with its own data key.
 
 For a session receiver, quiet delivery waits for its next turn; a wake still respects busy work, an explicit Stop, archive,
-machine availability and the autonomous check-in. Updates can wait while its
+machine availability and the autonomous check-in, which counts the turns agents start in
+each other in one exchange before they wait for you; each exchange has its own count. Updates can wait while its
 machine is offline. A follow never steers a running turn. If a colleague's message
 or a report from work they requested wakes your lead, that turn uses at
 most **Default** permission mode. A wake from your own equivalent activity

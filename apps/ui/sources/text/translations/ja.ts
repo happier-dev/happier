@@ -2341,7 +2341,7 @@ export const ja: TranslationStructure = {
     checkInTitle: "確認",
     checkInDescription: "人が関わらないままエージェント同士が依頼を続けると、一時停止して続行前にあなたへ確認します。",
     pauseAfter: "一時停止までの回数",
-    pauseAfterDescription: "あなたの最後のメッセージ以降にエージェント同士が開始したターン数",
+    pauseAfterDescription: "1回のやり取りでエージェント同士が開始できるターン数。その後はあなたを待ちます",
     pauseAfterOff: "「一時停止しない」がオンの間はオフ",
     neverPause: "一時停止しない",
     neverPauseDescription: "止めるまでエージェントは続行します",
