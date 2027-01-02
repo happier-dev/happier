@@ -100,6 +100,8 @@ it('loads only visible record history, retires an old page and applies exact row
         },
     });
     const home = homes.homes.record!.id;
+    const { warmUiActionAutomationIndexV1 } = await import('@/sync/ops/actions/actionAutomations');
+    await warmUiActionAutomationIndexV1({ serverId: homes.homes.focused!.id, accountId: 'side-chat-focused-account' });
     const previousRows = storage.getState().sessionListRowsByServerId;
     const initialDemand = getHomeAccountChangeDemandedServerIds();
     const initialSocketCount = socketCount;
