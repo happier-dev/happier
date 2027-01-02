@@ -335,9 +335,10 @@ describe('maximum encoded value derivation', () => {
         // configured-instance fields keep their separate storage bound.
         expect(derivedMaxima).toEqual({
             // 9882f1dcdff adds the optional summaryOnly field (19 encoded bytes).
-            // a29aa5fff71 takes 2 bytes from each bounded list text (6 of them here, 8 below).
-            getInput: 82_481,
-            prepareReviewWorkspaceInput: 90_491,
+            // a29aa5fff71 takes 2 bytes from each bounded list text (6 of them here, 8 below),
+            // and d8cd83e9ac7's startWorkspaceRefId another 2.
+            getInput: 82_469,
+            prepareReviewWorkspaceInput: 90_475,
             administrationInput: 62_149,
         });
     });
