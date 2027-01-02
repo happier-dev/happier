@@ -41,8 +41,10 @@ Write stays inside that dialog and creates only when you choose Add. Switching
 modes keeps this task's drafts and selected files. Closing with unsaved input
 offers Keep editing or Discard; valid Write drafts and selected Link/Upload previews also offer Save. Opening an
 already added skill does not create another copy. Link and Upload batch Add uses
-the ticked set with its default reach; **Add only** in a selected detail uses that
-skill's own Where and sibling choices instead.
+the ticked set. The line beside Add says where those skills will be on: everywhere,
+unless the link's repository is one of your Projects and you choose **Only this
+project**. **Add only** in a selected detail uses that skill's own Where and
+sibling choices instead.
 
 1. In **Browse**, choose a registry and open a skill's details. Happier picks appear first when that catalog supplies entries. **From a link** previews the skills in a repository, a skills.sh pack (`https://skills.sh/p/<pack-id>`) or an HTTPS `.well-known/skills/index.json` index; select the ones you want. You can paste `npx skills add <url>` as text into the same field. Happier reads the link without running that command. **Upload** accepts a skill folder or ZIP on the web, or a ZIP through the native document picker. **Write** opens a draft in the skill editor.
 2. Review the instructions, files, source revision and whether the skill has scripts. Browse and link additions keep the reviewed revision, including supporting files and executable modes, even if the source branch advances before you press Add. Updates can offer the newer revision later. When a skill refers to another skill folder from the same repository or upload, for example `../prisma-orm-setup/SKILL.md`, the preview says "Also adds" that skill and includes it; untick it to leave it out. A skill you already added is not added twice. Other files outside the skill's own folder are not imported, and the preview says so. A folder or ZIP holding several skills lists each one to tick.

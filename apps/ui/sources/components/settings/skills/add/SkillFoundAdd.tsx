@@ -27,6 +27,7 @@ import {
   useSkillSiblingChoice,
   type SkillAddDetailInstalls,
 } from './SkillAddDetailBody';
+import { SkillBatchWhere } from './SkillBatchWhere';
 import { SkillInLibraryMark, SkillSameNameNote } from './SkillPreviewRows';
 import {
   readAllHeldFooter,
@@ -65,9 +66,11 @@ export function createSkillFoundDraft(items: readonly Preview[] = NONE) {
     acknowledged: SkillInstallAcknowledgment | null;
     detailAdds: ReadonlyMap<string, DetailAdd>;
     wheres: Map<string, ReachRulesChangeV1 | undefined>;
+    /** Where the footer's Add puts the ticked ones; undefined is the add's own default. */
+    batchWhere: ReachRulesChangeV1 | undefined;
     selections: Map<string, readonly string[] | undefined>;
   }>(() => ({ recoveryItems: null, ticks: { items, ticked: tickAllSkillPreviews(items) }, adding: false,
-    addError: null, acknowledged: null, detailAdds: new Map(), wheres: new Map(), selections: new Map() }));
+    addError: null, acknowledged: null, detailAdds: new Map(), wheres: new Map(), batchWhere: undefined, selections: new Map() }));
 }
 
 type SkillFoundDraft = ReturnType<typeof createSkillFoundDraft>;
@@ -92,7 +95,8 @@ export async function commitSkillFoundDraft(
   const ticked = readFoundSelection(state, items);
   if (!state.acknowledged && ticked.size === 0) return null;
   // One found skill has one Add, its details': Save commits what that Add would, with the Where picked there.
-  const where = items.length === 1 ? state.wheres.get(keyOf(items[0]!)) : undefined;
+  // Several take the place their footer shows.
+  const where = state.batchWhere ?? (items.length === 1 ? state.wheres.get(keyOf(items[0]!)) : undefined);
   draft.setState({ adding: true, addError: null });
   try {
     const outcome = state.acknowledged
@@ -140,9 +144,9 @@ function fileSize(contentBase64: string): number {
  * What a link or an upload found, in the Add dialog's one list + details (lab sa L): a checklist row per skill (the
  * box ticks it; the row opens the same details Browse shows, with Where it's on), and the pinned footer that adds the
  * ticked ones in one call. A detail's Add to library adds that skill (and the siblings it keeps) with the Where the
- * person picked; the footer's Add preserves the batch's default reach. One found skill has no footer: its details' Add
- * is the one Add. A partial add keeps everything shown
- * and retries only the rules.
+ * person picked; the footer's Add uses the place its own line shows (everywhere until the person picks their Project).
+ * One found skill has no footer: its details' Add is the one Add. A partial add keeps everything shown and retries only
+ * the rules.
  */
 export function SkillFoundAdd(
   props: Readonly<{
@@ -202,6 +206,7 @@ export function SkillFoundAdd(
   const [addError, setAddError] = useFoundField(draft, 'addError');
   const [acknowledged] = useFoundField(draft, 'acknowledged');
   const [detailAdds, setDetailAdds] = useFoundField(draft, 'detailAdds');
+  const [batchWhere, setBatchWhere] = useFoundField(draft, 'batchWhere');
   const wheres = { current: draft.getState().wheres };
   const selections = { current: draft.getState().selections };
   const locked = adding || acknowledged !== null;
@@ -458,17 +463,23 @@ export function SkillFoundAdd(
       <CapabilityAddFooter
         testID={`${props.testID}.footer`}
         start={
-          addError ? (
-            <Text
-              variant="meta"
-              style={{ color: theme.colors.status.error }}
-              testID={`${props.testID}.add-error`}
-            >
-              {addError}
-            </Text>
-          ) : (
-            <View style={styles.note}>{props.note}</View>
-          )
+          <View style={styles.footerStart}>
+            {several && !allHeld ? (
+              <SkillBatchWhere items={items} where={batchWhere} onChange={setBatchWhere} disabled={locked}
+                testID={`${props.testID}.where`} />
+            ) : null}
+            {addError ? (
+              <Text
+                variant="meta"
+                style={{ color: theme.colors.status.error }}
+                testID={`${props.testID}.add-error`}
+              >
+                {addError}
+              </Text>
+            ) : (
+              <View style={styles.note}>{props.note}</View>
+            )}
+          </View>
         }
       >
         {allHeld?.kind === 'open' ? (
@@ -610,6 +621,7 @@ function SkillFoundDetail(
 const NO_REFERENCES: readonly string[] = [];
 
 const styles = StyleSheet.create((theme) => ({
+  footerStart: { gap: theme.space.s4, minWidth: 0 },
   note: {
     flexDirection: 'row',
     alignItems: 'center',

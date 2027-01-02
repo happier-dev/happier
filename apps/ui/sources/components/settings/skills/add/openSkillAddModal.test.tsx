@@ -573,6 +573,65 @@ describe('Skills Add modal through the real Account and registry owners', () => 
             && typeof node.props.model?.actions?.open === 'function').props.model.keys).toContain(`${sourceId}|review`));
     });
 
+    it.each([
+        { name: 'puts them in the Project the link names after one press', repository: 'fixture/skills', presses: 1, via: 'add', project: true },
+        { name: 'saves the chosen Project when the dialog is left with Save', repository: 'fixture/skills', presses: 1, via: 'save', project: true },
+        { name: 'keeps them everywhere without a press', repository: 'fixture/skills', presses: 0, via: 'add', project: false },
+        { name: 'goes back to everywhere with a second press', repository: 'fixture/skills', presses: 2, via: 'add', project: false },
+        { name: 'offers no Project when the link is none of them', repository: 'fixture/other', presses: 0, via: 'add', project: false },
+    ] as const)('says where several found skills will be on before Add: $name', async ({ repository, presses, via, project }) => {
+        const { createPromptRegistrySkillFixture } = await import('@/dev/testkit/harness/promptMachineTransferBoundary');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const skills = ['review', 'lint'].map(name => createPromptRegistrySkillFixture({ sourceId: 'fixture', itemId: name, title: name,
+            files: [{ path: 'SKILL.md', content: `---\nname: ${name}\ndescription: Check changes\n---\nCheck the changes.` }] }));
+        const fixture = await createRegistrySourcesUiHome(`batch-where-${repository.replace('/', '-')}-${presses}-${via}`, { external: async url => {
+            if (url.includes('/git/trees/')) return Response.json({ sha: 'a'.repeat(40), tree: skills.flatMap(skill => {
+                if (skill.item.payload.kind !== 'skill') throw new Error('Expected skill fixture');
+                const payload = skill.item.payload.skill;
+                return [{ path: payload.ref.path, type: 'tree', mode: '040000', sha: payload.ref.treeSha },
+                    ...payload.files.map(file => ({ path: `${payload.ref.path}/${file.path}`, type: 'blob', mode: '100644', sha: file.blobSha, size: file.size }))];
+            }) });
+            const skill = skills.find(skill => url.startsWith('https://raw.githubusercontent.com/fixture/skills/')
+                && url.endsWith(`/${skill.item.summary.itemId}/SKILL.md`));
+            return skill ? new Response(Buffer.from(skill.files[0]!.contentBase64, 'base64').toString('utf8')) : null;
+        } });
+        const scope = storage.getState().profileScope!;
+        await React.act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
+            id: 'checkout-1', machineId: 'studio', projectKey: 'project-skills', serverId: scope.serverId, rootPath: '/work/team-skills',
+            label: null, createdAtMs: 1, repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository },
+        }] }));
+        const { Modal } = await import('@/modal');
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SkillAddModal onClose={onClose} params={{ modeKey: 'link' }} />);
+        await React.act(async () => { screen.changeTextByTestId('skills.add.link.url', 'https://github.com/fixture/skills'); });
+        await screen.pressByTestIdAsync('skills.add.link.find');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add.link.add')).not.toBeNull());
+        const line = 'skills.add.link.where';
+        const words = () => screen.findByTestId(line)?.props.children;
+        expect(words()).toBe('capabilities.where.onEverywhere');
+        expect(screen.findByTestId(`${line}.switch`) !== null).toBe(repository === 'fixture/skills');
+        for (let press = 0; press < presses; press++) await screen.pressByTestIdAsync(`${line}.switch`);
+        if (project) expect(words()).toContain('place=team-skills');
+        else expect(words()).toBe('capabilities.where.onEverywhere');
+        if (via === 'add') await screen.pressByTestIdAsync('skills.add.link.add');
+        else {
+            vi.mocked(Modal.alert).mockClear();
+            await React.act(async () => { screen.pressByTestId('skills.add:close'); });
+            const save = vi.mocked(Modal.alert).mock.calls.at(-1)![2]!.find(button => button.style !== 'cancel' && button.style !== 'destructive');
+            await React.act(async () => save!.onPress!());
+        }
+        await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+        const ids = fixture.home.boundary.list().map(row => row.id).sort();
+        expect(ids).toHaveLength(2);
+        const row = fixture.catalog.read('skill-rules');
+        if (row.key !== 'skill-rules') throw new Error('Expected skill rules');
+        const target = project ? { t: 'project', projectKey: 'project-skills' } : { t: 'allMachines' };
+        expect(row.value.rules.map(({ skillId, target, enabled, agentId }) => ({ skillId, target, enabled, agentId }))
+            .sort((left, right) => left.skillId.localeCompare(right.skillId)))
+            .toEqual(ids.map(skillId => ({ skillId, target, enabled: true, agentId: undefined })));
+    });
+
     for (const rulesUnavailable of [false, true]) it(`keeps missing batch content recoverable after an acknowledgment (rules unavailable: ${rulesUnavailable})`, async () => {
         const { createPromptRegistrySkillFixture } = await import('@/dev/testkit/harness/promptMachineTransferBoundary');
         const skills = ['review', 'lint'].map(name => createPromptRegistrySkillFixture({ sourceId: 'fixture', itemId: name, title: name,
