@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { repositoryWorkflowTriggerSet, workflowTriggerQueryKey, workflowTriggerRequestForQueryKey } from './workflowTriggerQuery';
 
 describe('trigger query identity', () => {
+    it('keeps an exact Automation separate from the Account roster and private review queries', () => {
+        const input = { automationId: 'selected-check' };
+        const key = workflowTriggerQueryKey(input);
+        expect(workflowTriggerRequestForQueryKey(key)).toEqual(input);
+        expect(key).not.toBe(workflowTriggerQueryKey({ automationId: 'other-check' }));
+        expect(key).not.toBe(workflowTriggerQueryKey({ scope: 'account_all' }));
+        expect(key).not.toBe(workflowTriggerQueryKey({ ...input, review: true }));
+    });
+
     it('retains selected Action phase and paging without a resource identity', () => {
         const request = { actionId: 'session.archive', phase: 'after' as const, limit: 1 };
         const query = workflowTriggerQueryKey(request);

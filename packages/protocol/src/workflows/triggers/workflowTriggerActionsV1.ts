@@ -289,6 +289,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({ workflow: WorkflowAutomationDefinitionRefV1StringSchema }),
   z.strictObject({ managedTarget: AutomationManagedTargetV1Schema }),
+  z.strictObject({ homeViewCheckSource: AutomationTriggerReferenceV1Schema }),
   z.strictObject({ deploymentPreviewEnrollment: DeploymentPreviewTemplateRefV1Schema }),
   z.strictObject({ deploymentBackup: WorkflowDeploymentBackupTargetV1Schema }),
   z.strictObject({ backupFreshness: z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }) }),

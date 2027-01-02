@@ -7,6 +7,7 @@ import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/s
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL, type AutomationsDomain } from '@/sync/store/domains/automations';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey, matchesWorkflowTriggerQuery } from '@/sync/domains/workflows/workflowTriggerQuery';
@@ -152,6 +153,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const queryKey = request === null ? '' : workflowTriggerQueryKey(request);
     const selected = request !== null && ('subject' in request || 'actionId' in request);
     const health = request !== null && 'healthSource' in request;
+    const exactAutomation = queryKey.startsWith('automation:') ? queryKey.slice('automation:'.length) : null;
+    const snapshotOnly = exactAutomation !== null || queryKey.startsWith('home-view-check:');
     // Addressed reads for the focused Account share its canonical Automation
     // projection, including local Action receipts before a socket wake arrives.
     const focused = !addressed || Boolean(scope && activeLifetime?.isCurrent()
@@ -163,14 +166,14 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const retainFocusedSettlement = focused && context === undefined && queryKey === 'account_all';
     const shareInFlight = context === undefined && queryKey !== '';
     const shareAttachedPage = selected && shareInFlight;
-    const shareSettledRead = !selected && !health && !retainFocusedSettlement && focused && shareInFlight;
+    const shareSettledRead = !snapshotOnly && !selected && !health && !retainFocusedSettlement && focused && shareInFlight;
     // The semantic query, not a caller's object allocation, owns the read lifetime.
     const readRequest = React.useMemo(() => workflowTriggerRequestForQueryKey(queryKey), [queryKey]);
     const readDemanded = demanded && readRequest !== null;
     const identity = React.useMemo(() => ({}), [queryKey, scopeKey, lifetime]);
     const committedIdentity = React.useRef(identity);
     React.useLayoutEffect(() => { committedIdentity.current = identity; }, [identity]);
-    const readSets = focused && !health;
+    const readSets = focused && !health && !snapshotOnly;
     const triggerQueryKeys = React.useMemo<readonly string[]>(() => {
         if (!readSets) return EMPTY_TRIGGER_IDS;
         return queryKey.startsWith('session:') && queryKey !== 'account_all'
@@ -200,19 +203,19 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     ), [readSets, triggerMemberIds, triggerQueryKeys]);
     const selector = React.useMemo(() => createWorkflowTriggerSetSelector(queryKey, workflow !== null), [queryKey, workflow]);
     const sets = useStorage(readSets ? selector : selectNoSets, triggerSetsScope);
-    const readChangeSignal = readDemanded && (retainFocusedSettlement || (!selected && !health && focused && queryKey !== ''));
+    const readChangeSignal = readDemanded && (retainFocusedSettlement || (!snapshotOnly && !selected && !health && focused && queryKey !== ''));
     const changeSelector = React.useMemo<(state: AutomationsDomain) => object | number>(() => {
         if (!readDemanded) return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
         if (retainFocusedSettlement) return getStorage().getState().selectFocusedAccountTriggerRevision;
-        if (selected || health || !focused || queryKey === '') return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
+        if (snapshotOnly || selected || health || !focused || queryKey === '') return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
         return createWorkflowTriggerChangeSelector(sessionId, workflow, requestedScope,
             readRequest && 'managedTarget' in readRequest ? readRequest.managedTarget : undefined);
-    }, [readDemanded, retainFocusedSettlement, selected, health, focused, queryKey, sessionId, workflow, requestedScope, readRequest]);
+    }, [readDemanded, retainFocusedSettlement, snapshotOnly, selected, health, focused, queryKey, sessionId, workflow, requestedScope, readRequest]);
     const changeSignal = useStorage(changeSelector, readChangeSignal ? undefined : EMPTY_TRIGGER_SCOPE);
     // Start from the held rows while any refresh required by the query owner runs.
     const [state, setState] = React.useState<{ identity: object; status: 'loading' | 'ready' | 'failed'; failure?: unknown }>(
         () => ({ identity, status: request === null
-            || (focused && getStorage().getState().workflowTriggerSetIdsByQuery[queryKey] !== undefined) ? 'ready' : 'loading' }),
+            || (readSets && getStorage().getState().workflowTriggerSetIdsByQuery[queryKey] !== undefined) ? 'ready' : 'loading' }),
     );
     const snapshot = React.useRef<Readonly<{ identity: object; sets: readonly WorkflowTriggerSetV1[] }> | null>(null);
     const [healthSnapshot, setHealthSnapshot] = React.useState<Readonly<{
@@ -223,8 +226,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const cached = sharedAttachedPagesByLifetime.get(sharedLifetime)?.get(queryKey)?.page;
         return cached ? { identity, page: cached } : null;
     });
-    const currentSets = request === null ? EMPTY_SETS : addressed ? state.identity === identity && lifetime?.isCurrent()
-        ? focused ? sets : snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS
+    const currentSets = request === null ? EMPTY_SETS : addressed || snapshotOnly ? state.identity === identity && lifetime?.isCurrent()
+        ? readSets ? sets : snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS
         : EMPTY_SETS : sets;
     const attachedPage = attachments?.identity === identity && lifetime?.isCurrent() ? attachments.page : undefined;
     const displayed = React.useRef({ sets: currentSets, attachedPage, readSets });
@@ -257,7 +260,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const pendingRead = React.useRef<Readonly<{ identity: object; controller: AbortController }> | null>(null);
     const acknowledge = React.useCallback((written: WorkflowTriggerSetV1) => {
         if (queryKey === '' || committedIdentity.current !== identity || !lifetime?.isCurrent()) return;
-        if (!addressed) {
+        if (!addressed && !snapshotOnly) {
             // A workflow has at most one trigger set per Account (U1): an acknowledged write
             // for this exact workflow supersedes a prior failed or in-flight read.
             if (workflow === null || matchesWorkflowTriggerQuery(queryKey, written) === false) return;
@@ -275,14 +278,14 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         snapshot.current = { identity, sets: next };
         setState(current => next === previous && current.identity === identity && current.status === 'ready'
             ? current : { identity, status: 'ready' });
-    }, [addressed, identity, lifetime, queryKey, workflow]);
+    }, [addressed, identity, lifetime, queryKey, snapshotOnly, workflow]);
     React.useLayoutEffect(() => {
         // When focus moves, retain this Account's last committed projection, including
         // local write receipts. The earlier HTTP answer must not replace that view.
-        if (addressed && focused && state.identity === identity && lifetime?.isCurrent()) {
+        if (addressed && readSets && state.identity === identity && lifetime?.isCurrent()) {
             snapshot.current = { identity, sets };
         }
-    }, [addressed, focused, identity, lifetime, sets, state]);
+    }, [addressed, readSets, identity, lifetime, sets, state]);
     const [attempt, setAttempt] = React.useState<Readonly<{ revision: number; cursor?: string; identity?: object }>>({ revision: 0 });
     const retryRead = React.useCallback(() => {
         const retryList = () => setAttempt(current => ({ revision: current.revision + 1 }));
@@ -300,22 +303,23 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = state.identity !== identity || state.status !== 'ready';
     React.useEffect(() => {
-        if (!readDemanded || !lifetime?.isCurrent() || retainFocusedSettlement || (!addressed && workflow === null)) return;
+        if (!readDemanded || !lifetime?.isCurrent() || retainFocusedSettlement || (!addressed && !snapshotOnly && workflow === null)) return;
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
             if (event.workflowTriggersAffect === false) {
                 // A spent schedule still reads the outcome of its admitted occurrence.
                 const { sets, attachedPage } = displayed.current;
                 if (!affectsTriggerRunOutcome(event, attachedPage, lifetime.scope.accountId, sets)) return;
-            } else if (!addressed) {
-                // The focused query already follows definition changes through the store.
-                return;
+            } else {
+                if (!addressed && !snapshotOnly) return;
+                if (exactAutomation !== null && event.changeKinds?.length === 1 && event.changeKinds[0] === 'automation'
+                    && event.entityIds?.length && !event.entityIds.includes(exactAutomation)) return;
             }
             retry();
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
         const retirement = lifetime.onRetire(unsubscribe);
         return () => { retirement.dispose(); unsubscribe(); };
-    }, [readDemanded, addressed, workflow, lifetime, retainFocusedSettlement, retry]);
+    }, [readDemanded, addressed, exactAutomation, snapshotOnly, workflow, lifetime, retainFocusedSettlement, retry]);
     React.useEffect(() => {
         if (!readDemanded) {
             if (addressed && !retainFocusedSettlement) settledRead.current = null;
@@ -408,7 +412,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         readPromise.then(result => {
             if (!controller.signal.aborted && lifetime.isCurrent()) {
                 let snapshotChanged = false;
-                if (addressed && !health) {
+                if ((addressed || snapshotOnly) && !health) {
                     const previous = snapshot.current?.identity === identity ? snapshot.current.sets : undefined;
                     const sets = retainKeyedRows(previous, result.sets, set => set.automationId);
                     snapshotChanged = sets !== previous;
@@ -456,7 +460,12 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         }).catch(failure => {
             if (!controller.signal.aborted && lifetime.isCurrent()) {
                 publishSessionContext(undefined);
-                setState({ identity, status: 'failed', failure });
+                if (exactAutomation !== null && failure instanceof WorkflowActionError && failure.rawCode === 'content_unavailable') {
+                    snapshot.current = { identity, sets: EMPTY_SETS };
+                    setState({ identity, status: 'ready' });
+                } else {
+                    setState({ identity, status: 'failed', failure });
+                }
             }
         });
         return () => {
@@ -479,7 +488,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             }
             if (pendingRead.current === pending) pendingRead.current = null;
         };
-    }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, sharedLifetime, selected, health, context, retainFocusedSettlement, shareInFlight, shareAttachedPage, shareSettledRead, queryKey]);
+    }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, sharedLifetime, selected, health, context, retainFocusedSettlement, shareInFlight, shareAttachedPage, shareSettledRead, queryKey, snapshotOnly, exactAutomation]);
     // A settled failure stays actionable even while realtime reconnects. Home recovery
     // still retries the read automatically without turning its failed answer into loading.
     // The focused Account read is the active Home's own read: nothing else retries it when the Home answers again.

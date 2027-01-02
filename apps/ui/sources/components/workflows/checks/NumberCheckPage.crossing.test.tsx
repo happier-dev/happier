@@ -93,6 +93,11 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
     await account.restore({
         accountId: 'owner-account', currentAccount: true, serverIdentityId: `srv_${'f'.repeat(32)}`, features, waivedActions: [WORKFLOW_TRIGGER_LIST_ACTION_ID],
         httpAnswers: {
+            [`GET /v3/automations/${AUTOMATION}`]: { select: async (_body, request) => {
+                const response = await home.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the selected Automation');
+                return { status: response.status, body: await response.json() };
+            } },
             'POST /v3/automations/query': { select: async (body, request) => {
                 if ((body as { savedHealthWatchers?: unknown }).savedHealthWatchers) return { status: 200, body: { savedHealthWatchers: [], nextCursor: null } };
                 const response = await home.handle(new URL(request.url), request.init);

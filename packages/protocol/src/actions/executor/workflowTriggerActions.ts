@@ -2641,6 +2641,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }));
         return { sets: sets.filter(set => set !== null) };
       }
+      if ('homeViewCheckSource' in input) {
+        const { automationId, triggerId } = input.homeViewCheckSource;
+        const rows = await automationRows(deps.automations.listDetails, { homeViewCheckSource: input.homeViewCheckSource });
+        const uniqueRows = [...new Map(rows.map(row => [row.id, row])).values()];
+        const sets = await Promise.all(uniqueRows.map(row => projection(row, undefined, undefined, { caller })));
+        return { sets: sets.filter(set => set.triggers.some(trigger => trigger.kind === 'pluginEvent'
+          && trigger.homeViewCheck?.automationId === automationId && trigger.homeViewCheck.triggerId === triggerId)) };
+      }
       if ('healthSource' in input) {
         const selection = input.healthSource;
         if ('sourceInstanceIds' in selection) {

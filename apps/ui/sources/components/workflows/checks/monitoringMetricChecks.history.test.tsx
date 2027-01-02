@@ -43,15 +43,16 @@ afterEach(async () => {
 });
 
 describe('Monitoring check history', () => {
-    it.each([2, 20])('reads %s visible checks in one request and refreshes on a Run wake', async count => {
+    it.each([2, 20])('reads %s visible checks together and refreshes the Check whose Run changed', async count => {
         const rows = Array.from({ length: count }, (_, index) => {
             const id = String(index).padStart(2, '0');
             return { key: `check-${id}`, automationId: `automation-${id}`, triggerId: `trigger-${id}` };
         });
         let afterWake = false;
         home.answer(serverId, path, { select: input => {
-            expect(input).toEqual({ operation: 'readings', triggerIds: rows.map(row => row.triggerId) });
-            return { body: { readingsByTriggerId: Object.fromEntries(rows.map((row, index) => [row.triggerId, index === 1 ? [
+            const requested = afterWake ? rows.slice(0, 1) : rows;
+            expect(input).toEqual({ operation: 'readings', triggerIds: requested.map(row => row.triggerId) });
+            return { body: { readingsByTriggerId: Object.fromEntries(requested.map((row, index) => [row.triggerId, index === 1 ? [
                 { runId: 'home-last', reading: { at: 30, outcome: 'crossed' } },
                 { runId: 'home-second', reading: { at: 20, outcome: 'good' } },
                 { runId: 'home-first', reading: { at: 10, outcome: 'good' } },
@@ -73,6 +74,7 @@ describe('Monitoring check history', () => {
                 { runId: 'home-last', at: 30, value: { kind: 'unavailable' }, state: 'crossed' },
             ]);
             expect(home.requestsFor(path)).toHaveLength(1);
+            const otherReadings = hook.getCurrent().get(rows[1]!.key);
             afterWake = true;
             const failedRunId = `failed-${rows[0]!.key}`;
             const changeKey = `workflow-run:${failedRunId}`;
@@ -88,6 +90,7 @@ describe('Monitoring check history', () => {
                 runId: failedRunId, at: 20, value: { kind: 'unavailable' }, state: 'source_not_reachable', reason: 'source_unavailable',
             });
             expect(home.requestsFor(path)).toHaveLength(2);
+            expect(hook.getCurrent().get(rows[1]!.key)).toBe(otherReadings);
             await hook.unmount();
         } finally { account.dispose(); }
     });

@@ -53,6 +53,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { useDeviceType } from '@/utils/platform/responsive';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -67,7 +68,7 @@ import { CheckTells } from './CheckTells';
 import { CheckTellsOthers } from './CheckTellsOthers';
 import { SharedChecksOfChart } from './SharedCheckRows';
 import type { HostedCheckNowSigner } from './monitoringCheckNow';
-import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
+import { monitoringMetricCheckActions, readMetricCheckCompanionLook, useMonitoringMetricCheckHistory, useMonitoringMetricCheck, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
 import { readCrossingEnd, readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRoute';
 import { checkMessageOf, readHomeSendTo, withHomeChannel } from './useCheckEdit';
@@ -87,7 +88,6 @@ const DAY_MS = 86_400_000;
 /** The narrowest column a fact reads in at title size on one line, as on every check's page. */
 const FACT_MIN_WIDTH_PX = 128;
 const TONE_RANK = { unobserved: 0, unknownOnly: 1, up: 2, degraded: 3, down: 4 } as const satisfies Record<ServiceCheckBarCell['tone'], number>;
-const ACCOUNT_CHECKS = { scope: 'account_all' } as const;
 const NO_READINGS: readonly MetricCheckReading[] = Object.freeze([]);
 
 const formatDay = (at: number) => formatWithCachedDateTimeFormatter(at, undefined, { month: 'long', day: 'numeric' });
@@ -100,9 +100,8 @@ export function NumberCheckPage() {
     const { binding } = useServerCredentialAccountScopeBinding(address?.serverId ?? null);
     const lifetime = address?.serverId === undefined ? active : binding;
     const presented = useLayoutPresentationActive();
-    const { rows, status, hostedSigner, retry } = useMonitoringMetricChecks(lifetime, presented);
-    const metric = address ? findMonitoringMetricCheck(rows, address) : undefined;
-    if (metric && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} lifetime={lifetime} presented={presented} hostedSigner={hostedSigner} crossing={readNumberCheckCrossing(params)} />;
+    const { set, metric, status, hostedSigner, retry } = useMonitoringMetricCheck(address ?? null, lifetime, presented, true);
+    if (metric && set && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} set={set} lifetime={lifetime} presented={presented} hostedSigner={hostedSigner} crossing={readNumberCheckCrossing(params)} />;
     return <ItemList testID="number-check.page">
         <MainScreenHeader testID="number-check.header" title={t('projects.deployments.services.checkPageTitle')} alwaysShowTitle />
         {status === 'unavailable' ? <SurfaceStateCard testID="number-check.failed" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: retry }} />
@@ -112,8 +111,8 @@ export function NumberCheckPage() {
     </ItemList>;
 }
 
-function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null; crossing: number | null }>) {
-    const { metric, lifetime, presented, hostedSigner } = props;
+function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; set: WorkflowTriggerSetV1; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null; crossing: number | null }>) {
+    const { metric, set, lifetime, presented, hostedSigner } = props;
     const { automationId, triggerId } = metric;
     const checkRef = React.useMemo(() => AutomationTriggerReferenceV1Schema.parse({ automationId, triggerId }), [automationId, triggerId]);
     const { serverId } = lifetime.scope;
@@ -121,23 +120,28 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const shown = React.useMemo(() => [metric], [metric]);
     const history = useMonitoringMetricCheckHistory(lifetime, shown, presented);
     const looks = useNumberCheckLooks(metric, lifetime, history.get(metric.key) ?? NO_READINGS, presented, props.crossing);
-    const { sets } = useWorkflowTriggerSets(ACCOUNT_CHECKS, lifetime, { demanded: presented });
-    const set = sets.find(candidate => candidate.automationId === automationId);
-    const viewId = set ? readCheckedViewId(set) : null;
-    const listed = React.useMemo(() => set && viewId
+    const viewId = readCheckedViewId(set);
+    const listed = React.useMemo(() => viewId
         ? readViewChecks([set], viewId, readListedHostedDataViewDelivery).find(check => check.triggerId === triggerId) ?? null : null, [set, viewId, triggerId]);
     const charted = useOpenedHomeCheck(listed, viewId ?? '', lifetime);
     const record = React.useMemo(() => set && viewId === null ? readComputerCheck(set) : charted, [set, viewId, charted]);
     const [viewTitle] = useArtifactTitleProjections(lifetime.scope, viewId ? [viewId] : [], viewId !== null, null, lifetime);
     const name = metric.name ?? viewTitle ?? null;
     // What a check of the Home starts stands in a Workflow of its own, which says whether that is something of the person's.
-    const started = useHomeCheckLook(metric.looksInto?.homeOccurrence ? checkRef : null, lifetime);
+    const companion = useWorkflowTriggerSets(viewId ? { homeViewCheckSource: checkRef } : null, lifetime, { demanded: presented });
+    const companionLook = React.useMemo(() => readMetricCheckCompanionLook(companion.sets, checkRef), [companion.sets, checkRef]);
+    const started = useHomeCheckLook(companionLook ? checkRef : null, lifetime, companion);
+    const looksInto = companionLook ?? metric.looksInto;
     const startedLook = started.kind === 'ready' ? started.look : null;
     const holds = startedLook ? readHomeCheckHolds(startedLook) : undefined;
     const ownRef = startedLook?.ownWorkflow?.workflowRef;
     const ownRuns = ownRef !== undefined || (startedLook?.savedResponse !== undefined && startedLook.savedResponse.kind !== 'prompt');
-    const named = React.useMemo(() => ({ ...metric, name, ...(metric.looksInto && holds
-        ? { looksInto: { ...metric.looksInto, holds, ...(ownRuns ? { own: true as const } : {}), ...(ownRef === undefined ? {} : { workflowRef: ownRef }) } } : {}) }), [metric, name, holds, ownRuns, ownRef]);
+    const named = React.useMemo(() => {
+        const look = looksInto && holds
+            ? { ...looksInto, holds, ...(ownRuns ? { own: true as const } : {}), ...(ownRef === undefined ? {} : { workflowRef: ownRef }) }
+            : looksInto;
+        return { ...metric, name, ...(look ? { looksInto: look } : {}) };
+    }, [metric, name, looksInto, holds, ownRuns, ownRef]);
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
     const investigation = useNumberCheckInvestigation(named, looks, props.crossing, lifetime, presented);
     const currentLook = props.crossing === null ? investigation.look : undefined;

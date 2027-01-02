@@ -131,7 +131,7 @@ function sameTriggerAccountScope(left: ServerAccountScope, right: ServerAccountS
 
 function invalidateTriggerListPublications(scope: ServerAccountScope, automationId: string, written: WorkflowTriggerSetV1 | null,
     requestedWorkflow: string | null) {
-    const queries = new Set(['account_all']);
+    const queries = new Set(['account_all', workflowTriggerQueryKey({ automationId })]);
     if (written?.scopeSessionId) queries.add(`session:${written.scopeSessionId}`);
     if (requestedWorkflow) queries.add(`workflow:${requestedWorkflow}`);
     if (written && !written.scopeSessionId && (written.target || written.observationOnly)) {
@@ -212,7 +212,7 @@ async function callTriggerAction<TResult>(
         if (!active || !sameTriggerAccountScope(active, options.accountLifetime.scope)) return result;
     }
     // Exact set/detail reads and deliberate private reviews are not list membership observations.
-    if (actionId === 'workflow.trigger.list' && ('automationId' in request || 'healthSource' in request || 'fixedReadReview' in request)) return result;
+    if (actionId === 'workflow.trigger.list' && ('automationId' in request || 'homeViewCheckSource' in request || 'healthSource' in request || 'fixedReadReview' in request)) return result;
     const lifetimeSession = 'lifetimeSession' in request && typeof request.lifetimeSession === 'object' && request.lifetimeSession !== null
         ? request.lifetimeSession : null;
     const sessionId = lifetimeSession && 'sessionId' in lifetimeSession && typeof lifetimeSession.sessionId === 'string'

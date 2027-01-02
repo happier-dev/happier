@@ -122,8 +122,12 @@ const CLOSED = { kind: 'closed' } as const;
 const NONE = { kind: 'ready', look: null } as const;
 
 /** Reads it once for the window that changes the check. `closed`: it is there, but this window can't show it. */
-export function useHomeCheckLook(check: HomeCheckIdentity | null, lifetime: ServerAccountScopeLifetime | null): HomeCheckLookRead {
-    const { sets, status } = useWorkflowTriggerSets(check ? ACCOUNT_AUTOMATIONS : null, lifetime);
+export function useHomeCheckLook(
+    check: HomeCheckIdentity | null, lifetime: ServerAccountScopeLifetime | null,
+    related?: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'status'>,
+): HomeCheckLookRead {
+    const account = useWorkflowTriggerSets(check && !related ? ACCOUNT_AUTOMATIONS : null, lifetime);
+    const { sets, status } = related ?? account;
     const set = check ? findHomeCheckLookSet(sets, check) : undefined;
     const { definitionId, machineId } = readHomeCheckLookTarget(set);
     const project = set?.project;

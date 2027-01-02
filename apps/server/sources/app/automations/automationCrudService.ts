@@ -5123,6 +5123,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     deploymentPreviewEnrollment?: AutomationDefinitionListRequest['deploymentPreviewEnrollment'];
     retainedPreviewEnrollments?: true;
     hostedDataViewArtifactId?: string;
+    homeViewCheckSource?: AutomationDefinitionListRequest['homeViewCheckSource'];
     /** The explicit private-detail query uses the canonical full definition selection. */
     details?: true;
     legacySessionLifecycleSelections?: true;
@@ -5198,6 +5199,10 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     }
     if (params.retainedPreviewEnrollments) andClauses.push(retainedPreviewEnrollmentCandidates);
     if (healthTriggers) andClauses.push({ triggers: { some: healthTriggers } });
+    if (params.homeViewCheckSource) andClauses.push({ triggers: { some: {
+        kind: 'pluginEvent', deletedAt: null, subjectKind: homeViewCheckSubjectKind,
+        subjectKey: homeViewCheckSubjectKey(params.homeViewCheckSource),
+    } } });
     if (environmentHomeChecks) {
         andClauses.push({ OR: [{ deploymentEnvironmentId: healthEnvironmentId }, { triggers: { some: environmentHomeChecks } }] });
     }

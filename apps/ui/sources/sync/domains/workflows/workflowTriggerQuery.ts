@@ -5,7 +5,8 @@ import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/e
 
 /** The same identity owns hook demand, list publication and store membership. */
 export function workflowTriggerQueryKey(request: WorkflowTriggerListRequestV1): string {
-    if ('automationId' in request) return '';
+    if ('automationId' in request) return Object.keys(request).length === 1 ? `automation:${request.automationId}` : '';
+    if ('homeViewCheckSource' in request) return `home-view-check:${createCanonicalJsonSigningInput(request)}`;
     if ('lifetimeSession' in request) return `session:${request.lifetimeSession.sessionId}`;
     if ('subject' in request || 'actionId' in request || 'automationIds' in request) return `selected:${createCanonicalJsonSigningInput(request)}`;
     if ('healthSource' in request) return `health:${createCanonicalJsonSigningInput(request)}`;
@@ -17,6 +18,8 @@ export function workflowTriggerQueryKey(request: WorkflowTriggerListRequestV1): 
 }
 
 export function workflowTriggerRequestForQueryKey(queryKey: string): WorkflowTriggerListRequestV1 | null {
+    if (queryKey.startsWith('automation:')) return { automationId: queryKey.slice('automation:'.length) };
+    if (queryKey.startsWith('home-view-check:')) return WorkflowTriggerListRequestV1Schema.parse(JSON.parse(queryKey.slice('home-view-check:'.length)));
     if (queryKey.startsWith('session:')) return { lifetimeSession: { sessionId: queryKey.slice('session:'.length) } };
     if (queryKey.startsWith('selected:')) return WorkflowTriggerListRequestV1Schema.parse(JSON.parse(queryKey.slice('selected:'.length)));
     if (queryKey.startsWith('health:')) return WorkflowTriggerListRequestV1Schema.parse(JSON.parse(queryKey.slice('health:'.length)));
@@ -31,6 +34,14 @@ export function workflowTriggerRequestForQueryKey(queryKey: string): WorkflowTri
 
 /** Undefined means an unavailable private source supplies no new target authority. */
 export function matchesWorkflowTriggerQuery(queryKey: string, set: WorkflowTriggerSetV1 | undefined): boolean | undefined {
+    if (queryKey.startsWith('automation:')) return set?.automationId === queryKey.slice('automation:'.length);
+    if (queryKey.startsWith('home-view-check:')) {
+        const request = workflowTriggerRequestForQueryKey(queryKey);
+        if (!request || !('homeViewCheckSource' in request) || !set) return undefined;
+        const { automationId, triggerId } = request.homeViewCheckSource;
+        return set.triggers.some(trigger => trigger.kind === 'pluginEvent'
+            && trigger.homeViewCheck?.automationId === automationId && trigger.homeViewCheck.triggerId === triggerId);
+    }
     // Only the selected query producer admits membership; a local write supplies no such decision.
     if (queryKey.startsWith('selected:') || queryKey.startsWith('health:') || queryKey.startsWith('preview-enrollment:')) return undefined;
     if (queryKey === 'account_source_unavailable') return set !== undefined && !set.scopeSessionId && isWorkflowTriggerUnavailableAccountSourceV1(set);

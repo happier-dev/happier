@@ -47,6 +47,7 @@ import {
 import {
     encodeExternalActionResolvedTargetV1,
 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
+import { homeViewCheckSubjectKey, homeViewCheckSubjectKind } from "@/app/automations/homeViewCheckTrigger";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { automationRoutes } from "./automationRoutes";
@@ -211,6 +212,63 @@ describe("Automation current transport and retained 0.2 data", () => {
             const deleted = await readUsage(trigger.id);
             expect(deleted.statusCode, deleted.body).toBe(404);
         }, { authentication: "real" });
+    });
+
+    it("selects only the live response to one Home Check in the requesting Account", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const makeCheck = async (name: string) => {
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const check = await db.automation.create({ data: {
+                accountId: owner.id, name, enabled: true, templateVersion: 1,
+                templateCiphertext: workflowRecipe("detached_run"),
+                triggers: { create: { id: triggerId, kind: "schedule", scheduleKind: "interval", everyMs: 60_000 } },
+            } });
+            return { automationId: check.id, triggerId };
+        };
+        const first = await makeCheck("First Check");
+        const second = await makeCheck("Second Check");
+        const makeResponse = async (accountId: string, source: typeof first) => {
+            const triggerId = randomUUID();
+            const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+            const response = await db.automation.create({ data: {
+                accountId, name: "Check response", enabled: true, templateVersion: 1,
+                templateCiphertext: workflowRecipe("detached_run"),
+                triggers: { create: {
+                    id: triggerId, kind: "pluginEvent", eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+                    sourceSelectorId: triggerId, sourceContractVersion: 1, observationTransport: "checkpointedPull",
+                    definitionEnvelope: JSON.stringify({ homeViewCheck: { ...source, viewId: randomUUID(), viewRevision: 1 } }),
+                    subjectKind: homeViewCheckSubjectKind, subjectKey: homeViewCheckSubjectKey(source),
+                } },
+            } });
+            return { automationId: response.id, triggerId };
+        };
+        const firstResponse = await makeResponse(owner.id, first);
+        const secondResponse = await makeResponse(owner.id, second);
+        const otherResponse = await makeResponse(other.id, first);
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const list = (accountId: string, payload: object) => app.inject({
+                method: "POST", url: "/v3/automations/query", headers: { "x-test-user-id": accountId }, payload,
+            });
+            const expectSelection = async (accountId: string, source: typeof first, ids: string[]) => {
+                const response = await list(accountId, { homeViewCheckSource: source, details: true });
+                expect(response.statusCode, response.body).toBe(200);
+                const page = AutomationDefinitionDetailsResponseSchema.parse(response.json());
+                expect(page.automations.map(item => item.id)).toEqual(ids);
+            };
+            await expectSelection(owner.id, first, [firstResponse.automationId]);
+            await expectSelection(owner.id, second, [secondResponse.automationId]);
+            await expectSelection(other.id, first, [otherResponse.automationId]);
+
+            await db.automationTrigger.update({ where: { id: firstResponse.triggerId }, data: {
+                deletedAt: new Date(), enabled: false, definitionEnvelope: null, observationTransport: null,
+                subjectKind: null, subjectKey: null,
+            } });
+            await expectSelection(owner.id, first, []);
+            await expectSelection(other.id, first, [otherResponse.automationId]);
+            const combined = await list(owner.id, { homeViewCheckSource: first, automationIds: [firstResponse.automationId], details: true });
+            expect(combined.statusCode, combined.body).toBe(400);
+        });
     });
 
     it("reads spending for the signed Home check crossing and its visible trigger only", async () => {

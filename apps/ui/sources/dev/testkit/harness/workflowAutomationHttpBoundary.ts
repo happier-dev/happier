@@ -75,6 +75,9 @@ export function selectWorkflowAutomationListFixture(rows: readonly AutomationDef
     const query = AutomationDefinitionListRequestSchema.parse(raw);
     const filtered = rows.filter(row => (query.workflowDefinitionId === undefined || row.workflowDefinitionId === query.workflowDefinitionId)
         && (query.workflowDefinitionIds === undefined || query.workflowDefinitionIds.includes(row.workflowDefinitionId ?? ''))
+        && (query.homeViewCheckSource === undefined || row.triggers.some(trigger =>
+            trigger.kind === 'pluginEvent' && trigger.homeViewCheck?.automationId === query.homeViewCheckSource?.automationId
+            && trigger.homeViewCheck?.triggerId === query.homeViewCheckSource?.triggerId))
         && (query.scopeSessionId === undefined || row.scopeSessionId === query.scopeSessionId)
         && (query.scope !== 'account_inline' || (row.scopeSessionId == null && row.workflowDefinitionId == null))
         && (query.managedTargetUnindexed !== true || row.managedTarget === undefined)

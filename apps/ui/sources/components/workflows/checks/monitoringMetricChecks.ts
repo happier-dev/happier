@@ -4,7 +4,7 @@ import type { buildHomeViewCheckReachedOccurrenceV1 } from '@happier-dev/protoco
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { isWorkflowSeriesCondition, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -139,11 +139,8 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 : [])[0] : undefined;
         for (const trigger of set.triggers) {
             const identity = { automationId: set.automationId, triggerId: trigger.id };
-            const companion = viewId ? findHomeCheckLookCompanion(sets, identity) : undefined;
-            const look = companion ? {
-                blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: companion.set.automationId,
-                homeOccurrence: { triggerId: companion.triggerId, sourceSelectorId: companion.sourceSelectorId, source: companion.source },
-            } : looksInto;
+            const companion = viewId ? readMetricCheckCompanionLook(sets, identity) : undefined;
+            const look = companion ?? looksInto;
             const pausedUntil = readPausedUntil(trigger, now);
             const state = set.turnOffPending ? UNAVAILABLE
                 : !set.enabled || !trigger.enabled ? { kind: 'stopped' } as const
@@ -167,6 +164,14 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
         }
     }
     return rows;
+}
+
+export function readMetricCheckCompanionLook(sets: readonly WorkflowTriggerSetV1[], check: MetricCheckIdentity): MetricCheckRow['looksInto'] {
+    const companion = findHomeCheckLookCompanion(sets, check);
+    return companion ? {
+        blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: companion.set.automationId,
+        homeOccurrence: { triggerId: companion.triggerId, sourceSelectorId: companion.sourceSelectorId, source: companion.source },
+    } : undefined;
 }
 
 export function findMonitoringMetricCheck(rows: readonly MetricCheckRow[], identity: MetricCheckIdentity): MetricCheckRow | undefined {
@@ -212,15 +217,21 @@ export async function readPrivateMonitoringChecks(
     } finally { account.dispose(); }
 }
 
-export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime | null, presented: boolean): Readonly<{
+function useProjectedMonitoringChecks(
+    request: WorkflowTriggerListRequestV1 | null, lifetime: ServerAccountScopeLifetime | null, presented: boolean,
+    signerNeeded: boolean, selectedTriggerId?: string,
+): Readonly<{
+    sets: readonly WorkflowTriggerSetV1[];
     rows: readonly MetricCheckRow[];
     status: 'loading' | 'ready' | 'unavailable';
     hostedSigner: HostedCheckNowSigner | null;
     retry: () => void;
 }> {
-    const { sets, status, retry } = useWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, lifetime, { demanded: presented });
+    const { sets, status, retry } = useWorkflowTriggerSets(request, lifetime, { demanded: presented });
+    const automationId = request && 'automationId' in request ? request.automationId : undefined;
     const [privateChecks, setPrivateChecks] = useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
+        automationId: string | undefined;
         conditions: PrivateCheckConditions;
     }> | null>(null);
     const hasPrivate = useMemo(() => sets.some(set => set.observationOnly?.brokerDelivery && !readPrivateDelivery(set)), [sets]);
@@ -229,16 +240,17 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         void readPrivateMonitoringChecks(sets, lifetime, controller.signal).then(conditions => {
-            if (!controller.signal.aborted) setPrivateChecks({ lifetime, conditions });
+            if (!controller.signal.aborted) setPrivateChecks({ lifetime, automationId, conditions });
         }, () => {
             // What was known before stays; without it the private checks remain unlisted.
-            if (!controller.signal.aborted) setPrivateChecks(known => known?.lifetime === lifetime ? known : { lifetime, conditions: new Map() });
+            if (!controller.signal.aborted) setPrivateChecks(known => known?.lifetime === lifetime && known.automationId === automationId ? known : { lifetime, automationId, conditions: new Map() });
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [hasPrivate, lifetime, presented, sets]);
-    const conditions = privateChecks && privateChecks.lifetime === lifetime ? privateChecks.conditions : undefined;
+    }, [automationId, hasPrivate, lifetime, presented, sets]);
+    const conditions = privateChecks !== null && privateChecks.lifetime === lifetime && privateChecks.automationId === automationId ? privateChecks.conditions : undefined;
     const rows = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
-    const needsHostedSigner = presented && rows.some(row => row.hostedCheck && row.canChange && row.state.kind !== 'stopped');
+    const needsHostedSigner = signerNeeded && presented && rows.some(row =>
+        (selectedTriggerId === undefined || row.triggerId === selectedTriggerId) && row.hostedCheck && row.canChange && row.state.kind !== 'stopped');
     const [signer, setSigner] = useState<Readonly<{ lifetime: ServerAccountScopeLifetime; fact: HostedCheckNowSigner }> | null>(null);
     useEffect(() => {
         if (!needsHostedSigner || !lifetime?.isCurrent()) return;
@@ -254,7 +266,22 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
     const hostedSigner = needsHostedSigner && lifetime?.isCurrent() && signer?.lifetime === lifetime ? signer.fact : null;
     // A private check is recognised only once its own details were read: until then the list isn't complete.
     const identifying = status === 'ready' && hasPrivate && conditions === undefined;
-    return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, hostedSigner, retry };
+    return { sets, rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, hostedSigner, retry };
+}
+
+export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime | null, presented: boolean) {
+    return useProjectedMonitoringChecks(ACCOUNT_AUTOMATIONS, lifetime, presented, true);
+}
+
+export function useMonitoringMetricCheck(
+    check: MetricCheckIdentity | null, lifetime: ServerAccountScopeLifetime | null, presented: boolean, needsActions: boolean,
+) {
+    const { sets, rows, status, hostedSigner, retry } = useProjectedMonitoringChecks(
+        check && { automationId: check.automationId }, lifetime, presented, needsActions, check?.triggerId,
+    );
+    const set = check && sets.find(candidate => candidate.automationId === check.automationId);
+    const metric = check ? findMonitoringMetricCheck(rows, check) : undefined;
+    return { set, metric, status, hostedSigner, retry };
 }
 
 /** The Home keeps no name for a private check: in a list it is called like the View it reads. */
@@ -324,19 +351,19 @@ export function useMonitoringMetricCheckHistory(
         if (!presented || !lifetime?.isCurrent() || visibleRows.length === 0) return;
         const scope = lifetime.scope;
         const triggerIds = [...new Set(visibleRows.map(row => row.triggerId))].sort();
-        const demandedTriggers = new Set(triggerIds);
-        const demandedAutomations = new Set(visibleRows.map(row => row.automationId));
+
         const controller = new AbortController();
         const { signal } = controller;
         let reading = false;
-        let changed = false;
-        const read = async () => {
-            if (signal.aborted) return;
+        const pending = new Set<string>();
+        const read = async (changed: string[]) => {
+            if (signal.aborted || changed.length === 0) return;
             if (reading) {
-                changed = true;
+                for (const id of changed) pending.add(id);
                 return;
             }
             reading = true;
+            const affected = new Set(changed);
             try {
                 const [{ captureLazyActionAccountContext }, { createUiWorkflowAction }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'),
@@ -344,31 +371,35 @@ export function useMonitoringMetricCheckHistory(
                 ]);
                 const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
                 try {
-                    const readings = await createUiWorkflowAction({ account }).readCheckHistory(triggerIds, signal);
+                    const readings = await createUiWorkflowAction({ account }).readCheckHistory(changed, signal);
                     if (signal.aborted) return;
                     setSnapshot(previous => {
                         const retained = previous?.lifetime === lifetime && previous.rows === visibleRows ? previous.history : EMPTY_HISTORY;
-                        const history = new Map<string, readonly MetricCheckReading[]>();
+                        const history = new Map(retained);
                         let differs = false;
                         for (const { key, triggerId } of visibleRows) {
+                            if (!affected.has(triggerId)) continue;
                             const looks = readings.get(triggerId);
-                            if (!looks?.length) continue;
+                            if (!looks?.length) {
+                                if (history.delete(key)) differs = true;
+                                continue;
+                            }
                             const before = retained.get(key);
                             const next = retainDeep(before, [...looks].reverse().map(projectCheckReading));
                             history.set(key, next);
                             differs ||= before !== next;
                         }
-                        return differs || retained.size !== history.size
-                            ? { lifetime, rows: visibleRows, history } : previous;
+                        return differs ? { lifetime, rows: visibleRows, history } : previous;
                     });
                 } finally { account.dispose(); }
             } catch {
                 // Keep the last published readings until this visible scope wakes again.
             } finally {
                 reading = false;
-                if (changed) {
-                    changed = false;
-                    void read();
+                if (pending.size) {
+                    const queued = [...pending].sort();
+                    pending.clear();
+                    void read(queued);
                 }
             }
         };
@@ -377,16 +408,20 @@ export function useMonitoringMetricCheckHistory(
             retainDemand: false,
             isVisibleWindowLoaded: () => true,
             invalidate: ({ summaryTargets }) => {
-                if (summaryTargets === undefined || summaryTargets.some(target =>
-                    target.triggerId != null ? demandedTriggers.has(target.triggerId)
-                        : target.automationId != null && demandedAutomations.has(target.automationId))) void read();
+                if (summaryTargets === undefined) { void read(triggerIds); return; }
+                const affected = new Set<string>();
+                for (const row of visibleRows) {
+                    if (summaryTargets.some(target => target.triggerId != null
+                        ? target.triggerId === row.triggerId : target.automationId === row.automationId)) affected.add(row.triggerId);
+                }
+                void read([...affected].sort());
             },
         });
         const retirement = lifetime.onRetire(() => {
             controller.abort();
             setSnapshot(previous => previous?.lifetime === lifetime ? null : previous);
         });
-        void read();
+        void read(triggerIds);
         return () => {
             controller.abort();
             retirement.dispose();

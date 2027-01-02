@@ -10,7 +10,7 @@ import { t } from '@/text';
 import { ExperimentStart } from '../run/ExperimentStart';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { openCheckImproveStart } from './CheckLookInto';
-import { findMonitoringMetricCheck, useMonitoringMetricChecks, type MetricCheckIdentity } from './monitoringMetricChecks';
+import { useMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
 import { readHomeCheckImproveSetup, type HomeCheckImproveSetup } from './viewCheck';
 
 export function CheckImproveOffer(props: Readonly<{
@@ -41,8 +41,7 @@ export function CheckReportImprove(props: Readonly<{
     const active = useActiveServerAccountScopeLifetime(scoped === undefined);
     const lifetime = scoped === undefined ? active : scoped;
     const addressed = props.serverId == null || props.serverId === lifetime?.scope.serverId ? lifetime : null;
-    const { rows } = useMonitoringMetricChecks(addressed, addressed !== null);
-    const metric = findMonitoringMetricCheck(rows, props.check);
+    const { metric } = useMonitoringMetricCheck(props.check, addressed, addressed !== null, false);
     if (!addressed || !metric || metric.sourceKind === 'list') return null;
     const limits = metric.limits.kind === 'available' ? metric.limits.value : [];
     // The report may be from an earlier crossing. Keep its exact evidence, and leave an ambiguous target editable.

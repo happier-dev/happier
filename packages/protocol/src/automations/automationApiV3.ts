@@ -1188,6 +1188,7 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   contextSubjects: z.optional(z.array(AutomationSubjectV1Schema)),
   workflowDefinitionId: zMini.optional(WorkflowAutomationDefinitionBindingV1StringSchema),
   hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
+  homeViewCheckSource: z.optional(AutomationTriggerReferenceV1Schema),
   /** Exact selected Automations, sized by the existing definition page contract. */
   automationIds: z.optional(z.array(IDENTIFIER_SCHEMA).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS))),
   /** Body-bearing list selection for the definitions in one demanded library page. */
@@ -1206,6 +1207,9 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
 }).check(z.superRefine((value, context) => {
   if (value.automationIds !== undefined && Object.keys(value).some(key => !['automationIds', 'limit', 'cursor', 'details'].includes(key))) {
     context.addIssue({ code: 'custom', path: ['automationIds'], message: 'Automation ID selection cannot be combined with another definition selection' });
+  }
+  if (value.homeViewCheckSource !== undefined && Object.keys(value).some(key => !['homeViewCheckSource', 'limit', 'cursor', 'details'].includes(key))) {
+    context.addIssue({ code: 'custom', path: ['homeViewCheckSource'], message: 'A Check response selection cannot be combined with another definition selection' });
   }
   if (value.hostedDataViewArtifactId !== undefined && Object.keys(value).some(key => !['hostedDataViewArtifactId', 'limit', 'cursor'].includes(key))) {
     context.addIssue({ code: 'custom', path: ['hostedDataViewArtifactId'], message: 'Hosted View selection cannot be combined with another definition selection' });

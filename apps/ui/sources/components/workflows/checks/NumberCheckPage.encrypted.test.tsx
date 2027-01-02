@@ -63,6 +63,11 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
         accountId: 'owner-account', currentAccount: true, serverIdentityId: serverId, e2eeSecret: new Uint8Array(32).fill(7),
         features, waivedActions: [WORKFLOW_TRIGGER_LIST_ACTION_ID],
         httpAnswers: {
+            [`GET /v3/automations/${AUTOMATION}`]: { select: async (_body, request) => {
+                const response = await home.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the selected Automation');
+                return { status: response.status, body: await response.json() };
+            } },
             'POST /v3/automations/query': { select: async (_body, request) => {
                 if ((_body as { savedHealthWatchers?: unknown }).savedHealthWatchers) {
                     return { status: 200, body: { savedHealthWatchers: [], nextCursor: null } };
@@ -129,6 +134,172 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
         expect(screen.findByTestId('number-check.facts')).not.toBeNull();
     } finally { await screen.unmount(); }
 }, 60_000);
+
+it.each([
+    ['detail', 2, 'opening'], ['detail', 20, 'opening'], ['report', 2, 'opening'], ['report', 20, 'opening'],
+    ['detail', 2, 'transient refresh'], ['report', 2, 'transient refresh'],
+] as const)(
+    '%s reads only the selected check among %s unrelated checks during %s',
+    async (surface, unrelated, scenario) => {
+        const home = createWorkflowAutomationHttpBoundary();
+        const check = { automationId: AUTOMATION, triggerId: TRIGGER };
+        const opens: string[] = [];
+        const histories: string[][] = [];
+        const reads: string[] = [];
+        const cipher = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const open = cipher.openAccountScopedBlobCiphertextWithHistory;
+        let releaseSlow!: () => void;
+        const slow = new Promise<void>(resolve => { releaseSlow = resolve; });
+        const opening = vi.spyOn(cipher, 'openAccountScopedBlobCiphertextWithHistory').mockImplementation(async input => {
+            if (input.kind === 'plugin_collection_private_payload') {
+                opens.push(input.ciphertext);
+                if (input.ciphertext === 'slow-review') await slow;
+            }
+            return open(input);
+        });
+        const signer = vi.spyOn(await import('./monitoringCheckNow'), 'readHostedCheckNowSigner');
+        const selectedView = 'selected-view';
+        function save(id: string, triggerId: string, viewId: string, enabled: boolean, ciphertext?: string) {
+            const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id, revision: 1, triggerId });
+            home.rows.set(id, AutomationDefinitionDetailSchema.parse({ ...definition, enabled,
+                name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, assignments: [], hostedDataViewArtifactId: viewId,
+                observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                    brokerDelivery: { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) },
+                        input: { sealedOperand: { keyId: 'key', ciphertext: 'sealed' } } },
+                    ...(ciphertext ? { brokerDeliveryReview: JSON.stringify({ t: 'encrypted', c: ciphertext }) } : {}),
+                },
+            }));
+        }
+        // The selected Check is stopped. An unrelated running hosted Check needs signing to run now.
+        save(AUTOMATION, TRIGGER, selectedView, false, 'selected-review');
+        const unrelatedTriggers = Array.from({ length: unrelated }, (_, i) => {
+            const triggerId = `b33c81a1-c9ab-44f3-be53-${String(i).padStart(12, '0')}`;
+            save(`unrelated-${i}`, triggerId, `view-${i}`, i === 1, i === 0 ? 'slow-review' : `unopenable-review-${i}`);
+            return triggerId;
+        });
+        const serverId = `srv_${'9'.repeat(32)}`;
+        const features = createRootLayoutFeaturesResponse();
+        tryWriteServerEnabledBitInPlace(features, 'workflows', true);
+        tryWriteServerEnabledBitInPlace(features, 'automations', true);
+        let failExactRead = false;
+        const answerAutomations = async (_body: unknown, request: { url: string; init?: RequestInit }) => {
+            if ((_body as { savedHealthWatchers?: unknown } | undefined)?.savedHealthWatchers) {
+                return { status: 200, body: { savedHealthWatchers: [], nextCursor: null } };
+            }
+            const url = new URL(request.url);
+            reads.push(url.searchParams.has('dataViewReview') ? 'selected-review'
+                : url.pathname.endsWith(AUTOMATION) ? AUTOMATION
+                : _body && typeof _body === 'object' && 'homeViewCheckSource' in _body ? 'companion' : 'census');
+            if (failExactRead && url.pathname.endsWith(AUTOMATION) && !url.searchParams.has('dataViewReview')) {
+                return { status: 503, body: { error: 'temporarily_unavailable' } };
+            }
+            const response = await home.handle(url, request.init);
+            if (!response) throw new Error('Expected the Home Automation read');
+            return { status: response.status, body: await response.json() };
+        };
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await account.restore({
+                accountId: 'owner-account', currentAccount: true, serverIdentityId: serverId, e2eeSecret: new Uint8Array(32).fill(7),
+                features, waivedActions: [WORKFLOW_TRIGGER_LIST_ACTION_ID],
+                httpAnswers: {
+                    'POST /v3/automations/query': { select: answerAutomations },
+                    [`GET /v3/automations/${AUTOMATION}`]: { select: answerAutomations },
+                    [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: async input => {
+                        const { triggerIds } = input as { triggerIds: string[] };
+                        histories.push(triggerIds);
+                        const unopenable = unrelatedTriggers[0];
+                        return { status: 200, body: { readingsByTriggerId: Object.fromEntries(triggerIds.map(id => [id, id === unopenable ? [] : [
+                            { runId: `run-${id}`, reading: { at: 86_400_000, outcome: 'good' } },
+                        ]])) } };
+                    } },
+                },
+            });
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            storage.getState().addArtifact({ id: selectedView, isDecrypted: true, title: 'Selected View', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+            const { NumberCheckPage } = await import('./NumberCheckPage');
+            const { CheckReportImprove } = await import('./CheckImproveOffer');
+            route.params = { automation: AUTOMATION, trigger: TRIGGER, serverId };
+            reads.length = 0;
+            screen = await renderScreen(surface === 'detail' ? <NumberCheckPage />
+                : <CheckReportImprove check={check} serverId={serverId} evidence="/automations/signups/run/completed" />);
+            await waitForHomeGovernance(() => expect(opens).toContain('selected-review'));
+            await act(async () => releaseSlow());
+            const testId = surface === 'detail' ? 'number-check.results' : 'check-report.improve';
+            await waitForHomeGovernance(() => expect(screen?.findByTestId(testId)).not.toBeNull());
+            if (surface === 'detail') await waitForHomeGovernance(() => {
+                expect(histories.length).toBeGreaterThanOrEqual(3);
+                expect(reads).toContain('companion');
+            });
+            const foreignHistoryIds = [...new Set(histories.flat().filter(id => id !== TRIGGER))];
+            const foreignOpens = opens.filter(ciphertext => ciphertext !== 'selected-review');
+            console.info('ONECHECK', JSON.stringify({ surface, unrelated, opens: opens.length, foreignOpens: foreignOpens.length,
+                histories: histories.map(ids => ids.length), foreignHistoryIds: foreignHistoryIds.length, signerReads: signer.mock.calls.length, reads }));
+            expect({ foreignOpens, foreignHistoryIds, signerReads: signer.mock.calls.length }).toEqual({
+                foreignOpens: [], foreignHistoryIds: [], signerReads: 0,
+            });
+            expect(reads.filter(read => read !== 'selected-review')).toEqual(surface === 'detail' ? [AUTOMATION, 'companion'] : [AUTOMATION]);
+            expect(opens).toContain('selected-review');
+            expect(histories).toEqual(surface === 'detail' ? [[TRIGGER], [TRIGGER], [TRIGGER]] : [[TRIGGER]]);
+            if (scenario === 'transient refresh') {
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const publishSelected = () => publishHomeAccountChange(serverId, [AUTOMATION], {
+                    changeKinds: ['automation'], workflowTriggersAffect: true,
+                });
+                const actions = await import('@/sync/domains/workflows/workflowTriggerActions');
+                const list = vi.spyOn(actions, 'listWorkflowTriggerPage');
+                try {
+                    failExactRead = true;
+                    await act(async () => publishSelected());
+                    await waitForHomeGovernance(() => {
+                        expect(list.mock.calls.some(([request]) => 'automationId' in request && request.automationId === AUTOMATION)).toBe(true);
+                    });
+                    const call = list.mock.calls.findIndex(([request]) => 'automationId' in request && request.automationId === AUTOMATION);
+                    expect(call).toBeGreaterThanOrEqual(0);
+                    await act(async () => {
+                        await expect(list.mock.results[call]?.value).rejects.toBeDefined();
+                    });
+                    expect(screen?.findByTestId(testId)).not.toBeNull();
+                    expect(screen?.findByTestId('number-check.failed')).toBeNull();
+
+                    failExactRead = false;
+                    home.rows.delete(AUTOMATION);
+                    await act(async () => publishSelected());
+                    await waitForHomeGovernance(() => {
+                        expect(reads.filter(read => read === AUTOMATION)).toHaveLength(3);
+                        expect(screen?.findByTestId(testId)).toBeNull();
+                        if (surface === 'detail') expect(screen?.findByTestId('number-check.missing')).not.toBeNull();
+                    });
+                } finally {
+                    list.mockRestore();
+                }
+            } else if (surface === 'detail' && unrelated === 2) {
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const publish = (id: string) => publishHomeAccountChange(serverId, [id], {
+                    changeKinds: ['automation'], workflowTriggersAffect: true,
+                });
+                await act(async () => publish('unrelated-0'));
+                expect(reads.filter(read => read === AUTOMATION)).toHaveLength(1);
+                const changedView = 'selected-view-after-push';
+                await act(async () => {
+                    storage.getState().addArtifact({
+                        id: changedView, isDecrypted: true, title: 'Updated View', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                    });
+                    save(AUTOMATION, TRIGGER, changedView, false, 'selected-review');
+                    publish(AUTOMATION);
+                });
+                await waitForHomeGovernance(() => {
+                    expect(reads.filter(read => read === AUTOMATION)).toHaveLength(2);
+                    expect(screen?.getTextContent()).toContain('Updated View');
+                });
+            }
+        } finally {
+            releaseSlow();
+            await screen?.unmount();
+            opening.mockRestore();
+            signer.mockRestore();
+        }
+    }, 60_000);
 
 it('shows the computer’s encrypted script and page/Agent readings with the reading kept from before encryption', async () => {
     const secret = new Uint8Array(32).fill(7);
