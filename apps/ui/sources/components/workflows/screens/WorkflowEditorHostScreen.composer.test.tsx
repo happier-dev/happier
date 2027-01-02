@@ -509,6 +509,8 @@ describe('editor workflow composer', () => {
             releaseDeferred?.();
             getStorage().setState({ isDataReady: true });
         });
+        // The List reads the draft only while it shows.
+        await act(async () => screen.root.findByType(WorkflowEditorBody).props.onChangeView('steps'));
         if (admission === 'shell' || admission === 'route') {
             // The web editor shows the seed on the resting card until the person opens its prompt.
             expect(screen.root.findAllByType(AgentInput)).toHaveLength(0);
@@ -527,6 +529,7 @@ describe('editor workflow composer', () => {
             // adapter; settlement must not feed it the superseded FIRST route.
             routeBoundary.params = { [param]: second };
         });
+        await act(async () => screen.root.findByType(WorkflowEditorBody).props.onChangeView('steps'));
         const input = screen.root.findByType(AgentInput);
         expect(input.props.value).toBe('SECOND');
         expect(kind === 'new-session' ? readNewSessionAutomationHandoffSeed(second) : readTriggerWorkflowSeed(second)).toBeNull();
@@ -6389,6 +6392,7 @@ describe('editor workflow composer', () => {
         expect(screen.root.findAllByType(AgentInput)).toHaveLength(0);
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const stepId = screen.root.findByType(WorkflowEditorBody).props.draftStore.get().blocks[0].id;
+        await act(async () => screen.root.findByType(WorkflowEditorBody).props.onChangeView('steps'));
         await screen.pressByTestIdAsync(`workflow-editor-step-${stepId}-summary-prompt`);
         // Round 1116b: who runs the step is the card header's engine chip; the composer is the prompt alone.
         const composer = screen.root.findAllByType(AgentInput)[0]!;
