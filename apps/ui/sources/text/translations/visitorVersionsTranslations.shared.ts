@@ -299,6 +299,7 @@ export type VisitorVersionsCopy = Readonly<{
     nothingCame: string;
     someUncounted: CountedTranslation<{ people: string }>;
     nobodyCounted: string;
+    notComplete: string;
     theSame: string;
     slowerBy: string;
     fasterBy: string;

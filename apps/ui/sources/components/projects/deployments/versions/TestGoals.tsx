@@ -10,10 +10,10 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
-import { measureFigure, measureOf, measureTitle, versionBeside, type DeploymentTestReading, type TestMeasure } from './testReading';
+import { measureFigure, measureOf, measureTitle, uncountedWords, versionBeside, type DeploymentTestReading, type TestMeasure } from './testReading';
 import { FIRST_LINE_DAY, TestLine } from './TestLine';
 import { VersionBadge } from './VersionBadge';
-import { uncountedNote, unversionedNote } from './unversionedNote';
+import { unversionedNote } from './unversionedNote';
 import { VersionNotes } from './VersionNotes';
 import { versionLetter } from './versionWords';
 
@@ -80,14 +80,16 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
         return [t(group === 'phones' ? 'visitorVersions.phonesWere' : 'visitorVersions.computersWere', words),
             range && (range.lower > 0 || range.upper < 0) ? '' : t('visitorVersions.groupChance'), t('visitorVersions.groupNoAnswer')].filter(Boolean).join(' ');
     })();
-    const uncounted = unversionedNote(reading.comparison, chosen, over, onAskAboutEvent) ?? (source && shown ? uncountedNote(source, shown, choices.map((choice) => choice.id)) : null);
+    const unversioned = unversionedNote(reading.comparison, chosen, over, onAskAboutEvent);
+    const pair = [originalId, besideId].filter((id) => id !== null);
     const tabs = goals.map((goal) => {
         const selected = goal === chosen;
         const label = measureOf(reading, goal.id).title;
         const role = t(goal === main ? 'visitorVersions.decides' : 'visitorVersions.toLookAt');
+        const missing = uncountedWords(reading, goal, pair) === null ? null : t('visitorVersions.notComplete');
         return (
             <Pressable key={goal.id} testID={`visitor-test.goal.${goal.id}`} role="tab" aria-selected={selected} accessibilityState={{ selected }}
-                accessibilityLabel={`${label}. ${figureOf(goal, originalId)}, ${figureOf(goal, besideId)}. ${role}`} onPress={() => setChosenId(goal.id)}
+                accessibilityLabel={`${label}. ${figureOf(goal, originalId)}, ${figureOf(goal, besideId)}. ${[role, missing].filter(Boolean).join('. ')}`} onPress={() => setChosenId(goal.id)}
                 style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [styles.tab, phone ? styles.tabPhone : null, goal === main ? null : styles.tabNext, hovered && !selected ? styles.tabHover : null]}>
                 <Text variant="body" style={styles.strong} numberOfLines={1}>{label}</Text>
                 <View style={styles.pair}>
@@ -95,7 +97,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                     <Icon name="arrow-right" size={12} color={theme.colors.text.tertiary} />
                     <Text style={[styles.pairNow, over ? null : styles.pairOpen]} disableUiFontScaling>{figureOf(goal, besideId)}</Text>
                 </View>
-                <Text variant="meta" style={styles.quiet}>{role}</Text>
+                <Text variant="meta" style={styles.quiet}>{[role, missing].filter(Boolean).join(' · ')}</Text>
                 <View style={[styles.rule, selected ? styles.ruleOn : null]} />
             </Pressable>
         );
@@ -118,13 +120,14 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                         const version = shown?.versions.find((candidate) => candidate.version === choice.id);
                         const contrast = shown?.contrasts.find((candidate) => candidate.version === choice.id);
                         const beside = over && kind !== 'rate' && !choice.original && contrast?.difference != null ? besideWords(kind, chosen.unit, contrast.difference, contrast.range) : null;
+                        const uncounted = source && shown ? uncountedWords(source, shown, [choice.id]) : null;
                         const won = over && choice.id === winnerId && (chosen === main || beside?.sure === true);
                         return (
                             <View key={choice.id} style={[styles.value, phone ? styles.valuePhone : null]} testID={`visitor-test.value.${choice.id}`}>
                                 <VersionBadge original={choice.original} index={index} winner={won} replaced={replaced} />
                                 <View style={styles.valueWords}>
                                     <Text style={[styles.pairNow, won ? styles.won : null]} disableUiFontScaling>{version?.value == null ? '–' : measureFigure(kind, chosen.unit, version.value)}</Text>
-                                    <Text variant="meta" style={styles.range}>{version?.range ? t('visitorVersions.rangeOnly', { low: measureFigure(kind, chosen.unit, version.range.lower), high: measureFigure(kind, chosen.unit, version.range.upper) }) : ' '}</Text>
+                                    <Text variant="meta" style={styles.range}>{uncounted ?? (version?.range ? t('visitorVersions.rangeOnly', { low: measureFigure(kind, chosen.unit, version.range.lower), high: measureFigure(kind, chosen.unit, version.range.upper) }) : ' ')}</Text>
                                     {beside ? <Text variant="meta" style={styles.quiet}><Text variant="meta" emphasis="semiBold" style={styles.strong}>{beside.strong}</Text>, {beside.rest}</Text> : null}
                                 </View>
                             </View>
@@ -138,7 +141,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                     </View>
                 ) : null}
             </View>
-            {uncounted ? <View style={styles.note}><VersionNotes notes={[uncounted]} /></View> : null}
+            {unversioned ? <View style={styles.note}><VersionNotes notes={[unversioned]} /></View> : null}
             {note ? <View style={styles.note}><VersionNotes notes={[{ id: 'group', icon: 'eye', text: note }]} /></View> : null}
         </View>
     );

@@ -174,7 +174,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
             <View style={styles.lines}>
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
-                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group} selectedId={visitorItems.selectedId} items={visitorItems.items} phoneSheet
+                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group} selectedId={visitorItems.selectedId} items={visitorItems.items} phoneCard
                             onOpen={() => { readVisitors('device'); readVisitors('source'); readVisitors('campaign'); }}
                             onSelect={(id) => {
                                 const more = visitorItems.more(id);

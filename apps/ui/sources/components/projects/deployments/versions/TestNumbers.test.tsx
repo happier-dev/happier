@@ -163,15 +163,49 @@ describe('the numbers of a test', () => {
             expect(await pane(reading, 'c')).not.toContain(some(1204, '7,397'));
         });
 
-        it('says it once below all numbers and in the list, for the goal that is shown', async () => {
-            const reading = createUncountedReading(['signup', 'orders'], [0, 1, 1204, 0]);
-            const goal = 'visitor-versions.note.uncounted.signup', limit = 'visitor-versions.note.uncounted.orders';
-            const screen = await show(reading, true);
-            expect(words(screen.findByTestId(goal))).toContain(some(1205, '29,600'));
-            expect(words(screen.findByTestId(limit)), 'a limit shows today and one version').toContain(some(1204, '14,800'));
-            await screen.pressByTestIdAsync('visitor-test.goal.loads');
-            expect(screen.findByTestId(goal)).toBeNull();
+        it('says it under the number of the version it is about, and nothing of a complete one', async () => {
+            const value = (screen: Awaited<ReturnType<typeof show>>, id: string) => words(screen.findByTestId(`visitor-test.value.${id}`));
+            const whole = await show(createVisitorReading('missing-evidence'), true);
+            const complete = { original: value(whole, 'original'), c: value(whole, 'c') };
             standardCleanup();
+            const screen = await show(createUncountedReading(['signup', 'orders'], [0, 1, 1204, 0]), true);
+            expect(value(screen, 'a')).toContain(some(1, '7,397'));
+            expect(value(screen, 'b')).toContain(some(1204, '7,397'));
+            expect({ original: value(screen, 'original'), c: value(screen, 'c') }).toEqual(complete);
+            expect(screen.getTextContent(), 'not once more for all of them').not.toContain(some(1205, '29,600'));
+            // Another goal is complete.
+            await screen.pressByTestIdAsync('visitor-test.goal.loads');
+            expect(value(screen, 'b')).not.toContain(some(1204, '7,397'));
+        });
+
+        it('says it in the row of goals of a pair somebody is missing in', async () => {
+            const tabs = async (missing: readonly number[]) => {
+                const screen = await show(createUncountedReading(['signup'], missing), true);
+                const of = (id: string) => { const tab = screen.findByTestId(`visitor-test.goal.${id}`); return { said: words(tab), spoken: String(tab?.props.accessibilityLabel) }; };
+                const seen = { signup: of('signup'), loads: of('loads') };
+                standardCleanup();
+                return seen;
+            };
+            const missing = await tabs([0, 0, 1204, 0]);
+            expect(missing.signup.said).toContain(t('visitorVersions.notComplete'));
+            expect(missing.signup.spoken).toContain(t('visitorVersions.notComplete'));
+            for (const complete of [missing.loads, (await tabs([0, 0, 0, 0])).signup, (await tabs([0, 0, 0, 1204])).signup]) {
+                expect(complete.said + complete.spoken).not.toContain(t('visitorVersions.notComplete'));
+            }
+        });
+
+        it('says it below a limit, of each version that is incomplete', async () => {
+            const limit = (screen: Awaited<ReturnType<typeof show>>, id: string) => words(screen.findByTestId(`visitor-test.limit.orders.uncounted.${id}`));
+            const over = await show(createUncountedReading(['orders'], [3, 0, 1204, 0]), true);
+            expect([limit(over, 'original'), limit(over, 'b')]).toEqual([`${t('visitorVersions.today')}${some(3, '7,403')}`, `B${some(1204, '7,397')}`]);
+            expect(words(over.findByTestId('visitor-test.limits'))).not.toContain(some(1207, '14,800'));
+            standardCleanup();
+            const running = await show(createUncountedReading(['orders'], [0, 0, 412, 0], 'collecting'), false);
+            expect(['original', 'a', 'b', 'c'].map((id) => limit(running, id))).toEqual(['', '', `B${some(412, '2,367')}`, '']);
+        });
+
+        it('says it once in the list, over all versions', async () => {
+            const reading = createUncountedReading(['signup', 'orders'], [0, 1, 1204, 0]);
             const strip = async (read: DeploymentTestReading) => { const said = (await renderScreen(<VersionStrip choices={choices} reading={read} winnerId={null} />)).getTextContent(); standardCleanup(); return said; };
             expect(await strip(reading)).toContain(some(1205, '29,600'));
             expect(await strip(createUncountedReading(['signup'], [7403, 7397, 7397, 7403]))).toBe(nobody());

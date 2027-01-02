@@ -582,6 +582,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     nothingCame: "Non è stato contato nulla",
     someUncounted: fillCount<{ people: string }>('it', { one: "Incompleto: qui non è stato possibile contare {count} persona su {people}.", other: "Incompleto: qui non è stato possibile contare {count} persone su {people}." }),
     nobodyCounted: "Qui non è stato possibile contare nessuno.",
+    notComplete: "Incompleto",
     theSame: "Uguale",
     slowerBy: "{amount} più lento",
     fasterBy: "{amount} più veloce",

@@ -582,6 +582,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     nothingCame: "沒有計數",
     someUncounted: fillCount<{ people: string }>('zh-Hant', { other: "數字不完整：{people} 人中有 {count} 人無法計入。" }),
     nobodyCounted: "這裡無法計入任何人。",
+    notComplete: "不完整",
     theSame: "相同",
     slowerBy: "慢 {amount}",
     fasterBy: "快 {amount}",

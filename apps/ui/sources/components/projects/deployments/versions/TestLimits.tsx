@@ -8,9 +8,10 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { TestCard, VERSION_COLUMN_PHONE_PX, VERSION_COLUMN_PX, VersionColumns } from './TestCard';
-import { measureFigure, measureOf, type DeploymentTestReading, type TestComparison, type TestMeasure } from './testReading';
-import { uncountedNote, unversionedNote } from './unversionedNote';
+import { measureFigure, measureOf, uncountedWords, type DeploymentTestReading, type TestComparison, type TestMeasure } from './testReading';
+import { unversionedNote } from './unversionedNote';
 import { useNarrowPage } from './useNarrowPage';
+import { VersionBadge } from './VersionBadge';
 import { VersionNotes } from './VersionNotes';
 import { versionLetter } from './versionWords';
 
@@ -59,7 +60,22 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
     if (limits.length === 0) return null;
     const columnPx = phone ? VERSION_COLUMN_PHONE_PX : VERSION_COLUMN_PX;
     const originalId = choices.find((choice) => choice.original)?.id;
-    const uncounted = (limit: Limit, shown: readonly DeploymentVersionChoiceView[]) => { const note = unversionedNote(reading.comparison, limit, over, onAskAboutEvent) ?? uncountedNote(reading, limit, shown.map((choice) => choice.id)); return note ? <View style={styles.uncounted}><VersionNotes notes={[note]} /></View> : null; };
+    /** Why a number is missing something: of the event, or of each version whose people couldn't all be counted. */
+    const uncounted = (limit: Limit, shown: readonly DeploymentVersionChoiceView[]) => {
+        const note = unversionedNote(reading.comparison, limit, over, onAskAboutEvent);
+        if (note) return <View style={styles.uncounted}><VersionNotes notes={[note]} /></View>;
+        const missing = shown.flatMap((choice) => { const words = uncountedWords(reading, limit, [choice.id]); return words === null ? [] : [{ choice, words }]; });
+        return missing.length === 0 ? null : (
+            <View style={styles.uncounted}>
+                {missing.map(({ choice, words }) => (
+                    <View key={choice.id} testID={`visitor-test.limit.${limit.id}.uncounted.${choice.id}`} style={styles.missing}>
+                        <VersionBadge original={choice.original} index={choices.indexOf(choice)} replaced={replaced} />
+                        <Text variant="meta" style={[styles.quiet, styles.missingWords]}>{words}</Text>
+                    </View>
+                ))}
+            </View>
+        );
+    };
     const at = (limit: Limit, id: string | null | undefined) => limit.versions.find((version) => version.version === id)?.value ?? null;
     const place = choices.findIndex((choice) => choice.id === besideId);
     if (over && place > 0) {
@@ -143,7 +159,9 @@ const styles = StyleSheet.create((theme) => ({
     pointBefore: { backgroundColor: theme.colors.surface.base, borderWidth: 1.75, borderColor: theme.colors.text.secondary },
     pointBad: { backgroundColor: theme.colors.state.warning.foreground },
     verdict: { marginTop: theme.space.s6 },
-    uncounted: { paddingVertical: theme.space.s10 },
+    uncounted: { paddingVertical: theme.space.s10, gap: theme.space.s8 },
+    missing: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
+    missingWords: { flex: 1, minWidth: 0, paddingTop: theme.space.s2 },
     strong: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     bad: { color: theme.colors.state.warning.foreground },
