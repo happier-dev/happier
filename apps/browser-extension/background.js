@@ -987,6 +987,7 @@ export function createExtensionController(chromeApi) {
     } catch (error) {
       if (attachedTabs.get(tabId) === record) {
         attachedTabs.delete(tabId);
+        clearNavigationConsoleErrors(tabId);
         syncKeepaliveAlarm();
         await Promise.resolve()
           .then(() => chromeApi.debugger.detach({ tabId }))
@@ -1862,11 +1863,13 @@ export function createExtensionController(chromeApi) {
       chromeApi.debugger.onEvent.addListener(onceRestored((source, method, params) => {
         if (typeof source?.tabId !== 'number') return;
         const record = attachedTabs.get(source.tabId);
-        if (!record || (record.suspended && record.suspended !== 'move')) return;
+        if (!record || record.suspended === 'departure') return;
 
-        // A tab URL can change while this document's isolated world is still live.
-        if (method === 'Runtime.executionContextsCleared') pointer.forget(source.tabId);
-        if (method === 'Runtime.executionContextCreated') pointer.created(source.tabId, params?.context);
+        // Runtime.enable can replay current-document errors during setup. Pointer events still require a live or moving attachment.
+        if (record.suspended !== 'setup') {
+          if (method === 'Runtime.executionContextsCleared') pointer.forget(source.tabId);
+          if (method === 'Runtime.executionContextCreated') pointer.created(source.tabId, params?.context);
+        }
         if (method === 'Runtime.consoleAPICalled' && params?.type === 'error') {
           const args = Array.isArray(params.args) ? params.args : [];
           const text = args
@@ -1902,7 +1905,7 @@ export function createExtensionController(chromeApi) {
           clearNavigationConsoleErrors(source.tabId);
         }
 
-        // Keep document-local facts current without publishing them to the group the tab is leaving.
+        // Keep document-local facts current without publishing until the attachment is active.
         if (record.suspended) return;
         postToNativeHost({
           kind: 'cdp_event',

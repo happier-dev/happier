@@ -1590,6 +1590,57 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     } finally { controller.disconnect(); }
   });
 
+  it('captures only the new document when Chrome replays its error during group readmission', async () => {
+    const mock = createMockChrome();
+    const tab = { id: 30, url: 'https://example.com/first', title: 'Page', groupId: -1, windowId: 1 };
+    mock.tabs.set(tab.id, tab);
+    mock.tabs.set(31, { ...tab, id: 31 });
+    mock.chrome.tabs.query.mockResolvedValue([tab]);
+    mock.chrome.scripting.executeScript.mockResolvedValue([{ result: { kind: 'console', errors: [] } }]);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const emitError = (value: string) => mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
+      type: 'error', args: [{ type: 'string', value }],
+    });
+
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      mock.emitNativeMessage({ kind: 'bridge_ready' });
+      for (const [tabId, browserSessionId] of [[tab.id, 'source'], [31, 'destination']] as const) {
+        await controller.handleNativeMessage({ kind: 'attach_tab', requestId: browserSessionId, tabId, browserSessionId });
+      }
+      const destination = controller.getAttachedTabs().get(31)!;
+      emitError('First document error');
+      mock.postedNativeMessages.length = 0;
+
+      tab.groupId = -1;
+      mock.emitTabUpdated(tab.id, { groupId: -1 });
+      tab.url = 'https://example.com/second';
+      mock.emitDebuggerEvent(tab.id, 'Page.frameNavigated', { frame: { id: 'root', url: tab.url } });
+      emitError('Error from the new document');
+      await vi.waitFor(() => expect(controller.getAttachedTabs().has(tab.id)).toBe(false));
+
+      const sendCommand = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+      mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+        if (target.tabId === tab.id && method === 'Runtime.enable') emitError('Error from the new document');
+        return sendCommand(target, method, params);
+      });
+      tab.groupId = destination.groupId;
+      mock.emitTabUpdated(tab.id, { groupId: tab.groupId });
+      await vi.waitFor(() => expect(controller.getAttachedTabs().get(tab.id)?.suspended).toBeUndefined());
+      await vi.waitFor(() => expect(controller.getAttachedTabs().get(tab.id)?.groupId).toBe(destination.groupId));
+      expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'cdp_event' }));
+
+      await controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' });
+      expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+        kind: 'capture_submit', payload: expect.objectContaining({
+          errors: [expect.objectContaining({ text: 'Error from the new document' })],
+        }),
+      }));
+    } finally { controller.disconnect(); }
+  });
+
   it('catches drag-in attachDebuggerToTab rejection without throwing unhandled rejection', async () => {
     const mock = createMockChrome();
     mock.tabs.set(40, { id: 40, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
