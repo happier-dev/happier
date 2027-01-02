@@ -86,7 +86,16 @@ describe('the mounted failed-check Fix control', () => {
         expect(get().phase).toEqual({ kind: 'atWork' });
         await React.act(async () => { await get().run(); });
         expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            sessionId: 'maker', message: expect.stringMatching(/failed-head[\s\S]*Compile[\s\S]*Checkout/),
+            sessionId: 'maker',
+            message: 'Fix these failed pull request checks.',
+            forgeEvidence: {
+                v: 1,
+                items: [{
+                    source: { kind: 'pullRequest', label: 'Failed pull request checks' },
+                    author: { kind: 'unknown' },
+                    text: expect.stringMatching(/failed-head[\s\S]*Compile[\s\S]*Checkout/),
+                }],
+            },
         }));
         expect(openChoice).not.toHaveBeenCalled();
     });
