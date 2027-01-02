@@ -12,7 +12,7 @@ import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connect
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { captureSavedHomeProbe, holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { readRestrictedMachineCredentialScope } from '@/auth/readRestrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';

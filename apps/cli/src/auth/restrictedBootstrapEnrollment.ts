@@ -24,7 +24,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { recordInstalledMachineKey } from '@/api/machine/installedMachineKey';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { readRestrictedMachineCredentialScope } from '@/auth/readRestrictedMachineCredentialScope';
 import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';

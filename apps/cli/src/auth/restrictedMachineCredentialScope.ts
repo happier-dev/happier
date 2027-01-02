@@ -1,27 +1,12 @@
-import { matchesRestrictedPressedWorkflowRunV1, readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
+import { matchesRestrictedPressedWorkflowRunV1, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isPlainRestrictedBackgroundStartBindingV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 
-import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 
-/** A routing hint only. The Home verifies the bearer and its installed binding. */
-export function readRestrictedMachineCredentialScope(token: string) {
-  const claims = decodeJwtPayload(token);
-  if (readAuthTokenProvenance(claims, { allowLegacyHome: false })?.provenance.kind !== 'restricted_machine') {
-    return undefined;
-  }
-  const extras = claims?.extras;
-  const rawScope = claims?.restrictedMachine
-    ?? (extras && typeof extras === 'object' && 'restrictedMachine' in extras ? extras.restrictedMachine : undefined);
-  const scope = RestrictedMachineCredentialScopeV1Schema.safeParse(rawScope);
-  if (!scope.success || !readAccountSignInIdFromToken(token) || scope.data.machineId === '.' || scope.data.machineId === '..') {
-    return null;
-  }
-  return scope.data;
-}
+export { readRestrictedMachineCredentialScope } from './readRestrictedMachineCredentialScope';
 
 /** Match the installed birth contract. The Action owner verifies the signed root with Home. */
 export function matchesInstalledRestrictedSpawnScope(

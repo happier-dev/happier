@@ -1,6 +1,6 @@
 import { readStoredCredentialCustodyForServerId } from '@/persistence';
 
-import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
+import { readRestrictedMachineCredentialScope } from './readRestrictedMachineCredentialScope';
 
 export class RestrictedMachineRecoveryKeySignInError extends Error {
   static readonly code = 'restricted_machine_recovery_key_login_unavailable';

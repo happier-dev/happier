@@ -24,7 +24,7 @@ import { readTerminalAuthHomeIdentity, readTerminalAuthRequestStatus, verifyTerm
 import { readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { readRestrictedMachineCredentialScope } from '@/auth/readRestrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { readSavedCliHomeProfile } from '@/server/homeTarget';

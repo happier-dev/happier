@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { HttpStatusError } from '@/api/client/httpStatusError';
-import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
+import { readRestrictedMachineCredentialScope } from './readRestrictedMachineCredentialScope';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import {
   ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1,

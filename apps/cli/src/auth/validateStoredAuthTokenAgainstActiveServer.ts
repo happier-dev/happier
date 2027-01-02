@@ -15,7 +15,7 @@ import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 
 import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
-import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
+import { readRestrictedMachineCredentialScope } from './readRestrictedMachineCredentialScope';
 import {
   TerminalAuthEnrollmentVerificationError,
   verifyKeptStoredHomeSignIn,

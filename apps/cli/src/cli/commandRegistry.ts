@@ -641,7 +641,7 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
         const used = await credentials;
         if (used?.credentialProvenance === 'api_token') return { ...registry, foregroundCredentialRefusal: 'api_token' as const };
         if (used?.credentialProvenance === 'stored_session' && !used.requesterSessionCredentialScope) {
-          const { readRestrictedMachineCredentialScope } = await import('@/auth/restrictedMachineCredentialScope');
+          const { readRestrictedMachineCredentialScope } = await import('@/auth/readRestrictedMachineCredentialScope');
           if (readRestrictedMachineCredentialScope(used.token) === undefined) {
             return { ...registry, foregroundCredentialRefusal: 'stored_session' as const };
           }
