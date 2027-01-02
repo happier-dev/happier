@@ -469,6 +469,7 @@ export const PLUGIN_RESOURCE_FAILURE_COPY_KEYS = {
     database_connection_wrong_machine: 'plugins.database.failure.database_connection_wrong_machine',
     database_connection_wrong_installation: 'plugins.database.failure.database_connection_wrong_installation',
     deployment_unavailable: 'plugins.database.failure.collection_unavailable',
+    collection_unavailable: 'plugins.database.failure.collection_unavailable',
     [SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1]: 'errors.sessionOnOthersMachineUnavailable',
 } as const;
 

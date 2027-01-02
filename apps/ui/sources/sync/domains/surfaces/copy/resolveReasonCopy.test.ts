@@ -1173,6 +1173,7 @@ describe('resolvePluginSurfaceStatePresentation', () => {
   it.each([
     ['database_connection_refused', 'plugins.database.failure.database_connection_refused'],
     ['deployment_unavailable', 'plugins.database.failure.collection_unavailable'],
+    ['collection_unavailable', 'plugins.database.failure.collection_unavailable'],
   ] as const)('explains %s on a Board widget from its Resource reason', (code, messageKey) => {
     const direct = resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode: code });
     const diagnostic = resolvePluginSurfaceStatePresentation({
