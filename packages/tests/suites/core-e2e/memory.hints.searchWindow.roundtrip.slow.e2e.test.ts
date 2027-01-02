@@ -41,7 +41,13 @@ describe('core e2e: memory hints search + window roundtrip', () => {
 
   it('generates a summary shard and can search + fetch a decrypted window', async () => {
     const testDir = run.testDir('memory-hints-roundtrip');
-    server = await startServerLight({ testDir });
+    server = await startServerLight({
+      testDir,
+      extraEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+      },
+    });
     const auth = await createTestAuth(server.baseUrl);
 
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
