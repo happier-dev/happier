@@ -1,4 +1,3 @@
-import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { VOICE_REALTIME_AWAITING_SESSION_REPLY, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
@@ -54,7 +53,6 @@ type RetainedToolResult = Readonly<{
   permitsNextEffect?: false;
   awaitingApproval?: true;
   redactedFailure?: unknown;
-  replyTimeoutLocalId?: string;
   redactionContext?: unknown;
   fresh?: boolean;
 }>;
@@ -73,7 +71,7 @@ export type RealtimeToolContinuation = (
   hostText?: string, continueAfterReadout?: true, awaitingSessionReply?: boolean,
 ) => Promise<void>;
 
-export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealtimeToolResultV1, replyTimeoutLocalId?: string) => void) | undefined;
+export type BeginSessionReply = (target: SessionAddress) => ((deferredResult?: VoiceRealtimeToolResultV1) => void) | undefined;
 export type QueueSessionReply = (readResult: () => VoiceRealtimeToolResultV1 | null) => void;
 
 type RealtimeToolBarrierDeps = Readonly<{
@@ -367,10 +365,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
-              const failure = redactFailure(admittedCall, 'error', { ...rawResult,
+              return redactFailure(admittedCall, 'error', { ...rawResult,
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
-              const receipt = readSessionReplyTimeoutFailureDetailsV1(rawResult);
-              return receipt ? { ...failure, replyTimeoutLocalId: receipt.admission.localId } : failure;
             }
             const result = projectSuccess(admittedCall, rawResult);
             const settled = isVoiceActionApprovalPending(rawResult) ? { ...result, awaitingApproval: true as const } : result;
@@ -473,20 +469,23 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         readOnly: prepared.effectClass === 'read_only',
         run: async (endInReply, onSessionReplyAwaited) => {
           if (record.stopSignal?.aborted) return { result: cancelUnstarted(call), permitsNextEffect: false };
-          let markAwaited: ((target: SessionAddress) => void) | undefined;
           let settleAwaited: ReturnType<BeginSessionReply>;
-          const awaiting = canDefer ? new Promise<null>(resolve => {
-            markAwaited = target => {
+          let defer: ((result: null) => void) | undefined;
+          const awaiting = canDefer ? new Promise<null>(resolve => { defer = resolve; }) : undefined;
+          const markAwaited = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && (canDefer || deps.beginSessionReply)
+            ? (target: SessionAddress) => {
               if (controller.signal.aborted) return;
-              settleAwaited = deps.beginSessionReply?.(target);
-              resolve(null);
-            };
-          }) : undefined;
+              settleAwaited ??= deps.beginSessionReply?.(target);
+              onSessionReplyAwaited?.();
+              defer?.(null);
+            }
+            : onSessionReplyAwaited;
           const execution = executeOne(call, prepared.admittedCall, prepared.effectClass, fingerprint, priorOutcome, controller.signal, record.turnOrigin, record.personTurnSeq,
             images && ((image, sourceSignal, isCurrent) => {
               if (!controller.signal.aborted) images.set(call.callId, { image, sourceSignal, isCurrent });
-            }), record.stopSignal, endInReply, markAwaited ?? onSessionReplyAwaited, deferredReplyStopSignal).then(settled => {
-              settleAwaited?.(settled.result, settled.replyTimeoutLocalId);
+            }), record.stopSignal, endInReply, markAwaited, deferredReplyStopSignal).then(settled => {
+              // The ordinary result is observed when it is submitted to the provider.
+              settleAwaited?.(canDefer ? settled.result : undefined);
               return settled;
             });
           const result = awaiting ? await Promise.race([execution, awaiting]) : await execution;

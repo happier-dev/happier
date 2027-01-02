@@ -203,7 +203,7 @@ export async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
   }
 }
 
-type TurnAnswerObserver = (seq: number, text: string) => void;
+type TurnAnswerObserver = (seq: number, text: string, messageId?: string) => void;
 
 export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   transcript: AssistantTurnTranscriptReader;
@@ -342,7 +342,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
         if (params.onTurnAnswer && params.turn?.status === 'completed' && row.seq > currentUserSeq
           && (!readCommittedTurnText || committedTurnText) && meta?.phase !== 'commentary'
           && asRecord(asRecord(asRecord(decrypted)?.content)?.data)?.phase !== 'commentary') {
-          params.onTurnAnswer(row.seq, decoded.text);
+          params.onTurnAnswer(row.seq, decoded.text, row.id);
         }
         // A failed Workflow tester may have written a selection before trying the app.
         // Only a reply explicitly tagged with its exact accepted turn can supply that text.

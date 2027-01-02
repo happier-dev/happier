@@ -20,6 +20,7 @@ import {
     localVoiceSpeechOutputBoundary,
     publishLocalVoiceAssistantMessage,
     publishLocalVoiceSubmittedUserMessage,
+    setLocalVoiceHttpResponder,
     waitForLocalVoiceBoundaryEvent,
     waitForLocalVoiceState,
 } from './localVoiceEngine.testHarness';
@@ -242,6 +243,69 @@ describe('local voice engine real-producer barge-in', () => {
         expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2);
         expect(spoken()).toEqual([REPLY_TEXT, REPLY_TEXT, 'The first Run finished.', 'The second Run finished.']);
         await waitForLocalVoiceState(state => state.status === 'recording');
+    }, 180_000);
+
+    it.each([true, false])('obeys full Stop for a late answer queued during playback (%s)', async stop => {
+        await registerControlSessionBinding();
+        const handle = await driveReplyToSpeaking(false, true);
+        const [{ voiceHooks }, { captureActiveServerAccountScopeLifetime }, store, registry] = await Promise.all([
+            import('@/voice/context/voiceHooks'),
+            import('@/sync/domains/scope/activeServerAccountScope'),
+            import('@/voice/session/voiceSessionStore'),
+            import('@/voice/session/voiceAdapterRegistry'),
+        ]);
+        const adapter = registry.getVoiceAdapterRegistry().get('local_conversation');
+        if (!adapter) throw new Error('Expected the Local adapter');
+        // Give the direct Voice harness the same announcement channel as the Voice Agent.
+        registry.registerVoiceAdapters([{ ...adapter, resolveContextChannel: () => ({
+            hostAuthoredContext: 'session_context', sendContextualUpdate() {}, sendTextMessage() {},
+            announceAssistantText: (text, admit, answer) =>
+                handle.engine.announceLocalVoiceAgentAssistantText('s1', text, admit, undefined, answer),
+        }) }]);
+        const account = captureActiveServerAccountScopeLifetime();
+        if (!account) throw new Error('Expected the active Voice Account');
+        store.setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 's1',
+            status: 'connected', mode: 'speaking', canStop: true }, null,
+        { accountScope: account.scope, targetSessionAddress: null, conversationScope: null });
+        const signal = store.readVoiceSessionDeferredReplyStopSignal('s1');
+        if (!signal) throw new Error('Expected the call’s full Stop signal');
+        const address = { serverId: localVoiceHomeId, sessionId: 's1' };
+        const localId = 'queued-answer-input';
+        const lateAnswer = 'The migration passed.';
+        const fence = 'The disk check passed.';
+        const spoken = () => expoSpeechSpeak.mock.calls.map(([text]) => text);
+        setLocalVoiceHttpResponder(request => {
+            if (request.path === `/v2/sessions/s1/messages/by-local-id/${localId}`) {
+                return Response.json({ message: {
+                    id: localId, seq: 100, localId, createdAt: 1, updatedAt: 1, acceptedTurnId: 'late-turn',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Check the migration' } } },
+                    turn: { turnId: 'late-turn', status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                        transcriptAnchors: { startUserMessageSeq: 100, endSeqInclusive: 101, finalAssistantMessageSeq: 101 } },
+                } });
+            }
+            if (request.path === '/v1/sessions/s1/messages' && request.url.searchParams.get('afterSeq') === '99') {
+                return Response.json({ hasMore: false, nextAfterSeq: null, messages: [{
+                    id: 'queued-answer', seq: 101, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text: lateAnswer } } } },
+                }] });
+            }
+        });
+        try {
+            voiceHooks.trackSessionMessageSend(address, account, signal)({ status: 'accepted', localId });
+            await voiceHooks.onReady(address);
+            handle.engine.announceLocalVoiceAgentAssistantText('s1', fence);
+            expect(spoken()).toEqual([REPLY_TEXT]);
+            if (stop) await store.stopVoiceSessionSharedWork();
+            expect(signal.aborted).toBe(stop);
+            handle.finishSpeak();
+            await handle.turnPromise;
+            await vi.waitFor(() => expect(spoken()).toContain(fence));
+            expect(spoken()).toEqual(stop ? [REPLY_TEXT, fence] : [REPLY_TEXT, expect.stringContaining(lateAnswer), fence]);
+        } finally {
+            voiceHooks.onVoiceStopped();
+            handle.finishSpeak();
+            await handle.turnPromise;
+        }
     }, 180_000);
 
     it('speaks fresh announcements once after Stop and Start while the old send is still pending', async () => {

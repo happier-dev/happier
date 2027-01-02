@@ -1974,7 +1974,7 @@ export function announceLocalVoiceAgentAssistantText(
     if (shouldSpeak?.() === false || exact?.signal.aborted) return;
     if (await activeNativePermissionInput?.waitForPendingReadout()) return;
     await readNativeTurnMessage(admission, admission.captureAttempt, text, true,
-      () => !exact || !exact.signal.aborted && shouldSpeak?.() !== false, () => {},
+      () => !exact?.signal.aborted && (!(exact || answer) || shouldSpeak?.() !== false), () => {},
       waited ? playbackController.captureEpoch() : requestedEpoch, exact?.shownOnCard, exact?.heard);
   });
   announcementTail = announcement.catch(() => {});

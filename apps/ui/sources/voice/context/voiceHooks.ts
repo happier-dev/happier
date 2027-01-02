@@ -74,8 +74,10 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
 type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
-type OwedSessionAnswer = { localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal };
-type AwaitingSessionAnswer = { ready: boolean };
+type ReportedTurnRows = { positions: Set<number>; fallbackMessageId?: string };
+type PendingSessionAnswer = { reportedTurns?: Map<string, ReportedTurnRows> };
+type OwedSessionAnswer = PendingSessionAnswer & { localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal };
+type AwaitingSessionAnswer = PendingSessionAnswer & { ready: boolean };
 type SessionReplies = { awaiting: Set<AwaitingSessionAnswer>; owed: Map<string, OwedSessionAnswer>; answered: boolean; reporting?: Promise<boolean> };
 type VoiceSessionState = { watch?: VoiceSessionWatch; replies?: SessionReplies };
 const voiceAttemptSessions = new Map<string, VoiceSessionState>();
@@ -410,7 +412,8 @@ async function readAndReportOwedSessionAnswers(address: SessionAddress, key: str
     forgetEmptySessionState(key, state);
   };
   const canRead = () => readVoicePrivacySettings(storage.getState().settings).shareRecentMessages;
-  type Answer = { owed: OwedSessionAnswer; text: string; rows: Map<number, string> };
+  type Row = { text: string; messageId?: string };
+  type Answer = { owed: OwedSessionAnswer; text: string; finalMessageId?: string; rows: Map<number, Row> };
   const turns = new Map<string | OwedSessionAnswer, Answer[]>();
   let reported = false;
   for (const owed of replies.owed.values()) {
@@ -421,10 +424,10 @@ async function readAndReportOwedSessionAnswers(address: SessionAddress, key: str
       continue;
     }
     if (VOICE_CONFIG.DISABLE_READY_EVENTS || !owed.account.isCurrent() || !canRead()) continue;
-    const rows = new Map<number, string>();
+    const rows = new Map<number, Row>();
     const result = await readSessionInputResultForAction({
       sessionId: address.sessionId, localId: owed.localId, signal: owed.stopSignal,
-      onTurnAnswer: (seq, text) => { rows.set(seq, text); },
+      onTurnAnswer: (seq, text, messageId) => { rows.set(seq, { text, messageId }); },
     }, owed.account.scope);
     if (!isCurrentAttempt()) return true;
     if (replies.owed.get(owed.localId) !== owed || !owed.account.isCurrent()) {
@@ -436,19 +439,27 @@ async function readAndReportOwedSessionAnswers(address: SessionAddress, key: str
       reported = true;
       continue;
     }
-    if (!result.ok || !('result' in result) || result.result.kind === 'pending') continue;
+    if (!result.ok || !('result' in result)) continue;
+    if (result.result.kind === 'pending') {
+      const turn = result.turnStartWitnessId ?? result.acceptedTurnId;
+      if (turn && owed.reportedTurns) {
+        const matching = owed.reportedTurns.get(turn);
+        owed.reportedTurns = matching ? new Map([[turn, matching]]) : undefined;
+      }
+      continue;
+    }
     if (result.result.kind !== 'final_text') {
       forget(owed);
       continue;
     }
     const turn = result.turnStartWitnessId ?? result.acceptedTurnId ?? owed;
-    const answer = { owed, text: result.result.text, rows };
+    const answer = { owed, text: result.result.text, finalMessageId: result.result.messageRef?.messageId, rows };
     const group = turns.get(turn);
     if (group) group.push(answer);
     else turns.set(turn, [answer]);
   }
 
-  for (const group of turns.values()) {
+  for (const [turn, group] of turns) {
     if (!isCurrentAttempt()) return true;
     const current = group.filter(({ owed }) => {
       if (replies.owed.get(owed.localId) !== owed || !owed.account.isCurrent()) {
@@ -464,25 +475,40 @@ async function readAndReportOwedSessionAnswers(address: SessionAddress, key: str
     if (!first) continue;
     const sink = getVoiceContextSinkForSession(address.sessionId);
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context') || !canRead()) continue;
-    let text = first.text;
-    if (current.length > 1) {
-      // The exact reads overlap. Merge by transcript position so each row is spoken once.
-      const rows = new Map<number, string>();
-      for (const answer of current) {
-        for (const [seq, value] of answer.rows) rows.set(seq, value);
-      }
-      text = [...rows].sort(([left], [right]) => left - right).map(([, value]) => value).join('\n') || first.text;
-    }
+    const turnId = typeof turn === 'string' ? turn : undefined;
+    const previous = turnId ? current.map(({ owed }) => owed.reportedTurns?.get(turnId)).find(Boolean) : undefined;
     for (const entry of current) forget(entry.owed);
+    const otherSends = turnId ? [...replies.awaiting, ...replies.owed.values()] : [];
+    let text = first.text;
+    if (previous || current.length > 1 || otherSends.length) {
+      const rows = new Map<number, Row>();
+      for (const answer of current) {
+        for (const [seq, row] of answer.rows) rows.set(seq, row);
+      }
+      const unread = [...rows].filter(([seq, row]) => !previous?.positions.has(seq)
+        && (!previous?.fallbackMessageId || row.messageId !== previous.fallbackMessageId));
+      text = unread.sort(([left], [right]) => left - right).map(([, row]) => row.text).join('\n')
+        || (previous ? '' : first.text);
+      if (turnId && (previous || otherSends.length)) {
+        const published = previous ?? { positions: new Set<number>(), fallbackMessageId: unread.length ? undefined : first.finalMessageId };
+        for (const [seq] of unread) published.positions.add(seq);
+        if (!previous) {
+          // Share the positions only with work that already overlaps this answer.
+          // The last such send or owed result releases them.
+          for (const pending of otherSends) (pending.reportedTurns ??= new Map()).set(turnId, published);
+        }
+      }
+    }
     reported = true;
     if (!text) continue;
     const prefs = getVoiceRequestedPrefs();
     const answer = prefs.voiceShareFilePaths ? text : redactVoicePathLikeString(text);
+    const admit = () => current.every(({ owed }) => !owed.stopSignal?.aborted);
     if (sink.announceAssistantText) {
       // This answer comes long after the question, and others may be due too: it says whose it is.
       const name = resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' });
-      sink.announceAssistantText(address.sessionId, name ? `${name}: ${answer}` : answer, undefined, { address, localId: first.owed.localId });
-    } else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
+      sink.announceAssistantText(address.sessionId, name ? `${name}: ${answer}` : answer, admit, { address, localId: first.owed.localId });
+    } else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs), admit);
   }
   return reported;
 }
@@ -650,24 +676,27 @@ export const voiceHooks = {
       const admission = readSessionReplyTimeoutFailureDetailsV1(result)?.admission ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
       const replies = readOrTrackSessionReplies(voiceSessionStateKey(address));
-      replies.owed.set(admission.localId, { localId: admission.localId, account, stopSignal });
+      let reportedTurns: OwedSessionAnswer['reportedTurns'];
+      for (const awaiting of replies.awaiting) {
+        for (const [turn, rows] of awaiting.reportedTurns ?? []) (reportedTurns ??= new Map()).set(turn, rows);
+      }
+      replies.owed.set(admission.localId, { localId: admission.localId, account, stopSignal, reportedTurns });
     };
   },
 
-  onSessionReplyAwaited(address: SessionAddress): ((result: unknown, timeoutLocalId?: string) => void) | undefined {
+  onSessionReplyAwaited(address: SessionAddress): (result: unknown) => void {
     const key = voiceSessionStateKey(address);
     const replies = readOrTrackSessionReplies(key);
     const awaiting: AwaitingSessionAnswer = { ready: false };
     replies.awaiting.add(awaiting);
-    return (result, timeoutLocalId = readSessionReplyTimeoutFailureDetailsV1(result)?.admission.localId) => {
+    return result => {
       const state = voiceAttemptSessions.get(key);
       if (state?.replies !== replies || !replies.awaiting.delete(awaiting)) return;
       const delivered = readDeliveredAnswerSessionAddress(result);
       const hasAnswer = delivered?.sessionId === address.sessionId
         && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
       if (hasAnswer && !awaiting.ready) replies.answered = true;
-      const owed = timeoutLocalId === undefined ? undefined : replies.owed.get(timeoutLocalId);
-      if (owed && awaiting.ready) fireAndForget(reportOwedSessionAnswers(address, key, replies),
+      if (awaiting.ready && replies.owed.size) fireAndForget(reportOwedSessionAnswers(address, key, replies),
         { tag: 'voice.owedSessionAnswer', logError: false });
       forgetEmptySessionState(key, state);
     };
