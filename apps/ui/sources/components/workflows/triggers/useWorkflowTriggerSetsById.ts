@@ -9,7 +9,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { describeAccountWorkflowName } from '../library/workflowLibraryCollection';
+import { describeAccountWorkflowLibraryRecord } from '../library/workflowLibraryCollection';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 
 type WorkflowLabelReader = {
@@ -192,6 +192,7 @@ const workflowLabelReads = new WeakMap<ServerAccountScopeLifetime, ReturnType<ty
 export function useWorkflowInlineLabelsById(automationIds: readonly string[], options: Readonly<{
     demanded: boolean;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    nameOnly?: boolean;
 }>): ReadonlyMap<string, string | null> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = options.accountLifetime === undefined ? activeLifetime : options.accountLifetime;
@@ -225,7 +226,10 @@ export function useWorkflowInlineLabelsById(automationIds: readonly string[], op
         const labels = owner?.snapshot(ids) ?? NO_LABELS;
         if (heldSets.size === 0) return labels;
         const named = new Map<string, string | null>(labels);
-        for (const [id, set] of heldSets) named.set(id, describeAccountWorkflowName(null, set));
+        for (const [id, set] of heldSets) {
+            const { name, workflowName } = describeAccountWorkflowLibraryRecord(set);
+            named.set(id, options.nameOnly ? workflowName : name);
+        }
         return named;
-    }, [owner, ids, revision, heldSets]);
+    }, [owner, ids, revision, heldSets, options.nameOnly]);
 }

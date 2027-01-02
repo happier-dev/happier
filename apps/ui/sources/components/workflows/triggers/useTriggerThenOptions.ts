@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/channels-protocol/v1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readPublicWorkflowRef } from './accountTriggerRows';
 import type { AttachedTriggerPage } from './useWorkflowTriggerSets';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { isKeepGoingTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -49,7 +50,10 @@ export function useTriggerThenOptions(options?: Readonly<{ libraryEnabled?: bool
             const then = readTriggerThen(set.target);
             return then.kind === 'runWorkflow' && then.ref !== null ? [then.ref] : [];
         }),
-        ...(options?.attachedPage?.attached ?? []).flatMap(row => row.workflowDefinitionId === null ? [] : [row.workflowDefinitionId]),
+        ...(options?.attachedPage?.attached ?? []).flatMap(row => {
+            const ref = readPublicWorkflowRef(row.workflowDefinitionId);
+            return ref ? [ref] : [];
+        }),
     ], [options?.sets, options?.attachedPage]);
     const titlesEnabled = libraryEnabled || (references.length > 0 && (options?.titlesEnabled ?? true));
     const { title: resolveWorkflowTitle, isPending: isWorkflowTitlePending } = useWorkflowReferenceTitleRead(references, titlesEnabled, options?.accountLifetime);

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -31,8 +32,10 @@ import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-import { createDeferred, createMachineFixture, createMachineMetadataFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, createSessionFixture, createSessionViewerFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createE2eeAccountScopedStorageFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -142,7 +145,7 @@ const discussionBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const artifactReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const reviewReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), setFollow: vi.fn(), rules: vi.fn() }));
-let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
+let externalActionRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let noticeReadRefusalId: string | undefined;
 type FailureSeenRequest = Readonly<{ runId: string; revision: number; failedAt: string }>;
@@ -1953,8 +1956,19 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         executionRunBoundary.get.mockReset();
         executionRunBoundary.follows.mockReset().mockResolvedValue({ follows: [] });
         executionRunBoundary.rules.mockReset().mockResolvedValue({ rules: [] });
-        executionRunRelay = undefined;
+        externalActionRelay = undefined;
         automationBoundary.request.mockImplementation(async () => new Response(JSON.stringify({ runs: [], nextCursor: null }), { status: 200 }));
+        await connectInboxHome();
+    });
+
+    async function connectInboxHome(credentials: AuthCredentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) }) {
+        const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+        const settings = { experiments: true, featureToggles: { automations: true } };
+        const accountStorage = currentness.mode === 'e2ee' ? createE2eeAccountScopedStorageFixture(credentials) : null;
+        const settingsContent = accountStorage?.material
+            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', payload: settings,
+                material: accountStorage.material, writePolicy: accountStorage.writePolicy, randomBytes }) }
+            : { t: 'plain', v: settings };
         const base = createRootLayoutFeaturesResponse();
         const features = FeaturesResponseSchema.parse({
             ...base, features: { ...base.features, workflows: { enabled: true }, automations: { ...base.features.automations, enabled: true },
@@ -1965,7 +1979,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const readSessions = createSessionReadBatchFetchBoundary;
         connection = await restoreServerAccountForTest({ serverUrl: 'http://inbox-home.test',
             additionalRequestOrigins: ['http://inbox-offline-home.test'], serverIdentityId: 'srv_inbox_home', accountId: 'account-a',
-            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
+            credentials,
             configureSocket: socket => {
                 configureConnectedServerSocketBoundary(socket);
                 socket.emitWithAck = vi.fn(async (event: string, payload: unknown) => {
@@ -2005,7 +2019,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 return Response.json({ sessions: [], hasNext: false, nextCursor: null,
                     attentionHasNext: false, attentionNextCursor: null });
             }
-            const relayed = await executionRunRelay?.handle(requestUrl, init);
+            const relayed = await externalActionRelay?.handle(requestUrl, init);
             if (relayed) return relayed;
             if ((path === '/v1/features' || path === '/v1/features/authenticated') && readInboxFeatures) return readInboxFeatures();
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json({
@@ -2015,10 +2029,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 } },
             });
             if (path.startsWith('/v1/friends/') && friendRequestRefusal) return friendRequestRefusal.clone();
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
             if (path === '/v1/tasks') return readInboxTasks?.(requestUrl.searchParams.get('selection')) ?? Response.json({ tasks: [] });
             if (path === '/v1/kv/bulk' && readInboxTasks) return Response.json({ values: [] });
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption') return Response.json({ mode: currentness.mode, updatedAt: currentness.updatedAt });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
                 accountSignInListQueries.push(new URL(String(url)).search);
                 if (refuseAccountSignInList) return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -2060,11 +2074,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share-1' }],
                         capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view', canApprovePermissions: false }) } } });
             }
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
-                experiments: true, featureToggles: { automations: true },
-            } }, version: 1 });
-            if (path === '/v3/automations/runs') return (await automationBoundary.request(url, init)) ?? null;
-            if (automationBoundary.definition && (path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return (await automationBoundary.definition(path, init)) ?? null;
+            if (path === '/v2/account/settings') return Response.json({ content: settingsContent, version: 1 });
+            if (path === '/v3/automations/runs') return (await automationBoundary.request(requestUrl.href, init)) ?? null;
+            if (automationBoundary.definition && (path === '/v3/automations' || path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return (await automationBoundary.definition(path, init)) ?? null;
             if (path === '/v3/automations/runs/workflow-storage') {
                 const operation = JSON.parse(String(init?.body)) as FailureSeenRequest & { operation?: string };
                 if (operation.operation === 'read_state.set' && writeWorkflowFailureState) {
@@ -2120,7 +2132,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
         storage.setState({
             settings: { ...storage.getState().settings, experiments: true, featureToggles: { ...storage.getState().settings.featureToggles, automations: true } },
-            profileScope: { serverId: runtime.getActiveServerSnapshot().serverId, accountId: 'account-a' },
+            profileScope: { serverId: appliedSnapshot().serverId, accountId: 'account-a' },
             friends: {},
             sessions: {},
             sessionListRowsByServerId: {},
@@ -2132,7 +2144,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             workflowRunListWindows: {},
             sessionOrganizationAttentionStandingsBySessionKey: {},
         } as never);
-    });
+    }
 
     afterEach(async () => {
         standardCleanup();
@@ -2650,7 +2662,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         // Session RPC and the retained Account relay are independent network routes.
         // An outage of both must retain the same typed failure at the real read owner.
-        executionRunRelay = await createExternalActionAccountHttpBoundary({ serverUrl: 'http://inbox-home.test',
+        externalActionRelay = await createExternalActionAccountHttpBoundary({ serverUrl: 'http://inbox-home.test',
             serverIdentityId: 'srv_inbox_home', accountId: 'account-a', machineId: 'machine-1',
             actionId: 'execution.run.get', tokenEpoch: 0,
             execute: async () => {
@@ -4239,6 +4251,95 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         storage.setState({ automations: { 'automation-1': createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse(listRow)) } });
         await renderModel(null);
         await vi.waitFor(() => expect(model?.automationAttentionItems[0]?.title).toBe('Notify me'));
+    });
+
+    it.each([
+        ['names a refused private repository suite in Updates from its sealed Automation', true],
+        ['shows the Run state when a private repository Automation cannot be opened', false],
+    ] as const)('%s', async (_name, readable) => {
+        listRuns.mockResolvedValue(page([]));
+        const { AutomationDefinitionDetailSchema, AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { AutomationStoredWorkflowDefinitionV2Schema } = await import('@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2');
+        const { formatWorkflowDefinitionRefV1, projectWorkflowAutomationDefinitionBindingV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionRefV1');
+        const { WORKFLOW_TRIGGER_SET_STORAGE_NAME } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const { WORKFLOW_DEFINITION_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const secret = randomBytes(32);
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: secret.toString('base64url') };
+        await connection?.dispose();
+        await connectInboxHome(credentials);
+        const { material, writePolicy } = createE2eeAccountScopedStorageFixture(credentials);
+        if (!material) throw new Error('Expected the test Account to have encryption material');
+        const repositoryRead = createDeferred<void>();
+        const repositoryRefusal = { errorCode: 'approval_required', error: 'approval_required' };
+        externalActionRelay = await createExternalActionAccountHttpBoundary({ serverUrl: 'http://inbox-home.test',
+            serverIdentityId: 'srv_inbox_home', accountId: 'account-a', machineId: 'm1',
+            actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, tokenEpoch: 0,
+            encryption: await Encryption.create(secret), requesterInvocation: 'credentials',
+            execute: async () => { await repositoryRead.promise; return repositoryRefusal; },
+            failure: () => repositoryRefusal,
+        });
+        const filename = 'ledger-filter.yaml';
+        const scheduledAt = Date.UTC(2027, 0, 2, 7, 24);
+        const triggerId = AutomationTriggerIdSchema.parse('t1');
+        const ref = formatWorkflowDefinitionRefV1({ kind: 'repo', path: `.happier/workflows/${filename}` });
+        const detail = AutomationDefinitionDetailSchema.parse({ id: 'automation-1', name: WORKFLOW_TRIGGER_SET_STORAGE_NAME,
+            description: null, enabled: true, workflowDefinitionId: projectWorkflowAutomationDefinitionBindingV1(ref, 'e2ee'),
+            scopeSessionId: null, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            executionRecipe: { v: 2, templateVersion: 1, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'automation_template_payload', material, writePolicy, randomBytes,
+                payload: readable ? AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/repo' },
+                    executionTarget: { kind: 'session' }, workflowTarget: { workflowDefinitionId: ref, owner: null } }) : {},
+            }) }, triggerEvidence: null },
+            triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: null,
+                schedule: { kind: 'once', scheduledAt } }] });
+        const { executionRecipe: _sealedRecipe, triggers, ...listItem } = detail;
+        const listRow = AutomationDefinitionListItemSchema.parse({
+            ...listItem, triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger),
+        });
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+            occurredAt: scheduledAt, evidence: { scheduledFor: scheduledAt },
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { kind: 'schedule', v: 1, scheduledFor: scheduledAt } }) });
+        const run = createAutomationRunFixture({ id: 'repository-suite-refused', triggerId, cause, state: 'failed',
+            dueAt: scheduledAt, createdAt: scheduledAt, updatedAt: scheduledAt, errorCode: 'target_unavailable' });
+        automationBoundary.request.mockImplementation(async () => Response.json({ runs: [run], nextCursor: null }));
+        automationBoundary.definition = (path, init) => path.endsWith('/automation-1')
+            ? Response.json(detail)
+            : Response.json({ automations: [init?.body && JSON.parse(String(init.body)).details === true ? detail : listRow], nextCursor: null });
+        onTestFinished(() => { automationBoundary.definition = undefined; });
+
+        const screen = await renderModel(<MountedInboxContent view="updates" />);
+        try {
+            const rowId = `inbox.automation_run.${run.id}`;
+            await vi.waitFor(() => {
+                expect(storage.getState().automations[detail.id]?.workflowDefinitionId).toBe(detail.workflowDefinitionId);
+                expect(screen.findByTestId(rowId)).not.toBeNull();
+            });
+            const pendingTitle = model?.automationAttentionItems.find(item => item.run.id === run.id)?.title;
+            const pendingRowText = screen.getTextContent(screen.findByTestId(rowId)!);
+            repositoryRead.resolve();
+
+            if (readable) {
+                await vi.waitFor(() => expect(model?.automationAttentionItems.find(item => item.run.id === run.id)?.title).toBe(filename));
+                expect(screen.getTextContent(screen.findByTestId(rowId)!)).toContain(filename);
+            } else {
+                await vi.waitFor(() => expect(storage.getState().workflowTriggerSetsById[detail.id]?.health).toBe('source_unavailable'));
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent(screen.findByTestId(rowId)!)).toContain(t('automations.detail.runMeta.state.failed'));
+                    expect(screen.getTextContent(screen.findByTestId(rowId)!)).not.toContain(t('workflows.triggers.row.workflowUnavailable'));
+                });
+            }
+            expect(pendingTitle).toBeUndefined();
+            expect(pendingRowText).toContain(t('automations.detail.runMeta.state.failed'));
+            expect(pendingRowText).not.toContain(t('workflows.triggers.row.workflowUnavailable'));
+        } finally {
+            repositoryRead.resolve();
+            await screen.unmount();
+        }
     });
 
     it('shows an Automation step failure once in Updates while inbox.get keeps both items', async () => {

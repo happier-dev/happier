@@ -160,7 +160,7 @@ export function projectAccountTriggerRows(params: Readonly<{
     });
 }
 
-function readPublicWorkflowRef(binding: string | null | undefined): string | undefined {
+export function readPublicWorkflowRef(binding: string | null | undefined): string | undefined {
     return binding === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 ? undefined : binding ?? undefined;
 }
 

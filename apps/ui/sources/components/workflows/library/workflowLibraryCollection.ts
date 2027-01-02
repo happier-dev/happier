@@ -91,13 +91,14 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId
         ? undefined : set.name;
     const hostedViewArtifactId = set.hostedDataViewArtifactId;
-    const name = sourceGone ? t('workflows.triggers.row.workflowUnavailable')
+    const workflowName = sourceGone ? null
         : cloudSchedule ? readStoredHostedViewTitle(named)
             ?? (hostedViewArtifactId === undefined ? undefined : hostedViewTitles?.get(hostedViewArtifactId))
             ?? t('workflows.triggers.hosted.view')
         : named ?? describeLegacyTriggerSet(set)?.title
-            ?? (set.observationOnly ? summary : describeTriggerSteps(set.target));
-    return { name, sourceGone, triggerSummary, triggerSetOff };
+            ?? (set.observationOnly ? summary : set.target ? describeTriggerSteps(set.target) : null);
+    const name = workflowName ?? t('workflows.triggers.row.workflowUnavailable');
+    return { name, workflowName, sourceGone, triggerSummary, triggerSetOff };
 }
 
 /**
