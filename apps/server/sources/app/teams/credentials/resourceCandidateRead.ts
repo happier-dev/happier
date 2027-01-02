@@ -18,7 +18,7 @@ export async function readSelectedTeamCredentialResourceIdentitiesInTx(tx: Tx, r
 
 type ResourceSelection = Readonly<
     | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[]; includeOwnBrokeredTeamShares?: true }
-    | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; deliveryMode?: 'direct' | 'brokered'; brokerPermissionPreparation?: true }
+    | { kind: 'custodian'; accountId: string; teamId?: string; source?: TeamCredentialSourceLocatorV1; deliveryMode?: 'direct' | 'brokered'; brokerPermissionPreparation?: true }
 > & Readonly<{ includeAccountShares?: true }>;
 
 /** Administration and custodian selection use the same stored audience routes. */
@@ -59,7 +59,7 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
             where: {
                 custodianAccountId: selection.accountId,
                 ...(sourceIdentityNeedle ? { sourceBindingJson: { contains: sourceIdentityNeedle } } : {}),
-                ...(selection.includeAccountShares ? {} : { teamId: { not: null } }),
+                ...(selection.teamId ? { teamId: selection.teamId } : selection.includeAccountShares ? {} : { teamId: { not: null } }),
                 ...(selection.deliveryMode || selection.brokerPermissionPreparation ? {
                     enabled: true,
                     OR: [

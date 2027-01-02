@@ -1,7 +1,7 @@
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, teamCredentialMembershipChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 import { readDiscussionGrantAudienceForTeamsInTx, reconcileDiscussionGrantAudienceForTeamsInTx } from "@/app/discussions/accessService";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readTeamCredentialSourceBinding } from './credentials/sourceBindingRead';
@@ -9,6 +9,7 @@ import { hasTeamCredentialNonBrokeredGrantRoute, hasTeamCredentialNonBrokeredRou
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { resolveTeamViewableAccountIdsInTx } from "./viewer";
+import { teamCredentialAudienceDeliveryWhere } from './credentials/resourceCandidateRead';
 
 /**
  * The stable coalescing identity for Team invalidation.
@@ -60,6 +61,23 @@ async function readTeamsChangedAudienceInTx(
     for (const accountId of administrators) audience.add(accountId);
     for (const accountId of input.additionalAccountIds ?? []) audience.add(accountId);
     return [...audience].filter((accountId) => !excluded.has(accountId)).sort();
+}
+
+/** An effective membership expanded. Wake only the Team's eligible resource custodians. */
+export async function publishTeamCredentialMembershipChangedInTx(tx: Tx, teamId: string): Promise<void> {
+    const custodians = await tx.teamCredentialResource.findMany({
+        where: {
+            teamId, enabled: true,
+            custodianAccount: { status: 'active' },
+            ...teamCredentialAudienceDeliveryWhere('brokered'),
+        },
+        select: { custodianAccountId: true },
+    });
+    if (custodians.length === 0) return;
+    const viewable = await resolveTeamViewableAccountIdsInTx(tx, {
+        teamId, accountIds: [...new Set(custodians.map(row => row.custodianAccountId))],
+    });
+    await markAccountsChanged(tx, { accountIds: [...viewable], entityId: teamCredentialMembershipChangeEntityIdV1(teamId) });
 }
 
 /** Consumer retirement is a payload-free wake to the exact custodians, using

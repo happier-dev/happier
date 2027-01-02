@@ -33,6 +33,7 @@ import {
     SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
     TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    readTeamCredentialMembershipChangeV1,
     USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1,
     readConnectedServicesAccountChangeV1,
     isProviderAccountUsageRefreshChangeEntityIdV1,
@@ -850,6 +851,7 @@ export function planSyncActionsFromChanges(
                 if (requiresFollowSessionRefresh(change)) invalidateSessions = true;
                 continue;
             }
+            if (readTeamCredentialMembershipChangeV1(change) !== null) continue;
             // Saved recipes are materialized by the shared presets resource. Preserve
             // their exact routing key without refreshing unrelated Account settings.
             if (change.entityId === MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1) {

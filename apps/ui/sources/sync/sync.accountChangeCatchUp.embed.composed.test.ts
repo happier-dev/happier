@@ -1,6 +1,9 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, configureNextTestSocket, jsonResponse, sockets, kvStore, loadTestSync, currentAccountStoredContentCompatibilityFeaturesResponse } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
+import { teamCredentialMembershipChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+import { HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -481,6 +484,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         let approvalListReads = 0;
         let serveApprovalWake = false;
         let approvalWakeCursor = 9;
+        let serveUnexpectedTeamChange = false;
         const approvalDecisions: unknown[] = [];
         const onCredentialRejected = vi.fn();
         const self = AccountApiTokenSelfV1Schema.parse({
@@ -523,9 +527,15 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                 changesAfter.push(url.searchParams.get('after') ?? '');
                 return jsonResponse({
                     changes: serveApprovalWake
-                        ? [{ cursor: approvalWakeCursor, kind: 'session', entityId: 'embed', changedAt: 12, hint: null }]
+                        ? [
+                            { cursor: approvalWakeCursor, kind: 'session', entityId: 'embed', changedAt: 12, hint: null },
+                            ...(serveUnexpectedTeamChange ? [{
+                                cursor: approvalWakeCursor + 1, kind: 'account', entityId: teamCredentialMembershipChangeEntityIdV1('team'),
+                                changedAt: 12, hint: null,
+                            }] : []),
+                        ]
                         : [],
-                    nextCursor: approvalWakeCursor,
+                    nextCursor: approvalWakeCursor + Number(serveUnexpectedTeamChange),
                 });
             }
             if (url.pathname === '/v2/sessions/embed') return jsonResponse({ session: {
@@ -686,12 +696,17 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         // Artifact writer publishes, through the real socket listener and feed.
         serveApprovalWake = true;
         approvalWakeCursor = 10;
+        serveUnexpectedTeamChange = true;
         const approvalWake = sockets.at(-1)?.listenersAny()[0];
         expect(approvalWake).toBeDefined();
         approvalWake?.('update', { id: 'approval-wake', seq: 10, createdAt: 12,
             body: { t: 'account-change', changeKinds: ['session'], entityIds: ['embed'] } });
         await vi.waitFor(() => expect(changesAfter).toEqual(['8', '9', '9']));
         await vi.waitFor(() => expect(approvalListReads).toBe(approvalGranted ? 3 : 0));
+        expect(paths).not.toContain(homeDomainActionTransportV1('teams.credentials.list').path);
+        expect(paths).not.toContain(HOME_BROKER_PERMISSIONS_PATH_V1);
+        expect(paths.some(path => path.includes('/direct-material'))).toBe(false);
+        serveUnexpectedTeamChange = false;
         serveApprovalWake = false;
 
         if (approvalGranted) {

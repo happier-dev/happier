@@ -12,10 +12,11 @@ export async function readTeamCredentialCustodianResourcePageInTx(tx: Tx, input:
     limit?: number;
     includeAccountShares?: true;
     projection?: 'sources' | 'broker-permissions';
+    membershipTeamId?: string;
 }>) {
     const result = await readTeamCredentialSourceResourceAdministrationInTx(tx, { ...input, scope: 'custodian' });
     if (!result.ok) return result;
-    const teamComputePermissionSources = input.projection === 'broker-permissions' && !input.cursor
+    const teamComputePermissionSources = input.projection === 'broker-permissions' && !input.cursor && !input.membershipTeamId
         ? await readTeamComputePermissionSourcesInTx(tx, input)
         : [];
     return { ...result, page: {

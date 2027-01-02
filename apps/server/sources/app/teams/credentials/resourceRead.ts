@@ -1683,7 +1683,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     cursor?: string;
     limit?: number;
     includeAccountShares?: true;
-}> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never; projection?: 'sources' | 'broker-permissions' }>) {
+}> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never; projection?: 'sources' | 'broker-permissions'; membershipTeamId?: string }>) {
     const account = await tx.account.findUnique({
         where: { id: input.actorAccountId },
         select: { status: true, name: true, username: true },
@@ -1695,9 +1695,11 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     const limit = input.limit ?? 50;
     const brokerPermissions = input.scope === 'custodian' && input.projection === 'broker-permissions';
     const custodianMode = brokerPermissions ? 'brokered' : 'direct';
+    const membershipTeamId = input.scope === 'custodian' && brokerPermissions ? input.membershipTeamId : undefined;
     const queryKey = (input.scope === 'custodian' ? `v1:credential-${custodianMode}-custodian:${input.actorAccountId}`
         : `v1:credential-source-resources:${input.actorAccountId}:${locatorKey}`)
-        + (input.includeAccountShares ? ':account-shares' : '');
+        + (input.includeAccountShares ? ':account-shares' : '')
+        + (membershipTeamId ? `:membership:${membershipTeamId}` : '');
     const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
     if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
     const after = decoded?.status === 'ok' ? decoded.cursor : null;
@@ -1708,7 +1710,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
             && teamCredentialSourceLocatorKeyV1(teamCredentialSourceLocatorV1(source.data)) === locatorKey;
     };
     const candidateWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
-        selection: { kind: 'custodian', accountId: input.actorAccountId, source: input.source, includeAccountShares: input.includeAccountShares,
+        selection: { kind: 'custodian', accountId: input.actorAccountId, source: input.source, includeAccountShares: input.includeAccountShares, teamId: membershipTeamId,
             ...(brokerPermissions ? { brokerPermissionPreparation: true } : input.scope === 'custodian' ? { deliveryMode: 'direct' } : {}) }, after, limit,
     });
     const processedCandidates = candidateWindow.slice(0, limit);

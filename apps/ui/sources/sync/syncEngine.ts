@@ -36,7 +36,7 @@ import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifact
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildSessionMessagesPath, SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readTeamCredentialMembershipChangeV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { repairTeamLabelEnvelopes } from './ops/teams/teamLabelEnvelopes';
@@ -17231,6 +17231,28 @@ class Sync {
                         }
                     }
                     this.markTranscriptsRevisedDuringOutage(readRevisedSessionIds(planned));
+                    if (sessionRecordChangeScope?.accountId === opts.accountId && !isEmbedWindowContext()
+                        && shouldContinue() && isAppliedTransportCurrent()) {
+                        const teams = new Set(planned.changes.flatMap(change => {
+                            if (change.cursor <= Number(this.changesCursor ?? -1)
+                                || publishedAccountChangeCursors.get(`${change.kind}:${change.entityId}`) === change.cursor) return [];
+                            const teamId = readTeamCredentialMembershipChangeV1(change);
+                            return teamId === null ? [] : [teamId];
+                        }));
+                        const lifetime = teams.size ? captureActiveServerAccountScopeLifetime() : null;
+                        if (lifetime?.isCurrent() && areServerAccountScopesEqual(lifetime.scope, sessionRecordChangeScope)
+                            && this.serverScopeGeneration === scopeGeneration) {
+                            const controller = new AbortController();
+                            const retirement = lifetime.onRetire(() => controller.abort());
+                            fireAndForget(import('@/sync/ops/connectedAccounts/connectedAccountBroker').then(async owner => {
+                                for (const teamId of teams) {
+                                    if (!lifetime.isCurrent()) break;
+                                    await owner.reconcileUiTeamBrokerPermissions(lifetime.scope, controller.signal, teamId)
+                                        .catch(error => fireAndForget(Promise.reject(error), { tag: 'Sync.reconcileUiTeamBrokerPermissions' }));
+                                }
+                            }).finally(() => retirement.dispose()), { tag: 'Sync.reconcileUiTeamBrokerPermissions' });
+                        }
+                    }
                     return await applyPlannedChangeActions({
                         planned,
                         shouldContinue,

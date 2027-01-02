@@ -20,7 +20,7 @@ import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx, writeTe
 import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE } from "./effectiveMembership";
 import { acquireTeamMutationLockInTx } from "../actorContext";
 import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/directoryProjectionRepository";
-import { publishTeamChangedInTx } from "../teamChanges";
+import { publishTeamChangedInTx, publishTeamCredentialMembershipChangedInTx } from "../teamChanges";
 import { mintSessionAccessStartsAt, sessionHistoryAccessOf } from "./sessionHistory";
 import {
     isEffectiveTeamMembership,
@@ -372,8 +372,9 @@ async function admitTeamMemberWithConfirmedRequestInTx(
                 account: { select: { status: true } },
             },
         });
-        if (created.id === proposedId && isSeatedTeamRole(created.role) && !params.confirmedSeatRequestId) {
-            scheduleTeamSeatSyncInTx(tx, params.teamId);
+        if (created.id === proposedId) {
+            if (isSeatedTeamRole(created.role) && !params.confirmedSeatRequestId) scheduleTeamSeatSyncInTx(tx, params.teamId);
+            await publishTeamCredentialMembershipChangedInTx(tx, params.teamId);
         }
         return {
             ok: true,
@@ -451,6 +452,9 @@ export async function setTeamMembershipStatusInTx(
         });
         if (current.status !== params.status && isSeatedTeamRole(current.role) && !params.confirmedSeatRequestId) {
             scheduleTeamSeatSyncInTx(tx, params.teamId);
+        }
+        if (current.status !== 'active' && params.status === 'active') {
+            await publishTeamCredentialMembershipChangedInTx(tx, params.teamId);
         }
         if (current.status === 'active' && params.status === 'suspended') {
             await advanceBrokerJobRevisionsForMembershipInTx(tx, {

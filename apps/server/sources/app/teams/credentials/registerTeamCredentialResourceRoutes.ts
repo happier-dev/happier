@@ -851,6 +851,7 @@ export function registerTeamCredentialResourceRoutes(
                 const custodian = await readTeamCredentialCustodianResourcePageInTx(tx, {
                     actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
                     includeAccountShares: selection.includeAccountShares,
+                    membershipTeamId: selection.projection === 'broker-permissions' ? selection.membershipTeamId : undefined,
                 });
                 return { custodian, result: custodian };
             }

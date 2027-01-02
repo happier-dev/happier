@@ -444,6 +444,7 @@ export const TeamCredentialResourceListInputV1Schema = lazyZodSchema(() => z.uni
 }), z.extend(TeamCredentialResourceCustodianListInputV1Schema, {
   filter: z.optional(z.literal('brokered')),
   projection: z.literal('broker-permissions'),
+  membershipTeamId: z.optional(z.string().check(z.minLength(1))),
   includeAccountShares: z.optional(z.never()),
 })]));
 

@@ -60,7 +60,7 @@ import type { ServerFetch } from '@/sync/http/client';
 import { isInstalledBrokerOAuthPin, loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
 import {
     plainBrokerSignerOnAnotherDevice, prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal,
-    publishInstalledPlainBrokerSigner, readInstalledBrokerWithdrawalReceipt,
+    publishInstalledPlainBrokerSigner, readInstalledBrokerWithdrawalReceipt, withInstalledAccountRecoverySigningSeed,
 } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -469,6 +469,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         const chosen = input.shareAgainForAccountId ? [input.shareAgainForAccountId] : input.selectedAccountIds ?? [];
         const maySign = background ? allowed?.alsoLaterMembers
             : allowed || consent === 'plain';
+        if (background && !maySign) return;
         const includeAll = !input.shareAgainForAccountId && (input.giveValue
             ? chosen.length === 0 : allowed?.alsoLaterMembers === true || (consent === 'plain' && chosen.length === 0));
         const valuePermissions = new Map<string, BrokerPermissionRefV1>();
@@ -502,10 +503,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             if (input.giveValue) query.set('giveValue', 'true');
             if (cursor) query.set('cursor', cursor);
             const page = TeamCredentialBrokerPermissionPreparationV1Schema.parse(await material(`${path}?${query}`));
-            if (!maySign) {
-                if (!background) return connectedAccountBrokerFailure('share_again_required');
-                return;
-            }
+            if (!maySign) return connectedAccountBrokerFailure('share_again_required');
             if (pageSourceVersion !== null && page.sourceVersion !== pageSourceVersion) {
                 return connectedAccountBrokerFailure('source_replaced_or_missing');
             }
@@ -756,15 +754,22 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             };
         },
         readCredential: persistence.readCredential,
-        async reconcilePermissions() {
+        async reconcilePermissions(membershipTeamId?: string) {
             const route = homeDomainActionTransportV1('teams.credentials.list');
             const consent = await readShareConsent();
+            if (membershipTeamId) {
+                if (typeof consent === 'string' || !consent.shares.some(share =>
+                    share.alsoLaterMembers && share.routes.includes('brokered')
+                    && share.statement.teamIds.includes(membershipTeamId))) return;
+                if (!await withInstalledAccountRecoverySigningSeed(await authority(), async () => true)) return;
+            }
             let firstFailure: { error: unknown } | undefined;
             let signing: ReturnType<typeof authority> | undefined;
             let cursor: string | null = null;
             do {
                 const page = TeamCredentialResourcePageV1Schema.parse(await post(route.path, {
                     scope: 'custodian', projection: 'broker-permissions',
+                    ...(membershipTeamId ? { membershipTeamId } : {}),
                     ...(cursor ? { cursor } : {}),
                 }));
                 for (const { id, teamId, source } of page.brokerPermissionSources ?? []) {
@@ -914,13 +919,15 @@ export async function enrollUiPairedComputerBrokerPermissions(payload: MachineIn
 
 
 /** Runs in the installed Account App after its initial sync becomes ready. */
-export async function reconcileUiTeamBrokerPermissions(scope: ServerAccountScope, signal: AbortSignal): Promise<void> {
+export async function reconcileUiTeamBrokerPermissions(
+    scope: ServerAccountScope, signal: AbortSignal, membershipTeamId?: string,
+): Promise<void> {
     const pin = loadAppConfig().happierCloudBrokerPin;
     if (!pin || signal.aborted) return;
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
         if (account.credentialAuthorityKind !== 'account') return;
-        await createUiConnectedAccountBroker(account, signal, pin)?.reconcilePermissions();
+        await createUiConnectedAccountBroker(account, signal, pin)?.reconcilePermissions(membershipTeamId);
     } finally {
         account.dispose();
     }

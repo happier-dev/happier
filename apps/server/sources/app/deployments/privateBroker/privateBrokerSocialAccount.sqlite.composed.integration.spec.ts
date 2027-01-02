@@ -1,4 +1,13 @@
+import { eventRouter } from '@/app/events/connectionEventRouter';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { createPlainSessionCurrentProjectionRecordFixture } from '../../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '../../../../../ui/sources/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createDeferred } from '../../../../../ui/sources/dev/testkit/hooks/createDeferred';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
+import { publishTeamChangedInTx, publishTeamCredentialMaterialChangedInTx } from '@/app/teams/teamChanges';
+import { addTeamMemberForActorInTx, removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
+import { ChangesResponseSchema, readTeamCredentialMembershipChangeV1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { executeTeamCredentialShareAction } from '@happier-dev/protocol/actions/executor/teamCredentialShare';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -17,7 +26,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import {
-    BrokerPersonJobSealedAnswerV1Schema, computeBrokerPermissionDigestV1, createBrokerPermissionWithdrawalSigningInputV1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
+    BrokerPersonJobSealedAnswerV1Schema, computeBrokerPermissionDigestV1, createBrokerPermissionWithdrawalSigningInputV1, HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     materializeTeamCredentialDirectMaterialV1, TeamCredentialBrokerPermissionReadV1Schema, TeamCredentialBrokerShareValueInputV1Schema,
@@ -59,7 +68,7 @@ import { socialAccountActions } from '../../../../../../packages/plugins/social/
 import { publishFromAccount } from '../../../../../../packages/plugins/social/src/accountPublications';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { BROKER_SOCIAL_MEDIA_PATH } from './privateBrokerSocialMedia';
@@ -107,8 +116,8 @@ it.each(['refused', 'uncertain', 'same-profile', 'different-profile'] as const)(
 it('reopens a partial publication and uploads the saved picture with the remaining reply', () =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, pictureReply: true }));
 
-it('publishes from the installed member App using the exact Team selection and the sharer’s Broker credential', () =>
-    exerciseBrokerAccount('e2ee', { teamShare: true }));
+it.each([2, 20])('publishes after a later Team join reaches the connected App (%i members)', memberCount =>
+    exerciseBrokerAccount('e2ee', { teamShare: true, memberCount }));
 
 it.each(['refused', 'unknown'] as const)('reopens a single-target Action after the second part is %s', outcome =>
     exerciseBrokerAccount('e2ee', { singleThread: outcome }));
@@ -133,7 +142,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
     retryGroupMember?: 'refused' | 'uncertain' | 'same-profile' | 'different-profile';
     ordinaryPublication?: 'single' | 'group';
     directTransition?: 'same_key' | 'unsigned' | 'signed';
-    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; pictureReply?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean; typedValue?: boolean | 'drop_answer' | 'direct_only';
+    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; pictureReply?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; memberCount?: number; typed?: boolean; typedValue?: boolean | 'drop_answer' | 'direct_only';
 }) {
     const brokerOrigin = 'https://broker.internal.test';
     const submitToken = randomBytes(32).toString('base64url');
@@ -261,6 +270,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
         registerQualifiedConnectedAccountCredentialRoutesV4(homeApi);
         registerTeamCredentialResourceRoutes(homeApi);
         kvRoutes(homeApi);
+        changesRoutes(homeApi);
         if (options?.teamShare) registerAccountEncryptionRoutes(homeApi);
         const listShares = homeDomainActionTransportV1('teams.credentials.list').path;
         const createShare = homeDomainActionTransportV1('teams.credentials.create').path;
@@ -313,12 +323,43 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             response: { body: string; statusCode: number };
             replay(): Promise<{ body: string; statusCode: number }>;
         }[] = [];
+        const preparation = { inventory: 0, recipients: 0, enrollment: 0, signatures: 0, material: 0 };
+        const permissionEffectsByToken: string[] = [];
+        const preparedTeamScopes: string[] = [];
+        const messageSessionId = options?.memberCount === 2 ? (await db.session.create({
+            data: { accountId, tag: 'membership-page-session', encryptionMode: 'plain', metadata: '{}' },
+            select: { id: true },
+        })).id : null;
+        const messageText = 'Message on the Team membership page';
+        let sessionHead = 0;
+        let heldEnrollment: ReturnType<typeof createDeferred<void>> | undefined;
+        let recipientPreparationRead: ReturnType<typeof createDeferred<void>> | undefined;
         const requestHome: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (input, init) => {
             const url = new URL(String(input));
             const headers = new Headers(init?.headers);
+            if (options?.teamShare && (url.pathname === HOME_BROKER_PERMISSIONS_PATH_V1
+                || (init?.method === 'PUT' && url.pathname.includes('/direct-material')))) {
+                permissionEffectsByToken.push(headers.get('authorization') ?? '');
+            }
+            if (options?.teamShare && headers.get('authorization') === `Bearer ${token}`) {
+                if (url.pathname === listShares && typeof init?.body === 'string') {
+                    const { projection, membershipTeamId } = JSON.parse(init.body);
+                    if (projection === 'broker-permissions') {
+                        preparation.inventory++;
+                        if (typeof membershipTeamId === 'string') preparedTeamScopes.push(membershipTeamId);
+                    }
+                }
+                if (url.searchParams.get('view') === 'broker-permission-preparation') preparation.recipients++;
+                if (url.pathname === HOME_BROKER_PERMISSIONS_PATH_V1 && typeof init?.body === 'string') {
+                    preparation.enrollment++;
+                    preparation.signatures += JSON.parse(init.body).permissions.length;
+                    if (heldEnrollment) await heldEnrollment.promise;
+                }
+                if (init?.method === 'PUT' && url.pathname.includes('/direct-material')) preparation.material++;
+            }
             const readSharerCurrentness = options?.teamShare && url.pathname === '/v1/account/encryption/currentness'
                 && headers.get('authorization') === `Bearer ${token}`;
-            if (!readSharerCurrentness && !url.pathname.startsWith('/v1/broker/') && !url.pathname.startsWith('/v4/connect/qualified/credential')
+            if (!readSharerCurrentness && !(options?.teamShare && (url.pathname === '/v2/cursor' || url.pathname === '/v2/changes')) && !url.pathname.startsWith('/v1/broker/') && !url.pathname.startsWith('/v4/connect/qualified/credential')
                 && url.pathname !== '/v4/connect/qualified/accounts' && url.pathname !== '/v4/connect/qualified/configuration'
                 && url.pathname !== createShare && url.pathname !== listShares && url.pathname !== listEntitled
                 && !url.pathname.startsWith('/v1/kv') && !url.pathname.startsWith('/v2/teams/')) {
@@ -408,8 +449,50 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             if (method === 'DELETE') disconnection.push(url.searchParams.get('reviewOnly') === 'true' ? 'review' : 'delete');
             return new Response(response.body, { status: response.statusCode });
         };
+        let sharerFeedReads = 0;
+        let holdMembershipReply: Readonly<{
+            arrived: ReturnType<typeof createDeferred<void>>;
+            release: ReturnType<typeof createDeferred<void>>;
+        }> | undefined;
+        const deliveredMembershipPages: PushedAccountChangesPageV1[] = [];
         connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials,
-            configureSocket: configureConnectedServerSocketBoundary, request: requestHome });
+            configureSocket: configureConnectedServerSocketBoundary,
+            request: createSessionReadBatchFetchBoundary(async (input, init) => {
+                const url = new URL(String(input));
+                if (messageSessionId && url.pathname === '/v2/sessions/' + messageSessionId) {
+                    return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: messageSessionId, seq: sessionHead }) });
+                }
+                if (messageSessionId && url.pathname === '/v1/sessions/' + messageSessionId + '/messages') {
+                    return Response.json({ messages: sessionHead === 0 ? [] : [{
+                        id: messageSessionId + '-message', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: messageText } } },
+                    }], hasMore: false });
+                }
+                if (messageSessionId && url.pathname === '/v1/sessions/' + messageSessionId + '/turns') {
+                    return Response.json({ v: 1, sessionId: messageSessionId, updatedAt: 1, turns: [] });
+                }
+                const response = await requestHome(input, init);
+                if (url.searchParams.get('view') === 'broker-permission-preparation' && response?.ok) {
+                    recipientPreparationRead?.resolve();
+                }
+                if (url.pathname === '/v2/changes') {
+                    sharerFeedReads++;
+                    if (response?.ok) {
+                        const page = ChangesResponseSchema.parse(await response.clone().json());
+                        const after = Number(url.searchParams.get('after') ?? new Headers((init as RequestInit | undefined)?.headers).get('x-happier-changes-after'));
+                        if (page.changes.some(change => readTeamCredentialMembershipChangeV1(change))) {
+                            deliveredMembershipPages.push({ v: 1, after, page });
+                            const holding = holdMembershipReply;
+                            if (holding) {
+                                holding.arrived.resolve();
+                                await holding.release.promise;
+                            }
+                        }
+                    }
+                }
+                return response;
+            }),
+        });
         const [accountModule, config, appBroker, persistence, actions, socialSchedule, scope] = await Promise.all([
             import('../../../../../ui/sources/sync/ops/actions/actionAccountContext'),
             import('../../../../../ui/sources/sync/runtime/appConfig'),
@@ -420,7 +503,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope'),
         ]);
         // Supply the installed build fact at the App's configuration boundary.
-        vi.spyOn(config, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
+        const installedConfig = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
         const account = await accountModule.captureLazyActionAccountContext(connection.serverId);
         try {
             const app = appBroker.createUiConnectedAccountBroker(account);
@@ -883,6 +966,10 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 if (!identity) throw new Error('Expected the credential retained by the installed sharer');
                 const team = await db.team.create({ data: { name: 'Social Team' } });
                 await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'owner' } });
+                for (let index = 2; index < (options.memberCount ?? 2); index++) {
+                    const existing = await createEnrolledE2eeFixtureAccount();
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: existing.id, role: 'member' } });
+                }
                 const { openTeamCredentialShareRecord } = await import('../../../../../ui/sources/sync/ops/teams/teamCredentialShareRecord');
                 const resource = { id: randomUUID() };
                 const sourcesPath = homeDomainActionTransportV1('teams.credentials.sources.list').path;
@@ -921,7 +1008,94 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     },
                 });
                 expect(result).toMatchObject({ id: resource.id });
-                await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+                await settleInitialHomeReadsForTest();
+                const sharerLifetime = scope.captureActiveServerAccountScopeLifetime();
+                if (!sharerLifetime) throw new Error('Expected the installed sharer');
+                // Establish the existing permissions at the same owner the App uses on initial sync.
+                await appBroker.reconcileUiTeamBrokerPermissions(sharerLifetime.scope, new AbortController().signal);
+                const { sync } = await import('../../../../../ui/sources/sync/syncEngine');
+                const catchUp = (sync as unknown as {
+                    resumeViaChanges(input: { accountId: string; waitController: AbortController; pushedPage?: PushedAccountChangesPageV1 }): Promise<void>;
+                }).resumeViaChanges.bind(sync);
+                await catchUp({ accountId, waitController: new AbortController() });
+                const beforeUnrelated = { ...preparation };
+                await inTx(async tx => {
+                    await tx.team.update({ where: { id: team.id }, data: { name: 'Renamed Team' } });
+                    await publishTeamChangedInTx(tx, { teamId: team.id, discussions: 'unchanged' });
+                });
+                await catchUp({ accountId, waitController: new AbortController() });
+                expect(preparation).toEqual(beforeUnrelated);
+                await inTx(tx => publishTeamCredentialMaterialChangedInTx(tx, { teamId: team.id }));
+                await catchUp({ accountId, waitController: new AbortController() });
+                expect(preparation).toEqual(beforeUnrelated);
+
+                const other = await db.team.create({ data: { name: 'Other Team' } });
+                await db.teamMembership.create({ data: { teamId: other.id, accountId, role: 'owner' } });
+                const unrelatedJoin = await inTx(tx => addTeamMemberForActorInTx(tx, {
+                    teamId: other.id, actorAccountId: accountId, accountId: member.id, role: 'member', historyAccess: 'all_existing',
+                }));
+                expect(unrelatedJoin).toMatchObject({ ok: true });
+                await catchUp({ accountId, waitController: new AbortController() });
+                expect(preparation).toEqual(beforeUnrelated);
+
+                const departed = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(),
+                    pqSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(randomBytes(32)))),
+                } });
+                const joinedThenRemoved = await inTx(tx => addTeamMemberForActorInTx(tx, {
+                    teamId: team.id, actorAccountId: accountId, accountId: departed.id, role: 'member', historyAccess: 'all_existing',
+                }));
+                if (!joinedThenRemoved.ok || !('value' in joinedThenRemoved)) throw new Error('Expected the temporary member to join');
+                expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+                    teamId: team.id, actorAccountId: accountId, membershipId: joinedThenRemoved.value.id,
+                }))).toMatchObject({ ok: true, value: { status: 'removed' } });
+                const beforeRemovalRead = { ...preparation };
+                const readRemovedRoster = createDeferred<void>();
+                recipientPreparationRead = readRemovedRoster;
+                try {
+                    await catchUp({ accountId, waitController: new AbortController() });
+                    await readRemovedRoster.promise;
+                } finally {
+                    recipientPreparationRead = undefined;
+                }
+                expect(preparation).toMatchObject({
+                    enrollment: beforeRemovalRead.enrollment, signatures: beforeRemovalRead.signatures, material: beforeRemovalRead.material,
+                });
+
+                const { storage } = await import('../../../../../ui/sources/sync/domains/state/storage');
+                const { clearRouteAnchorSessionId, markSessionSurfaceHidden, markSessionSurfaceVisible, setRouteAnchorSessionId } =
+                    await import('../../../../../ui/sources/sync/domains/session/sessionSurfaceVisibility');
+                const sharerServerId = connection.serverId;
+                if (messageSessionId) {
+                    setRouteAnchorSessionId(messageSessionId, sharerServerId);
+                    markSessionSurfaceVisible(messageSessionId, sharerServerId);
+                    await expect(sync.ensureSessionVisibleForMessageRoute(messageSessionId, {
+                        serverId: sharerServerId, hydrateMessages: true, includeTurnsProjection: true,
+                    })).resolves.toMatchObject({ kind: 'available', sessionId: messageSessionId });
+                }
+                const beforeJoinReads = sharerFeedReads;
+                const beforeJoinPreparation = { ...preparation };
+                const emitted = vi.spyOn(eventRouter, 'emitUpdate');
+                const added = await inTx(async tx => {
+                    const result = await addTeamMemberForActorInTx(tx, {
+                        teamId: team.id, actorAccountId: accountId, accountId: member.id, role: 'member', historyAccess: 'all_existing',
+                    });
+                    if (messageSessionId) {
+                        await tx.session.update({ where: { id: messageSessionId }, data: { seq: 1 } });
+                        await markAccountChanged(tx, {
+                            accountId, kind: 'session', entityId: messageSessionId, hint: { lastMessageSeq: 1 }, sessionRowWrittenInTx: true,
+                        });
+                    }
+                    return result;
+                });
+                const homeWake = emitted.mock.calls.map(([delivery]) => delivery)
+                    .find(delivery => delivery.userId === accountId && delivery.payload.body.t === 'account-change');
+                emitted.mockRestore();
+                if (!homeWake) throw new Error('Expected the Home to wake the sharer after the join');
+                expect(added).toMatchObject({ ok: true, value: { accountId: member.id } });
+                expect(await db.teamMembership.count({ where: { teamId: team.id, status: 'active' } })).toBe(options.memberCount);
+                const memberPage = await homeApi.inject({ method: 'GET', url: '/v2/changes', headers: { authorization: `Bearer ${memberToken}` } });
+                expect(memberPage.statusCode, memberPage.body).toBe(200);
+                expect(ChangesResponseSchema.parse(memberPage.json()).changes.map(readTeamCredentialMembershipChangeV1)).not.toContain(team.id);
                 const catalog = async () => {
                     const answer = await homeApi.inject({ method: 'POST', url: listEntitled, headers: { authorization: `Bearer ${memberToken}` },
                         payload: { teamId: team.id, resourceId: resource.id } });
@@ -931,12 +1105,93 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 expect(await catalog()).toMatchObject({
                     readiness: { kind: 'source_unavailable', reason: 'share_again_required' }, connectedServiceSelections: [],
                 });
-                const sharerLifetime = scope.captureActiveServerAccountScopeLifetime();
-                if (!sharerLifetime) throw new Error('Expected the installed sharer');
-                await appBroker.reconcileUiTeamBrokerPermissions(sharerLifetime.scope, new AbortController().signal);
+                // Deliver the Home's real publication at the App's transport boundary.
+                const deliverWake = () => (sync as unknown as { handleUpdate(update: unknown): Promise<void> }).handleUpdate(homeWake.payload);
+                if (messageSessionId) {
+                    const holding = createDeferred<void>();
+                    heldEnrollment = holding;
+                    sessionHead = 1;
+                    try {
+                        await deliverWake();
+                        await vi.waitFor(() => expect(preparation.enrollment).toBe(beforeJoinPreparation.enrollment + 1));
+                        expect(deliveredMembershipPages.at(-1)?.page.changes).toContainEqual(
+                            expect.objectContaining({ kind: 'session', entityId: messageSessionId }),
+                        );
+                        await vi.waitFor(() => {
+                            const messages = Object.values(storage.getState().sessionMessages[messageSessionId]?.messagesById ?? {});
+                            expect(messages, 'The message on the membership page should appear while the Broker answer is pending')
+                                .toContainEqual(expect.objectContaining({ kind: 'user-text', text: messageText }));
+                        });
+                    } finally {
+                        heldEnrollment = undefined;
+                        holding.resolve();
+                        markSessionSurfaceHidden(messageSessionId, sharerServerId);
+                        clearRouteAnchorSessionId(messageSessionId);
+                    }
+                } else {
+                    await deliverWake();
+                }
+                await vi.waitFor(async () => expect(await catalog()).toMatchObject({
+                    connectedServiceSelections: [{ source: 'team_resource', resourceId: resource.id, deliveryMode: 'brokered' }],
+                }));
+                expect(sharerFeedReads).toBeGreaterThanOrEqual(beforeJoinReads + 1);
+                const completedPreparation = { ...preparation };
+                expect(preparedTeamScopes.at(-1)).toBe(team.id);
+                expect(completedPreparation).toMatchObject({
+                    inventory: beforeJoinPreparation.inventory + 1,
+                    recipients: beforeJoinPreparation.recipients + 1,
+                    enrollment: beforeJoinPreparation.enrollment + 1,
+                    signatures: beforeJoinPreparation.signatures + 1,
+                    material: beforeJoinPreparation.material + 1,
+                });
+                const pushedPage = deliveredMembershipPages.at(-1);
+                expect(pushedPage?.after).toBeGreaterThan(0);
+                expect(pushedPage?.page.changes.map(readTeamCredentialMembershipChangeV1)).toContain(team.id);
+                if (!pushedPage) throw new Error('Expected the exact Home membership page');
+                await catchUp({ accountId, waitController: new AbortController(), pushedPage });
+                expect(preparation).toEqual(completedPreparation);
                 const { connectedServiceSelections: [selection] } = await catalog();
                 expect(selection).toEqual({ source: 'team_resource', resourceId: resource.id, deliveryMode: 'brokered' });
-                await connection.dispose();
+                async function addAnotherMember() {
+                    const candidate = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(),
+                        pqSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(randomBytes(32)))),
+                    } });
+                    const result = await inTx(tx => addTeamMemberForActorInTx(tx, {
+                        teamId: team.id, actorAccountId: accountId, accountId: candidate.id, role: 'member', historyAccess: 'all_existing',
+                    }));
+                    if (!result.ok || !('value' in result)) throw new Error('Expected the later member to join');
+                    return result.value.id;
+                }
+                const withoutSigner = await addAnotherMember();
+                const beforeNoSigner = { ...preparation };
+                installedConfig.mockReturnValue({});
+                try {
+                    const beforePage = deliveredMembershipPages.length;
+                    await catchUp({ accountId, waitController: new AbortController() });
+                    expect(deliveredMembershipPages).toHaveLength(beforePage + 1);
+                    expect(preparation).toEqual(beforeNoSigner);
+                } finally {
+                    installedConfig.mockReturnValue({ happierCloudBrokerPin: pin });
+                }
+                expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+                    teamId: team.id, actorAccountId: accountId, membershipId: withoutSigner,
+                }))).toMatchObject({ ok: true, value: { status: 'removed' } });
+
+                await addAnotherMember();
+                const beforeSwitch = [...permissionEffectsByToken];
+                const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
+                holdMembershipReply = held;
+                const oldCatchUp = catchUp({ accountId, waitController: new AbortController() });
+                const oldResult = Promise.allSettled([oldCatchUp]);
+                try {
+                    await Promise.race([held.arrived.promise, oldCatchUp.then(() => {
+                        throw new Error('Expected a pending membership page when the App switches Accounts');
+                    })]);
+                    await connection.dispose();
+                } finally {
+                    holdMembershipReply = undefined;
+                    held.release.resolve();
+                }
                 const memberCredentials = { token: memberToken, secret: encodeBase64(memberSecret, 'base64url') };
                 await homes.addHome({ name: 'Social Home', serverUrl: homeOrigin, serverIdentityId: homeId,
                     accountId: member.id, credentials: memberCredentials, accountEncryptionMode: 'e2ee' });
@@ -945,6 +1200,10 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 });
                 connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId: member.id,
                     credentials: memberCredentials, configureSocket: configureConnectedServerSocketBoundary, request: requestHome });
+                await oldResult;
+                await settleInitialHomeReadsForTest();
+                await catchUp({ accountId: member.id, waitController: new AbortController() });
+                expect(permissionEffectsByToken).toEqual(beforeSwitch);
                 const [availability, services, social] = await Promise.all([
                     import('../../../../../ui/sources/sync/domains/plugins/availability/projection'),
                     import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountActionServices'),

@@ -258,6 +258,19 @@ export function readTeamChangeTargetsV1(
 /** Delivered/withdrawn credential material changes no Team or source authority.
  * A separate coalescing row preserves any pending Team-authority invalidation. */
 export const TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'team-credential-material' as const;
+
+const TEAM_CREDENTIAL_MEMBERSHIP_CHANGE_PREFIX_V1 = 'team-credential-membership:';
+
+/** Each Team coalesces independently while an installed custodian is away. */
+export function teamCredentialMembershipChangeEntityIdV1(teamId: string): string {
+  return TEAM_CREDENTIAL_MEMBERSHIP_CHANGE_PREFIX_V1 + teamId;
+}
+
+export function readTeamCredentialMembershipChangeV1(change: Pick<ChangeEntry, 'kind' | 'entityId'>): string | null {
+  return change.kind === 'account' && change.entityId.startsWith(TEAM_CREDENTIAL_MEMBERSHIP_CHANGE_PREFIX_V1)
+    ? change.entityId.slice(TEAM_CREDENTIAL_MEMBERSHIP_CHANGE_PREFIX_V1.length) || null
+    : null;
+}
 /**
  * Linked identity lifetime (link, unlink, relink, eligibility or provider projection) changes
  * which authentication methods an Account can satisfy, including restricted Team admission.
