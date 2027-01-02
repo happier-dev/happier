@@ -842,7 +842,7 @@ it.each([
     homeUrl: fixture.actionServerApiUrl, cliHome, accountId: accountIdOf(guest), recoverySeed: guest.auth.accountSigningSeed,
     login: async (args, stdin) => {
       const login = await runCliJson({ testDir: agentDir, cliHomeDir: cliHome, label: 'guest-recovery-login',
-        serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+        serverUrl: fixture.personActionConnection.addressAnchorUrl, webappUrl: fixture.server.baseUrl,
         env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
         launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1],
       });
@@ -2321,7 +2321,7 @@ it.each(modes)('replies to chat from a kept guest Workflow on a Restricted compu
       recoverySeed: guest.auth.accountSigningSeed,
       login: async (args, stdin) => {
         const login = await runCliJson({ testDir: channelDir, cliHomeDir: eventHostHome, label: 'slack-host-recovery',
-          serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl, env: { NODE_OPTIONS: fixture.sourceOptions },
+          serverUrl: fixture.personActionConnection.addressAnchorUrl, webappUrl: fixture.server.baseUrl, env: { NODE_OPTIONS: fixture.sourceOptions },
           launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1] });
         if (!login.ok) throw new Error(`Guest event host recovery refused: ${JSON.stringify(login.error)}`);
         return login.data;
@@ -2329,7 +2329,8 @@ it.each(modes)('replies to chat from a kept guest Workflow on a Restricted compu
     }) : undefined;
     const eventHost = await fixture.enrollDaemon(guest, {
       ...(pairedHome ? { pairedHome: { homeDir: eventHostHome, ...pairedHome } } : {}),
-      env: { ...FEATURES, ...transport.env, NODE_OPTIONS: `${fixture.sourceOptions} ${transport.env.NODE_OPTIONS}` },
+      env: { ...FEATURES, ...transport.env, NODE_OPTIONS: `${fixture.sourceOptions} ${transport.env.NODE_OPTIONS}`,
+        ...(pairedHome ? { HAPPIER_SERVER_URL: fixture.personActionConnection.addressAnchorUrl } : {}) },
     });
     const http = { Authorization: `Bearer ${guest.credentials.token}` };
     const { mode: accountMode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
@@ -2350,7 +2351,7 @@ it.each(modes)('replies to chat from a kept guest Workflow on a Restricted compu
     QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
 
     const { machineId } = eventHost.target;
-    const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
+    const ui = await connectUiPersonActionClient({ ...fixture.personActionConnection,
       accountSecret: guest.auth.accountSigningSeed, ...(mode === 'plain' ? { accountEncryptionMode: 'plain' } : {}) });
     let providerSelection: ReturnType<typeof PluginTargetedContributionSelectionV1Schema.parse> | undefined;
     try {
