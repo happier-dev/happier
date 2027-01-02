@@ -559,7 +559,6 @@ it('says Not sent when the computer drops off before the Home forwards the call,
 
         online = true;
         await setOnline();
-        await request.send('account_automation');
         expect({ calls: answers.length, waiting: await request.readWaiting() }).toEqual({ calls: 1, waiting: [] });
 
         const again = await request.send();
