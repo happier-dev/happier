@@ -1,11 +1,14 @@
 // @ts-check
-import '../cli-common/registerSourceRuntime.mjs';
+import { disableSourceRuntimeKeepNamesForDirectory } from '../cli-common/registerSourceRuntime.mjs';
 import { browserSandbox, playwrightRunnerTestApi } from './scripts/playwrightRunnerTestApi.mjs';
 import {
   resolvePlaywrightUiHtmlReportDir,
   resolvePlaywrightUiTestResultsDir,
 } from './scripts/playwrightUiArtifacts.shared.mjs';
 import { fileURLToPath } from 'node:url';
+
+// The suites and testkit send compiled callbacks into Chromium.
+disableSourceRuntimeKeepNamesForDirectory(fileURLToPath(new URL('.', import.meta.url)));
 
 const outputDir = resolvePlaywrightUiTestResultsDir(process.env);
 const { defineConfig } = playwrightRunnerTestApi();

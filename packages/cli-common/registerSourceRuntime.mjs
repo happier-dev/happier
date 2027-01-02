@@ -1,10 +1,26 @@
 import * as nodeModule from 'node:module';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as workers from 'node:worker_threads';
 import { SOURCE_REVISION_TREE_MARKER } from './sourceRuntimeDependencies.mjs';
+
+let serializedCallbacksDirectory;
+
+export function disableSourceRuntimeKeepNamesForDirectory(directory) {
+  serializedCallbacksDirectory = realpathSync(directory);
+}
+
+function sourceTransformOptions(options) {
+  if (!serializedCallbacksDirectory || !options?.keepNames || !options.sourcefile) return options;
+  const filename = options.sourcefile.startsWith('file:') ? fileURLToPath(options.sourcefile) : options.sourcefile;
+  if (!isAbsolute(filename)) return options;
+  const path = relative(serializedCallbacksDirectory, filename);
+  if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) return options;
+  // Serialized callbacks run in another realm without esbuild's module-level __name helper.
+  return { ...options, keepNames: false };
+}
 
 function registerTsxWorkerTransforms(overrides) {
   // Repository source runtimes select synchronous Node hooks. Keep the
@@ -72,7 +88,12 @@ function registerTsxWorkerTransforms(overrides) {
   }
 
   // Only tsx consumes this process's source transform adapter.
-  sourceRequire('./tsx-esbuild-proxy.cjs')(globalThis[transformKey]);
+  const transforms = globalThis[transformKey];
+  sourceRequire('./tsx-esbuild-proxy.cjs')({
+    version: transforms.version,
+    transform: (source, options) => transforms.transform(source, sourceTransformOptions(options)),
+    transformSync: (source, options) => transforms.transformSync(source, sourceTransformOptions(options)),
+  });
   const shim = new URL('./tsx-esbuild-proxy.cjs', import.meta.url).href;
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
