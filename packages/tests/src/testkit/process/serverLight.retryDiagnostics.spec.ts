@@ -133,6 +133,7 @@ describe('startServerLight retry diagnostics', () => {
       vi.stubEnv(`${key}_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT`, prefix === key ? '0' : undefined);
       vi.stubEnv(`${key}_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD`, undefined);
     }
+    vi.stubEnv('HAPPIER_E2E_BUILT_HOME_DIR', undefined);
     vi.stubEnv('HAPPIER_E2E_LOGS_DIR', isolatedLeasesDir);
     sharedDepsBuildFailure = new Error('DIST_BUILD_REQUESTED');
     const { default: setup } = await import('../uiE2e/globalSetup');
