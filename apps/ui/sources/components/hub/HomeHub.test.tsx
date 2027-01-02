@@ -92,6 +92,8 @@ const settings = vi.hoisted(() => ({
     scrollOffset: 0,
     presented: undefined as boolean | undefined,
     measureAtmosphere: false,
+    customizeBarTop: 0,
+    scrolls: [] as Array<{ y?: number }>,
     belowHeroTop: 0,
 }));
 const atmospherePaints = vi.hoisted(() => ({ count: 0, font: {} }));
@@ -297,6 +299,7 @@ afterEach(async () => {
     settings.scrollOffset = 0;
     settings.presented = undefined;
     settings.measureAtmosphere = false;
+    settings.scrolls = [];
     settings.belowHeroTop = 0;
     usage.summary = { entries: [], asOf: null, source: 'none' };
     usage.listeners.clear();
@@ -371,7 +374,10 @@ async function renderHome(request = artifact.request, initial: 'stored' | 'missi
             const testID = node.props && typeof node.props === 'object' && 'testID' in node.props ? node.props.testID : undefined;
             if (settings.measureAtmosphere) return {
                 getInnerViewNode: () => contentNode,
-                scrollTo: () => {},
+                scrollTo: (to: { y?: number }) => { if (testID === 'home-hub') settings.scrolls.push(to); },
+                ...(testID === 'home-hub.customizing-place' ? { measureLayout: (content: unknown, done: (x: number, y: number) => void) => {
+                    if (content === contentNode) done(0, settings.customizeBarTop);
+                } } : {}),
                 getBoundingClientRect: () => ({ left: 0, top: 0, width: settings.viewport.width, height: settings.viewport.height }),
                 measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) =>
                     done(0, testID === 'home-hub.below-hero' ? settings.belowHeroTop : 0, settings.viewport.width, settings.viewport.height),
@@ -1229,6 +1235,26 @@ describe('HomeHub', () => {
         await flushHookEffects({ cycles: 2 });
         expect(screen.findByTestId('home-hub.customizing')).toBeNull();
         expect(screen.findByTestId('home-hub.customize')).not.toBeNull();
+    });
+
+    it('brings the Customize bar, which stands under the hero, to the top of the page once per opening', async () => {
+        settings.measureAtmosphere = true;
+        settings.viewport = { width: 390, height: 844 };
+        settings.belowHeroTop = 760;
+        settings.customizeBarTop = 900;
+        settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
+        const screen = await renderHome();
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('home-hero')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('home-hub.customize'); });
+            await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing')).not.toBeNull());
+            const layout = async () => act(async () => screen.findByTestId('home-hub.customizing-place')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 90 } } }));
+            await layout();
+            expect(settings.scrolls.map(to => to.y)).toEqual([884]);
+            // A later layout of the bar (its width, a longer language) never pulls the person back to it.
+            await layout();
+            expect(settings.scrolls).toHaveLength(1);
+        } finally { await screen.unmount(); }
     });
 
     it('keeps the Home section structure stable while usage arrives and goes away', async () => {

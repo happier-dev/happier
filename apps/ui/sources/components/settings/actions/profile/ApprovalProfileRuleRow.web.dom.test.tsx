@@ -6,10 +6,17 @@ import { expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
+import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+
 import { buildActionSettingsEntry } from '../buildActionSettingsEntries';
 import { ApprovalProfileRuleRow } from './ApprovalProfileRuleRow';
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// The window is a platform boundary: a phone.
+vi.mock('react-native', async () => {
+    const phone = { width: 390, height: 844, scale: 1, fontScale: 1 };
+    return { ...(await vi.importActual<typeof import('react-native-web')>('react-native-web')), useWindowDimensions: () => phone,
+        Dimensions: { get: () => phone, addEventListener: () => ({ remove() {} }) } };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 vi.mock('@hugeicons/react-native', () => ({ HugeiconsIcon: () => null }));
@@ -18,7 +25,9 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('keeps the narrow rule’s Reset and Mode controls outside the navigation target', async () => {
+installWebLayoutBridge();
+
+it('keeps the narrow rule’s Reset and Mode controls on the line and outside the navigation target', async () => {
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
@@ -61,6 +70,13 @@ it('keeps the narrow rule’s Reset and Mode controls outside the navigation tar
         expect(onOpen).not.toHaveBeenCalled();
         await act(async () => navigation.click());
         expect(onOpen).toHaveBeenCalledWith(actionId);
+        // Both share the phone's line: the button beside the bar was half off the screen's edge.
+        const layout = await measureWebLayout(document.body, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });
+        const cross = layout.rect(`settings-actions:action:${actionId}:reset`);
+        const modes = [...host.querySelectorAll<HTMLElement>(`[data-testid^="settings-actions:action:${actionId}:mode:"]`)];
+        expect(modes.length).toBeGreaterThan(0);
+        expect(cross.left + cross.width).toBeLessThanOrEqual(390);
+        for (const mode of modes) expect(layout.rect(mode.dataset.testid!).right).toBeLessThanOrEqual(cross.left);
     } finally {
         await act(async () => root.unmount());
         host.remove();

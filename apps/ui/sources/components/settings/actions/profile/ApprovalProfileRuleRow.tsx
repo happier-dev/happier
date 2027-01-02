@@ -59,15 +59,18 @@ export const ApprovalProfileRuleRow = React.memo(function ApprovalProfileRuleRow
         </Text>
     ) : (
         <View style={styles.controls}>
-            <SegmentedTabBar
-                role="radiogroup"
-                segmentSizing="content"
-                accessibilityLabel={entry.title}
-                testIDPrefix={`${testID}:mode`}
-                tabs={choice.modes.map((id) => ({ id, label: t(MODE_TITLE_KEYS[id]) }))}
-                activeTabId={reset ? null : choice.value}
-                onSelectTab={(mode) => context.onChoose(entry.actionId, choice, mode)}
-            />
+            {/* On a phone the bar spans its line, which it shares with the button beside it. */}
+            <View style={props.narrowLayout ? styles.modesNarrow : null}>
+                <SegmentedTabBar
+                    role="radiogroup"
+                    segmentSizing="content"
+                    accessibilityLabel={entry.title}
+                    testIDPrefix={`${testID}:mode`}
+                    tabs={choice.modes.map((id) => ({ id, label: t(MODE_TITLE_KEYS[id]) }))}
+                    activeTabId={reset ? null : choice.value}
+                    onSelectTab={(mode) => context.onChoose(entry.actionId, choice, mode)}
+                />
+            </View>
             {/* Keeps its place once pressed, so the segments beside it never move. */}
             <IconButton
                 testID={`${testID}:reset`}
@@ -97,6 +100,7 @@ export const ApprovalProfileRuleRow = React.memo(function ApprovalProfileRuleRow
 
 const styles = StyleSheet.create((theme) => ({
     controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    modesNarrow: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary, marginTop: theme.space.s4 },
     value: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));

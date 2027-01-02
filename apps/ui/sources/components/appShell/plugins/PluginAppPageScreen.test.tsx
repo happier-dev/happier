@@ -1354,18 +1354,23 @@ describe('plugin app page host route (EU-5b)', () => {
         const pathname = `${root}/${encodeURIComponent(subPath)}`;
         const projection = daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' }, headerStyle: 'toolbar' });
         try {
+            const { SafeAreaInsetsContext } = await import('react-native-safe-area-context');
             const wrap = (path: string) => (children: React.ReactNode) => (
                 <AuthProvider initialCredentials={pageConnection!.credentials}>
+                <SafeAreaInsetsContext.Provider value={{ top: 24, right: 0, bottom: 0, left: 0 }}>
                 <DestinationInstanceHost tabId="phone-triage" ref={{ kind: 'plugin:happier.triage:triage', params: { pluginId, localId } }}
                     pathname={path} phone focused visible
                     navigation={{ push() {}, replace: value => { routerReplacements.push(value); }, back() {}, canGoBack: () => false }}>
                     {children}
                 </DestinationInstanceHost>
+                </SafeAreaInsetsContext.Provider>
                 </AuthProvider>
             );
             const list = await renderPage({ pluginId, localId, projection, wrap: wrap(root) });
             // The Home line is code-split; it arrives once its chunk resolves.
             await vi.waitFor(() => expect(list.findByTestId('main-tab-nav-row')).toBeTruthy());
+            // No native bar stands above this head, so it starts under the status bar (Android: Back over the clock).
+            expect(list.root.findAll(node => typeof node.type === 'string' && StyleSheet.flatten(node.props.style)?.paddingTop === 24)).toHaveLength(1);
             // Opened from More and not kept on the bar, the page's own head leads back, as on every such screen.
             await list.pressByTestIdAsync('main-screen:back');
             expect(routerReplacements.at(-1)).toBe('/');

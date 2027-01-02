@@ -14,6 +14,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -237,6 +238,8 @@ const PictureCaption = React.memo(function PictureCaption(
   );
 });
 
+/** Where the floated slot starts, under the status bar. */
+const SLOT_TOP_PX = 14;
 /** Where the floated slot ends, from the page's trailing edge. */
 const SLOT_TRAILING_PX = 16;
 
@@ -271,9 +274,10 @@ export const AtmosphereTopChips = React.memo(function AtmosphereTopChips(
   const launcherReservePx = useSideChatLauncherReservePx();
   const holdsLauncher = !props.inline && launcherReservePx > 0;
   const { theme } = useUnistyles();
+  const topInset = useChromeSafeAreaInsets().top;
   return (
     <View ref={slotRef} collapsable={false} testID="atmosphere-top-chips"
-      style={props.inline ? styles.inlineSlot : [styles.slot, { right: SLOT_TRAILING_PX }]}>
+      style={props.inline ? styles.inlineSlot : [styles.slot, { top: SLOT_TOP_PX + topInset, right: SLOT_TRAILING_PX }]}>
       {picture === null ? null : (
         <PictureCaption picture={picture} version={caption && version ? version : null} anchorRef={slotRef} onBackdrop={openLook} />
       )}
@@ -289,7 +293,6 @@ export const AtmosphereTopChips = React.memo(function AtmosphereTopChips(
 const styles = StyleSheet.create((theme) => ({
   slot: {
     position: 'absolute',
-    top: 14,
     zIndex: 2,
     flexDirection: 'row',
     alignItems: 'center',

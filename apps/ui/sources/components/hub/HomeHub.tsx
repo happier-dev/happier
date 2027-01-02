@@ -13,6 +13,7 @@ import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { GlassEnvironmentHold } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -541,12 +542,9 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const phoneBack = usePhoneDestinationBack('home-back');
     const listRef = React.useRef<ScrollView>(null);
     const contentRef = React.useRef<View>(null);
-    // A section's "⋯ → Customize" opens the header's popover; bring the header into view first so
-    // the popover opens beside its button, not off-screen.
-    const openCustomize = React.useCallback(() => {
-        listRef.current?.scrollTo({ y: 0, animated: false });
-        setCustomizeOpen(true);
-    }, []);
+    const customizeBarRef = React.useRef<View>(null);
+    const [customizeBarDrawn, setCustomizeBarDrawn] = React.useState(false);
+    const openCustomize = React.useCallback(() => setCustomizeOpen(true), []);
     // Widget bodies can load declarations and start plugin execution. Their frames keep their
     // place until the measured scroll viewport reaches them. Each card subscribes on its own.
     const initialViewportHeight = useWindowDimensions().height;
@@ -566,7 +564,10 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const accountScope = useActiveServerAccountScope();
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
-    const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
+    const closeCustomize = React.useCallback(() => {
+        setCustomizeOpen(false);
+        setCustomizeBarDrawn(false);
+    }, []);
     const routePresented = useIsPresented();
     const rootHome = useOptionalWorkspaceNavigation(isWorkspaceRootHome);
     const presentingVerifiedLayout = Platform.OS === 'web' && rootHome && layout.hasSnapshot;
@@ -636,6 +637,20 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     // The still boot mark covers startup. Home draws its live planet once the curtain has finished fading.
     const launchCurtain = useLaunchCurtainState() !== 'gone';
     // Only the acknowledged Account layout can place the composer in the hero.
+    // The Customize bar stands under the hero, which fills the first screen: opening Customize brings the bar to the top
+    // once it and the hero have their place, so the page says what it turned into.
+    const pageTopInset = useChromeSafeAreaInsets().top;
+    const customizeTopPx = theme.space.s16 + (phoneTabShell ? 0 : pageTopInset);
+    const heroDrawn = !heroActive || heroFrame.hero !== null;
+    const revealsCustomizeBar = customizeBarDrawn && heroDrawn;
+    const placeCustomizeBar = React.useEffectEvent(() => {
+        const content = contentRef.current;
+        if (!content) return;
+        customizeBarRef.current?.measureLayout(content, (_x, y) => listRef.current?.scrollTo({
+            y: heroActive ? Math.max(0, y - customizeTopPx) : 0, animated: !atmosphere.reducedMotion,
+        }));
+    });
+    React.useEffect(() => { if (revealsCustomizeBar) placeCustomizeBar(); }, [revealsCustomizeBar]);
     const heroComposer = heroActive && layout.sections.find(section => !section.hidden)?.id === HOME_HUB_COMPOSER_SECTION_ID;
     // Home's planet in the window: where the one on Welcome is going. The move starts once the hero is measured there.
     const arrivalPlanet = React.useRef<HomePlanetPlace | null>(null);
@@ -858,7 +873,11 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const sections = (
         <>
             <React.Suspense fallback={null}>
-                {customizeOpen ? <HomeCustomizeBar onDone={closeCustomize} interactionBoundaryRef={contentRef} /> : null}
+                {customizeOpen ? (
+                    <View ref={customizeBarRef} collapsable={false} testID="home-hub.customizing-place" onLayout={() => setCustomizeBarDrawn(true)}>
+                        <HomeCustomizeBar onDone={closeCustomize} interactionBoundaryRef={contentRef} />
+                    </View>
+                ) : null}
             </React.Suspense>
             {noticeInLead ? null : homeNotice}
             {heroComposer ? null : phoneLead}

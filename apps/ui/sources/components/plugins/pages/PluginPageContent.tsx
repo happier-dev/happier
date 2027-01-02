@@ -27,7 +27,7 @@ import {
     PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
-import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginPagePresentation } from './PluginPagePresentation';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -732,9 +732,11 @@ export function PluginPageContent(props: Readonly<{
         // it): the plugin owns its scrolling, so its host keeps what that chrome covers within reach.
         // A pinned footer inside it (a pushed detail's actions) then clears that chrome once, not again (D17).
         <RetainedPanelSurface isActive={isVisible}>
-                {/* The Home line stands on the screen's own edge, as on every main screen, not on the page's inset. */}
+                {/* The Home line stands on the screen's own edge, as on every main screen, not on the page's inset, and
+                    under the status bar: this page has no native bar above it. */}
                 {mainScreenHead ? (
                     <React.Suspense fallback={null}>
+                        <PhonePageBackLine control={null} page />
                         <LazyPhoneMainTabLine />
                     </React.Suspense>
                 ) : null}
