@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -134,7 +135,7 @@ it('reads the exact root of the passed recording started by this editor and skip
     expect(inputsOf('workflow.run.invocations.get')).toHaveLength(1);
 });
 
-it.each(['next Run update', 'reconnect', 'typed transport failure'] as const)('reads again after a transport failure on the %s', async wake => {
+it.each(['next Run update', 'reconnect', 'typed transport failure', 'coded Home 503'] as const)('reads again after a read failure using %s', async wake => {
     const service = { id: 'outside', name: 'Outside', mode: 'answers' as const, origins: ['https://outside.test'] };
     const draft = { ...createWorkflowEditorDraft({ draftId: 'suite' }), purpose: 'suite' as const };
     const answer = { kind: 'suite-answer-recording.v1', serviceId: service.id, answers: [{ method: 'GET', path: '/quote', headers: {}, status: 200 }] };
@@ -142,6 +143,7 @@ it.each(['next Run update', 'reconnect', 'typed transport failure'] as const)('r
         if (id !== 'workflow.run.invocations.get') return home(id, input);
         if (inputsOf(id).length === 1) {
             if (wake === 'typed transport failure') return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
+            if (wake === 'coded Home 503') return { ok: false, errorCode: 'storage_unavailable', error: 'Storage unavailable', details: { httpStatus: 503 } };
             throw Object.assign(new Error('Network failed'), { code: 'ERR_NETWORK' });
         }
         return { ok: true, result: { invocation: {}, suiteAnswerRecording: answer } };
@@ -157,6 +159,33 @@ it.each(['next Run update', 'reconnect', 'typed transport failure'] as const)('r
     });
     await vi.waitFor(() => expect(editor.getCurrent()!.latest?.inline?.result).toEqual(answer));
     expect(inputsOf('workflow.run.invocations.get')).toHaveLength(2);
+});
+
+it('uses a reconnect that arrives before the open read fails only once', async () => {
+    const service = { id: 'outside', name: 'Outside', mode: 'answers' as const, origins: ['https://outside.test'] };
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'suite' }), purpose: 'suite' as const };
+    const first = createDeferred<never>();
+    const answer = { kind: 'suite-answer-recording.v1', serviceId: service.id, answers: [{ method: 'GET', path: '/quote', headers: {}, status: 200 }] };
+    actions.answer = (id, input) => {
+        if (id !== 'workflow.run.invocations.get') return home(id, input);
+        switch (inputsOf(id).length) {
+            case 1: return first.promise;
+            case 2: throw new Error('Home is still unavailable');
+            default: return { ok: true, result: { invocation: {}, suiteAnswerRecording: answer } };
+        }
+    };
+    const reconnect = () => publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+    const editor = await open();
+    await act(async () => { await editor.getCurrent()!.start({ serviceId: service.id, definition: DEFINITION, draft, inlineService: service }); });
+    await act(async () => arrive({ state: 'succeeded' }));
+    await act(async () => { reconnect(); reconnect(); });
+    expect(inputsOf('workflow.run.invocations.get')).toHaveLength(1);
+    await act(async () => first.reject(new Error('The previous connection closed')));
+    await vi.waitFor(() => expect(inputsOf('workflow.run.invocations.get')).toHaveLength(2));
+    expect(editor.getCurrent()!.latest?.inline?.result).toBeUndefined();
+    await act(async () => arrive({}));
+    await vi.waitFor(() => expect(editor.getCurrent()!.latest?.inline?.result).toEqual(answer));
+    expect(inputsOf('workflow.run.invocations.get')).toHaveLength(3);
 });
 
 it('settles an owner refusal without reading the attachment again', async () => {

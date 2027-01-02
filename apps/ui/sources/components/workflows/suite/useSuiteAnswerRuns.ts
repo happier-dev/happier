@@ -9,7 +9,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { readSuiteStartingState, type SuiteOutsideService, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
-import { isFailureToReachHome } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isFailureOfHomeItself, isFailureToReachHome } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useWorkflowRunRows } from '@/sync/store/hooks';
 
@@ -27,7 +27,7 @@ type RecordingRead = {
     revision: number;
     rootRevision: string | undefined;
     controller: AbortController;
-    pending: boolean;
+    state: 'reading' | 'reconnected' | 'pending';
 };
 
 type StartedRecording = Readonly<{
@@ -67,12 +67,17 @@ export function useSuiteAnswerRuns(
     React.useEffect(() => {
         if (!lifetime || runId === undefined) return;
         const unsubscribe = subscribeHomeAccountChange(event => {
-            if (event.source !== 'connected' || !lifetime.isCurrent() || !read.current?.pending) return;
-            read.current = null;
-            wakeReads();
+            const request = read.current;
+            if (event.source !== 'connected' || !lifetime.isCurrent() || !request) return;
+            if (request.state === 'pending') {
+                read.current = null;
+                wakeReads();
+            } else {
+                request.state = 'reconnected';
+            }
         }, {
             serverIds: [lifetime.scope.serverId],
-            reconnect: { readNotCurrent: () => read.current?.pending === true },
+            reconnect: { readNotCurrent: () => read.current !== null },
         });
         return () => {
             unsubscribe();
@@ -93,11 +98,19 @@ export function useSuiteAnswerRuns(
             && previous.rootRevision === root.contentRevision) return;
         previous?.controller.abort();
         const controller = new AbortController();
-        const request: RecordingRead = { invocationId: root.recordId, revision: own.revision, rootRevision: root.contentRevision, controller, pending: false };
+        const request: RecordingRead = { invocationId: root.recordId, revision: own.revision, rootRevision: root.contentRevision, controller, state: 'reading' };
         read.current = request;
         const settle = (answer: NonNullable<StartedRecording['answer']>) => {
             if (controller.signal.aborted || !lifetime.isCurrent()) return;
             setStarted(previous => previous === currentStart ? { ...currentStart, answer } : previous);
+        };
+        const waitForChange = () => {
+            if (request.state === 'reconnected') {
+                read.current = null;
+                wakeReads();
+            } else {
+                request.state = 'pending';
+            }
         };
         const actions = createWorkflowRunDetailActions({ accountLifetime: lifetime });
         void actions.getInvocation({ runId: currentStart.runId, invocationId: root.recordId }, controller.signal).then(({ suiteAnswerRecording: answer }) => {
@@ -105,13 +118,14 @@ export function useSuiteAnswerRuns(
             if (answer?.serviceId === currentStart.serviceId) settle(answer);
             else if (answer) settle({ errorCode: 'browser_har_no_answers' });
             // The compact status can be absent while the daemon is still publishing the attachment.
-            else request.pending = true;
+            else waitForChange();
         }, error => {
             if (controller.signal.aborted) return;
-            if (error instanceof WorkflowActionError && error.code && !isFailureToReachHome(error.actionFailure)) {
+            if (error instanceof WorkflowActionError && error.code && !isFailureToReachHome(error.actionFailure)
+                && !isFailureOfHomeItself(error.actionFailure ?? error)) {
                 settle({ errorCode: error.code });
             } else {
-                request.pending = true;
+                waitForChange();
             }
         });
     }, [currentStart, lifetime, own, wake]);

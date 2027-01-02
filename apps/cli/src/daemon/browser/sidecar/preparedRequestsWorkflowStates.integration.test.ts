@@ -1101,11 +1101,12 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     } finally { await t.close(); }
   });
 
-  it.each(['saved', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict',
+  it.each(['saved', 'file saved after publication failure', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict',
     'inline plain', 'inline e2ee', 'inline failed', 'inline stopped', 'inline refused publication',
     'inline lost publication', 'inline missed attachment', 'inline lost attachment reply', 'inline Home stays away'] as const)(
     'settles a recording through the production executor (%s)', async outcome => {
       const inline = outcome.startsWith('inline');
+      const fileSaved = outcome === 'saved' || outcome === 'file saved after publication failure';
       const accountId = 'workflow-requester';
       const t = await setup(undefined, inline ? { role: 'use', actorAccountId: accountId, custodianAccountId: 'installed-account',
         machineId: 'machine', installationId: 'installation', encryptionMode: 'plain' } : undefined);
@@ -1188,7 +1189,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
             const [operation] = args;
             if (operation.operation === 'invocations.fact' && operation.resolution === 'root_answer_recording') {
               publications.push(operation.suiteAnswerRecordingEnvelope ? 'attachment' : 'status');
-              if (outcome === 'inline Home stays away') throw publicationError;
+              if (outcome === 'inline Home stays away' || (outcome === 'file saved after publication failure' && publications.length === 1)) {
+                throw publicationError;
+              }
               if (operation.suiteAnswerRecordingEnvelope) {
                 if (outcome === 'inline refused publication' || outcome === 'inline lost publication') throw publicationError;
                 if (outcome === 'inline missed attachment' || outcome === 'inline lost attachment reply') {
@@ -1250,10 +1253,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
             ...(failed ? { completedWithFailures: true } : {}) });
           expect(home.run().state).toBe('succeeded');
         }
-        const shouldWrite = outcome === 'saved' || outcome === 'write conflict';
+        const shouldWrite = fileSaved || outcome === 'write conflict';
         expect(statesAtWrite).toEqual(shouldWrite ? ['succeeded'] : []);
         const bytes = await readFile(location, 'utf8');
-        if (outcome === 'saved') expect(JSON.parse(bytes).log.entries).toHaveLength(1);
+        if (fileSaved) expect(JSON.parse(bytes).log.entries).toHaveLength(1);
         else expect(bytes).toBe(outcome === 'write conflict' ? 'concurrent edit' : old);
 
         // A retained real recorder can no longer publish after any of these terminal paths.
@@ -1334,7 +1337,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           }
           return;
         }
-        expect(opened).toMatchObject({ kind: 'available', content: { answerRecording: outcome === 'saved'
+        if (outcome === 'file saved after publication failure') expect(publications).toEqual(['status', 'status']);
+        expect(opened).toMatchObject({ kind: 'available', content: { answerRecording: fileSaved
           ? { status: 'saved', count: 1, file, serviceId: 'outside' }
           : { status: 'unsaved', count: 1, errorCode: outcome === 'write conflict' ? 'hash_mismatch' : 'browser_har_run_did_not_pass' },
         } });

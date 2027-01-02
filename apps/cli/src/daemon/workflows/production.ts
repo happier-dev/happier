@@ -6948,16 +6948,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
           if (rootRow) {
             const fact = { key: rootRow.key, lifecycle: rootRow.lifecycle };
-            let count = rootRow.answerRecording?.count ?? 0;
+            let outcome: Awaited<ReturnType<typeof recording.finish>> | undefined;
             try {
               const publish = () => recording.finish(claim.storageSignal);
-              const outcome = runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, publish) : await publish();
-              count = 'kind' in outcome ? outcome.answers.length : outcome.count;
+              outcome = runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, publish) : await publish();
               await durableStore.commitFact({ ...fact, ...('kind' in outcome ? { suiteAnswerRecording: outcome } : { answerRecording: outcome }) });
             } catch (error) {
-              const errorCode = (isAxiosError(error) ? readAxiosResponseErrorCode(error) : readActionErrorCodeV1(error))
-                ?? 'browser_har_recording_lost';
-              await durableStore.commitFact({ ...fact, answerRecording: { status: 'unsaved', count, errorCode } });
+              // The file is already written. Only its status needs to reach Home.
+              if (outcome && 'status' in outcome && outcome.status === 'saved') {
+                await durableStore.commitFact({ ...fact, answerRecording: outcome });
+              } else {
+                const count = outcome ? ('kind' in outcome ? outcome.answers.length : outcome.count) : rootRow.answerRecording?.count ?? 0;
+                const errorCode = (isAxiosError(error) ? readAxiosResponseErrorCode(error) : readActionErrorCodeV1(error))
+                  ?? 'browser_har_recording_lost';
+                await durableStore.commitFact({ ...fact, answerRecording: { status: 'unsaved', count, errorCode } });
+              }
             }
           }
         } catch { logger.warn('[workflows] Browser recording outcome could not be published.'); }
