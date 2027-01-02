@@ -89,9 +89,10 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     const named = typeof input.startAs?.placement === 'object' ? input.startAs.placement : null;
     const place = named && { machineId: named.executionTarget.machineId,
         ...(named.directory.kind === 'path' ? { directory: named.directory.path } : {}) };
-    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, query: input.query ?? query,
-        takesPresets: input.startAs?.kinds.includes('preset') }, discovery);
     const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget, input.whereMachines);
+    const shownMachineId = (input.showWhere ? where.target?.machineId : place?.machineId) ?? null;
+    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, shownMachineId, query: input.query ?? query,
+        takesPresets: input.startAs?.kinds.includes('preset') }, discovery);
     const { onProject } = input;
     React.useEffect(() => {
         if (input.enabled && input.showWhere) onProject(where.project && isWorkflowProjectTarget(where.project) ? where.project : null);
@@ -466,20 +467,22 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             disabled: busy || openRecipe !== null, onSelect: startAdd }) : null;
         const addSection: SelectionListSectionDescriptor[] = addRow ? [{ kind: 'static', id: 'who:add', options: [addRow] }] : [];
         // The section heading names the kind, so a tile's line is its own fact. A list row keeps its mark inline, its
-        // name and that one fact line at its end.
+        // name and that one fact line at its end; the short form and a phone keep the fact beneath the name.
+        const factBeneath = !grid && (short || phone);
         const decorate = (option: SelectionListOption): SelectionListOption => {
             const fact = option.subtitle;
             const compactFact = { subtitle: undefined, searchText: [option.searchText, fact].filter(Boolean).join(' ') };
-            if (!detailIds.has(option.id)) return grid || short || option.command || !fact ? option : { ...option, ...compactFact,
+            if (!detailIds.has(option.id)) return grid || factBeneath || option.command || !fact ? option : { ...option, ...compactFact,
                 rightAccessory: <Text style={styles.rowFact} numberOfLines={1}>{fact}</Text> };
             const toggle = () => { openOptions(option.id); setDetailId(current => current === option.id ? null : option.id); };
             // A choice that cannot run yet (an Agent not ready on the Machine) is fixed from its line, in amber; the
             // tile itself opens the same fix. Otherwise the line opens its options (owner ruling F17).
             const fixes = !option.onSelect && !option.openStep;
-            const decoration = { ...(grid || short ? {} : compactFact), rightAccessoryOutsidePressable: true,
+            const saysFactBeneath = factBeneath && !fixes && Boolean(fact);
+            const decoration = { ...(grid || saysFactBeneath ? {} : compactFact), rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} style={styles.factAnchor} ref={node => { factAnchors.current.set(option.id, node); }}>
                     <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
-                        label={fact || t('common.change')} accessibilityLabel={t('common.change')}
+                        label={(!saysFactBeneath && fact) || t('common.change')} accessibilityLabel={t('common.change')}
                         tone={fixes ? 'attention' : undefined}
                         disabled={busy || (option.disabled && !fixes)} onPress={toggle} /></View> };
             return option.onSelect || option.openStep ? { ...option, ...decoration }
@@ -685,8 +688,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     {/* List or grid, one Account setting for the picker everywhere (owner ruling F17). */}
                     {short && !searching ? null : <CollectionViewSwitch presentation={presentation} onChange={setPresentation} testIDPrefix="contextual-start-who-view" />}
                 </View>} />}
-            {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
-            <View>
+            {/* Tiles, and a list's search, names and boxes, stand on the form's edge (lab qa-1216); a list row's fill hangs past it. */}
+            <View style={grid ? undefined : styles.rowsOnFormEdge}>
                 <WhoOpenOptionsContext.Provider value={optionsOpen ? optionsId : null}>
                 <SelectionList testID="contextual-start-who" rootStep={choosingStep}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
@@ -699,7 +702,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
                     partedSectionId={overview ? 'who:commands' : undefined}
                     optionsHostInlineControls selectionMark={single ? 'none' : 'trailingCheckbox'} surface="none" disableTransitions
-                    optionPresentation={grid ? 'tile' : 'row'} columns={grid ? SELECTION_LIST_TILE_COLUMNS : undefined} inputPlacement="field"
+                    optionPresentation={grid ? 'tile' : 'row'} columns={grid ? SELECTION_LIST_TILE_COLUMNS : undefined} inputPlacement="searchField"
                 />
                 </WhoOpenOptionsContext.Provider>
             </View>
@@ -745,5 +748,7 @@ const styles = StyleSheet.create((theme) => ({
     fieldTrigger: { justifyContent: 'center' },
     // A long fact ends in "…" instead of pushing the row's box past its edge.
     factAnchor: { flexShrink: 1, minWidth: 0 },
-    rowFact: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '50%' },
+    rowFact: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
+    // The shared list pads its rows and its search by this much; the list gives it back to the form.
+    rowsOnFormEdge: { marginHorizontal: -theme.space.s16 },
 }));

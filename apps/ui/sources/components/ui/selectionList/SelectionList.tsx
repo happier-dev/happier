@@ -77,7 +77,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { HAPPIER_PAGE_METRICS, isHappierFocusVisible, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { usePageContentBackgroundColor } from '@/components/ui/lists/usePageContentBackgroundColor';
 import { SelectionListFilterChips } from './SelectionListFilterChips';
-import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
+import { SelectionListFieldEdgeContext, SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListDetailPaneContext } from './SelectionListDetailPaneContext';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
@@ -1839,6 +1839,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         <SelectionListPartedSectionContext.Provider value={props.partedSectionId ?? null}>
         <SelectionListRowRulesContext.Provider value={props.rowRules !== false}>
         <SelectionListPageTextEdgeContext.Provider value={seatInputInBody}>
+        <SelectionListFieldEdgeContext.Provider value={seatInputAsField && !sectionGrid.listTiles}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
         <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id || cursorShownAtRest}>
@@ -1894,6 +1895,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
+        </SelectionListFieldEdgeContext.Provider>
         </SelectionListPageTextEdgeContext.Provider>
         </SelectionListRowRulesContext.Provider>
         </SelectionListPartedSectionContext.Provider>

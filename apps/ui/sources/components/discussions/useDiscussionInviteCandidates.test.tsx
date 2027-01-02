@@ -9,7 +9,8 @@ import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/us
 import { teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { useDiscussionInviteCandidates } from './useDiscussionInviteCandidates';
 import type { DiscussionInviteCandidate } from './discussionInviteCandidates';
-import { useExecutableParticipantSections } from './useExecutableParticipantSections';
+import { useExecutableParticipantDiscovery, useExecutableParticipantSections } from './useExecutableParticipantSections';
+import { useContextualStartParticipantSourceFromDiscovery } from '@/components/sessions/authoring/ContextualStartComposer';
 import { buildExecutableParticipantPickerOption } from '@/components/sessions/authoring/executableParticipantPicker';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -37,6 +38,9 @@ vi.mock('socket.io-client', async (importOriginal) => (
 let boundary: SessionListQuerySourceHarness;
 beforeEach(async () => { boundary = await createSessionListQuerySourceHarness(); });
 afterEach(async () => { setScreenSharingPrivacyActive(false); await standardCleanup(); await boundary.dispose(); });
+const noChange = () => undefined;
+const NO_START_CHOICES = { enabled: true, sessionsContext: 'Reviewer', onChoose: noChange, selected: [], onReplace: noChange,
+    question: '', onQuestionChange: noChange, showWhere: false, onProject: noChange };
 const user = (id: string) => ({ id, firstName: id, lastName: null, avatar: null, username: id, bio: null, status: 'none', publicKey: null });
 async function captureHome(serverId: string) {
     const hook = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
@@ -378,9 +382,9 @@ describe('Discussion Invite source composition', () => {
             .find(option => option.id === 'session:same-id')!;
         expect(option.label).toBe(getSessionName(row, home));
         expect(option.label).toBe('Release review');
-        // Who it is, then how recently it worked (lab dpRev: "Pi on NODE4 · 2 m ago").
-        expect(option.subtitle).toBe(`${t('session.transcriptNavigation.agentOnMachine', { agent: 'Codex', machine: 'review-box' })}`
-            + ` · ${formatRelativeTimeShort(session.meaningfulActivityAt!, Date.now())}`);
+        // How recently it worked leads, then who it is and where.
+        expect(option.subtitle).toBe(`${formatRelativeTimeShort(session.meaningfulActivityAt!, Date.now())} · `
+            + t('session.transcriptNavigation.agentOnMachine', { agent: 'Codex', machine: 'review-box' }));
         // How a session takes part is said once, beside the section title, not repeated on every row.
         expect(option.subtitle).not.toContain('Answers with its own setup');
         // The row leads with the Agent's own mark, the identity its byline names, not a generic robot.
@@ -404,6 +408,37 @@ describe('Discussion Invite source composition', () => {
         const unnamedIcon = unnamedOption.icon as React.ReactElement<{ agentId?: string | null }>;
         expect(unnamedIcon.type).toBe(SessionAgentCatalogIdentityIcon);
         expect(unnamedIcon.props.agentId).toBe('');
+    });
+    it('tells Sessions of one name apart by their time, and names a Machine only where the start runs elsewhere', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        const sessions = [
+            { id: 'minutes', machineId: 'chosen', host: 'a-computer-with-a-long-name', agoMs: 180_000 },
+            { id: 'hours', machineId: 'chosen', host: 'a-computer-with-a-long-name', agoMs: 2 * 3_600_000 },
+            { id: 'elsewhere', machineId: 'other', host: 'review-box', agoMs: 180_000 },
+        ].map(({ id, machineId, host, agoMs }) => createSessionFixture({ id, serverId: home, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+            meaningfulActivityAt: Date.now() - agoMs,
+            metadata: parseDecryptedSessionMetadata({ v: 1, agentPresentation: { agentId: 'codex' } }, 1),
+            ownerMetadataView: { name: 'Try the app', host, machineId, path: '/work' } }));
+        boundary.setRows(home, sessions.map(session => session.id));
+        boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+        const hook = await renderHook(() => useContextualStartParticipantSourceFromDiscovery({ ...NO_START_CHOICES, accountLifetime,
+            startAs: { kinds: [], sources: null, placement: { executionTarget: { serverId: home, machineId: 'chosen' },
+                directory: { kind: 'path', path: '/work' } } } },
+            useExecutableParticipantDiscovery({ accountLifetime, enabled: true })));
+        const listed = () => new Map(hook.getCurrent().participants.who.sections.flatMap(section => section.options)
+            .map(option => [option.id, option]));
+        await vi.waitFor(() => expect(listed().has('session:elsewhere')).toBe(true));
+        await act(async () => { storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+            [home]: { ...state.sessionListRowsByServerId[home],
+                ...Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) } } })); });
+        const ago = (ms: number) => formatRelativeTimeShort(Date.now() - ms, Date.now());
+        expect(listed().get('session:minutes')).toMatchObject({ label: 'Try the app', subtitle: `${ago(180_000)} · Codex` });
+        expect(listed().get('session:hours')).toMatchObject({ label: 'Try the app', subtitle: `${ago(2 * 3_600_000)} · Codex` });
+        expect(listed().get('session:elsewhere')?.subtitle).toBe(`${ago(180_000)} · `
+            + t('session.transcriptNavigation.agentOnMachine', { agent: 'Codex', machine: 'review-box' }));
+        // Searching for the chosen Machine still finds its Sessions.
+        expect(listed().get('session:minutes')?.searchText).toContain('a-computer-with-a-long-name');
     });
     it('uses captured-Home people paging and the real existing Session roster without borrowing the focused Home', async () => {
         const [homeA, homeB] = boundary.serverIds as [string, string, string];

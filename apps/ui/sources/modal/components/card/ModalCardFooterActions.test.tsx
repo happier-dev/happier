@@ -115,6 +115,23 @@ describe('ModalCardFooterActions', () => {
     expect(ownLine()).toBeNull();
     expect(screen.findByTestId('lead')).not.toBeNull();
   });
+  it('keeps a compact control in the actions\' row of a wide footer however long its name is', async () => {
+    const { Text, View } = await import('react-native');
+    const screen = await renderScreen(
+      <ModalCardFooterActions leadBeside lead={<Text testID="machine">a-very-long-computer-name-nl1</Text>}>
+        <View testID="save" />
+        <View testID="primary" />
+      </ModalCardFooterActions>,
+      { createNodeMock: element => ({
+        // Browser element geometry is the platform boundary: the name is wider than the room beside the actions.
+        getBoundingClientRect: () => ({ width: element.props.testID === 'modal-card-footer:lead-room' ? 110
+          : element.props.testID === 'modal-card-footer:lead-natural' ? 300 : 0 }),
+      }) },
+    );
+    expect(screen.findByTestId('machine')).not.toBeNull();
+    expect(screen.findByTestId('modal-card-footer:lead-line')).toBeNull();
+    await screen.unmount();
+  });
   it('moves a failure that cannot fit beside the actions to its own line above them', async () => {
     const { View } = await import('react-native');
     const screen = await renderScreen(

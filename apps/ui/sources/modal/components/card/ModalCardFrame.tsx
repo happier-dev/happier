@@ -34,6 +34,7 @@ import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { useIsInsideModalBoundary, useModalContentViewport } from '../../context/ModalBoundaryContext';
 
+const UNDER_SCROLLBAR_CLIP = { overflowX: 'clip' } as unknown as ViewStyle;
 const MENU_FOOTER_EDGE = Object.freeze({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
 
 /** A flow sheet's one gutter, footer padding and phone body room: the geometry a hosted guest's sheet reads too. */
@@ -335,6 +336,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     });
     const dimensions = aside === null ? cardDimensions
         : { ...cardDimensions, width: cardDimensions.width + MODAL_CARD_ASIDE_WIDTH_PX };
+    // A scrollbar that takes room would end a flow's fields short of its footer's actions: the content keeps the card's
+    // width and the bar runs over its gutter. What lies under the bar is clipped: room to scroll sideways would let
+    // whatever brings a row into view move the whole body.
+    const underScrollbarWidth = Platform.OS === 'web' && props.header === 'question' && bodyScroll === 'auto'
+        && !fullscreen && !sheet ? { minWidth: cardDimensions.width } : null;
     const modalViewport = useModalContentViewport();
     const nativeSheetViewportHeight = Platform.OS !== 'web' && bounded && sheet ? modalViewport?.height : undefined;
     const preferredSheetMaxHeight = nativeSheetViewportHeight === undefined
@@ -534,6 +540,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     // A phone flow sheet's footer stands 12 under the body, so the body keeps 16 of its own below its
                     // last field (deploy-flow-final `.wb3.p`); inside the scroll, a scrolled body shows it only at its end.
                     sheet && props.header === 'question' ? { paddingBottom: flowSheetGeometry.bodyBottomPx } : null,
+                    underScrollbarWidth,
                     props.bodyStyle]}>
                 <PopoverBoundaryProvider boundaryRef={ownsPopoverBoundary ? frameRef : inheritedPopoverBoundary?.ref ?? NO_POPOVER_BOUNDARY}
                     axis={ownsPopoverBoundary ? 'horizontal' : inheritedPopoverBoundary?.axis ?? 'horizontal'}>
@@ -633,14 +640,14 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         onLayout={boundsContent ? onBodyLayout : tracksBodyEdges ? bodyFades.onViewportLayout : undefined}
                         {...(tracksBodyEdges ? { onContentSizeChange: bodyFades.onContentSizeChange, onScroll: bodyFades.onScroll,
                             onMomentumScrollEnd: bodyFades.onMomentumScrollEnd, scrollEventThrottle: 16 } : null)}
-                        contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP, headScrolls ? { marginTop: -clearedTopPx } : null]
+                        contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP, underScrollbarWidth ? UNDER_SCROLLBAR_CLIP : null, headScrolls ? { marginTop: -clearedTopPx } : null]
                             : boundsContent ? [styles.bodyBounded, bodyHeight > 0 ? (fixedHeight ? { height: bodyHeight } : { maxHeight: bodyCap }) : null] : undefined}
                         scrollEnabled={bodyScroll === 'auto'}
                         keyboardShouldPersistTaps="handled"
                         nestedScrollEnabled={bodyScroll === 'auto'}
                     >
                         {hasHeader && headScrolls ? (
-                            <View testID={props.testID ? `${props.testID}.head-drag` : undefined} {...(dismiss ? drag.headPanHandlers : null)}>{header('words')}</View>
+                            <View testID={props.testID ? `${props.testID}.head-drag` : undefined} style={underScrollbarWidth} {...(dismiss ? drag.headPanHandlers : null)}>{header('words')}</View>
                         ) : null}
                         {body}
                     </ScrollView>}

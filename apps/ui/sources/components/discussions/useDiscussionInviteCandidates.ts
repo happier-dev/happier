@@ -15,7 +15,7 @@ import { resolveSessionListQueryPresentation } from '@/sync/domains/session/list
 import { useSettlingHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { projectSessionDisplayTitle, readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionListRowsByServerId, useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
-import { getSessionWorkContext, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
+import { formatSessionWorkContext, getSessionWorkContext, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildDiscussionInviteCandidates, type DiscussionInviteCandidate } from './discussionInviteCandidates';
@@ -26,6 +26,12 @@ const NO_TEAMS = Object.freeze([]);
 const ACCOUNT_ONLY = Object.freeze(['account'] as const);
 const NO_MODELS: readonly ExecutableParticipantPickerOption[] = Object.freeze([]);
 const sessionContextLabel = (source: SessionDisplayNameSource | null) => source ? getSessionWorkContext(source, source.serverId) : null;
+/** The same identity where its Machine is already named: the Agent alone, or with its workspace when no Machine is known. */
+const sessionContextOnItsMachine = (source: SessionDisplayNameSource | null) => {
+    if (!source) return null;
+    const { agentLabel, locationLabel, machinePhrase } = getSessionWorkContextParts(source, source.serverId);
+    return formatSessionWorkContext({ agentLabel, locationLabel: machinePhrase ? null : locationLabel });
+};
 const sessionAgentId = (source: SessionDisplayNameSource | null) => source ? getSessionWorkContextParts(source, source.serverId).agentId : null;
 const sessionMachineId = (source: SessionDisplayNameSource | null) => source ? getSessionWorkContextParts(source, source.serverId).machineId : null;
 const sessionTitleReadable = (source: SessionDisplayNameSource | null) => readableSessionDisplayTitle(source) !== null;
@@ -114,6 +120,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
     const labels = useSessionDisplayNameProjections(addresses, projectSessionDisplayTitle);
     const titleReadability = useSessionDisplayNameProjections(addresses, sessionTitleReadable);
     const contexts = useSessionDisplayNameProjections(addresses, sessionContextLabel);
+    const contextsOnMachine = useSessionDisplayNameProjections(addresses, sessionContextOnItsMachine);
     const agentIds = useSessionDisplayNameProjections(addresses, sessionAgentId);
     const machineIds = useSessionDisplayNameProjections(addresses, sessionMachineId);
     const sessions = React.useMemo(() => addresses.map((address, index) => {
@@ -121,12 +128,12 @@ export function useDiscussionInviteCandidates(input: Readonly<{
         return { address, label: labels[index] ?? null, titleReadable: titleReadability[index] === true,
             bot: row?.metadata?.bot?.kind === 'bot',
             borrowed: isSessionAccessRecipient(row?.access ?? null, null),
-            contextLabel: contexts[index] ?? null, agentId: agentIds[index] ?? null, machineId: machineIds[index] ?? null,
+            contextLabel: contexts[index] ?? null, contextOnItsMachine: contextsOnMachine[index] ?? null, agentId: agentIds[index] ?? null, machineId: machineIds[index] ?? null,
             lastActivityAt: row ? resolveSessionListRenderableMeaningfulActivityAt(row) : null,
             access: row?.access ?? null,
             readiness: address.sessionId === readinessSessionId ? readiness.readiness : null,
             repair: address.sessionId === readinessSessionId ? readiness.repair : null };
-    }), [addresses, agentIds, contexts, labels, machineIds, titleReadability, readiness.readiness, readiness.repair, readinessSessionId, rows]);
+    }), [addresses, agentIds, contexts, contextsOnMachine, labels, machineIds, titleReadability, readiness.readiness, readiness.repair, readinessSessionId, rows]);
     const modelOptions = input.modelOptions ?? NO_MODELS;
     const previousCandidates = React.useRef<Readonly<{
         accountLifetime: ServerAccountScopeLifetime;

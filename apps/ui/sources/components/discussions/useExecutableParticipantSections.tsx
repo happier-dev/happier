@@ -116,6 +116,8 @@ type ExecutableParticipantSectionsInput = Readonly<{
     preferredDirectory?: string;
     /** Where the host already runs its new agents (a Review's Machine and folder); it wins over every guess. */
     place?: Omit<NewParticipantPlace, 'ready'> | null;
+    /** The Machine the host itself shows as chosen: a Session on it doesn't repeat its name. */
+    shownMachineId?: string | null;
     /** The Session this choice is for: an added agent starts on its Machine and folder. */
     consumerSessionId?: string | null;
     /** The launch profile an added agent starts from (the New Session profile intent), still editable in its recipe. */
@@ -192,6 +194,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   const serverId = input.accountLifetime.scope.serverId;
   const { candidates, launchMachines, noAgentToOffer, presence, onReadinessSessionChange, chosenNames, rememberChosen } = discovery;
   const { onChoose, sessionsContext } = input;
+  const shownMachineId = input.shownMachineId ?? null;
   const [recipe, setRecipe] = React.useState<Readonly<{
     seed: SessionServerStartDraftSeed;
     target: SessionServerStartDraftTarget;
@@ -236,9 +239,13 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         id: `session:${candidate.selection.session.sessionId}`,
         testID: `discussion-invite-session-${candidate.selection.session.sessionId}`,
         label: candidate.label ?? t('session.collaboration.discussion.participants.session'),
-        // Who it is, then how recently it worked (lab dpRev `two`: "Pi on NODE4 · 2 m ago").
-        subtitle: readinessSubtitle(candidate.readiness, [candidate.contextLabel, candidate.lastActivityAt == null ? null
-          : formatRelativeTimeShort(candidate.lastActivityAt, Date.now())].filter(Boolean).join(' · ')),
+        // What tells Sessions of one name apart leads, so a narrow row cuts the Machine's name and never the time.
+        subtitle: readinessSubtitle(candidate.readiness, [
+          candidate.lastActivityAt == null ? null : formatRelativeTimeShort(candidate.lastActivityAt, Date.now()),
+          shownMachineId && candidate.machineId === shownMachineId ? candidate.contextOnItsMachine : candidate.contextLabel,
+        ].filter(Boolean).join(' · ')),
+        // The Machine stays findable where the row leaves it out.
+        ...(candidate.contextLabel ? { searchText: candidate.contextLabel } : {}),
         icon: sessionMark(candidate.agentId, candidate.machineId),
         ...(candidate.bot ? { titleAccessory: (
           <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('sessionsList.conditionBot')} />
@@ -377,6 +384,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
     presence,
     serverId,
     sessionsContext,
+    shownMachineId,
     theme.colors.text.secondary,
     theme.colors.text.tertiary,
   ]);

@@ -28,6 +28,8 @@ export type DiscussionInviteCandidate =
         titleReadable: boolean;
         /** Agent and Machine/workspace identity from the shared Session display owner. */
         contextLabel?: string | null;
+        /** The same identity where its Machine is already named: without the Machine. */
+        contextOnItsMachine?: string | null;
         /** The Agent that byline names, so the row leads with its own mark. */
         agentId?: string | null;
         /** The Machine it runs on, so a new session of the same Agent can be offered there. */
@@ -52,7 +54,7 @@ export type DiscussionInviteCandidate =
 export type DiscussionInviteCandidatesInput = Readonly<{
     scope: ServerAccountScope;
     people: readonly SessionAccessCandidateRowModel[];
-    sessions: readonly Readonly<{ address: SessionAddress; label: string | null; titleReadable: boolean; bot?: boolean; borrowed?: boolean; contextLabel?: string | null; agentId?: string | null; machineId?: string | null; lastActivityAt?: number | null;
+    sessions: readonly Readonly<{ address: SessionAddress; label: string | null; titleReadable: boolean; bot?: boolean; borrowed?: boolean; contextLabel?: string | null; contextOnItsMachine?: string | null; agentId?: string | null; machineId?: string | null; lastActivityAt?: number | null;
         access: Pick<SessionEffectiveAccessV1, 'capabilities'> | null;
         readiness?: SessionReadinessV1 | null; repair?: SessionReadinessRepairV1 | null }>[];
     modelOptions: readonly ExecutableParticipantPickerOption[];
@@ -76,7 +78,7 @@ export function buildDiscussionInviteCandidates(
         candidates.push({ kind: 'session',
             selection: { kind: 'session', session: row.address }, label: row.label, titleReadable: row.titleReadable, bot: row.bot === true,
             ...(row.borrowed ? { borrowed: true } : {}),
-            contextLabel: row.contextLabel ?? null, agentId: row.agentId ?? null, machineId: row.machineId ?? null,
+            contextLabel: row.contextLabel ?? null, contextOnItsMachine: row.contextOnItsMachine ?? null, agentId: row.agentId ?? null, machineId: row.machineId ?? null,
             lastActivityAt: row.lastActivityAt ?? null,
             availability: { kind: 'existing_session' }, readiness: row.readiness ?? null, repair: row.repair ?? null });
     }
@@ -113,7 +115,7 @@ function sameCandidate(before: DiscussionInviteCandidate, next: DiscussionInvite
         && before.selection.session.sessionId === next.selection.session.sessionId
         && before.label === next.label && before.titleReadable === next.titleReadable
         && before.bot === next.bot && before.borrowed === next.borrowed
-        && before.contextLabel === next.contextLabel && before.agentId === next.agentId
+        && before.contextLabel === next.contextLabel && before.contextOnItsMachine === next.contextOnItsMachine && before.agentId === next.agentId
         && before.machineId === next.machineId && before.lastActivityAt === next.lastActivityAt
         && before.readiness === next.readiness && before.repair === next.repair;
 }

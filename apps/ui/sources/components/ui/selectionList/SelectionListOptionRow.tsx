@@ -41,7 +41,7 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { activateSelectionListRow } from './SelectionListRowActivation';
-import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
+import { SelectionListFieldEdgeContext, SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
 import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListRowRulesContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
@@ -101,11 +101,17 @@ const selectedMarkStyles = StyleSheet.create(() => ({
   mark: {
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   accessoryWithMark: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: SELECTION_LIST_SELECTED_MARK_GAP_PX,
+  },
+  // The box keeps its place at the row's end; the fact before it gives way.
+  accessoryBeforeBox: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   markReserve: {
     width: ICON_SIZE.sm,
@@ -144,6 +150,10 @@ function SelectionListRosterSlot(props: Readonly<{ mark: React.ReactNode; check:
  */
 /** A page list's row (`inputPlacement: 'body'`) starts under the page title; a style, so it lands over `Item`'s own density inset. */
 const PAGE_TEXT_EDGE_ROW = { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx } as const;
+
+const fieldEdgeStyles = StyleSheet.create((theme) => ({
+  row: { paddingHorizontal: theme.space.s16 },
+}));
 
 const cardStyles = StyleSheet.create((theme) => ({
   container: {
@@ -493,6 +503,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     && (props.option.command !== true || props.cellPlacement?.columnSpan === 1);
   const menuTitleOneLine = React.useContext(SelectionListMenuTitleOneLineContext);
   const pageTextEdge = React.useContext(SelectionListPageTextEdgeContext);
+  const fieldEdge = React.useContext(SelectionListFieldEdgeContext);
   // The keyboard cursor paints only once the keyboard (or a moving pointer) has put it on a row: the row the list
   // merely starts on would read as a second selection, grey under a resting pointer (U8 R2 E5).
   // Only the row that holds the cursor reads this, so the first move of the pointer doesn't redraw every other row.
@@ -631,8 +642,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     ? renderSelectionListAccessory(props.option.rosterMark) : undefined;
   // A row's trailing facts and its selected check are never cut; the label gives way instead, until they would take
   // more than their share of the row (a phone): then they move beneath the label (the shared row rule). A roster's
-  // columns stand under its header's captions, so they and the check keep the name's line at any width.
-  const accessoryLayout = !isCard && rightAccessory !== undefined && !roster ? 'adaptive' : undefined;
+  // columns stand under its header's captions, so they and the check keep the name's line at any width. A list that ends
+  // its rows with a box keeps every box in that one column: there the fact is held to half the row and cut instead.
+  const accessoryLayout = !isCard && rightAccessory !== undefined && !roster && !endsWithBox ? 'adaptive' : undefined;
+  const accessoryMaxWidth = endsWithBox ? 'half' : 'row';
   const rowRightAccessory = rosterMark != null ? (
       <View style={selectedMarkStyles.accessoryWithMark}>
         {rightAccessory}
@@ -650,7 +663,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       selectedMark
     ) : (
       // A control of its own (details, a menu) ends every row at one edge, so the chosen row's check stands before it.
-      <View style={selectedMarkStyles.accessoryWithMark}>
+      <View style={[selectedMarkStyles.accessoryWithMark, endsWithBox ? selectedMarkStyles.accessoryBeforeBox : null]}>
         {rowMark === 'check' && rightAccessoryOutsidePressable ? <>{selectedMark}{rightAccessory}</> : <>{rightAccessory}{selectedMark}</>}
       </View>
     );
@@ -679,7 +692,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     ? { style: cardStyles.itemInset, titleLines: 2, subtitleLines: cardSubtitleLines,
       ...(cardBesideOthers && cardSubtitleLines > 0 ? { subtitleReservedLines: cardSubtitleLines } : {}) }
     : {
-      ...(pageTextEdge ? { style: PAGE_TEXT_EDGE_ROW } : {}),
+      ...(pageTextEdge ? { style: PAGE_TEXT_EDGE_ROW } : fieldEdge ? { style: fieldEdgeStyles.row } : {}),
       ...(props.option.subtitleLines === undefined ? {} : { subtitleLines: props.option.subtitleLines }),
       ...(menuTitleOneLine && (props.option.subtitle || props.option.subtitleContent) ? { titleLines: 1 } : {}),
       ...(props.option.labelLines === undefined ? {} : { titleLines: props.option.labelLines }),
@@ -779,7 +792,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           icon={icon}
           {...(props.option.person ? { iconBoxSize: PERSON_FACE_BOX_PX } : {})}
           rightElement={itemRightElement}
-          accessoryMaxWidth="row"
+          accessoryMaxWidth={accessoryMaxWidth}
           accessoryLayout={accessoryLayout}
           rightElementOutsidePressable={
             !isCard && rightAccessoryOutsidePressable
@@ -920,7 +933,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         icon={icon}
         {...(props.option.person ? { iconBoxSize: PERSON_FACE_BOX_PX } : {})}
         rightElement={itemRightElement}
-        accessoryMaxWidth="row"
+        accessoryMaxWidth={accessoryMaxWidth}
         accessoryLayout={accessoryLayout}
         rightElementOutsidePressable={
           !isCard && rightAccessoryOutsidePressable

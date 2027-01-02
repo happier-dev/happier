@@ -37,8 +37,9 @@ export function ModalCardFooterActions(props: Readonly<{
   /** A control in the note's place (a Review start's Machine chip); it wins over `noteAction` and `note`. */
   lead?: React.ReactNode;
   /**
-   * The lead is a compact control (a Machine chip) that keeps its place at the start of the actions' row on a phone
-   * sheet too, beside one primary, as a wide footer draws it. A lead of words takes its own line there instead.
+   * The lead is a compact control (a Machine chip) that keeps its place at the start of the actions' row and shortens
+   * its own label there: on a wide footer, and on a phone sheet beside one primary. A lead of words is never cut; it
+   * takes its own line instead.
    */
   leadBeside?: boolean;
   /**
@@ -101,7 +102,7 @@ export function ModalCardFooterActions(props: Readonly<{
   // A compact control beside a phone sheet's one primary stands where a wide footer puts it (lab `start-sheet` 390).
   const leadOnRow = Boolean(props.lead) && phoneSheet && props.leadBeside === true && actions.length === 1 && !status;
   // A failure is fitted the same way: beside long buttons its sentence would be squeezed into a narrow column.
-  const wideLead = phoneSheet ? null : props.lead || (props.statusTone === 'danger' ? status : null);
+  const wideLead = phoneSheet || (props.lead && props.leadBeside) ? null : props.lead || (props.statusTone === 'danger' ? status : null);
   const leadFit = useWideLeadFit(wideLead === null ? null : props.lead ? 'lead' : props.status ?? null);
   if (leadOnRow) return <HappierModalCardFooterActions phoneSheet={false} gap={theme.space.s8} note={props.lead}>
     {actions}
