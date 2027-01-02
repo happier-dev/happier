@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,15 @@ test('Metro bundles the optional Voice entry with its source package absent', as
     const outputDir = await mkdtemp(join(tmpdir(), 'happier-voice-visual-'));
     t.after(() => rm(outputDir, { recursive: true, force: true }));
     await prepareSourceUiAssets({ uiPackageDir: uiRoot, outputDir, recordPath: join(outputDir, 'record.json') });
+    // The smoke checks Voice bundle resolution. Plugin pages are exercised by their own exports.
+    const pluginInventory = join(outputDir, 'pluginUiInventory.js');
+    await writeFile(pluginInventory, [
+        'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = [];',
+        'export const BUNDLED_PLUGIN_UI_APP_DECLARATIONS = [];',
+        'export const BUNDLED_PLUGIN_BRAND_MARKS = [];',
+        'export const BUNDLED_PLUGIN_PACKAGED_RESOURCES = [];',
+    ].join('\n'));
+    process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY = pluginInventory;
     process.env.CI = '1';
     process.env.HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS = '1';
     process.env.EXPO_NO_METRO_WORKSPACE_ROOT = '1';
