@@ -16,6 +16,7 @@ import {
   parseWorkflowStoredContentEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowRunAcceptedEnvelopesV1,
   deriveWorkflowSessionInputLocalIdV2,
   type AutomationDefinitionDetail,
   type AutomationDefinitionReconcileRequest,
@@ -3269,12 +3270,13 @@ describe('automationWorker', () => {
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
       });
       if (!result.ok) throw new Error(result.error.code);
-      return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: ids[index]! }, acceptedSnapshot: result.snapshot,
-      }));
+      return sealWorkflowRunAcceptedEnvelopesV1({
+        mode: 'plain', accountId, runId: ids[index]!, acceptedSnapshot: result.snapshot,
+      });
     }));
     const stores = ids.map((id, index) => createWorkflowRunStorageTestkit({ runId: id, machineId,
-      origin: { kind: 'automation', automationId: `automation-${index}` }, acceptedEnvelope: accepted[index], state: 'claimed',
+      origin: { kind: 'automation', automationId: `automation-${index}` },
+      acceptedEnvelope: accepted[index]!.acceptedEnvelope, displayEnvelope: accepted[index]!.displayEnvelope, state: 'claimed',
       keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }), ownerAccountCurrentness: V3_CLAIM_CURRENTNESS } }));
     const runReads = createWorkflowAccountRunActionOwner({
       storage: stores[waiterIndex]!,
@@ -3333,7 +3335,7 @@ describe('automationWorker', () => {
       return { data: index >= ids.length ? { run: null, automation: null, accountCurrentness: null } : {
         run: { id: ids[index], automationId: `automation-${index}`, leaseExpiresAt: now + 30_000, attempt: 1, revision: 0, recipeKind: 'workflow-v2',
           triggerId: null, triggerRetired: false, cause: { kind: 'manual', invokedAt: now },
-          executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: accepted[index] },
+          executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: accepted[index]!.acceptedEnvelope },
         automation: { id: `automation-${index}`, name: 'Capacity', enabled: true,
           ...(index === 0 || index === destinationIndex ? { scopeSessionId: 'destination' } : {}) }, accountCurrentness: V3_CLAIM_CURRENTNESS,
       } };
