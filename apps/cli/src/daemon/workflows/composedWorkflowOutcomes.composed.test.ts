@@ -2485,8 +2485,10 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
     });
     readerAccess = 'view';
     const viewer = await read(reader);
-    expect(viewer).toMatchObject({ editor: { kind: 'unavailable', reason: 'run_access_denied' }, definitionRevisionHistory: history });
-    expect(JSON.stringify(viewer)).not.toContain(latest);
+    // Who may only look reads the steps as they are now, like the ones the Run started with, and can change none.
+    expect(viewer).toMatchObject({ authoredDefinition: definition, revisedDefinition: definitionAt(latest, undefined, 60_000),
+      definitionRevisionHistory: history });
+    expect(viewer).toHaveProperty('editor', { kind: 'unavailable', reason: 'run_access_denied' });
     const historical = await owner.execute({
       actionId: 'workflow.run.invocations.list', input: { runId, includeDefinitionRevisions: true }, context: reader,
     });
