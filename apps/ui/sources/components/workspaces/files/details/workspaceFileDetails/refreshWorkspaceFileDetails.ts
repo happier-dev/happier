@@ -1,3 +1,4 @@
+import { resolveFilesystemErrorReason } from '@/components/ui/filesystemBrowser/filesystemErrorReason';
 import { t } from '@/text';
 import { config } from '@/config';
 import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
@@ -100,7 +101,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     let fileContent: WorkspaceFileDetailsFileContent | null = null;
     const fileFailure = (error: string, errorCode?: string, fileWriteSupported = true): WorkspaceFileDetailsRefreshResult => ({
         status: 'ready',
-        error: describeConnectionUnavailableFailure(errorCode, error) ?? error,
+        error: describeConnectionUnavailableFailure(errorCode, error) ?? resolveFilesystemErrorReason(errorCode) ?? error,
         ...(errorCode ? { errorCode } : {}), diffContent, fileContent: null, fileWriteSupported,
     });
 
@@ -123,6 +124,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                     const stat = await workspaceStatFile(target, input.filePath, { signal: input.signal });
                     if (input.signal?.aborted) throw new Error(t('files.fileReadFailed'));
                     if (!stat.success) return fileFailure(stat.error, stat.errorCode);
+                    if (stat.exists === false) return fileFailure(t('errors.fileNotFound'), 'ENOENT');
                     if (stat.exists !== true) return fileFailure(t('files.fileReadFailed'));
                     const binarySizeBytes = typeof stat.sizeBytes === 'number'
                         && Number.isFinite(stat.sizeBytes) && stat.sizeBytes >= 0 ? Math.floor(stat.sizeBytes) : null;
@@ -144,6 +146,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                     if (input.signal?.aborted) throw new Error(t('files.fileReadFailed'));
                     // Binary viewers need successful target metadata; video additionally needs a stable player revision.
                     if (!stat.success && (target.kind === 'managed' || wantsBinaryPreview)) return fileFailure(stat.error, stat.errorCode);
+                    if (stat.success && wantsBinaryPreview && stat.exists === false) return fileFailure(t('errors.fileNotFound'), 'ENOENT');
                     if (stat.success && wantsBinaryPreview && (stat.exists !== true
                         || (videoPreview && (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0
                             || typeof stat.modifiedMs !== 'number' || !Number.isFinite(stat.modifiedMs))))) {

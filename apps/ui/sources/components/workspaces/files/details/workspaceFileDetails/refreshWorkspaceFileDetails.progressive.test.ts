@@ -50,6 +50,20 @@ describe('file details independent acquisition', () => {
         const result = await refreshWorkspaceFileDetails({ ...input, fileEntryKind: 'deleted' });
         expect(result).toMatchObject({ status: 'ready', diffContent: patch, error: 'ENOENT', fileContent: null });
     });
+    // The suite's text stand-in answers with the key.
+    it.each([
+        ['ENOENT', "ENOENT: no such file or directory, open '/repo/file.txt'", 'errors.fileNotFound'],
+        ['EACCES', "EACCES: permission denied, open '/repo/file.txt'", 'errors.permissionDenied'],
+    ])('says in plain words why a file cannot be opened (%s)', async (errorCode, error, sentence) => {
+        workspaceFileDetailsActionBoundary.read.mockResolvedValue({ success: false, error, errorCode });
+        const result = await refreshWorkspaceFileDetails({ ...input, includeDiff: false });
+        expect(result).toMatchObject({ status: 'ready', error: sentence, errorCode, fileContent: null });
+    });
+    it.each(['gone.png', 'gone.zip'])('says that %s is not there', async (filePath) => {
+        transport.stat.mockResolvedValue({ success: true, exists: false });
+        const result = await refreshWorkspaceFileDetails({ ...input, filePath, includeDiff: false });
+        expect(result).toMatchObject({ status: 'ready', error: 'errors.fileNotFound', fileContent: null });
+    });
     it('retains a small patch when the full file exceeds the preview bound', async () => {
         transport.stat.mockResolvedValue({ success: true, exists: true, sizeBytes: 2000000 });
         const result = await refreshWorkspaceFileDetails(input);
