@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '../../analytics/src/attribution.ts';
 import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../../plugins/telemetry/src/analytics/ingest.ts';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../plugins/telemetry/src/analytics/sqliteStore.ts';
 import { createCaptureSqliteFixture } from '../../plugins/telemetry/src/testing/sqlite.ts';
@@ -329,6 +330,40 @@ test('installed tag asks once per view, ignores a late answer, and uses the exis
     assert.deepEqual(authored.map(event => event.name), ['Opened start', 'Opened new', 'Opened start']);
     assert.deepEqual(authored[1].versionContext, [{ kind: 'flag', key: 'new', version: 'published', revision: 1 }]);
   } finally { await page.close(); }
+});
+
+test('installed tag sends entry attribution across documents and reload', async () => {
+  for (const entry of [
+    { referrer: undefined, source: ANALYTICS_DIRECT_SOURCE_KEY },
+    { referrer: 'http://google.com/search', source: 'google.com' },
+    { referrer: 'http://google.com/search', source: 'google.com', blocked: true },
+  ]) {
+    const page = await browser.newPage();
+    try {
+      if (entry.blocked) {
+        await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
+          get: () => { throw new DOMException('Storage blocked', 'SecurityError'); },
+        }));
+      }
+      const sourceAfter = async navigate => {
+        const [response] = await Promise.all([page.waitForResponse('**/answer'), navigate()]);
+        return response.request().postDataJSON().facts?.source;
+      };
+      assert.equal(await sourceAfter(() => page.goto(origin + '/attribution-entry?installed', { referer: entry.referrer })), entry.source);
+      const hidesReferrer = entry.source === 'google.com' && !entry.blocked;
+      await page.evaluate(hideReferrer => {
+        const link = document.createElement('a');
+        link.href = '/attribution-next?installed';
+        if (hideReferrer) link.rel = 'noreferrer';
+        link.textContent = 'Next page';
+        document.body.append(link);
+      }, hidesReferrer);
+      const continued = entry.blocked ? undefined : entry.source;
+      assert.equal(await sourceAfter(() => page.getByRole('link', { name: 'Next page' }).click()), continued);
+      if (hidesReferrer) assert.equal(await page.evaluate(() => document.referrer), '');
+      assert.equal(await sourceAfter(() => page.reload()), continued);
+    } finally { await page.close(); }
+  }
 });
 
 test('installed withdrawal clears visitor and capture state while an answer body is pending', async () => {

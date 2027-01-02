@@ -108,7 +108,7 @@ export function useDeploymentTestComparisonSource(lifetime: ServerAccountScopeLi
     const placement: DeploymentTestReadingPlacement = reads ? { status: 'ready', key: JSON.stringify([serverId, hosted, collectorId]) }
         : snapshot.failure || (collectorId && !detail?.content) ? { status: 'unavailable' }
         : snapshot.status === 'ready' ? { status: 'off' } : { status: 'loading' };
-    return { controller, placement, reads, read, readExploration, placementFailure: snapshot.failure, kind: hosted ? 'hosted' as const : collectorId ? 'collector' as const : null, retryPlacement: environmentRead.refresh };
+    return { controller, detail, placement, reads, read, readExploration, placementFailure: snapshot.failure, kind: hosted ? 'hosted' as const : collectorId ? 'collector' as const : null, retryPlacement: environmentRead.refresh };
 }
 
 type TestVersion = Pick<DeploymentVersionView, 'environmentId' | 'test'>;

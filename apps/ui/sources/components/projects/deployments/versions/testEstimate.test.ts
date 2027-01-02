@@ -9,7 +9,7 @@ import type { TestPlan, TestTraffic } from './testPlan';
 
 import { estimateTest, testSizingUnavailable } from './testEstimate';
 import { measureFigure } from './testReading';
-import { NO_VISITOR_CHOICES, testVisitorItems } from './testVisitorItems';
+import { NO_VISITOR_CHOICES, pickedVisitorWords, shareWords, testVisitorItems } from './testVisitorItems';
 import { prepareDeploymentTestStart } from './testStartComparison';
 
 const plan: TestPlan = {
@@ -127,6 +127,22 @@ it('checks who takes part, also among the other sources, and only them', () => {
     expect(checkedFor({ visitors: { source: 'e.example' } })).toEqual([t('visitorVersions.comesFrom', { source: 'e.example' })]);
     expect(checkedFor({ groupIds: ['trade'] })).toEqual(['Trade customers']);
     expect(checkedFor({ groupIds: ['trade', 'news'] })).toEqual([]);
+});
+
+it('hides Environment hosts in paginated sources and retains the other shares and saved audience words', () => {
+    const own = { source: 'site.example' };
+    const custom = { source: 'shop.example' };
+    const external = { source: 'google.com' };
+    const { items, more } = testVisitorItems({ visitors: own }, {
+        ...NO_VISITOR_CHOICES,
+        source: { choices: [{ visitors: own, share: 67 }, { visitors: external, share: 22 }, { visitors: custom, share: 11 }], nextOffset: 3 },
+    }, [], undefined, new Set([own.source, custom.source]));
+    const all = items.flatMap(item => [item, ...(item.submenu?.items ?? [])]);
+    expect(all.map(item => item.id)).not.toContain('#source:site.example');
+    expect(all.map(item => item.id)).not.toContain('#source:shop.example');
+    expect(all).toContainEqual(expect.objectContaining({ id: '#source:google.com', subtitle: shareWords(22) }));
+    expect(more('#more:source')).toEqual({ dimension: 'source', offset: 3 });
+    expect(pickedVisitorWords(own)).toBe(t('visitorVersions.comesFrom', { source: 'site.example' }));
 });
 
 it('starts an amount per visitor without inventing a target and sends its numeric property to the comparison', () => {

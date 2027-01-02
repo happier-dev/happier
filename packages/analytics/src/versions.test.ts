@@ -1,5 +1,9 @@
 import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
+import {
+    decideDeploymentVersionV1, DeploymentVersionBrowserAnswerInputV1Schema, type DeploymentVersionServingV1,
+} from '../../protocol/src/deployments/deploymentVersionsV1.js';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from './attribution.js';
 import * as Analytics from './index.js';
 
 describe('Deployment version client', () => {
@@ -95,6 +99,114 @@ describe('Deployment version client', () => {
         } finally {
             vi.unstubAllGlobals();
         }
+    });
+
+    it('sends Direct entry facts through the Home schema and enrolls only that audience', async () => {
+        const serving = {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } }, { id: 'b', value: { kind: 'text', text: 'Alternate' } }],
+            originalVersionId: 'a', allowedOrigins: [],
+            rules: [{ id: 'everyone', kind: 'everyone', versionId: 'a', off: false }],
+            test: {
+                id: 'trial', ruleId: 'everyone', round: 1, allocationRevision: 2, startedAtMs: 1,
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: 10, resultOnMs: 20, state: 'running', endedAtMs: null, keptVersionId: null,
+                visitors: { source: ANALYTICS_DIRECT_SOURCE_KEY },
+            },
+        } satisfies DeploymentVersionServingV1;
+        const row = { serving, key: 'trial', revision: 2 };
+        const decisions: Array<ReturnType<typeof decideDeploymentVersionV1>> = [];
+        const fetch: typeof globalThis.fetch = async (_, options) => {
+            const request = DeploymentVersionBrowserAnswerInputV1Schema.parse(JSON.parse(String(options?.body)));
+            decisions.push(decideDeploymentVersionV1(row, request, 5));
+            return Response.json({ versions: [] });
+        };
+        const storage = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value),
+            removeItem: (key: string) => storage.delete(key),
+        });
+        try {
+            const options = { endpoint: 'https://home.example.test/answer', fetch };
+            const first = Analytics.createDeploymentVersions({ ...options, document: {
+                location: new URL('https://site.example/'), referrer: '',
+            } });
+            const second = Analytics.createDeploymentVersions({ ...options, document: {
+                location: new URL('https://site.example/next'), referrer: 'https://site.example/',
+            } });
+            const visit = { consent: 'allowed', visitorId: 'visitor' } as const;
+            await first.load({ ...visit, path: '/' });
+            await second.load({ ...visit, path: '/next' });
+
+            expect(decisions.map(decision => decision?.assignment?.testId)).toEqual(['trial', 'trial']);
+            const olderScript = DeploymentVersionBrowserAnswerInputV1Schema.parse({ ...visit, path: '/', pins: [] });
+            const ordinary = decideDeploymentVersionV1(row, olderScript, 5);
+            expect(ordinary).toMatchObject({ versionId: 'a' });
+            expect(ordinary).not.toHaveProperty('assignment');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(['available', 'blocked'] as const)('uses only known entry attribution across Google, an inside page and reload with %s storage', async (storageMode) => {
+        const storage = new Map<string, string>();
+        const unavailable = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
+        vi.stubGlobal('sessionStorage', storageMode === 'available' ? {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value),
+            removeItem: (key: string) => storage.delete(key),
+        } : { getItem: unavailable, setItem: unavailable, removeItem: unavailable });
+        const requests: unknown[] = [];
+        const fetch: typeof globalThis.fetch = async (_, options) => {
+            requests.push(JSON.parse(String(options?.body)));
+            return Response.json({ versions: [] });
+        };
+        let navigation: NavigationTimingType = 'navigate';
+        vi.stubGlobal('performance', { getEntriesByType: () => [{ type: navigation }] });
+        try {
+            const load = (path: string, referrer: string) => Analytics.createDeploymentVersions({
+                endpoint: 'https://home.example.test/answer', fetch, document: {
+                    location: new URL(path, 'https://site.example/'), referrer,
+                },
+            }).load({ path, consent: 'allowed' });
+            await load('/', 'https://google.com/search');
+            await load('/next', 'https://site.example/');
+            navigation = 'reload';
+            await load('/next', '');
+            navigation = 'navigate';
+            if (storageMode === 'available') await load('/referrer-hidden', '');
+            storage.clear();
+            await load('/inside', 'https://site.example/next');
+            const source = { facts: { source: 'google.com' } };
+            const inside = { path: '/next', consent: 'allowed', pins: [] };
+            expect(requests).toEqual([
+                expect.objectContaining(source),
+                storageMode === 'available' ? expect.objectContaining(source) : inside,
+                storageMode === 'available' ? expect.objectContaining(source) : inside,
+                ...(storageMode === 'available' ? [expect.objectContaining(source)] : []),
+                { ...inside, path: '/inside' },
+            ]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps a no-referrer campaign with Direct and sends no attribution without consent', async () => {
+        const requests: unknown[] = [];
+        const client = Analytics.createDeploymentVersions({
+            endpoint: 'https://home.example.test/answer',
+            document: { location: new URL('https://site.example/?utm_campaign=launch'), referrer: '' },
+            fetch: async (_, options) => {
+                requests.push(JSON.parse(String(options?.body)));
+                return Response.json({ versions: [] });
+            },
+        });
+        await client.load({ path: '/?utm_campaign=launch', consent: 'refused' });
+        await client.load({ path: '/?utm_campaign=launch', consent: 'allowed' });
+        expect(requests).toEqual([
+            { path: '/', consent: 'refused', pins: [] },
+            { path: '/', consent: 'allowed', pins: [], facts: { source: ANALYTICS_DIRECT_SOURCE_KEY, campaign: 'launch' } },
+        ]);
     });
 
     it('serves the original for a missing answer, rejected request, or answer after a view ends', async () => {
@@ -221,6 +333,24 @@ it.each([
 });
 
 describe('app-server audience', () => {
+    it('passes Direct only when explicitly supplied by the app server', async () => {
+        const requests: unknown[] = [];
+        const server = Analytics.createServerDeploymentVersions({
+            endpoint: 'https://home.example.test/answer', authorization: 'Bearer app-server',
+            fetch: async (_, options) => {
+                requests.push(JSON.parse(String(options?.body)));
+                return Response.json({ versions: [] });
+            },
+        });
+        const visit = { path: '/', consent: 'allowed' } as const;
+        await server.load(visit, {});
+        await server.load({ ...visit, facts: { source: ANALYTICS_DIRECT_SOURCE_KEY } }, {});
+        expect(requests).toEqual([
+            { ...visit, pins: [], audience: {} },
+            { ...visit, pins: [], audience: {}, facts: { source: ANALYTICS_DIRECT_SOURCE_KEY } },
+        ]);
+    });
+
     it('sends one trusted page request and reuses a refused-consent answer through hydration', async () => {
         const { createDeploymentVersions, createServerDeploymentVersions } = Analytics;
         const personalized = { versions: [{ key: 'headline', revision: 1, versionId: 'b',

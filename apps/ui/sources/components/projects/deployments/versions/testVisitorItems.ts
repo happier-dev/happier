@@ -40,19 +40,24 @@ function visitorItem({ visitors, share }: TestVisitorChoice): DropdownMenuItem {
 type ChosenVisitors = Pick<TestPlan, 'visitors' | 'groupIds'>;
 
 /** Who a test can be for, as rows with the chosen one checked, and what each row means for the plan. */
-export function testVisitorItems({ visitors: chosen, groupIds }: ChosenVisitors, known: KnownVisitorChoices, groups: TestStartNumbers['groups'], within?: TestRuleAudience) {
+export function testVisitorItems({ visitors: chosen, groupIds }: ChosenVisitors, known: KnownVisitorChoices, groups: TestStartNumbers['groups'],
+    within?: TestRuleAudience, ownSourceHosts?: ReadonlySet<string>) {
     // Nobody on a phone is also on a computer: a rule for one of a kind leaves no other of it to choose.
     const fixed = within?.visitors && deploymentVersionVisitorSelectionEntryV1(within.visitors)[0];
-    const all = [
-        ...(fixed === 'device' ? [] : DEVICES).map((visitors) => known.device.choices.find((choice) => idOf(choice.visitors) === idOf(visitors)) ?? { visitors, share: null }),
-        ...known.source.choices, ...known.campaign.choices,
-    ];
-    const devices = fixed === 'device' ? 0 : DEVICES.length;
+    const offered = {
+        device: fixed === 'device' ? NONE : known.device,
+        source: fixed === 'source' ? NONE : { ...known.source,
+            choices: known.source.choices.filter(({ visitors }) => !('source' in visitors && ownSourceHosts?.has(visitors.source))) },
+        campaign: fixed === 'campaign' ? NONE : known.campaign,
+    };
+    const devices = (fixed === 'device' ? [] : DEVICES).map((visitors) =>
+        offered.device.choices.find((choice) => idOf(choice.visitors) === idOf(visitors)) ?? { visitors, share: null });
+    const all = [...devices, ...offered.source.choices, ...offered.campaign.choices];
     // Several groups are no one row.
     const selectedId = chosen ? idOf(chosen) : groupIds?.length ? groupIds.length === 1 ? groupIds[0] : undefined : '';
     const withCheck = (item: DropdownMenuItem): DropdownMenuItem => ({ ...item, checked: item.id === selectedId });
     const some = (dimension: 'source' | 'campaign', title: string): readonly DropdownMenuItem[] => {
-        const { choices, nextOffset } = fixed === dimension ? NONE : known[dimension];
+        const { choices, nextOffset } = offered[dimension];
         const items = choices.map(visitorItem).map(withCheck);
         if (items.length <= FIRST + 1 && nextOffset === null) return items;
         return [...items.slice(0, FIRST), { id: `#${dimension}`, title, submenu: { search: true,
@@ -60,7 +65,7 @@ export function testVisitorItems({ visitors: chosen, groupIds }: ChosenVisitors,
     };
     const items: readonly DropdownMenuItem[] = [
         withCheck({ id: '', title: within?.words ?? t('visitorVersions.withEverybody') }),
-        ...all.slice(0, devices).map(visitorItem).map(withCheck),
+        ...devices.map(visitorItem).map(withCheck),
         ...some('source', t('visitorVersions.moreSources')), ...some('campaign', t('visitorVersions.moreCampaigns')),
         ...groups.map(({ id, name }) => withCheck({ id, title: name, subtitle: t('visitorVersions.appGroup') })),
     ];
@@ -70,7 +75,7 @@ export function testVisitorItems({ visitors: chosen, groupIds }: ChosenVisitors,
         /** The next page of a list, when that is what the row asks for. */
         more: (id: string) => {
             const dimension = id === '#more:source' ? 'source' : id === '#more:campaign' ? 'campaign' : null;
-            return dimension && { dimension, offset: known[dimension].nextOffset ?? 0 } as const;
+            return dimension && { dimension, offset: offered[dimension].nextOffset ?? 0 } as const;
         },
         audience: (id: string): ChosenVisitors => {
             const visitors = all.find((choice) => idOf(choice.visitors) === id)?.visitors;

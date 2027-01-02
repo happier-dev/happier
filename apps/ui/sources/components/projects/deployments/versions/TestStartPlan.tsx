@@ -106,7 +106,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
             if (next && !until.aborted) setVisitorChoices((known) => ({ ...known, [dimension]: offset === 0 ? next : { ...next, choices: [...known[dimension].choices, ...next.choices] } }));
         }, () => {});
     };
-    const visitorItems = testVisitorItems(plan, visitorChoices, numbers.groups, within);
+    const visitorItems = testVisitorItems(plan, visitorChoices, numbers.groups, within, numbers.ownSourceHosts);
     const setLimit = (id: string, allowed: number) => onChange({ ...plan, limits: plan.limits.map((limit) => limit.id === id ? { ...limit, allowed } : limit) });
     const conditions = event?.conditions ?? [];
     const conditionId = plan.goal.condition ? `${plan.goal.condition.key}\n${plan.goal.condition.value}` : '';

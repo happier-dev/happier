@@ -101,6 +101,8 @@ export type TestStartNumbers = Readonly<{
     loadTraffic: (goal: Pick<TestGoalPlan, 'event' | 'condition' | 'withinDays'> & Pick<TestPlan, 'visitors'>, signal?: AbortSignal) => Promise<TestTraffic | null>;
     /** `shares` in the order of the versions; 0 is a version taken out before the start. */
     estimate: (plan: TestPlan, shares: readonly number[], traffic: TestTraffic) => TestEstimate | null;
+    /** Addresses belonging to this Environment, excluded from offered traffic sources. */
+    ownSourceHosts?: ReadonlySet<string>;
     loadVisitorChoices?: (dimension: TestVisitorDimension, offset: number, signal?: AbortSignal) => Promise<TestVisitorChoices | null>;
     sizingUnavailable: (plan: Pick<TestPlan, 'goal' | 'limits'>) => readonly TestSizingUnavailable[];
 }>;

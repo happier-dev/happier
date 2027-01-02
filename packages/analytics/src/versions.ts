@@ -1,5 +1,5 @@
 import type { AnalyticsClient, AnalyticsVersionContext, AnalyticsVersionOutcome } from './index.js';
-import { browserReferrerHost, readPageviewAttribution, sanitizeAnalyticsCampaignLabel, type AnalyticsCampaignKey } from './attribution.js';
+import { ANALYTICS_DIRECT_SOURCE_KEY, browserReferrerHost, readPageviewAttribution, sanitizeAnalyticsCampaignLabel, type AnalyticsCampaignKey } from './attribution.js';
 
 type Consent = 'allowed' | 'refused' | 'unknown';
 type Pin = Readonly<{
@@ -32,6 +32,7 @@ type Visit = Readonly<{
     /** Server callers can provide the browser's user agent and the attribution for this visit. */
     userAgent?: string;
     referrer?: string;
+    /** On the app server, use facts.source = ANALYTICS_DIRECT_SOURCE_KEY to explicitly assert a direct entry. */
     facts?: VisitorFacts;
     pins?: readonly Pin[];
     visitorId?: string;
@@ -86,7 +87,8 @@ export function createServerDeploymentVersions(options: Transport & Readonly<{ a
 }
 
 function campaignFacts(campaign?: Partial<Record<AnalyticsCampaignKey, string>>, facts?: Readonly<Record<string, unknown>>, referrer?: string) {
-    const host = browserReferrerHost(typeof facts?.source === 'string' ? facts.source : referrer);
+    const host = facts?.source === ANALYTICS_DIRECT_SOURCE_KEY ? ANALYTICS_DIRECT_SOURCE_KEY
+        : browserReferrerHost(typeof facts?.source === 'string' ? facts.source : referrer);
     const source = host && host.length <= 128 ? host : undefined;
     const label = sanitizeAnalyticsCampaignLabel(facts?.campaign) ?? campaign?.utm_campaign;
     return { ...(source && { source }), ...(label && { campaign: label }) };
@@ -265,14 +267,22 @@ export function createDeploymentVersions(options: Readonly<{
             return;
         }
         if (entryFacts !== undefined) return;
-        entryFacts = campaignFacts(campaign, undefined, page?.referrer);
+        const referrer = page?.referrer;
+        let inside = false;
+        if (referrer) {
+            try { inside = new URL(referrer).origin === page?.location.origin; } catch { /* An invalid referrer is unknown. */ }
+        }
+        const navigation = globalThis.performance?.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+        const continuing = inside || navigation?.type === 'reload' || navigation?.type === 'back_forward';
+        // A continuation with no saved entry is unknown, even when storage cannot be read.
+        const direct = referrer === '' && !continuing ? { source: ANALYTICS_DIRECT_SOURCE_KEY } : undefined;
+        entryFacts = campaignFacts(campaign, direct, inside ? undefined : referrer);
         try {
             const storage = globalThis.sessionStorage;
-            // Keep the entry facts when a consented visitor navigates to another document on this site.
-            const inside = page?.referrer && new URL(page.referrer).origin === page.location.origin;
-            if (inside || (!page?.referrer && !campaign?.utm_campaign)) {
+            // A no-referrer link can still be part of the current tab's visit.
+            if (continuing || (referrer === '' && !campaign?.utm_campaign)) {
                 const saved: unknown = JSON.parse(storage?.getItem(attributionKey) ?? 'null');
-                entryFacts = campaignFacts(campaign, isRecord(saved) ? saved : undefined);
+                if (isRecord(saved)) entryFacts = campaignFacts(campaign, saved);
             }
             if (Object.keys(entryFacts).length) storage?.setItem(attributionKey, JSON.stringify(entryFacts));
             else storage?.removeItem(attributionKey);
