@@ -74,6 +74,7 @@ const recordSchema = z.object({
     createOwnerTeamId: z.optional(z.nullable(TeamPrincipalRefV1Schema.shape.teamId)),
     // Absent if the person did not edit the trigger set. Its current rows stay server-owned.
     triggerBaseRevision: z.optional(z.nullable(z.number())),
+    reviewTestCheckBlockIds: z.optional(z.array(z.string())),
     pendingComputerRunId: z.optional(z.string()),
     pendingComputerRunPlace: z.optional(WorkflowRunsOnTargetV1Schema),
     pendingComputerRunDefaults: z.optional(WorkflowDefaultsV1Schema),
@@ -93,6 +94,7 @@ export type WorkflowDeviceDraft = Readonly<{
     baseRevision: z.infer<typeof WorkflowArtifactRevisionV1Schema> | null;
     createOwnerTeamId?: string | null;
     triggerBaseRevision?: number | null;
+    reviewTestCheckBlockIds?: readonly string[];
     pendingComputerRunId?: string;
     pendingComputerRunPlace?: z.infer<typeof WorkflowRunsOnTargetV1Schema>;
     pendingComputerRunDefaults?: WorkflowEditorDraft['defaults'];

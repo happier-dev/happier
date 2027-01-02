@@ -3,6 +3,7 @@ import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/wo
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 import type { WorkflowSuiteTestReference } from './workflowSuiteDraft';
+import type { ReviewTestEditorTrial } from './workflowDefinitionDraftSeed';
 import type { WorkflowDebugOccurrence } from './workflowDebugRunSeed';
 
 export type RepositoryEditorSeed = Readonly<{
@@ -12,7 +13,7 @@ export type RepositoryEditorSeed = Readonly<{
     /** A suite whose first Save writes its file, opened with these tests in it. */
     newSuite?: Readonly<{ tests: readonly WorkflowSuiteTestReference[] }>;
     /** A test that isn't saved yet: its first Save writes the file that was chosen for it. */
-    newTest?: Readonly<{ document: WorkflowDocumentV1; path: string }>;
+    newTest?: Readonly<{ document: WorkflowDocumentV1; path: string; reviewTestTrial?: ReviewTestEditorTrial }>;
     /** `callingStepLabel` names this file's step that called the child Workflow the occurrence ran in. */
     debugRun?: Readonly<{ runId: string; stepLabel?: string; callingStepLabel?: string }> & WorkflowDebugOccurrence;
 }>;

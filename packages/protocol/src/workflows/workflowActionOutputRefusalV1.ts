@@ -31,7 +31,7 @@ import { readSpawnSessionRefusalCode } from '../sessions/spawnSession.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
-import { WORKFLOW_BROWSER_CHECK_NOT_MET } from './workflowOperationErrorCodeV1.js';
+import { readWorkflowTestCheckFailureV1 } from './workflowResultFieldsV1.js';
 import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 
@@ -185,9 +185,9 @@ export function readWorkflowActionOutputRefusalV1(
         || status === 'policy_denied' || status === 'unsupported') {
         return { code: errorCode ?? status };
       }
-      if (status === 'succeeded' && purpose === 'test'
-        && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && check?.met === false) {
-        return { code: WORKFLOW_BROWSER_CHECK_NOT_MET };
+      if (status === 'succeeded' && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1) {
+        const code = readWorkflowTestCheckFailureV1(purpose, check);
+        if (code) return { code };
       }
     }
   }

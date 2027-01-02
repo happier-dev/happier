@@ -3,6 +3,9 @@ import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWo
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { WORKFLOW_BROWSER_CHECK_NOT_MET } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Reader, WorkflowRunInvocationIndexV1Reader, WorkflowRunSummaryV1Reader, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -18,7 +21,7 @@ import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import { isWorkflowJsonObject } from './input';
 import { DurableWorkflowCoordinatorStore, projectWorkflowRuntimeIssueFact } from './production';
 import { logger } from '@/ui/logger';
-import { readWorkflowStepResult, storeWorkflowStepResult, workflowBlockResultValuePath } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { readWorkflowStepResult, readWorkflowTestStepCheckFailureV1, storeWorkflowStepResult, workflowBlockResultValuePath } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { decodeWorkflowStepResultObservation, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, type WorkflowDetachedExecutionRunObservation } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -434,7 +437,15 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       const value = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
         && invocation.progress.result !== undefined ? invocation.progress.result : observation.result;
       const validated = validateExecutionRunProfileResult(value, { kind: 'json', schema });
-      return validated.ok ? { ...observation, result: validated.value } : { kind: 'failed', code: 'schema_mismatch' };
+      if (!validated.ok) return { kind: 'failed', code: 'schema_mismatch' };
+      if (step.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && resolved.effectivePurpose === 'test') {
+        const refusal = readWorkflowActionOutputRefusalV1(step.actionId, validated.value,
+          execution?.kind === 'action' ? execution.input : undefined, resolved.effectivePurpose);
+        if (refusal?.code === WORKFLOW_BROWSER_CHECK_NOT_MET) {
+          return { ...observation, kind: 'failed', code: refusal.code, result: validated.value };
+        }
+      }
+      return { ...observation, result: validated.value };
     }
     const published = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
       ? invocation.progress.result : undefined;
@@ -508,6 +519,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       ...(observation.execution ? { execution: observation.execution } : {}),
     };
     if (reviewerFailure) return { ...common, ...reviewerFailure };
+    const checkFailure = readWorkflowTestStepCheckFailureV1(resolved.effectivePurpose, step, result);
+    if (checkFailure) return { ...common, kind: 'failed', ...checkFailure };
     return observation.kind === 'completed' ? { ...observation, result } : { ...common, kind: 'completed' };
   };
   const commitFact = async (
@@ -631,7 +644,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       : canAdaptCompletion && !(observed.kind === 'completed' && observed.reportSettled)
         ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
     const mayEnterReview = !isTerminalAutomationRunStateV3(params.run.state) && currentLifecycle !== 'cancel_requested';
-    const reviewRequired = classifyWorkflowReviewEntryV1({
+    const checkFailed = reviewObservation.kind === 'failed' && reviewObservation.code === WORKFLOW_BROWSER_CHECK_NOT_MET;
+    const reviewRequired = !checkFailed && classifyWorkflowReviewEntryV1({
       mayEnterReview,
       pauseForReview: Boolean(step && 'pauseForReview' in step && step.pauseForReview),
       isGeneration: generation,

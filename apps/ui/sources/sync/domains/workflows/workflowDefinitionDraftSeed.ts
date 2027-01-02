@@ -27,6 +27,12 @@ export type WorkflowRetainedEventDraftRef = Readonly<{
     occurrenceKey: string;
 }> & Pick<NonNullable<AutomationEventTestInputV1['trigger']>, 'eventRef' | 'sourceInstanceId' | 'sourceContractVersion'>;
 
+/** The Review checks that can prove a matching failure, and the precise draft already tried if any. */
+export type ReviewTestEditorTrial = Readonly<{
+    failedCheckBlockIds: readonly string[];
+    provenDefinition: WorkflowDefinitionV1 | null;
+}>;
+
 /** Unsaved authoring copy only: no Artifact identity or grants. Source selection is not placement. */
 export type WorkflowDefinitionDraftSeed = Readonly<WorkflowCaptureMetadata & {
     name: string;
@@ -34,6 +40,7 @@ export type WorkflowDefinitionDraftSeed = Readonly<WorkflowCaptureMetadata & {
     draftId?: string;
     description?: string;
     definition?: WorkflowDefinitionV1;
+    reviewTestTrial?: ReviewTestEditorTrial;
     /** A mounted authoring draft can be incomplete; only Save parses a stored definition. */
     draft?: WorkflowEditorDraft;
     /** Initial Run form values only; Save keeps them outside the reusable definition and triggers. */

@@ -178,7 +178,8 @@ const failsAsReviewed = (draft: TestDraft, trial: ReviewTestTrial) => trial.reac
 /** The steps were tried, and what came of it is about the app and not about the test. */
 const isProven = (draft: TestDraft, trial: ReviewTestTrial | null) => trial !== null && (trial.outcome === 'passed' || trial.outcome === 'failed' && failsAsReviewed(draft, trial));
 /** The steps really ran, green or red. A start that was refused, or a Run that never got to them, tried nothing. */
-const isTried = (trial: ReviewTestTrial | null) => trial?.outcome === 'passed' || trial?.outcome === 'failed';
+const isTried = (trial: ReviewTestTrial | null) => trial !== null && trial.outcome !== null
+  && (trial.outcome === 'passed' || trial.failedStep !== null);
 const trialMark = (trial: ReviewTestTrial): ReviewTestTryMark => trial.outcome === null ? 'running' : trial.outcome === 'unfinished' ? 'not_run' : trial.outcome;
 
 function trialWords(draft: TestDraft, trial: ReviewTestTrial): string {
@@ -187,14 +188,15 @@ function trialWords(draft: TestDraft, trial: ReviewTestTrial): string {
   switch (trial.outcome) {
     case 'passed': return t('reviewTests.worked', { steps: steps.length, time: formatTryTime(trial.ms) });
     case 'failed': return t(failsAsReviewed(draft, trial) ? 'reviewTests.failsLikeReview' : 'reviewTests.stopsAt', { step: stepNumber(draft, trial.failedStep!) });
-    case 'unfinished': return t('reviewTests.notTried');
+    case 'unfinished': return trial.failedStep === null ? t('reviewTests.notTried')
+      : t('reviewTests.stopsAt', { step: stepNumber(draft, trial.failedStep) });
     case null: return t('reviewTests.trying', { step: Math.min(steps.length, steps.filter(step => step.mark === 'passed').length + 1), total: steps.length });
   }
 }
 
 /** What the person reads at the step that stopped: what the page showed, or why the step couldn't be done and what helps. */
 function readStop(draft: TestDraft, trial: ReviewTestTrial | null): ReviewTestStop | null {
-  if (trial?.outcome !== 'failed' || trial.failedStep === null) return null;
+  if (!trial || trial.outcome === null || trial.outcome === 'passed' || trial.failedStep === null) return null;
   const why = trial.seen ? null : trial.notOnPage ? t('reviewTests.notOnPage') : trial.reason ?? t('reviewTests.stepFailed');
   return { stepKey: trial.failedStep, seen: trial.seen, lines: [why, failsAsReviewed(draft, trial) ? null
     : stopsInFailedStep(draft, trial) ? t('reviewTests.checkNotReached')
@@ -446,16 +448,22 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const editDraft = (draft: TestDraft) => {
     if (!lifetime.isCurrent()) return;
     const title = draft.name.trim();
-    const definition = definitionOf(draft);
+    const trial = trials.of(draft.id);
+    const { definition, decidedBy, stepOf } = testOf(draft, trial?.savedSecrets);
+    const failedSteps = new Set(draft.steps.filter(item => item.step.verdict === 'failed').map(item => item.key));
+    const reviewTestTrial = {
+      failedCheckBlockIds: [...decidedBy].filter(id => failedSteps.has(stepOf.get(id) ?? '')),
+      provenDefinition: isProven(draft, trial) ? definition : null,
+    };
     if (place === 'account') {
-      const route = draft.openEditor(draft.editorIndex, { name: title, definition });
+      const route = draft.openEditor(draft.editorIndex, { name: title, definition, reviewTestTrial });
       if (route) goTo(route);
       return;
     }
     const destination = repositoryDestination(draft);
     if (!destination) return;
     const route = createRepositoryWorkflowEditorRoute({ project: destination.project, workflow: '', newTest: {
-      path: destination.path, document: { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition },
+      path: destination.path, reviewTestTrial, document: { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition },
     } }, lifetime);
     if (route) goTo(route);
   };

@@ -4,6 +4,7 @@ import { isBundledAgentId } from '@happier-dev/agents';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import type { ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { BrowserAutomationActionKindV1Schema, BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, type BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { workflowTestCheckResultContractV1 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1';
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowInputDefinition, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
@@ -221,8 +222,8 @@ const agentTargetOf = (agentId: AgentId | null) => agentId && isBundledAgentId(a
 
 function agentStep(item: ReviewTestStep, id: string, task: 'step' | 'secret' | 'check', agentId: AgentId | null, inputs: WorkflowStep['input']): WorkflowStep {
   const { title } = item.step;
-  const expected = task === 'check' ? item.needsCheck?.expected.trim() : item.step.expected;
   const secret = task === 'secret';
+  const expected = secret ? undefined : (task === 'check' ? item.needsCheck?.expected : item.step.expected)?.trim();
   const agentTarget = agentTargetOf(agentId);
   const text = [
     { step: `Do one step of a test in the browser page that is already open: “${title}”.`,
@@ -231,13 +232,16 @@ function agentStep(item: ReviewTestStep, id: string, task: 'step' | 'secret' | '
     ...(!secret && expected ? [`${task === 'check' ? 'This' : 'Then this'} must hold: ${expected}`] : []),
     'The inputs are the browser session ID and the view ID of that page. Work only in it, with the Browser Actions.',
     ...(secret ? ['The third input names a Saved Secret. Enter it with the confidential secret fill; never ask for, read or repeat its value.'] : []),
-    `Report completion only if ${secret ? 'the fill succeeds' : 'the step is done and any expectation holds'}. If it fails, say what you saw.`,
+    expected
+      ? 'After observing the page, return a check with met (true if the expectation holds, false if it does not), expected (the expectation), and observed (what you saw). If you could not observe it, explain why without returning a check.'
+      : `Report completion only if ${secret ? 'the fill succeeds' : 'the step is done'}. If it fails, say why.`,
   ].join('\n');
   return { kind: 'step', id, name: title, document: { text, references: [], attachments: [] },
     execution: agentTarget ? { agentTarget } : { participant: input('agent') },
     input: inputs,
-    result: { kind: 'json', schema: { type: 'object', required: ['completed'], additionalProperties: false,
-      properties: { completed: { type: 'boolean', const: true } } } } };
+    result: expected ? workflowTestCheckResultContractV1()
+      : { kind: 'json', schema: { type: 'object', required: ['completed'], additionalProperties: false,
+        properties: { completed: { type: 'boolean', const: true } } } } };
 }
 
 /** An older capture tied each leaf to the last. A portable leaf can stand alone when its predecessor is left out. */
@@ -310,7 +314,8 @@ export function buildReviewTest(params: Readonly<{
           presentation: { title: entered === 1 ? item.step.title : `${item.step.title} (${entered})` } });
       }
       stepOf.set(id, item.key);
-      if (!secret) decidedBy.add(id);
+      const expected = task === 'check' ? item.needsCheck?.expected : task === 'step' ? item.step.expected : undefined;
+      if (expected?.trim()) decidedBy.add(id);
       const locator = at === undefined ? undefined : readProtectedLocator(item.step.actions[at]);
       if (secret && locator) {
         kept.push({ kind: 'action', id, actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, input: {

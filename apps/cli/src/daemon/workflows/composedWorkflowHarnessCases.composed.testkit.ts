@@ -29,6 +29,32 @@ import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol
 import { toWorkflowClaimForCoordination } from './worker';
 import { doesWorkflowImmediateEligibleStepTargetSession } from './coordinator';
 
+export const negativeCheckRestartCases = [
+  { path: 'called by a test', callers: ['test'], fails: true },
+  { path: 'called twice by a test', callers: ['test', undefined], fails: true },
+  { path: 'called by a test in a suite', callers: ['suite', 'test'], fails: true },
+  { path: 'called by an ordinary Workflow', callers: [undefined], fails: false },
+  { path: 'paused for review', callers: [], fails: true, pauseForReview: true },
+  { path: 'called by a test and paused for review', callers: ['test'], fails: true, pauseForReview: true },
+] as const;
+
+export function makeCheckWorkflowCallChain(
+  leaf: WorkflowDefinitionV1, callers: readonly WorkflowDefinitionV1['purpose'][],
+): Pick<Parameters<typeof sealDirectAccepted>[0], 'definition' | 'readWorkflowDefinition'> {
+  const definitions = new Map<string, WorkflowDefinitionV1>();
+  const definition = callers.reduceRight((child, purpose, index): WorkflowDefinitionV1 => {
+    const workflowRef = randomUUID();
+    definitions.set(workflowRef, child);
+    return { version: 1, ...(purpose === undefined ? {} : { purpose }), inputs: [], defaults: leaf.defaults,
+      blocks: [{ kind: 'workflow', id: `call-${index}`, workflowRef, input: {} }] };
+  }, leaf);
+  return { definition, readWorkflowDefinition: async ref => {
+    if (ref.kind !== 'artifact') return null;
+    const child = definitions.get(ref.artifactId);
+    return child ? { sourceKey: ref.artifactId, definition: child } : null;
+  } };
+}
+
 export const nativeLaunchBoundary = readNativeLaunchBoundary();
 
 /** Loses exactly one terminal parent settlement, leaving every durable row intact. */

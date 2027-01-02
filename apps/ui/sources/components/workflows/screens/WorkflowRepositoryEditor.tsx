@@ -16,6 +16,7 @@ import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layou
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import { reviewTestFirstSave } from '../editor/reviewTestFirstSave';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -173,6 +174,10 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
     const [visualDirty, setVisualDirty] = React.useState((opened.newSuite?.tests.length ?? 0) > 0 || opened.newTest !== undefined);
     const [failure, setFailure] = React.useState<ReturnType<typeof resolveRepositoryWorkflowSaveProblem> | null>(null);
     const [saved, setSaved] = React.useState(false);
+    const reviewTestProof = React.useRef<WorkflowDocumentV1['definition'] | null>(null);
+    const rememberReviewTestProof = React.useCallback((definition: WorkflowDocumentV1['definition'] | null) => {
+        reviewTestProof.current = definition;
+    }, []);
     /** The start is open; `tests` when it was opened to choose a suite's tests. */
     const [run, setRun] = React.useState<boolean | 'tests'>(false);
     const [pending, setPending] = React.useState(false);
@@ -268,6 +273,17 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
                 await editor.current?.flushPendingChange();
                 if (!isCurrent()) return null;
                 value = editor.current?.getValue() ?? yaml;
+            }
+            const reviewTrial = creating ? seed.newTest?.reviewTestTrial : undefined;
+            if (reviewTrial) {
+                let definition = authoredDocument?.definition;
+                if (!definition) {
+                    const parsed = await parseWorkflowDocumentYamlIngressV1(value);
+                    if (!isCurrent()) return null;
+                    if (!parsed.ok) throw new WorkflowActionError({ message: parsed.code, rawCode: 'invalid_input', rawDetails: parsed });
+                    definition = parsed.document.definition;
+                }
+                if (!await reviewTestFirstSave(definition, reviewTrial, reviewTestProof.current, true) || !isCurrent()) return null;
             }
             const authoredYaml = authoredDocument === undefined ? undefined : await serializeWorkflowDocumentYamlV1(authoredDocument);
             if (!isCurrent()) return null;
@@ -550,6 +566,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
         pending={pending} authorized={authorized} dirty={dirty} fileDirty={fileDirty} setDirty={setVisualDirty} readFile={readFile}
         triggers={triggers} startContext={startContext} triggerFailure={triggerFailure} readInputs={readInputs} discardSteps={discardSteps} scheduleNotice={scheduleNotice}
         onSave={async (readDraft, compareConflict) => (await save({ readDraft, compareConflict })).file}
+        rememberReviewTestProof={rememberReviewTestProof}
         onTestPreparationError={error => { if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error)); }}
         onShowYaml={showYaml}
         onRun={choosingTests => { if (isCurrent()) setRun(choosingTests ? 'tests' : true); }}
@@ -635,6 +652,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     scheduleNotice: React.ReactNode;
     setDirty: (dirty: boolean) => void;
     onSave: (readDraft: ReadVisualDraft, compareConflict: () => void) => Promise<boolean>;
+    rememberReviewTestProof: (definition: WorkflowDocumentV1['definition'] | null) => void;
     onTestPreparationError: (error: unknown) => void;
     onShowYaml: (readDraft: () => Promise<string | null>) => Promise<void>;
     onRun: (choosingTests?: boolean) => void;
@@ -825,8 +843,10 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         project: props.seed.project,
         accountLifetime: props.lifetime,
         testRun: true,
-        onStarted: (result, _serverId, definition, stepSource) => setTestRun({ runId: result.run.id, definition,
-            ...(stepSource === undefined ? {} : { stepSource }) }),
+        onStarted: (result, _serverId, definition, stepSource) => {
+            if (stepSource === undefined) props.rememberReviewTestProof(null);
+            setTestRun({ runId: result.run.id, definition, ...(stepSource === undefined ? {} : { stepSource }) });
+        },
     });
     useWorkflowRunComposerModal({ open: startTest.composerProps !== null, props: startTest.composerProps,
         accountLifetime: props.lifetime, anchorRef: testRunAnchorRef, waitForStart: !startTest.composerProps?.privateTestStep });
@@ -879,6 +899,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onTestStep={editable ? request => { void startDraftTest(request); } : undefined}
         testStepPending={startTest.composerProps?.privateTestStep} testStepSource={testRun?.stepSource}
         testRunAnchorRef={testRunAnchorRef} testRunId={testRun?.runId} testRunDefinition={testRun?.definition}
+        {...(props.seed.newTest?.reviewTestTrial ? { reviewTestTrial: props.seed.newTest.reviewTestTrial,
+            onReviewTestProven: props.rememberReviewTestProof } : {})}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty && props.triggerFailure !== null ? { kind: 'failed', reason: props.triggerFailure.message, ...(props.triggerFailure.workflowSaved ? { workflowSaved: true } : {}) } : props.dirty ? { kind: 'unsaved' } : creating ? { kind: 'notSaved' } : { kind: 'saved', savedAtMs: null }}
         savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && (debugBlockId === null || debugBlockRemoved) ? <>
             {props.notice}

@@ -61,7 +61,10 @@ vi.mock('@/sync/domains/workflows/workflowDocumentFile', async (importOriginal) 
     ...await importOriginal<typeof import('@/sync/domains/workflows/workflowDocumentFile')>(),
     saveWorkflowDocument: savedWorkflowFile,
 }));
-const routeBoundary = vi.hoisted(() => ({ pathname: '/workflows/new', params: {} as Record<string, string>, platform: 'ios', credentials: null as { token: string } | null }));
+const routeBoundary = vi.hoisted(() => ({
+    pathname: '/workflows/new', params: {} as Record<string, string>, platform: 'ios',
+    credentials: null as { token: string } | null, resetParams: undefined as (() => void) | undefined,
+}));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' }, {
@@ -79,7 +82,9 @@ vi.mock('@legendapp/list/react-native', async () =>
 // Expo navigation is a platform boundary; Account, auth, workspace state and guards stay real.
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: () => routeBoundary.pathname, params: () => routeBoundary.params }).module;
+    const routerMock = createExpoRouterMock({ pathname: () => routeBoundary.pathname, params: () => routeBoundary.params });
+    routeBoundary.resetParams = routerMock.resetParams;
+    return routerMock.module;
 });
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
@@ -1163,6 +1168,8 @@ describe('editor workflow composer', () => {
         const machine = { machineId: checkout.machineId, tokenEpoch: 0 };
         const atProject = (target: unknown) => expect(target).toMatchObject({ kind: 'machine', machineId: checkout.machineId, project: { directory: checkout.rootPath } });
         const boundaries = [
+            await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.run.start',
+                execute: (raw, { target }) => { atProject(target); return runStart(WorkflowRunStartRequestV1Schema.parse(raw), target.project); } }),
             await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.list',
                 execute: (_input, { target }) => { atProject(target); return { definitions: [], repoWorkflows: [...files].map(([workflow, document]) => ({
                     ...receipt(workflow), status: 'available', title: document.title, purpose: document.definition.purpose })) }; } }),
@@ -1372,6 +1379,202 @@ describe('editor workflow composer', () => {
             expect(screen.findByTestId(`${prefix}-suite`)).not.toBeNull();
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it.each(['repository', 'account'] as const)('keeps an untried Review test from an ordinary first Save in the %s editor', async place => {
+        const { createRepositoryWorkflowEditorRoute } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { clearTempData } = await import('@/utils/sessions/tempDataStore');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const files = new Map<string, WorkflowDocumentV1>();
+        const { writes, openAddress, checkout, lifetime, address } = await serveSuiteRepository(files);
+        const document = repositoryTest('Untried Review test');
+        const reviewTestTrial = { failedCheckBlockIds: [document.definition.blocks[0]!.id], provenDefinition: null };
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: document.title, definition: document.definition, reviewTestTrial }, lifetime);
+        const repositoryRoute = createRepositoryWorkflowEditorRoute({ workflow: '',
+            project: { workspaceRefId: checkout.id, machineId: checkout.machineId, directory: checkout.rootPath },
+            newTest: { path: '.happier/workflows/untried.yaml', document, reviewTestTrial },
+        }, lifetime);
+        const createAddress = place === 'repository' ? repositoryRoute : { pathname: '/workflows/new',
+            params: { id: 'new', serverId: lifetime.scope.serverId, definitionDraftSeedId } };
+        const artifacts = home.artifacts(lifetime.scope.serverId);
+        const priorArtifactIds = new Set(artifacts.list().map(row => row.id));
+        let localDraftKey: string | undefined;
+        let screen = await openAddress(createAddress);
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        try {
+            const save = place === 'repository' ? 'workflow-repository-editor-save' : 'workflow-editor-save';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(save)).not.toBeNull());
+            if (place === 'account') {
+                const { executeAdmittedDesktopAppWindowAction } = await import('@/sync/ops/actions/defaultActionExecutor');
+                const { getMountedWorkflowDraftAddresses } = await import('@/sync/ops/actions/workflowAuthoringAction');
+                const { WORKFLOW_AUTHORING_ACTION_ID } = await import('@happier-dev/protocol/actions/workflowAuthoringActionIds');
+                const [draft] = getMountedWorkflowDraftAddresses();
+                expect(draft).toMatchObject({ scope: lifetime.scope });
+                await act(async () => {
+                    await expect(executeAdmittedDesktopAppWindowAction(WORKFLOW_AUTHORING_ACTION_ID.draftSave, draft, {
+                        surface: 'agent', authority: 'account_automation', serverId: lifetime.scope.serverId,
+                    })).resolves.toMatchObject({ ok: false, errorCode: 'workflow_review_test_trial_required',
+                        error: 'Try the test first, or ask the person to save it anyway.' });
+                });
+                expect(confirm).not.toHaveBeenCalled();
+                expect(definitionWrites()).toEqual([]);
+            }
+            await screen.pressByTestIdAsync(save);
+            await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledWith(
+                'reviewTests.notTried', 'reviewTests.tryFirst', expect.objectContaining({ confirmText: 'reviewTests.saveAnyway' })));
+            expect(writes).toEqual([]);
+            expect(definitionWrites()).toEqual([]);
+            if (place === 'account') {
+                const { WORKFLOW_DEVICE_DRAFT_PREFIX } = await import('./useWorkflowDeviceDraft');
+                const storage = getPersistenceStorage();
+                localDraftKey = storage.getAllKeys().find(name => name.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX) && name.includes(definitionDraftSeedId));
+                if (!localDraftKey) throw new Error(screen.getTextContent());
+                expect(JSON.parse(storage.getString(localDraftKey)!)).toMatchObject({
+                    reviewTestCheckBlockIds: reviewTestTrial.failedCheckBlockIds,
+                });
+                await screen.unmount();
+                clearTempData();
+                screen = await openAddress(createAddress);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(save), screen.getTextContent()).not.toBeNull());
+                confirm.mockClear();
+                await screen.pressByTestIdAsync(save);
+                await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+                expect(definitionWrites()).toEqual([]);
+            }
+
+            confirm.mockResolvedValue(true);
+            await screen.pressByTestIdAsync(save);
+            if (place === 'repository') {
+                const reference = 'repo:.happier/workflows/untried.yaml';
+                await waitForHomeGovernance(() => expect(address().params.workflow).toBe(reference));
+                expect(files.get(reference)?.definition).toEqual(document.definition);
+            } else {
+                await waitForHomeGovernance(() => expect(definitionWrites(), screen.getTextContent()).toHaveLength(1));
+                const published = artifacts.list().filter(row => !priorArtifactIds.has(row.id));
+                expect(published).toHaveLength(1);
+                const { definition } = await getWorkflowDefinition({ definitionId: published[0]!.id, accountLifetime: lifetime });
+                expect(definition).toEqual(document.definition);
+            }
+
+            // A second device has the same URL and Account, but neither a handoff nor the first device's draft.
+            await screen.unmount();
+            clearTempData();
+            if (localDraftKey) getPersistenceStorage().delete(localDraftKey);
+            screen = await openAddress(createAddress);
+            const unavailable = place === 'account' ? 'workflow-editor-draft-unavailable' : 'workflow-detail-unavailable';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(unavailable), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId(save)).toBeNull();
+        } finally {
+            confirm.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it.each(['repository', 'account'] as const)('saves a Review test normally in the %s editor after proving it in the sheet', async place => {
+        const { ReviewTestSheetView } = await import('@/components/reviews/keepTest/ReviewTestSheet');
+        const { useReviewTestTrials } = await import('@/components/reviews/keepTest/useReviewTestTrials');
+        const { useReviewWorkflowCapture } = await import('@/components/workflows/authoring/useReviewWorkflowCapture');
+        const { createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { router } = await import('expo-router');
+        const { Modal } = await import('@/modal');
+        const files = new Map<string, WorkflowDocumentV1>();
+        const { writes, openAddress, checkout, lifetime } = await serveSuiteRepository(files);
+        const report = {
+            v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], recordings: [], notCovered: [],
+            scenarios: [{ scenarioId: 'ready', title: 'The page is ready' }],
+            steps: [{ scenarioId: 'ready', stepId: 'open', targetId: 'desktop', occurrence: 1, attempt: 1,
+                title: 'Open the page', verdict: 'passed', moments: [], actions: [{ requestId: 'open',
+                    actionId: 'browser.automation.navigate', status: 'succeeded', input: {
+                        v: 1, automationRequestId: 'open', browserSessionId: 'session', viewId: 'view', navigationGeneration: 1,
+                        requestedBy: 'agent', requesterRef: { kind: 'session', id: 'tester' }, actionKind: 'navigate',
+                        timeoutMs: 1000, payload: { url: 'https://workflow.example/app' },
+                    } }, { requestId: 'ready', actionId: 'browser.automation.check', status: 'succeeded', input: {
+                        v: 1, automationRequestId: 'ready', browserSessionId: 'session', viewId: 'view', navigationGeneration: 1,
+                        requestedBy: 'agent', requesterRef: { kind: 'session', id: 'tester' }, actionKind: 'check',
+                        timeoutMs: 1000, payload: { locator: 'text=Ready', expect: { kind: 'visible' } },
+                    } }],
+            }],
+        } as const satisfies import('@happier-dev/protocol/reviews/reviewTryItV1').ReviewTryItReportV1;
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+            id: request.runId, origin: { kind: 'direct' }, state: 'succeeded', revision: 1, workflowCustodyState: 'settled',
+        }) }));
+        home.answer(lifetime.scope.serverId, storageRoute, { select: raw => {
+            const { operation, runId } = raw as { operation: string; runId: string };
+            if (operation === 'invocations.list') return { body: { invocations: [], nextCursor: null, parentRevision: 1,
+                progressEnvelopesByInvocationId: {}, keyCensus: runKeyCensus(runId) } };
+            if (operation === 'run-key.census') return { body: runKeyCensus(runId) };
+            throw new Error(`Unexpected trial storage request: ${operation}`);
+        } });
+        const sheetOnly = async (): Promise<never> => { throw new Error('The sheet must hand off before saving'); };
+        const artifacts = home.artifacts(lifetime.scope.serverId);
+        const { accountId } = lifetime.scope;
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: 'review', sourceServerId: lifetime.scope.serverId, title: 'The page is ready', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId: 'review', title: 'The page is ready' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: ['qa'], runs: [], reviewerOutcomes: [{ reviewerId: 'qa', outcome: 'completed', tryIt: report }] }] }),
+            ownerAccountId: accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, accountId));
+        const priorArtifactIds = new Set(artifacts.list().map(row => row.id));
+        function MountedSheet() {
+            const capture = useReviewWorkflowCapture(lifetime.scope.serverId);
+            return <ReviewTestSheetView reviewId="review" roundOrdinal={1} onlyKey="ready"
+                testers={[{ rowId: 'qa', name: 'QA', agentId: 'claude', model: null, finishedAt: 1, report }]}
+                checkout={{ machineId: checkout.machineId, directory: checkout.rootPath }} lifetime={lifetime} onClose={() => {}}
+                client={{ capture, useTrials: useReviewTestTrials, allocate: sheetOnly, read: sheetOnly, save: sheetOnly, link: sheetOnly }} />;
+        }
+        const sheet = await renderScreen(<MountedSheet />, {});
+        const { resolveHref } = await import('expo-router/build/link/href');
+        let address: Parameters<typeof openAddress>[0];
+        try {
+            await waitForHomeGovernance(() => expect(sheet.findByTestId('review-test:try'), sheet.getTextContent()).not.toBeNull());
+            await sheet.pressByTestIdAsync('review-test:try');
+            await waitForHomeGovernance(() => expect(sheet.findByTestId('review-test:save'), sheet.getTextContent()).not.toBeNull());
+            expect(startRequests()).toHaveLength(1);
+            expect(writes).toEqual([]);
+            if (place === 'account') await sheet.pressByTestIdAsync('review-test:place:account');
+            vi.mocked(router.push).mockClear();
+            await sheet.pressByTestIdAsync('review-test:edit:ready');
+            expect(router.push).toHaveBeenCalledOnce();
+            const href = resolveHref(vi.mocked(router.push).mock.calls[0]![0]);
+            const url = new URL(href, 'https://workflow.example');
+            address = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+        } finally {
+            await sheet.unmount();
+        }
+        const editor = await openAddress(address);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        try {
+            const save = place === 'repository' ? 'workflow-repository-editor-save' : 'workflow-editor-save';
+            await waitForHomeGovernance(() => expect(editor.findByTestId(save), editor.getTextContent()).not.toBeNull());
+            await editor.pressByTestIdAsync(save);
+            await waitForHomeGovernance(() => {
+                expect(confirm, editor.getTextContent()).not.toHaveBeenCalled();
+                expect(place === 'repository' ? writes : definitionWrites(), editor.getTextContent()).toHaveLength(1);
+            });
+            const source = startRequests()[0]!.source;
+            if (source.kind !== 'inline') throw new Error('Expected the tried definition');
+            const { normalizeWorkflowIngress } = await import('@happier-dev/protocol/workflows/workflowValidationV1');
+            const normalized = normalizeWorkflowIngress(source.definition);
+            if (normalized.kind !== 'parsed') throw new Error('Expected a valid tried definition');
+            const expected = { ...normalized.definition, savedFrom: expect.objectContaining({ reviewId: 'review' }) };
+            if (place === 'repository') {
+                expect(writes[0]!.expectedHash).toBeNull();
+                expect(files.get(writes[0]!.workflow)?.definition).toEqual(expected);
+            } else {
+                expect(writes).toEqual([]);
+                const published = artifacts.list().filter(row => !priorArtifactIds.has(row.id));
+                expect(published).toHaveLength(1);
+                const { definition } = await getWorkflowDefinition({ definitionId: published[0]!.id, accountLifetime: lifetime });
+                expect(definition).toEqual(expected);
+            }
+        } finally {
+            confirm.mockRestore();
+            await editor.unmount();
         }
     });
 
@@ -3268,6 +3471,7 @@ describe('editor workflow composer', () => {
     });
 
     beforeEach(async () => {
+        routeBoundary.resetParams?.();
         routeBoundary.pathname = '/workflows/new';
         routeBoundary.params = {};
         routeBoundary.platform = 'ios';

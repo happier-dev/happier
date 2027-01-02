@@ -311,9 +311,16 @@ type WorkflowInvocationStructureParamsV1 = WorkflowInvocationBindingParamsV1 & R
   /** Admission may narrow ancestry lifetime; completed result sources are not ancestors. */
   isAncestryCurrent?: (row: WorkflowInvocationBindingRowV1) => boolean;
 }>;
+export function resolveWorkflowCalledPurposeV1(
+  caller: WorkflowDefinitionV1['purpose'], child: WorkflowDefinitionV1['purpose'],
+): WorkflowDefinitionV1['purpose'] {
+  return child ?? (caller ? 'test' : undefined);
+}
+
 type WorkflowInvocationStructureV1<TBlock extends WorkflowBlock> = Readonly<{
   leaf: TBlock;
   definition: WorkflowDefinitionV1;
+  effectivePurpose: WorkflowDefinitionV1['purpose'];
   sourceKey: string;
   frame: WorkflowScopeFrameV1;
   inheritedConversationOwnerRecordId: string;
@@ -409,6 +416,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
   if (!rootMembers) return undefined;
   let frame: WorkflowScopeFrameV1 = { ...rootMembers, scope: root.progress.invocationPath.scope };
   let definition = params.definition;
+  let effectivePurpose = definition.purpose;
   let sourceKey = '$root';
   let inheritedConversationOwnerRecordId = root.index.id;
   let rootConversationOwner = root;
@@ -454,7 +462,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
           : source.kind !== 'item' && frame.item ? { item: frame.item } : {}) };
       if (workflowBodyOwnsConversation(bodyOwner)) inheritedConversationOwnerRecordId = index.id;
       if (params.includeStructuralFrames && position === ancestry.length - 1) {
-        return { leaf: bodyOwner, definition, sourceKey, frame, inheritedConversationOwnerRecordId,
+        return { leaf: bodyOwner, definition, effectivePurpose, sourceKey, frame, inheritedConversationOwnerRecordId,
           rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs };
       }
       bodyOwner = undefined;
@@ -468,7 +476,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     if (!block || block.kind !== progress.blockKind || block.id !== progress.invocationPath.blockId) return undefined;
     if (position === ancestry.length - 1) return params.includeStructuralFrames
       || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
-      ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId,
+      ? { leaf: block, definition, effectivePurpose, sourceKey, frame, inheritedConversationOwnerRecordId,
           rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs } : undefined;
     const next = ancestry[position + 1]!;
     const handler = 'onFailure' in block ? block.onFailure?.steps : undefined;
@@ -507,6 +515,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
       const child = params.frozenChildren?.[block.workflowRef];
       if (!child) return undefined;
       definition = child;
+      effectivePurpose = resolveWorkflowCalledPurposeV1(effectivePurpose, child.purpose);
       sourceKey = block.workflowRef;
       inputs = progress.container?.kind === 'body' ? progress.container.frameInputs ?? {} : {};
       // A called definition has its own lexical root and conversation owner.

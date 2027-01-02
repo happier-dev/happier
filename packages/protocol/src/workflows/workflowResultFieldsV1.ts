@@ -1,6 +1,40 @@
+import { BrowserCheckOutcomeV1Schema, type BrowserCheckOutcomeV1 } from '../browser/automation/v1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { WORKFLOW_BROWSER_CHECK_NOT_MET } from './workflowOperationErrorCodeV1.js';
 import { isJsonObject, type JsonValue } from '../json/strictJsonValue.js';
 import type { PluginJsonSchemaV2, PluginJsonValueV2 } from '../plugins/contributions/jsonSchema.js';
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type WorkflowResultContract, type WorkflowStep } from './workflowV1.js';
+
+const workflowTestCheckObservationV1Schema = lazyZodSchema(() => z.strictObject({
+  check: z.pick(BrowserCheckOutcomeV1Schema, { met: true, expected: true, observed: true }),
+}));
+
+export function workflowTestCheckResultContractV1(): WorkflowStep['result'] {
+  const observation = z.extend(workflowTestCheckObservationV1Schema, { check: z.extend(workflowTestCheckObservationV1Schema.shape.check, {
+    expected: z.string().check(z.regex(/\S/)), observed: z.string().check(z.regex(/\S/)),
+  }) });
+  const { $schema: _schema, ...shape } = z.toJSONSchema(observation, { target: 'draft-07' });
+  return { kind: 'json', schema: PluginJsonSchemaV2Schema.parse({ ...shape, title: 'Happier browser check observation v1' }) };
+}
+
+/** Read a stored observation by its value, regardless of how its schema was authored. */
+export function readWorkflowTestStepCheckV1(step: WorkflowStep, stored: JsonValue): BrowserCheckOutcomeV1 | undefined {
+  if (step.result.kind !== 'json') return undefined;
+  return workflowTestCheckObservationV1Schema.safeParse(readWorkflowStepResult(step, stored).value).data?.check;
+}
+
+export function readWorkflowTestCheckFailureV1(purpose: 'test' | 'suite' | undefined, check?: Pick<BrowserCheckOutcomeV1, 'met'>) {
+  return purpose === 'test' && check?.met === false ? WORKFLOW_BROWSER_CHECK_NOT_MET : undefined;
+}
+
+export function readWorkflowTestStepCheckFailureV1(purpose: 'test' | 'suite' | undefined, step: WorkflowStep, stored: JsonValue) {
+  if (purpose !== 'test') return undefined;
+  const check = readWorkflowTestStepCheckV1(step, stored);
+  const code = readWorkflowTestCheckFailureV1(purpose, check);
+  return code && check ? { code, message: check.observed } : undefined;
+}
 
 /**
  * The finite named-field projection of a result contract (04 §6.1).

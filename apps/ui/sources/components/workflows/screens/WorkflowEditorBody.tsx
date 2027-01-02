@@ -152,6 +152,8 @@ import {
 } from '../editor/WorkflowSaveStatus';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
+import { useObservedReviewTestTrial } from '@/components/reviews/keepTest/useReviewTestTrials';
+import type { ReviewTestEditorTrial } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -536,6 +538,8 @@ export type WorkflowEditorBodyProps = Readonly<{
     testRunPending?: boolean;
     /** This editor's latest test run, whose step outputs the Step I/O overlay shows when no Run is debugged. */
     testRunId?: string | null;
+    reviewTestTrial?: ReviewTestEditorTrial;
+    onReviewTestProven?: (definition: WorkflowDefinitionV1) => void;
     testRunDefinition?: WorkflowDefinitionV1 | null;
     testStepSource?: WorkflowTestStepSource | undefined;
     /** The Step I/O overlay's Test step: the host's one test-run start, with this device's pins as mock outputs. */
@@ -1865,6 +1869,20 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     React.useEffect(() => {
         if (pickedRunGone) setPickedRun(null);
     }, [pickedRunGone]);
+    const reviewTry = React.useMemo(() => {
+        if (!props.reviewTestTrial || !props.testRunId || !props.testRunDefinition || props.testStepSource !== undefined) return null;
+        const ids = props.reviewTestTrial.failedCheckBlockIds;
+        return { id: props.testRunId, title: '', definition: props.testRunDefinition,
+            decidedBy: new Set(ids), stepOf: new Map(ids.map(id => [id, id])) };
+    }, [props.reviewTestTrial, props.testRunDefinition, props.testRunId, props.testStepSource]);
+    const observedReviewTrial = useObservedReviewTestTrial({ tried: testRunSelected ? reviewTry : null,
+        run: inspectedRun.run, history: inspectedRun.history, lifetime: inspectedRun.lifetime });
+    const onReviewTestProven = props.onReviewTestProven;
+    React.useEffect(() => {
+        if (reviewTry && (observedReviewTrial?.outcome === 'passed' || observedReviewTrial?.outcome === 'failed' && observedReviewTrial.reachedCheck)) {
+            onReviewTestProven?.(reviewTry.definition);
+        }
+    }, [observedReviewTrial, onReviewTestProven, reviewTry]);
     const [runBarHeight, setRunBarHeight] = React.useState(0);
     const shownRun = explicitRunId !== null && explicitRunId === stepIoRunId ? inspectedRun.run : undefined;
     const unreachedLabel = shownRun === undefined || !isTerminalWorkflowRunState(shownRun.state) ? undefined

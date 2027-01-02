@@ -65,7 +65,7 @@ import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/wor
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema, ReviewBoundVerificationScopeV1Schema, type ReviewBoundVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { isRetainedWorkflowSessionReviewFailure, readWorkflowSessionReviewFailure, readWorkflowSessionReviewStep } from './reviewSessionStep';
-import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { resolveWorkflowCalledPurposeV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
@@ -77,7 +77,7 @@ import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { readSessionWorkSuggestionRecipeV1, workSuggestionSourceReadV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowRunSequenceCursorV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { readWorkflowStepResult, readWorkflowTestStepCheckFailureV1, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
@@ -123,6 +123,7 @@ import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { isWorkflowCodeFailureSettledV1, readWorkflowInvocationActionApprovalV1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { WORKFLOW_BROWSER_CHECK_NOT_MET } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createWorkflowCodeStepCommandInputV1, getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, readEmptyOptionalWorkflowCommandInputV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -1516,6 +1517,7 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       // A scheduled database refusal proves the provider was never invoked.
       if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large'
         || isPreparedBrowserFailure(code)
+        || code === WORKFLOW_BROWSER_CHECK_NOT_MET
         || (record.blockKind === 'action' && code === 'code_step_timeout')) {
         return new WorkflowLeafFailure('failed', code, true, undefined, record.reasonMessage);
       }
@@ -7069,7 +7071,7 @@ async function executeWorkflowBlock(
   // derives the same concrete definition from those persisted inputs.
   const child = freezeWorkflowLoopLimitsV1(authoredChild, childInputs);
   if (!child) throw new WorkflowInputResolutionError('invalid_input');
-  const childPurpose = child.purpose ?? (context.definition.purpose ? 'test' : undefined);
+  const childPurpose = resolveWorkflowCalledPurposeV1(context.definition.purpose, child.purpose);
   const ownBrowser = workflowCallOwnsBrowser(context.definition.purpose, child.purpose);
   const childScope = [...scope, { kind: 'workflow' as const, blockId: leaf.id }];
   await ensureAndCommitContainer(leaf, scope, context, parentKey, memberOrdinal, async (key) => {
@@ -8012,6 +8014,16 @@ async function executeStepBlockOnTarget(
           );
         }
         throw error;
+      }
+      const checkFailure = readWorkflowTestStepCheckFailureV1(context.definition.purpose, step, result);
+      if (checkFailure) {
+        const failed = await context.deps.store.commitFact({
+          key, lifecycle: 'failed', reason: checkFailure.code, reasonMessage: checkFailure.message, result,
+          ...(execution.usage ? { usage: execution.usage } : {}),
+          ...(execution.replyOutcome ? { replyOutcome: execution.replyOutcome } : {}),
+        });
+        nativeTerminalCommitted = true;
+        throw persistedFailure(failed, context.automationCause)!;
       }
       let reportOutcome: WorkflowProgressEnvelopeV1['reportOutcome'];
       const settleStepResult = context.deps.settleStepResult;

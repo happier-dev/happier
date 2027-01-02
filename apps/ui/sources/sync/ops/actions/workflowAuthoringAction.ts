@@ -67,8 +67,14 @@ type WorkflowAuthoringActionRequest = BindingRequest & Readonly<{
 
 export async function invokeWorkflowAuthoringAction(request: WorkflowAuthoringActionRequest): Promise<WorkflowDraftGetResultV1 | ActionApprovalRequestCreatedResult> {
     const result = await executeMountedWorkflowAuthoringAction(request);
-    if (request.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftEdit && 'status' in result && result.status === 'refused') {
-        throw createActionExecuteFailureError({ ok: false, errorCode: result.reason, error: result.reason, details: result });
+    if ('status' in result && result.status === 'refused') {
+        if (request.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftSave && result.reason === 'workflow_review_test_trial_required') {
+            throw createActionExecuteFailureError({ ok: false, errorCode: result.reason,
+                error: 'Try the test first, or ask the person to save it anyway.', details: result });
+        }
+        if (request.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftEdit) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: result.reason, error: result.reason, details: result });
+        }
     }
     return result;
 }

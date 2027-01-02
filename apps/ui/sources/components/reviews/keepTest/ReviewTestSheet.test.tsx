@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -158,7 +160,8 @@ const captureAnswer = (input: Record<string, unknown>, report = REPORT) => {
 };
 
 /** Where a Run stands: every step done, still on the way at a step, or stopped at one. */
-type Stand = Readonly<{ state: 'succeeded' | 'running' | 'failed' | 'cancelled'; /** The step at which it stands asks the person. */ waits?: true; at?: string; code?: string; check?: Readonly<{ expected: string; observed: string }> }>;
+type Stand = Readonly<{ state: 'succeeded' | 'running' | 'failed' | 'cancelled'; /** The step at which it stands asks the person. */ waits?: true; at?: string; code?: string; checkAt?: string; check?: Readonly<{ expected: string; observed: string }>;
+  stored?: Readonly<{ records: ReadonlyArray<{ index: ReturnType<typeof createWorkflowInvocationIndexFixture>; progress: unknown }>; revision: number }> }>;
 const runs = new Map<string, { definition: WorkflowDefinitionV1; title: string; stand: Stand; revision: number }>();
 /** What the next Runs come to, by the title of their test; a test without an entry passes. */
 let stands: Record<string, Stand> = {};
@@ -169,16 +172,20 @@ const summary = (id: string) => {
 };
 function invocationsOf(runId: string) {
   const { definition, stand } = runs.get(runId)!;
+  if (stand.stored !== undefined) return stand.stored.records;
   const rows: { index: ReturnType<typeof createWorkflowInvocationIndexFixture>; progress: unknown }[] = [];
   const add = (id: string, parent: string | null, blockId: string, blockKind: string, lifecycle: 'completed' | 'running' | 'failed' | 'waiting_for_approval', block?: WorkflowBlock) => {
     const failed = lifecycle === 'failed' && block !== undefined;
+    const observed = stand.check && (failed || stand.state === 'succeeded' && (block?.id === stand.checkAt || block?.name === stand.checkAt));
+    const check = observed && stand.check ? { met: !failed, ...stand.check } : undefined;
     rows.push({ index: createWorkflowInvocationIndexFixture({ id, runId, parentRecordId: parent, sequence: String(rows.length), memberOrdinal: String(rows.filter(row => row.index.parentRecordId === parent).length), lifecycle,
       createdAt: '2026-12-29T10:00:00.000Z', updatedAt: '2026-12-29T10:00:01.500Z' }),
     progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: { blockId, scope: [] }, blockKind, attempt: '0', logicalInvocationRecordId: id,
       timing: { startedAt: '2026-12-29T10:00:00.000Z' }, ...(failed && stand.code ? { reason: { code: stand.code, message: stand.code } } : {}),
-      ...(failed && stand.check && block.kind === 'action' ? { result: { check: { met: false, ...stand.check } }, execution: { kind: 'action', localInputId: 'l', actionRequestId: 'r', actionId: block.actionId,
+      ...(check ? { result: { check } } : {}),
+      ...(check && block?.kind === 'action' ? { execution: { kind: 'action', localInputId: 'l', actionRequestId: 'r', actionId: block.actionId,
         input: { v: 1, automationRequestId: 'a', browserSessionId: 'run', viewId: 'run', navigationGeneration: 1, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'run' },
-          actionKind: 'check', timeoutMs: 1000, payload: { locator: 'text=6 transactions', expect: { kind: 'text', match: 'contains', value: stand.check.expected } } } } } : {}) }) });
+          actionKind: 'check', timeoutMs: 1000, payload: { locator: 'text=6 transactions', expect: { kind: 'text', match: 'contains', value: check.expected } } } } } : {}) }) });
   };
   add(`${runId}-root`, null, '$root', 'root', stand.state === 'succeeded' ? 'completed' : stand.state === 'running' ? 'running' : 'failed');
   let over = false;
@@ -203,7 +210,9 @@ function home(actionId: string, input: Record<string, unknown>, report = REPORT)
     case 'workflow.run.start': {
       const { definition } = input.source as { definition: WorkflowDefinitionV1 };
       const { title } = input.metadata as { title: string };
-      runs.set(runId, { definition, title, stand: stands[title] ?? { state: 'succeeded' }, revision: 1 });
+      const stand = stands[title] ?? { state: 'succeeded' };
+      if (stand.stored) expect(runId).toBe(stand.stored.records[0]?.index.runId);
+      runs.set(runId, { definition, title, stand, revision: stand.stored?.revision ?? 1 });
       return { ok: true, result: { run: summary(runId), admission: 'created' } };
     }
     case 'workflow.run.invocations.list': {
@@ -616,12 +625,17 @@ it('opens the editor with the test and the file chosen for it, or with an ordina
   const { params } = actions.pushed.at(-1) as { params: Record<string, string> };
   expect(params).toMatchObject({ purpose: 'test', projectSourceId: 'ledger-project' });
   expect(readRepositoryWorkflowEditorContext(params.repositoryEditorContextId!, lifetime.scope)?.newTest).toMatchObject({
-    path: '.happier/workflows/renaming-again.yaml', document: { title: 'My renaming test', definition: { purpose: 'test' } } });
+    path: '.happier/workflows/renaming-again.yaml', document: { title: 'My renaming test', definition: { purpose: 'test' } },
+    reviewTestTrial: { failedCheckBlockIds: [], provenDefinition: null } });
   await screen.unmount();
 
   const { screen: atHome } = await open([TESTER], null, 'rename');
   await atHome.pressByTestIdAsync('review-test:edit:rename');
   expect(actions.pushed.at(-1)).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new' } });
+  const accountRoute = actions.pushed.at(-1) as { params: Record<string, string> };
+  const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+  expect(readWorkflowDefinitionDraftSeed(accountRoute.params.definitionDraftSeedId!, lifetime.scope)?.reviewTestTrial)
+    .toEqual({ failedCheckBlockIds: [], provenDefinition: null });
   await atHome.unmount();
 });
 
@@ -1186,22 +1200,76 @@ const saidAnswer = (actionId: string, input: Record<string, unknown>) => {
     { stepId: 'save-2', occurrence: 1, name: 'Press Save filter', reason: 'needs_check', expected: 'The filter is listed' }, { name: draft.name, reason: 'needs_check' }] })) } };
 };
 
-it('asks who checks a failure that nothing recorded proves, and gives it to an Agent', async () => {
+// The computer test can pass the actual opened storage rows to the same mounted sheet.
+// The Home response supplies these rows as they were stored, including the Run identity.
+const storedAgentRows = async (kind: 'execution failure' | 'negative' | 'positive') => {
+  const directory = process.env.HAPPIER_REVIEW_TEST_RECORDS;
+  if (!directory) return undefined;
+  return JSON.parse(await readFile(join(directory, kind + '.json'), 'utf8')) as NonNullable<Stand['stored']>;
+};
+
+async function tryStoredAgentRows(screen: Screen, stored: Stand['stored']) {
+  if (!stored) return tryThem(screen);
+  const runId = stored.records[0]!.index.runId;
+  const allocateRunId = vi.spyOn(await import('@/platform/randomUUID'), 'randomUUID').mockReturnValueOnce(runId);
+  try {
+    await tryThem(screen);
+    expect(starts()[0]?.runId).toBe(runId);
+    expect(actions.calls.some(call => call.actionId === 'workflow.run.invocations.list' && call.input.runId === runId)).toBe(true);
+  } finally { allocateRunId.mockRestore(); }
+}
+
+it('leaves a failed Agent invocation without a check observation untried', async () => {
+  actions.answer = saidAnswer;
+  const { screen } = await open([{ ...TESTER, report: SAID }], CHECKOUT, 'save');
+  await screen.pressByTestIdAsync('review-test:decide-check:save-2:agent');
+  const stored = await storedAgentRows('execution failure');
+  stands['Saving a filter'] = { state: 'failed', at: 'check_2', code: 'workflow_failed', stored };
+  try {
+    await tryStoredAgentRows(screen, stored);
+    expect(screen.findHostByTestId('review-test:save')).toBeNull();
+    expect(screen.findHostByTestId('review-test:not-tried:save')).not.toBeNull();
+    await screen.pressByTestIdAsync('review-test:save-anyway');
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.definition).toEqual({
+      ...(starts()[0]!.source as { definition: WorkflowDefinitionV1 }).definition,
+      savedFrom: expect.objectContaining({ reviewId: 'review' }),
+    });
+    expect(writes()[0]!.definition).not.toHaveProperty('reviewTrial');
+  } finally { await screen.unmount(); }
+});
+
+it.each([false, true])('saves an Agent check after observing whether the Review expectation holds (met: %s)', async met => {
   actions.answer = saidAnswer;
   const { screen } = await open([{ ...TESTER, report: SAID }], CHECKOUT, 'save');
   expect(screen.getTextContent()).toContain(t('reviewTests.needsDecision', { count: 1 }));
   expect(screen.getTextContent()).toContain(t('reviewTests.whyCheck'));
   await screen.pressByTestIdAsync('review-test:decide-check:save-2:agent');
   expect(screen.getTextContent()).toContain(t('reviewTests.agentChecks'));
-  stands['Saving a filter'] = { state: 'failed', at: 'check_2' };
-  await tryThem(screen);
-  expect(screen.getTextContent()).toContain(t('reviewTests.failsLikeReview', { step: 2 }));
+  const check = { expected: 'The filter is listed', observed: met ? 'Saved filter' : 'No filters' };
+  const stored = await storedAgentRows(met ? 'positive' : 'negative');
+  stands['Saving a filter'] = met ? { state: 'succeeded', checkAt: 'check_2', check, stored }
+    : { state: 'failed', at: 'check_2', code: 'browser_check_not_met', check, stored };
+  await tryStoredAgentRows(screen, stored);
+  expect(screen.getTextContent()).toContain(met ? 'Both steps worked' : t('reviewTests.failsLikeReview', { step: 2 }));
+  if (!met) expect(screen.getTextContent()).toContain(check.observed);
   await screen.pressByTestIdAsync('review-test:save');
   await vi.waitFor(() => expect(writes()).toHaveLength(1));
   const definition = writes()[0]!.definition as WorkflowDefinitionV1;
   expect(definition.blocks.map(block => block.id)).toEqual(['open_app', 'step_1', 'step_2', 'check_2']);
   expect(definition.blocks.at(-1)).toMatchObject({ kind: 'step', document: { text: expect.stringContaining('The filter is listed') } });
   await screen.unmount();
+});
+
+it('saves after the recorded Browser check observes the expected result', async () => {
+  stands['Renaming keeps the filter’s results'] = { state: 'succeeded', checkAt: 'See the results', check: { expected: '6 transactions', observed: '6 transactions' } };
+  const { screen } = await open([TESTER], CHECKOUT, 'rename');
+  try {
+    await tryThem(screen);
+    await screen.pressByTestIdAsync('review-test:save');
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.definition).not.toHaveProperty('reviewTrial');
+  } finally { await screen.unmount(); }
 });
 
 it('doesn’t promise that the test fails when nobody checks what went wrong', async () => {

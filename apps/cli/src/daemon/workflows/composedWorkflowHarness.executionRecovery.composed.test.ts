@@ -1,4 +1,4 @@
-import { storageLosingFirstSettlement, fanOutDefinition } from './composedWorkflowHarnessCases.composed.testkit';
+import { storageLosingFirstSettlement, fanOutDefinition, makeCheckWorkflowCallChain, negativeCheckRestartCases } from './composedWorkflowHarnessCases.composed.testkit';
 import { accountId, agentTarget, authorization, configureNativeWorkflowAgent, createDirectRunKeyFixture, currentness, freshSessionRecords, installedNativeWorkflowFixture, leafLabel, machineId, openRowProgress, projectDirectory, readSessionReadiness, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionId, sessionInputBoundary, step, unexpectedWorkflowDefinitions, workflowDaemonProcess, writeSessionReadiness } from './composedWorkflowHarness.composed.testkit';
 import { type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRevisionSubmissionV1Schema, type WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -530,7 +530,24 @@ it('keeps runtime backtest operands out of plaintext invocation history and agen
 });
 
 describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery parity (%s)', (mode) => {
-  it.each<Readonly<{ name: string; contract: WorkflowStep['result']; observed: Extract<WaitForSessionInputReplyResult, { ok: true }>['result']; valid: boolean }>>([
+  type Case = Readonly<{
+    name: string;
+    contract: WorkflowStep['result'];
+    observed: Extract<WaitForSessionInputReplyResult, { ok: true }>['result'];
+    valid: boolean;
+    negativeCheck?: boolean;
+    callers?: readonly WorkflowDefinitionV1['purpose'][];
+    pauseForReview?: boolean;
+  }>;
+  const negativeAgentReply: Case['observed'] = {
+    kind: 'final_text', text: '{"check":{"met":false,"expected":"The filter is listed","observed":"No filters"}}',
+  };
+  const negativeAgentContract = (title?: string): WorkflowStep['result'] => ({
+    kind: 'json', schema: { ...(title ? { title } : {}), type: 'object', additionalProperties: false,
+      required: ['check'], properties: { check: { type: 'object', additionalProperties: false, required: ['met', 'expected', 'observed'],
+        properties: { met: { type: 'boolean' }, expected: { type: 'string' }, observed: { type: 'string' } } } } },
+  });
+  it.each<Case>([
     { name: 'explicit pass without text', contract: { kind: 'text' }, valid: true,
       observed: { kind: 'fulfilled', outcome: { kind: 'pass' } } },
     { name: 'missing text needs attention', contract: { kind: 'text' }, valid: false,
@@ -541,6 +558,15 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
       observed: { kind: 'final_text', text: '  answer\n', usage: { inputTokens: 8 } } },
     { name: 'strict JSON', contract: { kind: 'json', schema: { type: 'object', required: ['answer'] } }, valid: true,
       observed: { kind: 'final_text', text: '{"answer":42}', usage: { inputTokens: 8 } } },
+    ...[undefined, 'A copied check'].map((title): Case => ({
+      name: `negative Agent check (${title ? 'renamed schema' : 'untitled schema'})`, negativeCheck: true, valid: false,
+      contract: negativeAgentContract(title), observed: negativeAgentReply,
+    })),
+    ...negativeCheckRestartCases.map((fixture): Case => ({
+      name: `negative Agent check (${fixture.path})`, negativeCheck: fixture.fails, valid: !fixture.fails,
+      callers: fixture.callers, ...('pauseForReview' in fixture ? { pauseForReview: fixture.pauseForReview } : {}),
+      contract: negativeAgentContract(), observed: negativeAgentReply,
+    })),
     { name: 'invalid JSON', contract: { kind: 'json', schema: {} }, valid: false,
       observed: { kind: 'final_text', text: 'not JSON', usage: { inputTokens: 8 } } },
     { name: 'missing required decision', contract: { kind: 'decision', decisions: ['continue', 'stop'] }, valid: false,
@@ -552,26 +578,34 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
         v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 100,
         usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
       } } } as const)),
-  ])('$name commits the same exact fact before the successor can run', async ({ contract, observed, valid }) => {
+  ])('$name commits the same exact fact before the successor can run', async ({ contract, observed, valid, negativeCheck, callers = [], pauseForReview }) => {
     const runId = '89898989-8989-4989-8989-898989898989';
     const directory = await projectDirectory();
     const { encryption, prepare } = await createDirectRunKeyFixture(mode);
     const { runCrypto, keyCensus } = await prepare(runId, 3);
     const definition: WorkflowDefinitionV1 = {
-      version: 1, inputs: [], defaults: retainedConversationDefaults(),
-      blocks: [step('first', { result: contract }), step('successor', {
+      version: 1, ...(negativeCheck && callers.length === 0 ? { purpose: 'test' as const } : {}), inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [step('first', { result: contract, ...(pauseForReview ? { pauseForReview } : {}) }), step('successor', {
         input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }],
       })],
     };
-    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto });
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, runCrypto, ...makeCheckWorkflowCallChain(definition, callers) });
     const makeKit = () => createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
     const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope };
+    const state = negativeCheck ? 'failed' : valid ? 'succeeded' : 'interrupted';
     const ordinary = makeKit();
     const ordinaryBoundary = sessionInputBoundary({ first: observed });
     await expect(workflowDaemonProcess({ storage: ordinary, sessionInput: ordinaryBoundary, directory, encryption })(claim))
-      .resolves.toMatchObject({ state: valid ? 'succeeded' : 'interrupted' });
+      .resolves.toMatchObject({ state });
     const ordinaryIndex = rowFor(ordinary, 'first', runCrypto)!;
     const ordinaryFact = openRowProgress(ordinary, ordinaryIndex, runCrypto);
+    if (negativeCheck) {
+      expect(ordinaryIndex.lifecycle).toBe('failed');
+      expect(ordinaryFact).toMatchObject({
+        result: { check: { met: false, expected: 'The filter is listed', observed: 'No filters' } },
+        reason: { code: 'browser_check_not_met', message: 'No filters' },
+      });
+    }
     expect(ordinaryFact.replyOutcome).toEqual(observed.kind === 'fulfilled' ? observed.outcome : undefined);
     if (observed.kind === 'failed' && 'runtimeIssueV1' in observed) {
       expect(ordinaryIndex.lifecycle).toBe('needs_attention');
@@ -613,6 +647,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
     expect(recoveredIndex.id).toBe(pendingIndex.id);
     expect(recoveredIndex.lifecycle).toBe(ordinaryIndex.lifecycle);
     expect(recoveredFact.execution).toEqual(pendingFact.execution);
+    expect(recoveredFact.review).toBeUndefined();
     expect({ result: recoveredFact.result, usage: recoveredFact.usage, reason: recoveredFact.reason, replyOutcome: recoveredFact.replyOutcome })
       .toEqual({ result: ordinaryFact.result, usage: ordinaryFact.usage, reason: ordinaryFact.reason, replyOutcome: ordinaryFact.replyOutcome });
     expect(rowFor(restarted, 'successor', runCrypto)).toBeUndefined();
@@ -620,7 +655,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
     const replacementBoundary = sessionInputBoundary({ first: observed });
     await expect(workflowDaemonProcess({ storage: restarted, sessionInput: replacementBoundary, directory, encryption })({
       ...claim, expectedRevision: restarted.run().revision,
-    })).resolves.toMatchObject({ state: valid ? 'succeeded' : 'interrupted' });
+    })).resolves.toMatchObject({ state });
     expect(replacementBoundary.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
       .toEqual(valid ? ['successor'] : []);
     expect(Boolean(rowFor(restarted, 'successor', runCrypto))).toBe(valid);

@@ -2,8 +2,9 @@ import * as React from 'react';
 import { SharedSavedSecretReferenceSelectionV1Schema, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowRunStateV1';
-import { isWorkflowNotSetUpCodeV1 } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { isWorkflowNotSetUpCodeV1, WORKFLOW_BROWSER_CHECK_NOT_MET } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
+import { readWorkflowTestStepCheckV1 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
@@ -13,7 +14,7 @@ import { describeWorkflowInvocationLifecycle, describeWorkflowRunState, workflow
 import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
 import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
-import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { useWorkflowRunInvocationHistory, type WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -76,7 +77,7 @@ export type ReviewTestTrials = Readonly<{
 
 /** Every block of the test that does something, in the order it runs, with those that open the app first. */
 function readBlockIds(definition: WorkflowDefinitionV1): readonly string[] {
-  return definition.blocks.flatMap(block => block.kind === 'group' ? block.body.map(({ id }) => id) : [block.id]);
+  return walkWorkflowBlocks(definition.blocks).filter(block => block.kind === 'step' || block.kind === 'action').map(({ id }) => id);
 }
 
 const WAITS: ReadonlySet<WorkflowRunStateV1> = new Set(['waiting_for_review', 'paused']);
@@ -115,17 +116,22 @@ export function projectReviewTestTrial(params: Readonly<{
   const progress = stopped?.fact.opened?.index.contentRevision === stopped?.fact.contentRevision ? stopped?.fact.opened?.progress : undefined;
   const failedStep = stopped ? tried.stepOf.get(stopped.blockId) ?? null : null;
   const code = progress?.reason?.code;
-  const outcome = !ended || !params.settled ? null : run.state === 'succeeded' ? 'passed'
-    : failedStep !== null && run.state === 'failed' && !isWorkflowNotSetUpCodeV1(run.errorCode ?? code) ? 'failed' : 'unfinished';
-  const waiting = ended ? undefined : facts.find(({ fact }) => workflowLifecycleAwaitsDecision(fact.lifecycle)) ?? facts.find(({ fact }) => fact.id === run.heldStep?.invocationId);
   const reading = progress ? readWorkflowActionStep({ execution: progress.execution, result: progress.result }) : null;
+  const block = stopped && walkWorkflowBlocks(tried.definition.blocks).find(block => block.id === stopped.blockId);
+  const check = code === WORKFLOW_BROWSER_CHECK_NOT_MET && block && tried.decidedBy.has(block.id)
+    ? block.kind === 'step' && progress?.result !== undefined ? readWorkflowTestStepCheckV1(block, progress.result) : reading?.check
+    : undefined;
+  const reachedCheck = check?.met === false;
+  const outcome = !ended || !params.settled ? null : run.state === 'succeeded' ? 'passed'
+    : failedStep !== null && run.state === 'failed' && !isWorkflowNotSetUpCodeV1(run.errorCode ?? code)
+      && (block?.kind === 'action' || reachedCheck) ? 'failed' : 'unfinished';
+  const waiting = ended ? undefined : facts.find(({ fact }) => workflowLifecycleAwaitsDecision(fact.lifecycle)) ?? facts.find(({ fact }) => fact.id === run.heldStep?.invocationId);
   return {
-    runId: run.id, outcome, steps, failedStep,
-    reachedCheck: stopped !== undefined && tried.decidedBy.has(stopped.blockId)
-      && (reading?.check?.met === false || tried.definition.blocks.some(block => block.id === stopped.blockId && block.kind === 'step')),
-    seen: reading?.check?.met === false ? reading.check.observed : null,
-    reason: outcome === null || outcome === 'passed' ? null : params.unread ? resolveWorkflowProblemPresentation(params.unread).message : code ? describeKnownWorkflowRunFailure(code, progress?.reason?.message)?.message ?? null
-      : outcome === 'unfinished' ? resolveWorkflowRunProblemPresentation(run)?.message ?? null : null,
+    runId: run.id, outcome, steps, failedStep, reachedCheck,
+    seen: reachedCheck ? check.observed : null,
+    reason: outcome === null || outcome === 'passed' ? null : params.unread ? resolveWorkflowProblemPresentation(params.unread).message
+      : (code ? describeKnownWorkflowRunFailure(code, progress?.reason?.message)?.message : undefined)
+        ?? (outcome === 'unfinished' ? resolveWorkflowRunProblemPresentation(run)?.message : undefined) ?? null,
     notOpened: outcome === 'unfinished' && stopped !== undefined && failedStep === null,
     notOnPage: code === 'selector_not_found',
     waits: !waiting && (ended || !run.attentionRequired && !WAITS.has(run.state)) ? null : {
@@ -133,6 +139,25 @@ export function projectReviewTestTrial(params: Readonly<{
       stepKey: waiting ? tried.stepOf.get(waiting.blockId) ?? null : null },
     ms: facts.reduce((total, item) => total + item.ms, 0),
   };
+}
+
+/** Read the Run's stored observation through the already-inspected invocation history. */
+export function useObservedReviewTestTrial({ tried, run, history, lifetime }: Readonly<{
+  tried: ReviewTestTry | null;
+  run: WorkflowRunSummaryV1 | null | undefined;
+  history: WorkflowRunInvocationHistoryRead;
+  lifetime: ServerAccountScopeLifetime | null;
+}>): ReviewTestTrial | null {
+  const runId = tried && lifetime ? run?.id ?? null : null;
+  const key = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
+  const demand = React.useMemo(() => ({ workflowRunInvocationsByRunId: key ? [key] : [] }), [key]);
+  const invocations = useStorage(state => key === null ? undefined : state.workflowRunInvocationsByRunId[key], demand);
+  const stoppedBlock = React.useMemo(() => tried ? readBlockIds(tried.definition).find(id =>
+    selectWorkflowTestStep(invocations, tried.definition, id)?.lifecycle === 'failed') ?? null : null, [invocations, tried]);
+  const stopped = useWorkflowRunStepOutput({ runId: stoppedBlock === null ? null : runId, definition: tried?.definition ?? null, blockId: stoppedBlock ?? '', history, lifetime });
+  return React.useMemo(() => tried && run ? projectReviewTestTrial({ tried, run, invocations, unread: history.failure,
+    settled: history.failure !== null || (invocations?.history.parentRevision ?? -1) >= run.revision && stopped.state !== 'loading' }) : null,
+  [history.failure, invocations, run, stopped.state, tried]);
 }
 
 type Work = Readonly<{ tries: readonly ReviewTestTry[]; runId: string | null; savedSecrets?: ReviewTestTrial['savedSecrets'] }>;
@@ -185,9 +210,8 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   const tried = work?.tries[0] ?? null;
   const history = useWorkflowRunInvocationHistory(runId, lifetime);
   const key = runId === null ? null : workflowRunStoreKey(runId, lifetime.scope);
-  const demand = React.useMemo(() => ({ workflowRunsById: key ? [key] : [], workflowRunInvocationsByRunId: key ? [key] : [] }), [key]);
+  const demand = React.useMemo(() => ({ workflowRunsById: key ? [key] : [] }), [key]);
   const run = useStorage(state => key === null ? undefined : state.workflowRunsById[key]?.summary, demand);
-  const invocations = useStorage(state => key === null ? undefined : state.workflowRunInvocationsByRunId[key], demand);
   const needsRunRefresh = history.failure !== null && run != null && !trialRunEnded(run.state);
   React.useEffect(() => {
     if (runId === null || !needsRunRefresh || !lifetime.isCurrent()) return;
@@ -201,12 +225,7 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
     return () => { controller.abort(); retirement.dispose(); };
   }, [history.attempt, lifetime, needsRunRefresh, runId]);
 
-  const stoppedBlock = React.useMemo(() => tried ? readBlockIds(tried.definition).find(id =>
-    selectWorkflowTestStep(invocations, tried.definition, id)?.lifecycle === 'failed') ?? null : null, [invocations, tried]);
-  const stopped = useWorkflowRunStepOutput({ runId: stoppedBlock === null ? null : runId, definition: tried?.definition ?? null, blockId: stoppedBlock ?? '', history, lifetime });
-  const live = React.useMemo(() => tried && run ? projectReviewTestTrial({ tried, run, invocations, unread: history.failure,
-    settled: history.failure !== null || (invocations?.history.parentRevision ?? -1) >= run.revision && stopped.state !== 'loading' }) : null,
-  [history.failure, invocations, run, stopped.state, tried]);
+  const live = useObservedReviewTestTrial({ tried, run, history, lifetime });
   const cancelled = run?.state === 'cancelled';
   React.useEffect(() => {
     if (cancelled) { setWork(null); return; }

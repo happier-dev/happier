@@ -171,6 +171,7 @@ import { WorkflowDebugRunBar, type WorkflowDebugRerun } from '../editor/stepIo/W
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import type { PendingWorkflowDefinitionUpdate } from '../editor/saveWorkflowEditorDefinition';
+import { reviewTestFirstSave } from '../editor/reviewTestFirstSave';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
 import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate, type WorkflowEditorSavedRevision } from '../editor/saveWorkflowEditorDefinition';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -572,6 +573,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     const deviceDraft = useWorkflowDeviceDraft(accountLifetime,
         editableDefinitionId === null ? unsavedSourceKey : `saved:${editableDefinitionId}`);
+    const recoveredReviewTestCheckBlockIds = deviceDraft.recovered?.reviewTestCheckBlockIds;
+    const reviewTestTrial = React.useMemo(() => definitionDraftSeed?.reviewTestTrial
+        ?? (recoveredReviewTestCheckBlockIds === undefined ? undefined : {
+            failedCheckBlockIds: recoveredReviewTestCheckBlockIds, provenDefinition: null,
+        }), [definitionDraftSeed?.reviewTestTrial, recoveredReviewTestCheckBlockIds]);
     const deviceDraftBasisRef = React.useRef<Readonly<{ key: string | null; draft: WorkflowDeviceDraft }> | null>(null);
     const [handledRecoveryKey, setHandledRecoveryKey] = React.useState<string | null>(null);
     const [warnPrivateRecovery, setWarnPrivateRecovery] = React.useState(false);
@@ -701,6 +707,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         definition: WorkflowDefinitionV1;
         stepSource: WorkflowTestStepSource | undefined;
     }> | null>(null);
+    const reviewTestProof = React.useRef<WorkflowDefinitionV1 | null>(null);
+    const rememberReviewTestProof = React.useCallback((definition: WorkflowDefinitionV1) => { reviewTestProof.current = definition; }, []);
     /** Test run: the same reviewed start as Run now, with its results read here instead of on the Run page. */
     const [testDraft, setTestDraft] = React.useState(false);
     /** The Step I/O overlay's Test step under review: the draft runs from that occurrence, pins as mock outputs. */
@@ -947,6 +955,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setStoreCopyComparison(null);
         setTestDraft(false);
         setTestStep(null);
+        reviewTestProof.current = null;
         setTestRun(null);
         setDefinitionAccess(null);
         setSaveConflict(null);
@@ -1196,7 +1205,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             || snapshot.incompleteTriggers.pending.length > 0 || Object.keys(snapshot.incompleteTriggers.edits).length > 0;
         // Recovery follows unsaved intent. Returning to the accepted baseline
         // must retire the old revision before a later saved update can advance it.
-        if (computerRun?.pendingComputerRunId === undefined && createOwnerOverride === undefined && triggerRecoveryIssue === null && !definitionHasChanges(snapshot.draft)
+        if ((saved !== null || reviewTestTrial === undefined) && computerRun?.pendingComputerRunId === undefined && createOwnerOverride === undefined && triggerRecoveryIssue === null && !definitionHasChanges(snapshot.draft)
             && snapshot.description === savedDescriptionRef.current
             && pluginJsonValuesEqual(snapshot.projectTarget, savedProjectTargetRef.current)
             && snapshot.executionTarget === savedExecutionTargetRef.current
@@ -1209,6 +1218,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 ? triggers.set?.revision ?? null : basis?.triggerBaseRevision;
         const next = {
             baseRevision: acceptedRevision ?? (basis === undefined ? saved?.revision ?? null : basis.baseRevision),
+            ...(saved !== null || reviewTestTrial === undefined ? {} : { reviewTestCheckBlockIds: reviewTestTrial.failedCheckBlockIds }),
             ...(basis?.omittedActionInputs === undefined ? {} : { omittedActionInputs: basis.omittedActionInputs }),
             ...(basis?.omittedOtherPrivateValues === undefined ? {} : { omittedOtherPrivateValues: basis.omittedOtherPrivateValues }),
             ...(createOwnerOverride === undefined ? {} : { createOwnerTeamId: createOwnerOverride }),
@@ -1238,6 +1248,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const snapshot = snapshotRef.current;
         if (snapshot && importedDraft && snapshot.draft === importedDraft) persistSnapshot(snapshot);
     }, [importedDraft, persistSnapshot]);
+    React.useLayoutEffect(() => {
+        if (definitionDraftSeed?.reviewTestTrial && saved === null && deviceDraft.key !== null
+            && draftId !== null && snapshotRef.current && !recoveryPending) {
+            persistSnapshot(snapshotRef.current);
+        }
+    }, [definitionDraftSeed?.reviewTestTrial, deviceDraft.key, draftId, persistSnapshot, recoveryPending, saved]);
     // Each trigger a Save writes is this editor's own: a later one that fails leaves only the rest unsaved.
     React.useLayoutEffect(() => {
         if (triggers.acceptedRevision === undefined || snapshotRef.current === null) return;
@@ -1540,6 +1556,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             const submittedInputs = retained === null ? inputs : retained.input.inputs;
             const sourceInputs = submittedInputs ?? testStep?.sourceInputs;
             const lastResults = resolvedTestStep?.lastResults ?? testStep?.lastResults;
+            if (admittedTestStep === undefined) reviewTestProof.current = null;
             setTestRun({
                 runId: admitted.run.id,
                 definition: normalizedDefinition,
@@ -2004,6 +2021,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     }
                 }
                 const authoredDefinition = definitionChanged ? validation.normalizedDefinition : saved?.definition;
+                if (saved === null && reviewTestTrial && authoredDefinition) {
+                    const interactive = !caller || caller.surface === 'ui';
+                    const reviewed = await reviewTestFirstSave(authoredDefinition, reviewTestTrial, reviewTestProof.current, interactive);
+                    if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
+                    if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
+                    if (!reviewed) return { status: 'refused', reason: interactive ? 'cancelled' : 'workflow_review_test_trial_required' };
+                }
                 if (!copying && authoredDefinition && projectWorkflowTriggerRows(triggers.set, triggerDraft).some(row =>
                     row.enabled && row.trigger.kind === 'pluginEvent' && isSuccessfulDeploymentReceiptEventV1(row.trigger))
                     && walkWorkflowBlocks(authoredDefinition.blocks).some(block =>
@@ -2025,8 +2049,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     if (reviewTriggerDraft !== triggerDraft) triggers.setDraft(reviewTriggerDraft);
                     preparedDraft = reviewTriggerDraft;
                 }
-                if (definitionChanged && validation.normalizedDefinition !== undefined) {
-                    persisted = await saveWorkflowEditorDefinition({ draft, description, definition: validation.normalizedDefinition,
+                if (definitionChanged && authoredDefinition !== undefined) {
+                    persisted = await saveWorkflowEditorDefinition({ draft, description, definition: authoredDefinition,
                         ...(eventProjection.intendedTriggers === undefined ? {} : { intendedTriggers: eventProjection.intendedTriggers }),
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
                         pendingCreate: retainedCreate,
@@ -2243,7 +2267,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [acceptSavedRevision, accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceDefinitionId, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
+    }, [acceptSavedRevision, accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, reviewTestTrial, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceDefinitionId, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -3939,6 +3963,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 onRunNow={onPlanDraftChange ? undefined : handleRunNow}
                 onTestRun={onPlanDraftChange ? undefined : handleTestRun}
                 testRunId={testRun?.runId ?? null}
+                {...(saved === null && reviewTestTrial ? { reviewTestTrial,
+                    onReviewTestProven: rememberReviewTestProof } : {})}
                 testRunDefinition={testRun?.definition ?? null}
                 testStepSource={testRun?.stepSource}
                 onTestStep={onPlanDraftChange ? undefined : handleTestStep}

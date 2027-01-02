@@ -1,4 +1,4 @@
-import './composedWorkflowHarnessCases.composed.testkit';
+import { makeCheckWorkflowCallChain, negativeCheckRestartCases } from './composedWorkflowHarnessCases.composed.testkit';
 import { readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { accountId, agentTarget, createDirectRunKeyFixture, currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionId, sessionInputBoundary, sessionReadiness, step, unexpectedWorkflowDefinitions, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
@@ -27,6 +27,8 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { getActionSpec, ActionIdSchema, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './daemonRuntime';
@@ -35,6 +37,8 @@ import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOpti
 import { createWorkflowActionExecutor } from '@/session/actions/workflowActionExecutor';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
+import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
+import { createWorkflowRunRecoveryReader } from './recovery';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 
@@ -709,10 +713,23 @@ it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standal
 );
 
 it.each([
-  ['test', false, 'failed'],
-  ['test', true, 'succeeded'],
-  [undefined, false, 'succeeded'],
-] as const)('settles a browser check with purpose %s and expectation met %s', async (purpose, met, state) => {
+  { path: 'top-level test live', purpose: 'test', met: false, fails: true, recovery: false },
+  { path: 'top-level test live (met)', purpose: 'test', met: true, fails: false, recovery: false },
+  { path: 'ordinary Workflow live', met: false, fails: false, recovery: false },
+  { path: 'top-level test after daemon restart', purpose: 'test', met: false, fails: true, recovery: true },
+  { path: 'top-level test after daemon restart (met)', purpose: 'test', met: true, fails: false, recovery: true },
+  { path: 'ordinary Workflow after daemon restart', met: false, fails: false, recovery: true },
+  ...negativeCheckRestartCases.map(fixture => ({ ...fixture, met: false, recovery: true,
+    ...(fixture.callers.length === 0 ? { purpose: 'test' as const } : {}) })),
+] satisfies readonly {
+  path: string; purpose?: 'test'; met: boolean; fails: boolean; recovery: boolean;
+  callers?: readonly WorkflowDefinitionV1['purpose'][]; pauseForReview?: boolean;
+}[])('settles a Browser check $path', async test => {
+  const { met, fails, recovery } = test;
+  const purpose = 'purpose' in test ? test.purpose : undefined;
+  const callers = 'callers' in test ? test.callers : [];
+  const pauseForReview = 'pauseForReview' in test && test.pauseForReview;
+  const state = fails ? 'failed' : 'succeeded';
   const directory = await projectDirectory();
   const runId = randomUUID();
   const actionId = 'browser.automation.check';
@@ -730,21 +747,66 @@ it.each([
   };
   const definition: WorkflowDefinitionV1 = {
     version: 1, ...(purpose ? { purpose } : {}), inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [{ kind: 'action', id: 'check', actionId,
+    blocks: [{ kind: 'action', id: 'check', actionId, ...(pauseForReview ? { pauseForReview } : {}),
       input: Object.fromEntries(Object.entries(request).map(([key, value]) => [key, { kind: 'literal', value }])) }],
     alwaysAtEnd: [step('cleanup')],
   };
-  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, ...makeCheckWorkflowCallChain(definition, callers),
+    authenticatedStarterV1: { requestRef: 'start-browser-check', requester: { serverId: 'server-1', accountId } },
+  });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
   const sessionInput = sessionInputBoundary();
   const runtimeActionExecute = vi.fn(async () => browserResult);
-  const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, action: {
-    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
-    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+  let approval: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+  const artifactId = 'browser-check-approval';
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute,
+    approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+    approvalsGet: async () => approval,
+    approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+    isApprovalExecutionOriginCurrent: async () => true,
+  });
+  const account = { serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: accountId };
+  const lost = 'simulated_daemon_loss_while_waiting_for_browser_check_approval';
+  const process = () => workflowDaemonProcess({ directory, storage, sessionInput, action: {
+    executor,
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), ...account,
+      ...(recovery ? { actionsSettings: ActionsSettingsV1Schema.parse({
+        v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+      }) } : { bypassApprovals: true }),
+    }),
+    observeApproval: async () => { throw new Error(lost); },
     observeRun: async () => { throw new Error('A browser check does not launch a Run'); },
   } });
-  const result = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
-    accountCurrentness: currentness, acceptedEnvelope });
+  const coordinate = (daemon: ReturnType<typeof process>) => daemon({ runId, attempt: 0,
+    expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope });
+  if (recovery) {
+    await expect(coordinate(process())).rejects.toThrow(lost);
+    expect(rowFor(storage, 'check')?.lifecycle).toBe('waiting_for_approval');
+    expect(runtimeActionExecute).not.toHaveBeenCalled();
+    await expect(executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+      { ...account, surface: 'ui', authority: 'present_user' })).resolves.toMatchObject({ ok: true });
+    expect(approval).toMatchObject({ execution: { ok: true, result: { check } } });
+    const observer = createWorkflowInvocationRecoveryObserver({
+      credentials: { token: 'token', encryption: null }, machineId,
+      observeSession: async () => { throw new Error('A Browser Action does not use a Session reply'); },
+      cancelSession: async () => { throw new Error('A nonterminal Run does not cancel its Session'); },
+      actionExecutor: { execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, ...account }) },
+    });
+    await createWorkflowRunRecoveryReader({
+      accountId, machineId,
+      storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: storage.run(), parentAttempt: 0 }] } : storage.execute(operation, options) },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }), reconcileInvocation: observer,
+    })('reconnect');
+    // Read the Browser fact before a replacement coordinator can do anything with it.
+    const recovered = rowFor(storage, 'check')!;
+    expect(recovered.lifecycle).toBe(state === 'failed' ? 'failed' : 'completed');
+    const progress = openRowProgress(storage, recovered);
+    expect(progress.review).toBeUndefined();
+    expect(progress.result).toMatchObject({ check });
+    expect(progress.reason?.code).toBe(state === 'failed' ? 'browser_check_not_met' : undefined);
+  }
+  const result = await coordinate(process());
 
   expect(runtimeActionExecute).toHaveBeenCalledOnce();
   expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(['cleanup']);

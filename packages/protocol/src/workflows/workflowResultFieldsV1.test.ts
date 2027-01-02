@@ -13,6 +13,7 @@ import {
 import {
   buildWorkflowResultFieldsContract,
   projectWorkflowResultFields,
+  readWorkflowTestStepCheckFailureV1,
   type WorkflowResultField,
 } from './workflowResultFieldsV1.js';
 import { WorkflowDraftEditInputV1Schema } from '../actions/workflowAuthoringAction.js';
@@ -40,6 +41,35 @@ const FIELDS: readonly WorkflowResultField[] = [
   { name: 'confidence', type: 'number', required: false },
   { name: 'files', type: 'list', required: false, itemType: 'text' },
 ];
+
+describe('stored Agent check results', () => {
+  const step = WorkflowBlockSchema.parse({ kind: 'step', id: 'check',
+    document: { text: 'Check the filter', references: [], attachments: [] },
+    input: [], result: { kind: 'json', schema: { type: 'object' } } });
+  if (step.kind !== 'step') throw new Error('Expected an Agent step');
+  const check = { met: false, expected: 'A filter', observed: 'No filters' };
+
+  it('settles an exact negative observation only in a test', () => {
+    expect(readWorkflowTestStepCheckFailureV1('test', step, { check })).toEqual({
+      code: 'browser_check_not_met', message: 'No filters',
+    });
+    for (const purpose of ['suite', undefined] as const) {
+      expect(readWorkflowTestStepCheckFailureV1(purpose, step, { check })).toBeUndefined();
+    }
+  });
+
+  it.each<JsonValue>([
+    { check: { ...check, met: true } },
+    { check: { ...check, met: 'false' } },
+    { check: { ...check, observed: null } },
+    { check: { met: false, expected: check.expected } },
+    { check: { ...check, reason: 'not_visible' } },
+    { check, completed: true },
+    { completed: true },
+  ])('does not settle %j as a negative check', stored => {
+    expect(readWorkflowTestStepCheckFailureV1('test', step, stored)).toBeUndefined();
+  });
+});
 
 describe('named result fields (04 §6.1)', () => {
   it('preserves text length constraints when authoring and review share named fields', () => {

@@ -6,7 +6,7 @@ import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@ha
 import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
+  projectWorkflowSeedInvocationBindingV1, resolveWorkflowCalledPurposeV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrenceV1, type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { projectWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
@@ -35,7 +35,7 @@ export function workflowCalledTestAncestors(
     if (call?.kind !== 'workflow') return;
     const childPurpose = children[call.workflowRef]?.purpose;
     if (workflowCallOwnsBrowser(purpose, childPurpose)) tests.push(callPath);
-    purpose = childPurpose ?? (purpose ? 'test' : undefined);
+    purpose = resolveWorkflowCalledPurposeV1(purpose, childPurpose);
   });
   return tests;
 }

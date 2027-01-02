@@ -80,10 +80,12 @@ export function useWorkflowEditorDraftSeed<T>(
         // still-current editor takes custody of these private bytes.
         if (adoptedId !== null && seed !== null && lifetime?.isCurrent()) consumeWorkflowEditorDraftSeed(adoptedId);
     }, [adoptedId, lifetime, seed]);
-    if (adoptedId === null) return adopted;
+    // A consumed handoff can be missing on reopen. Only a seed this editor
+    // actually adopted can be withdrawn from its Account.
+    if (adoptedId === null || lifetime === null) return adopted;
     if (accountLifetime !== undefined) return accountLifetime !== null
-        && areServerAccountScopesEqual(lifetime?.scope, accountLifetime.scope) ? adopted : { ...adopted, seed: null, retired: true };
-    return lifetime !== null && !lifetime.isCurrent()
+        && areServerAccountScopesEqual(lifetime.scope, accountLifetime.scope) ? adopted : { ...adopted, seed: null, retired: true };
+    return !lifetime.isCurrent()
         ? { ...adopted, seed: null, retired: true }
         : adopted;
 }
