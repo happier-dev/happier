@@ -440,6 +440,29 @@ it.each(['ready', 'failed'] as const)('opens the row of an edit at its place, an
     }
 });
 
+it('draws the cells a piece in the chat names when that piece opens the workbook', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const reveal = vi.fn(async () => {});
+    const create = await page.loadAdapter();
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({
+        file, loadAdapter: async () => (...at) => ({ ...create(...at), find: { kind: 'workbook', reveal, clear() {}, search: async () => null } }),
+        watchFile: page.options.watchFile,
+    })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }), launchInput: { fileViewerPosition: places[0] },
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(places[0]);
+});
+
 it('shows the picture before once while a change waits, and takes it away with the change', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);

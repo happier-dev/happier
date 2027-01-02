@@ -357,6 +357,13 @@ test('opens the next version while a whole column is selected, and goes to a pla
         await page.evaluate(() => (window as unknown as Page).reopen());
         await expect.poll(now).toBeNull();
         await page.evaluate(() => (window as unknown as Page).visit());
+        // Column B is marked, not the merged title that its first cell belongs to.
+        const column = (await page.getByTestId('xlsx-column-headers').locator('[data-col="1"]').boundingBox())!;
+        const marked = async () => {
+            const box = await page.getByTestId('xlsx-selection').boundingBox();
+            return box && [Math.round(box.x - column.x), Math.round(box.width - column.width), box.height > 400];
+        };
+        await expect.poll(marked).toEqual([0, 0, true]);
     });
 }, 60_000);
 

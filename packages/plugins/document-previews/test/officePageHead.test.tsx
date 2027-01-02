@@ -314,6 +314,16 @@ it.each(['wide', 'narrow'] as const)('offers to type into one cell, not into sev
     await vi.waitFor(() => expect(page.element('office-type')).not.toBeNull());
 });
 
+it('leaves the letters over a whole column free', async () => {
+    pageIs('wide');
+    const file = fileFixture();
+    const page = await file.open();
+    await file.select('B1:B1048576');
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    // The viewer's row of letters is 24 pixels high.
+    expect(parseFloat(page.element('office-selection-bar')!.closest<HTMLElement>('[data-floating]')!.style.top)).toBeGreaterThan(24);
+});
+
 it("leaves a phone's bar to Copy once the pencil beside the file's name types at the pointed cell", async () => {
     pageIs('narrow');
     let press: ((value: HostedFileHeadPress) => void) | undefined;

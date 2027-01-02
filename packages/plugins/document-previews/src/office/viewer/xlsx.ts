@@ -323,8 +323,11 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const select = (selection: Cells) => fresh.navigation.selectCells({ sheetId: sheet.sheetId, selection }, { ...options, focus });
             let result = cells ? await select(cells)
                 : await fresh.navigation.scrollToCell({ sheetId: sheet.sheetId, row: 0, col: 0 }, options);
-            // People can select a whole column, yet the viewer refuses to be sent to one. Its first cell stands for it.
-            if (cells && !result.ok && result.failure.code === 'missing-target') result = await select({ anchor: cells.anchor, focus: cells.anchor });
+            const refused = () => !result.ok && result.failure.code === 'missing-target';
+            // The viewer refuses cells that start inside a merged one, such as a column under a wide title: start at their other end.
+            if (cells && refused()) result = await select({ ...cells, anchor: cells.focus, focus: cells.anchor });
+            // Both ends are inside merged cells: the first one stands for them.
+            if (cells && refused()) result = await select({ anchor: cells.anchor, focus: cells.anchor });
             if (!result.ok) failure = result.failure.code;
         });
         if (failure) throw new PluginError({ code: failure });

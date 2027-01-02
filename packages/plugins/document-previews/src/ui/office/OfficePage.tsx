@@ -57,7 +57,8 @@ function selectionSeat(selection: OfficeSelection, container: HTMLElement) {
     const under = rect.y + rect.height + gap;
     const above = rect.y - bar - gap;
     // Over a paragraph, whose further lines stand below; under cells, whose names stand above.
-    const top = selection.kind === 'paragraph' && above >= 0 || under + bar >= container.clientHeight ? Math.max(gap, above) : under;
+    // Cells that fill the page have the bar on them, below the letters that say which columns they are.
+    const top = selection.kind === 'paragraph' && above >= 0 || under + bar >= container.clientHeight ? Math.max(selection.kind === 'cells' ? bar : gap, above) : under;
     return { top, bottom: 'auto', '--office-selection-x': `${Math.max(0, rect.x - gap)}px` } as CSSProperties;
 }
 
@@ -164,6 +165,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     }, [opening, openedSha256]);
     const changedSince = opening !== null && compared?.opening === opening && compared.changedSince;
     const goTo = office.goTo;
+    const workbookFind = office.find?.kind === 'workbook' ? office.find : null;
     // The card goes once the answer is in; a short word says so where it stood.
     const answered = useRef<'keep' | 'undo' | null>(null);
     const [said, setSaid] = useState<Readonly<{ text: string; turn: number; stays?: boolean; kept?: boolean }> | null>(null);
@@ -176,8 +178,10 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         if (!ready || !opening || compared?.opening !== opening || opening === openedPlace.current) return;
         openedPlace.current = opening;
         // The same cell or paragraph of a later version isn't what this edit made.
-        if (!compared.changedSince) void goTo(opening.place).catch(() => undefined);
-    }, [compared, goTo, opening, ready]);
+        if (compared.changedSince) return;
+        // A workbook draws the place without its bar: nobody selected it here.
+        void (workbookFind?.reveal(opening.place) ?? goTo(opening.place)).catch(() => undefined);
+    }, [compared, goTo, opening, ready, workbookFind]);
     const deck = ready && file.format === 'pptx' ? parts : null;
     const slideBefore = deck && delta?.place.format === 'pptx' && delta.place.slide === deck.current && typeof delta.before === 'string' ? delta.before : null;
     const pictures = useDeckPictures({

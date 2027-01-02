@@ -12,10 +12,24 @@ export function paragraphWords(copy: OfficeCopy, { nth, of, heading }: OfficePar
     return heading ? copy('officePage.paragraphNthUnder', { nth: number, heading }) : copy('officePage.paragraphNth', { nth: number });
 }
 
+/** A heading pressed in a sheet takes all its cells: a person says "column B" or "row 5", not where a sheet ends. */
+function wholeWords(copy: OfficeCopy, sheet: string, range: string): string | undefined {
+    if (range === 'A1:XFD1048576') return copy('officePage.wholeSheet', { sheet });
+    const [, firstColumn, lastColumn] = /^([A-Z]+)1:([A-Z]+)1048576$/.exec(range) ?? [];
+    if (firstColumn && lastColumn) return firstColumn === lastColumn
+        ? copy('officePage.column', { sheet, column: firstColumn }) : copy('officePage.columns', { sheet, from: firstColumn, to: lastColumn });
+    const [, firstRow, lastRow] = /^A(\d+):XFD(\d+)$/.exec(range) ?? [];
+    if (firstRow && lastRow) return firstRow === lastRow
+        ? copy('officePage.row', { sheet, row: firstRow }) : copy('officePage.rows', { sheet, from: firstRow, to: lastRow });
+    return undefined;
+}
+
 /** A place as a person says it: "Prices, B4 to B9", "Slide 2", "The second paragraph" or its first words. */
 export function officePlaceWords(copy: OfficeCopy, place: OfficePlace, kind?: string, paragraph?: OfficeParagraphName): string {
     if (place.format === 'xlsx') {
         const [from = place.range, to] = place.range.split(':');
+        const whole = wholeWords(copy, place.sheet, place.range);
+        if (whole) return whole;
         return to && to !== from
             ? copy('officePage.cells', { sheet: place.sheet, from, to })
             : copy('officePage.cell', { sheet: place.sheet, cell: from });
