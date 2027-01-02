@@ -36,7 +36,10 @@ const findings = null;
 if (!Array.isArray(findings)) {
   throw Object.assign(new Error("Configure a check that returns the current findings"), { code: "source_unavailable" });
 }
-const fingerprint = JSON.stringify(findings);
+// The same findings count as unchanged, in whatever order a source lists their fields.
+const fingerprint = JSON.stringify(findings, (_key, value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 return { outcome: findings.length ? "continue" : "no_work", fingerprint,
   summary: findings.length ? findings.length + " finding(s)" : "Nothing to do" };`,
             timeoutMs: 30_000,

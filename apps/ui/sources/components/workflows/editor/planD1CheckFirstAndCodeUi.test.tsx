@@ -29,6 +29,11 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         const first = run([{ id: 'issue-1', revision: 'a' }]);
         const repeated = run([{ id: 'issue-1', revision: 'a' }]);
         const changed = run([{ id: 'issue-1', revision: 'b' }]);
+        // A source that lists the same facts in another order has nothing new; another order of findings has.
+        const reordered = run([{ revision: 'a', id: 'issue-1', owner: { team: 't', name: 'n' } }]);
+        const nested = run([{ id: 'issue-1', owner: { name: 'n', team: 't' }, revision: 'a' }]);
+        expect(reordered.fingerprint).toBe(nested.fingerprint);
+        expect(run([1, 2]).fingerprint).not.toBe(run([2, 1]).fingerprint);
         const clear = run([]);
         expect(first.outcome).toBe('continue');
         expect(first.fingerprint).toBe(repeated.fingerprint);
