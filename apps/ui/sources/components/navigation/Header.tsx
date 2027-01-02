@@ -249,7 +249,10 @@ export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: 
     // Extract title - handle both string and function types
     let title: React.ReactNode | null = null;
     if (typeof options.headerTitle === 'string') {
-        title = <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
+        // An empty name is a bar whose page names itself: it has no title, so it keeps no room for one.
+        title = options.headerTitle
+            ? <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />
+            : null;
     } else if (typeof options.headerTitle === 'function') {
         title = options.headerTitle({ children: routeName, tintColor: options.headerTintColor });
     } else if (typeof options.title === 'string') {
