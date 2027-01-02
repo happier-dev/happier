@@ -272,7 +272,7 @@ type RunRowDisplay = Readonly<{
 }>;
 
 const styles = StyleSheet.create((theme) => ({
-  more: { alignItems: 'flex-start', paddingTop: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
+  more: { alignItems: 'flex-start', paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset, paddingTop: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
   frame: { flex: 1, minHeight: 0 },
   list: { backgroundColor: 'transparent' },
   // The mark and the time share the name's one line, as the Workflows rows' end does at one line.

@@ -723,7 +723,7 @@ const styles = StyleSheet.create((theme) => ({
     viewBandStrip: { paddingTop: theme.space.s4, minWidth: 0 },
     // The state line already stands on the column rows' text edge (the column's row scope): no second inset of its own.
     freshness: { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
-    more: { alignItems: 'flex-start', paddingTop: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
+    more: { alignItems: 'flex-start', paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset, paddingTop: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
     // The column's row inset, so the line's edges sit on the rows' edges.
     stale: { paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset, paddingTop: theme.space.s4 },
     // A column section's state is the one in-list state line, on the rows' content edge.
