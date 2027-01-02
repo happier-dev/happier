@@ -620,7 +620,11 @@ async function initPopup() {
   detachAllBtn?.addEventListener('click', async () => {
     setMenuOpen(false);
     try {
-      await chrome.runtime.sendMessage({ kind: 'popup_detach_all' });
+      const outcome = await chrome.runtime.sendMessage({ kind: 'popup_detach_all' });
+      if (outcome?.ok !== true) {
+        setFeedback(outcome?.error || 'Could not detach tabs.', true);
+        return;
+      }
       setFeedback('Detached all tabs.');
       await refreshStatus();
     } catch {

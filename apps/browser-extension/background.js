@@ -1151,7 +1151,7 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function handleNativeMessage(message) {
+  async function handleNativeMessage(message, replyToPopup) {
     if (!message || typeof message !== 'object') return;
     if (message.kind === 'bridge_ready') {
       setConnectionStatus(true, undefined, typeof message.machineLabel === 'string' ? message.machineLabel : undefined);
@@ -1216,11 +1216,14 @@ export function createExtensionController(chromeApi) {
       if (requestId && nativePort === origin) {
         postToNativeHost({ kind: 'bridge_reply', requestId, ok: true, result });
       }
+      replyToPopup?.({ ok: true });
     };
     const replyError = (errorCode, error) => {
+      const outcome = { ok: false, errorCode, error };
       if (requestId && nativePort === origin) {
-        postToNativeHost({ kind: 'bridge_reply', requestId, ok: false, errorCode, error });
+        postToNativeHost({ kind: 'bridge_reply', requestId, ...outcome });
       }
+      replyToPopup?.(outcome);
     };
 
     let cdpTarget;
@@ -2050,7 +2053,7 @@ export function createExtensionController(chromeApi) {
           return true;
         }
         if (msg.kind === 'popup_detach_all') {
-          void handleNativeMessage({ kind: 'detach_all' }).then(() => sendResponse({ ok: true }));
+          void handleNativeMessage({ kind: 'detach_all' }, sendResponse);
           return true;
         }
         if (msg.kind === 'popup_capture') {
@@ -2074,7 +2077,7 @@ export function createExtensionController(chromeApi) {
         return false;
       });
       chromeApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-        if (!restored && msg?.kind === 'popup_connect') void restore();
+        if (!restored && (msg?.kind === 'popup_connect' || msg?.kind === 'popup_detach_all')) void restore();
         return handlePopupMessage(msg, sender, sendResponse);
       });
     }

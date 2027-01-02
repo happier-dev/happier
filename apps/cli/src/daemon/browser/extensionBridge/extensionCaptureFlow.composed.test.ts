@@ -524,6 +524,81 @@ it('withdraws a borrowed tab through the popup while its first group is being cr
   } finally { finishGrouping.resolve(); closePopup(); controller.disconnect(); }
 });
 
+it('shows the Detach all refusal, then confirms a successful retry after an inventory save fails', async () => {
+  const mock = createMockChrome();
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await controller.handleNativeMessage({
+    kind: 'open_tab', requestId: 'popup-detach', url: 'https://example.test', sessionId: 'detach-test',
+  });
+  await controller.handleNativeMessage({ kind: 'bridge_ready' });
+  const tab = [...mock.tabs.values()][0]!;
+  const groupId = tab.groupId;
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let closePopup = () => {};
+  const restarted = createExtensionController(mock.chrome);
+  const readInventory = mock.chrome.storage.session.get.getMockImplementation()!;
+  const detach = vi.fn(mock.sendPopupMessage).mockImplementationOnce(async message => {
+    closePopup();
+    mock.stopWorker();
+    mock.chrome.storage.session.get.mockRejectedValue(new Error('Inventory unavailable'));
+    await restarted.init();
+    return mock.sendPopupMessage(message);
+  });
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: (message: { kind: string }) =>
+      message.kind === 'popup_detach_all' ? detach(message) : mock.sendPopupMessage(message),
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(listener);
+    } } }),
+  } });
+
+  try {
+    await import('../../../../../browser-extension/popup.js');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    const groups = document.getElementById('groupsList')!;
+    const feedback = document.getElementById('feedbackText')!;
+    const menu = document.getElementById('moreMenuBtn')!;
+    const detachAll = document.getElementById('detachAllBtn')!;
+    await vi.waitFor(() => expect(groups.children).toHaveLength(1));
+
+    menu.click();
+    detachAll.click();
+    await vi.waitFor(() => expect(feedback.textContent).toBe('Happier daemon is unavailable.'));
+    expect(feedback.classList.contains('error')).toBe(true);
+    expect(groups.children).toHaveLength(1);
+    expect(groups.closest('[hidden]')).toBeNull();
+
+    mock.chrome.storage.session.get.mockImplementation(readInventory);
+    mock.chrome.storage.session.set.mockRejectedValueOnce(new Error('Inventory unavailable'));
+    menu.click();
+    detachAll.click();
+    await vi.waitFor(() => expect(feedback.textContent).toBe('Detached all tabs.'));
+    expect(feedback.classList.contains('error')).toBe(false);
+    expect(detach).toHaveBeenCalledTimes(2);
+    expect(restarted.getAttachedTabs().size).toBe(0);
+    expect(mock.chrome.debugger.detach).toHaveBeenCalledExactlyOnceWith({ tabId: tab.id });
+    expect(tab.groupId).toBe(groupId);
+  } finally { closePopup(); restarted.disconnect(); controller.disconnect(); }
+});
+
+it('passes the detach owner refusal to the popup', async () => {
+  const mock = createMockChrome();
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  mock.chrome.alarms.clear.mockImplementationOnce(() => {
+    throw new Error('Could not clear the keepalive alarm.');
+  });
+  try {
+    await expect(mock.sendPopupMessage({ kind: 'popup_detach_all' })).resolves.toEqual({
+      ok: false, errorCode: 'bridge_command_failed', error: 'Could not clear the keepalive alarm.',
+    });
+  } finally { controller.disconnect(); }
+});
+
 it('updates the connection reason on failure and recovery in an open Firefox popup', async () => {
   const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
   document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
