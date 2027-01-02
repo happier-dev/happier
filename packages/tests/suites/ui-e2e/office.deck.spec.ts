@@ -377,18 +377,18 @@ test('edits and keeps a workspace deck through Session Files at phone width', as
         expect(await archiveEntry(shared, retainedPicture)).toEqual(originalPicture);
 
         await openFile('b.pptx');
-        await expect(notice(control('office-change-card'))).toBeVisible();
-        // The same sentence stands under what takes this file away, and in the dialog that shares a copy.
-        const sentence = await notice(control('office-change-card')).innerText();
+        await expect(notice(control('office-change-card'))).toHaveText('The one before is still in the file, on slides 1 and 2.');
+        // File actions report the retained-picture warning without the Office review's slide details.
+        const downloadWarning = 'The previous picture may still be inside this file.';
         await page.getByTestId('file-details-header.menu.trigger').click();
-        await expect(page.getByTestId('file-menu-download')).toContainText(sentence);
+        await expect(page.getByTestId('file-menu-download')).toContainText(downloadWarning);
         await page.getByTestId('file-menu-saveAsArtifact').click();
-        await expect(page.getByTestId('save-as-artifact-previous-picture')).toBeVisible();
+        await expect(page.getByTestId('save-as-artifact-previous-picture')).toHaveText(downloadWarning);
         await openSavedCopy();
         // The kept file's page says it once, beside Download.
         await expect(control('office-previous-picture')).toBeHidden();
         await expect(page.getByTestId('artifact:download')).toBeVisible();
-        await expect(page.getByTestId('artifact:download-picture-warning')).toHaveText(sentence);
+        await expect(page.getByTestId('artifact:download-picture-warning')).toHaveText(downloadWarning);
 
         // Words typed into the kept deck are saved there and are still there on reopening.
         await pressShape(titleId);
