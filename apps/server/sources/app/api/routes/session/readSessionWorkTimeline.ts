@@ -57,7 +57,7 @@ type TimelineInput = Readonly<{
 
 async function readTimelineTurns(tx: Tx, input: Parameters<typeof readSessionTurnsForRowsInTx>[1]) {
     const turns = new Map<string, readonly SessionTurnV1[]>();
-    for (const [id, result] of await readSessionTurnsForRowsInTx(tx, input)) {
+    for (const [id, result] of await readSessionTurnsForRowsInTx(tx, { ...input, includeTurnNumbers: false })) {
         if (result.status === 'rejected') throw result.reason;
         if (result.value.status === 200) turns.set(id, result.value.body.turns);
     }

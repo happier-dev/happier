@@ -23,6 +23,7 @@ type TranscriptRow = Awaited<ReturnType<typeof readSessionTranscriptRowsInTx>>['
 type ReadSessionTurnsForRowsInput = TurnsInput & Readonly<{
     sessionIds: readonly string[];
     exactTurns?: readonly { sessionId: string; turnId: string }[];
+    includeTurnNumbers?: false;
     updatedAfter?: number;
     seqRangeBySessionId?: ReadonlyMap<string, SessionTurnsSeqRange>;
     turnIds?: readonly string[];
@@ -54,7 +55,7 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: ReadSessionTurn
     });
     const isPartial = input.exactTurns !== undefined || input.updatedAfter !== undefined
         || input.seqRangeBySessionId !== undefined || input.turnIds !== undefined;
-    const turnNumbersBySession = isPartial
+    const turnNumbersBySession = isPartial && input.includeTurnNumbers !== false
         ? await resolvePartialTurnNumbersInTx(tx, uniqueSessionIds, access, bySession, {
             explicitTurnIds: input.turnIds ? new Set(input.turnIds) : undefined,
             seqRangeBySessionId: input.seqRangeBySessionId,
@@ -64,7 +65,7 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: ReadSessionTurn
         : undefined;
     return projectTurns(uniqueSessionIds, access,
         canReadSessionConnectedAccountReferences(input.authentication),
-        bySession, undefined, undefined, turnNumbersBySession);
+        bySession, undefined, undefined, input.includeTurnNumbers === false ? null : turnNumbersBySession);
 }
 
 const SESSION_TURN_READ_SELECT = {
@@ -582,10 +583,12 @@ export function projectSessionTurnsBody(
     };
 }
 
+const omittedTurnNumbers: ReadonlyMap<string, number> = new Map();
+
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
     rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision>;
 }>, canReadConnectedAccountReferences: boolean, bySession: ReadonlyMap<string, readonly SessionTurnStoredRow[]>, recentCommittedTurns?: number,
-    usageWaitSessionIds?: ReadonlySet<string>, turnNumbersBySession?: ReadonlyMap<string, ReadonlyMap<string, number>>) {
+    usageWaitSessionIds?: ReadonlySet<string>, turnNumbersBySession?: ReadonlyMap<string, ReadonlyMap<string, number>> | null) {
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
         try {
@@ -601,7 +604,7 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
                 rows,
                 canReadConnectedAccountReferences && decision.access.level === 'owner',
                 recentCommittedTurns,
-                turnNumbersBySession?.get(sessionId),
+                turnNumbersBySession === null ? omittedTurnNumbers : turnNumbersBySession?.get(sessionId),
             );
             if (usageWaitSessionIds?.has(sessionId)) {
                 const stored = new Map(rows.filter(row => row.usageWaitsJson != null).map(row => [row.turnId, row.usageWaitsJson!]));
