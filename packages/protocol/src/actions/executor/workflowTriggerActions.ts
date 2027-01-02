@@ -116,7 +116,7 @@ import { readMachineRequestReachabilityFailureCodeV1, type MachineRequestReachab
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
-import { normalizeWorkflowActionThrownError, parseWorkflowActionInput } from './workflowAccountActions.js';
+import { normalizeWorkflowActionThrownError, parseWorkflowActionInput, projectUnconfirmedWorkflowWrite } from './workflowAccountActions.js';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actionExecutionResult.js';
 import { isWorkflowCheckNowRefusalCodeV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperationV1.js';
@@ -1428,15 +1428,20 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   const withoutTriggerApprovals = (context: WorkflowTriggerContextV1) => {
     delete context.actionApprovals;
   };
+  const projectAddWriteFailure = (error: unknown): never => {
+    throw projectUnconfirmedWorkflowWrite(error, WORKFLOW_TRIGGER_ADD_ACTION_ID);
+  };
   const createTriggerSet = async (input: Omit<z.infer<typeof AutomationExecutionDefinitionCreateRequestSchema>, 'executionRecipe'>,
     context: WorkflowTriggerContextV1, caller?: Caller, deploymentEnvironment?: Parameters<typeof deps.sealContext>[0]['deploymentEnvironment'],
-    fixedEnvironments?: readonly FixedEnvironment[], placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement']) => {
+    fixedEnvironments?: readonly FixedEnvironment[], placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement'],
+    onWriteFailure?: (error: unknown) => never) => {
     const executionRecipe = await deps.sealContext({ automationId: input.automationId, templateVersion: 1,
       context: input.scopeSessionId ? { ...context, scopeSessionId: input.scopeSessionId } : context, caller, fixedEnvironments, placement,
       ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
     const workflowDefinitionId = projectWorkflowAutomationDefinitionBindingV1(input.workflowDefinitionId ?? null,
       executionRecipe.workflow.t === 'encrypted' ? 'e2ee' : 'plain');
-    return deps.automations.create({ ...input, workflowDefinitionId, executionRecipe }, undefined, caller?.signal, caller);
+    const write = deps.automations.create({ ...input, workflowDefinitionId, executionRecipe }, undefined, caller?.signal, caller);
+    return onWriteFailure ? write.catch(onWriteFailure) : write;
   };
   const approvalInput = (input: Readonly<Record<string, unknown>>) => {
     return z.record(z.string(), StrictJsonValueSchema)
@@ -2126,7 +2131,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       & Partial<Pick<AutomationDefinitionReconcileRequest, 'cloudGrowth' | 'termsAcceptance' | 'restrictedArmingGrant'>>,
     enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller,
     fixedTargets?: readonly FixedEnvironment[], preserveExistingCustody?: boolean,
-    placement = targetProject === undefined && row.executionRecipe?.v === 2 ? row.executionRecipe.placement : undefined) => {
+    placement = targetProject === undefined && row.executionRecipe?.v === 2 ? row.executionRecipe.placement : undefined,
+    onWriteFailure?: (error: unknown) => never) => {
     const context = row.scopeSessionId == null ? authoredContext : { ...authoredContext, scopeSessionId: row.scopeSessionId };
     const sameContext = !fixedTargets?.length && (fixedTargets === undefined || context.fixedEnvironmentOwners === undefined)
       && changes.restrictedArmingGrant === undefined && storedContext !== undefined && sameStrictJsonValue(storedContext, context)
@@ -2138,7 +2144,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const envelope = executionRecipe?.workflow ?? (row.executionRecipe?.v === 2 ? row.executionRecipe.workflow : undefined);
     const workflowDefinitionId = projectWorkflowAutomationDefinitionBindingV1(target.kind === 'workflow' ? target.ref : null,
       envelope?.t === 'encrypted' ? 'e2ee' : 'plain');
-    return deps.automations.reconcile(row.id, {
+    const write = deps.automations.reconcile(row.id, {
       expectedTemplateVersion: row.templateVersion,
       name: context.display?.name ?? row.name,
       description: context.display !== undefined ? context.display.description : row.description,
@@ -2150,6 +2156,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : projectAssignments(targetProject, row.assignments[0]),
       ...changes,
     }, row, undefined, caller?.signal, caller, ...(preserveExistingCustody ? [true] as const : []));
+    return onWriteFailure ? write.catch(onWriteFailure) : write;
   };
 
   const actions = {
@@ -2871,7 +2878,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           description: null, enabled: true, observationOnly: hostedDeliverySelection ? publicObservation : observationOnly,
           ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
           assignments: [], triggers: [{ triggerId, trigger: input.trigger,
-            ...(input.intervalStartsAt === undefined ? {} : { intervalStartsAt: input.intervalStartsAt }) }], ...arming }, undefined, caller?.signal, caller);
+            ...(input.intervalStartsAt === undefined ? {} : { intervalStartsAt: input.intervalStartsAt }) }], ...arming },
+        undefined, caller?.signal, caller).catch(projectAddWriteFailure);
         return writeResult(row, row.triggers[0]?.id ?? triggerId, input.includeEventDefinition === true);
       }
       const subjectProject = !scope && !input.lifetimeSession && !input.project
@@ -3021,7 +3029,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             : [...retainedTriggers(row), { kind: 'new', triggerId, trigger: input.trigger, ...repository }], removedTriggers: [],
           ...dispatchSettings(input), ...arming,
         }, row.enabled, false, current.storedContext, caller, fixedEnvironments(prepared, mergedContext, scope?.sessionId), undefined,
-          retainedProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined);
+          retainedProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined, projectAddWriteFailure);
         const receipt = await writeResult(committed, triggerId, false, prepared, caller);
         return alreadySaved ? receipt : { ...receipt, createdByRequest: true as const };
       }
@@ -3071,7 +3079,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         assignments: savedGrowth ? [] : projectAssignments(targetProject), triggers: [{ triggerId, trigger: input.trigger,
           ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }),
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
-            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment, input.armingCustody === undefined ? fixedTargets : undefined, hostedPush ? 'hosted_deploy_on_push' : sourcePlacement);
+            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment,
+        input.armingCustody === undefined ? fixedTargets : undefined, hostedPush ? 'hosted_deploy_on_push' : sourcePlacement, projectAddWriteFailure);
       return { ...await writeResult(row, triggerId, false, prepared, caller), createdByRequest: true as const };
     },
     update: async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller, options?: Readonly<{

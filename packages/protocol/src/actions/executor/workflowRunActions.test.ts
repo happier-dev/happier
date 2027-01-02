@@ -10669,6 +10669,9 @@ definition:
       // Replaying the admitted restore still reads the original selection to join the correct attempt.
       expect(recoveryReadSelections.filter(ids => ids.some(id => replacementIds.includes(id))).map(ids => [...ids].sort()))
         .toEqual(inherited ? [replacementIds, replacementIds] : [replacementIds]);
+      await expect(owner.execute({ ...args, context: { ...context, actionRequestId: 'other-recovery-request' } }))
+        .rejects.toMatchObject({ code: 'run_not_found' });
+      expect(admissions).toBe(1);
       // A reply-loss rejoin must verify every replacement, including a child
       // that has since started. It cannot accept only the still-pending parent.
       const started = recoveredRows.at(-1)!;

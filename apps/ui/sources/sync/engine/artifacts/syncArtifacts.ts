@@ -2200,6 +2200,7 @@ export async function createArtifactViaApi(params: {
 
 export type CreateArtifactWithHeaderParams = ArtifactVersionLocationWriteV1 & {
     creationSource?: string;
+    includeCreationReceipt?: true;
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
     idScope?: ArtifactIdScopeV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
@@ -2422,7 +2423,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         return capturedRequest(path, init, options);
     };
     const artifact = await createArtifactApi(credentials, request, { request: createRequest, readTransport: params.readTransport,
-        signal: params.signal, serverId: sourceServerId });
+        signal: params.signal, serverId: sourceServerId, includeCreationReceipt: params.includeCreationReceipt });
     // A Home that ignored the Team would have stored a personal item. Say so instead of showing it as the Team's.
     if (params.owner?.kind === 'team' && readArtifactOwnerKey(artifact) !== `team:${params.owner.teamId}`)
         throw new HappyError('Artifact owner does not match', false, { code: 'artifact_owner_mismatch' });

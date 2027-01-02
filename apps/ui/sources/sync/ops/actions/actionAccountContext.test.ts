@@ -490,6 +490,26 @@ describe('captureActionAccountContext encryption authority', () => {
 });
 
 describe('captureLazyActionAccountContext encryption on demand', () => {
+    it('reports a lost Artifact create reply when a creation receipt was requested', async () => {
+        let attemptedPosts = 0;
+        network.mockImplementation(async (url, init) => {
+            if (url.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                attemptedPosts++;
+                throw new TypeError('Failed to fetch');
+            }
+            return homes.fetch(url, init);
+        });
+        const context = await captureLazyActionAccountContext(homes.homes.b!.id);
+        vi.useFakeTimers();
+        try {
+            const result = context.createArtifactDocument({ artifactId: '11111111-1111-4111-8111-111111111111',
+                header: { title: 'Workflow' }, body: 'Current', includeCreationReceipt: true }).catch((error: unknown) => error);
+            // The captured Home keeps its socket timers alive after the write settles.
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(await result).toMatchObject({ code: 'outcome_unknown' });
+            expect(attemptedPosts).toBeGreaterThan(1);
+        } finally { context.dispose(); vi.useRealTimers(); }
+    });
     it('accepts the React Native AbortController signal without throwIfAborted', async () => {
         vi.stubGlobal('AbortController', NativeAbortController);
         const artifactId = '11111111-1111-4111-8111-111111111111';
@@ -502,9 +522,10 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             if (url.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const input: unknown = JSON.parse(String(init.body));
                 if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected Artifact create object');
-                stored = { ...input, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+                const artifact = { ...input, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-                return Response.json(stored);
+                stored = artifact;
+                return Response.json({ ...artifact, created: true });
             }
             if (url.pathname === `/v1/artifacts/${artifactId}` && stored) return Response.json(stored);
             return homes.fetch(url, init);
@@ -514,8 +535,10 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             context = await captureLazyActionAccountContext(homes.homes.b!.id);
             expect('throwIfAborted' in new NativeAbortController().signal).toBe(false);
             await expect(context.resolveAccountMode()).resolves.toBe('plain');
-            await expect(context.createArtifactDocument({ artifactId, header: { title: 'Native' }, body: 'Current',
-                signal: new AbortController().signal })).resolves.toMatchObject({ artifactId });
+            const created = await context.createArtifactDocument({ artifactId, header: { title: 'Native' }, body: 'Current',
+                signal: new AbortController().signal });
+            expect(created).toMatchObject({ artifactId });
+            expect(created).not.toHaveProperty('created');
             await expect(context.readArtifact(artifactId, { signal: new AbortController().signal })).resolves.toMatchObject({ body: 'Current' });
         } finally { context?.dispose(); vi.unstubAllGlobals(); }
     });

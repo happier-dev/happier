@@ -1350,8 +1350,8 @@ describe('shared workflow definition create', () => {
     expect(created).toEqual([owner, owner]);
   });
 
-  it('retains the create failure when no same-id Artifact was committed', async () => {
-    const failure = Object.assign(new Error('network_error'), { code: 'network_error' });
+  it('reports an uncertain write when the create reply and the same-id Artifact are missing', async () => {
+    const failure = Object.assign(new Error('Artifact create acknowledgement is unavailable'), { code: 'outcome_unknown' });
     const store: WorkflowDefinitionArtifactOperations = {
       read: async () => null,
       create: async () => { throw failure; },
@@ -1360,7 +1360,8 @@ describe('shared workflow definition create', () => {
       delete: async () => ({ ok: true }),
     };
     const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
-    await expect(actions.create({ definitionId, definition, metadata: { title: 'Review' } }, undefined, { surface: 'ui' })).rejects.toBe(failure);
+    await expect(actions.create({ definitionId, definition, metadata: { title: 'Review' } }, undefined, { surface: 'ui' }))
+      .rejects.toMatchObject({ code: 'workflow_outcome_unresolved', effectAttempted: true, cause: failure });
   });
 
   it.each(['semantically invalid definition', 'blob reference'])('rejects a stored %s before returning private Workflow content', async (kind) => {

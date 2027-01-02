@@ -3184,11 +3184,17 @@ individual receipt by ID.
 
 ## Workflow recovery receipts and Session history (unreleased 0.3)
 
-Upgrade the App and computers together. Successful Workflow recovery and
+Upgrade the Home, App and computers together. Successful Workflow recovery and
 invocation retry Action receipts can carry `createdByRequest` when the request
 created replacement invocations. Older strict readers can reject this field.
 Replayed receipts keep their control result without adding a Session Allow
 history entry.
+An accepted Workflow Run freezes its step output schema. A definition-create,
+trigger-add, Run-resume or invocation-retry step admitted before this update
+can report `schema_mismatch` when it runs after the update with the new receipt,
+even when its effect was saved.
+An older App can reject the strict `workflowScheduleRecovery` result with
+`createdByRequest` and omit the link to the saved Workflow.
 
 ## Team creation receipts and Session history (unreleased 0.3)
 

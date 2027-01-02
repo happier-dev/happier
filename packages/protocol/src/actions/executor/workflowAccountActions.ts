@@ -20,12 +20,13 @@ import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../aut
 import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
-import { projectConfirmedActionHttpRefusal, projectConfirmedHomeActionRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { isConfirmedActionWriteRefusal, projectConfirmedActionHttpRefusal, projectConfirmedHomeActionRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionWorkflowInvocationContextV1 } from './workflowSessionScope.js';
-import { readActionFailureCauseV1, projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, readActionFailureCauseV1,
+  projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ActionInputIssueSchema, actionInputValidationFailure, projectActionInputIssues } from './actionInputValidation.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1 } from './actionAutomationAdmission.js';
@@ -45,6 +46,19 @@ function workflowInputIssues(issues: ReturnType<typeof projectActionInputIssues>
     path: issue.path.map(segment => `/${String(segment).replace(/~/g, '~0').replace(/\//g, '~1')}`).join(''),
     message: issue.message ?? issue.code,
   }));
+}
+
+/** Project a lost answer only at the write boundary, after any owner recovery. */
+export function projectUnconfirmedWorkflowWrite(error: unknown, actionId: WorkflowActionIdV1): unknown {
+  if (!isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error)) || isConfirmedActionWriteRefusal(error)) return error;
+  const failure = normalizeWorkflowActionThrownError(error, undefined, false, actionId);
+  if (failure.effectAttempted === false || readActionFailureEnvelope(error)?.effectAttempted === false) return error;
+  return Object.assign(createActionExecuteFailureError({
+    ...failure,
+    errorCode: 'workflow_outcome_unresolved',
+    error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_outcome_unresolved.text,
+    effectAttempted: true,
+  }), { cause: error });
 }
 
 /** One closed failure projection for both the family and host preparation. */

@@ -136,6 +136,26 @@ describe('apiArtifacts retry modes', () => {
         expect(attempts).toBe(1);
     });
 
+    it('retries a lost creation receipt with the same Artifact id', async () => {
+        vi.useFakeTimers();
+        const { createArtifact } = await import('./apiArtifacts');
+        const { ARTIFACT_PLAIN_DATA_KEY_MARKER } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const artifact = { id: 'document', header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
+        const submittedIds: string[] = [];
+        const request: ServerFetch = async (_, init, options) => {
+            options?.onIssued?.();
+            submittedIds.push(JSON.parse(String(init?.body)).id);
+            if (submittedIds.length === 1) throw new TypeError('Failed to fetch');
+            return Response.json({ ...artifact, created: true, ownerAccountId: 'owner', access: 'owner',
+                encryptionMode: 'plain', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        };
+        const completed = createArtifact({ token: 'captured-token' }, artifact, { request, includeCreationReceipt: true });
+        const result = completed.catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        expect(await result).toMatchObject({ id: artifact.id, created: true });
+        expect(submittedIds).toEqual([artifact.id, artifact.id]);
+    });
+
     it.each(['create', 'update'] as const)('cancels %s recovery without waiting for its retry delay', async operation => {
         vi.useFakeTimers();
         const { createArtifact, updateArtifact } = await import('./apiArtifacts');

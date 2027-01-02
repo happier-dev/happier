@@ -17,6 +17,17 @@ vi.mock('axios', async importOriginal => {
 describe('acknowledged Account Artifact creation', () => {
   beforeEach(() => { mockGet.mockReset(); mockPost.mockReset(); });
 
+  it.each([['ECONNRESET', 'outcome_unknown'], ['ECONNREFUSED', 'ECONNREFUSED']])(
+    'classifies a %s create with an explicit receipt', async (transportCode, code) => {
+      const store = createAccountArtifactStore({ accountContent: { accountId: 'owner', encryption: null },
+        getAccountEncryptionMode: async () => 'plain' });
+      mockPost.mockRejectedValue(Object.assign(new Error(transportCode), { code: transportCode }));
+      await expect(store.create({ artifactId: '11111111-1111-4111-8111-111111111111',
+        header: { title: 'Workflow' }, body: 'content', includeCreationReceipt: true,
+        authorizationHeaders: async () => ({ Authorization: 'Bearer test' }) })).rejects.toMatchObject({ code });
+    },
+  );
+
   it('sends the explicit non-content Review start beside sealed Artifact content', async () => {
     const store = createAccountArtifactStore({ accountContent: { accountId: 'owner', encryption: null },
       getAccountEncryptionMode: async () => 'plain' });

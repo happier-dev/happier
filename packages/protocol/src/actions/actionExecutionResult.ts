@@ -227,7 +227,10 @@ export const ActionExecuteFailureSchema = lazyZodSchema(() => z.strictObject({
   /** Exact invocation for which the Workflow owner confirmed Retry is available. */
   setupRetry: z.optional(MachineSetupRetryV1Schema),
   /** The definition was saved; the Home refused to arm its schedule. */
-  workflowScheduleRecovery: z.optional(z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema })),
+  workflowScheduleRecovery: z.optional(z.strictObject({
+    definitionId: WorkflowDefinitionIdV1Schema,
+    createdByRequest: z.optional(z.literal(true)),
+  })),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   goalControlFailure: z.optional(SessionGoalControlFailureV1Schema),
   automationNotices: z.optional(ActionAutomationNoticesV1Schema),

@@ -67,6 +67,8 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 export type ApprovalPresentationContext = Readonly<{
   /** A durable review can retain fewer operands than the person sees before deciding. */
   settlement?: true;
+  /** Use only title information safe to retain in Session history. */
+  sessionHistory?: true;
   /** Localize a template while keeping its reviewed values intact. */
   phrase?: (template: string, values: import('./approvalPhrase.js').ApprovalPhraseValues) => string;
   /** Names of the saved Crew and selected row at admission. */

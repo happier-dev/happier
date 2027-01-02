@@ -2676,9 +2676,16 @@ export function createAccountArtifactStore(params: Readonly<{
       const requestHeaders = input.authorizationHeaders
         ? await input.authorizationHeaders({ method: 'POST', path, body: requestBody }) : headers();
       signal?.throwIfAborted();
-      return await axios.post(`${resolveServerHttpBaseUrl()}${path}`, requestBody, {
+      const url = `${resolveServerHttpBaseUrl()}${path}`;
+      return await axios.post(url, requestBody, {
         headers: { ...requestHeaders, ...(content.blob?.content ? { 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 } : {}) },
-        signal, validateStatus: () => true });
+        signal, validateStatus: () => true }).catch((error: unknown) => {
+        if (input.includeCreationReceipt && !signal?.aborted
+          && classifyActionTransportFailure(error, { mutation: true, requestIssued: true, cancelled: false }) === 'outcome_unknown') {
+          throw Object.assign(new Error('Artifact creation acknowledgement is unavailable', { cause: error }), { code: 'outcome_unknown' });
+        }
+        throw error;
+      });
     };
     const response = content.blob?.content ? await send(input.signal) : await requestWithoutFileBytes(send);
     const refusal = readWriteFailure(response);

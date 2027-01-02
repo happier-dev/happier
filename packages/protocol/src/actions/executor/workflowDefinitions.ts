@@ -60,7 +60,7 @@ import type { WorkflowPluginSourceReaderV1, WorkflowPluginSourceV1 } from '../..
 import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
 import { resolveWorkflowDefinitionRefV1, resolveWorkflowPluginSourceV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
-import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
+import { normalizeWorkflowActionThrownError, projectUnconfirmedWorkflowWrite } from './workflowAccountActions.js';
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { workflowStoredContentReadErrorCodeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -864,10 +864,15 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       }
       // Home answers a used id with the row it already holds, and a lost answer or
       // same-id race may have committed one. Only exactly this Workflow counts as saved;
-      // an absent row leaves the original transport failure intact.
-      committed ??= await params.artifactStore.read(definitionId);
+      // an absent row leaves a lost reply unresolved.
+      committed ??= await params.artifactStore.read(definitionId).catch(error => {
+        const unconfirmed = failure && projectUnconfirmedWorkflowWrite(failure.error, 'workflow.definition.create');
+        throw failure && unconfirmed !== failure.error ? unconfirmed : error;
+      });
       if (!committed) {
-        if (failure && !(failure.error && typeof failure.error === 'object' && (failure.error as { code?: unknown }).code === 'conflict')) throw failure.error;
+        if (failure && !(failure.error && typeof failure.error === 'object' && (failure.error as { code?: unknown }).code === 'conflict')) {
+          throw projectUnconfirmedWorkflowWrite(failure.error, 'workflow.definition.create');
+        }
         throw conflict();
       }
       // The same content under another owner is not what was asked for.
@@ -887,7 +892,8 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           const failure = normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.definition.create');
           throw Object.assign(createActionExecuteFailureError({
             ...failure, error: `The Workflow is saved, but its schedule is not. ${failure.error}`,
-            effectAttempted: true, workflowScheduleRecovery: { definitionId: accepted.definitionId },
+            effectAttempted: true, workflowScheduleRecovery: { definitionId: accepted.definitionId,
+              ...(accepted.createdByRequest ? { createdByRequest: true as const } : {}) },
           }), { cause: error });
         }
       }

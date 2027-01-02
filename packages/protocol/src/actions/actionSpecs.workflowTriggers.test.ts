@@ -3,8 +3,21 @@ import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 
 describe('workflow trigger Action metadata', () => {
+  it.each(['workflow.trigger.add', 'workflow.trigger.update'] as const)('uses the catalog title in Session history for %s', actionId => {
+    const spec = getActionSpec(actionId);
+    const environmentId = 'private-environment-id';
+    const trigger = {
+      actionApproval: 'automatic', target: { kind: 'inline', definition: { blocks: [
+        { kind: 'action', actionId: 'deployments.deploy', input: { environmentId: { kind: 'literal', value: environmentId } } },
+      ] } },
+    };
+    const input = actionId === 'workflow.trigger.add' ? trigger : { patch: trigger };
+    expect(buildApprovalPreviewSummary(spec, input)).toContain(environmentId);
+    expect(buildApprovalPreviewSummary(spec, input, { sessionHistory: true })).toBe(`${spec.title}.`);
+  });
   it('exposes retained manual occurrence admission with its existing danger contract and configurable Ask-first', () => {
     const actionId = 'workflow.trigger.run_now';
     const spec = getActionSpec(actionId);

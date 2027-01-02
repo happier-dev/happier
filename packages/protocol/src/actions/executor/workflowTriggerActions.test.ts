@@ -223,7 +223,7 @@ it('saves a named Workflow schedule with a Session limit and reopens it only for
     actionCaller: { ...agent.actionCaller, sessionId: 'other-session' } })).rejects.toMatchObject({ code: 'target_unavailable' });
 });
 
-it('arms a Project schedule on definition creation, preserving Home refusal and retry identity', async () => {
+it('projects only a fresh definition with a failed schedule as partly done', async () => {
   const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
   const triggerId = '7dc5735c-2924-4a63-ae9a-bd025ab40fdd';
   const input = WorkflowDefinitionCreateRequestV1Schema.parse({
@@ -252,6 +252,7 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
       create: async (request) => {
         if (artifact) throw Object.assign(new Error('Artifact exists'), { code: 'conflict' });
         artifact = { ...request, ownerAccountId: 'owner', access: 'owner', updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 } };
+        return { created: true, acknowledged: artifact };
       },
       update: async () => { throw new Error('Unexpected Artifact update'); },
       delete: async () => { throw new Error('Unexpected Artifact deletion'); },
@@ -265,8 +266,13 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
   const publicFailure = readActionFailureEnvelope(projectMachineActionRpcFailure(actionFailure));
   expect(publicFailure).toMatchObject({
     errorCode: 'currentness_conflict',
-    workflowScheduleRecovery: { definitionId },
+    workflowScheduleRecovery: { definitionId, createdByRequest: true },
   });
+  const projectOutcome = (settled: NonNullable<typeof publicFailure>) =>
+    projectSessionAllowedOutcome(getActionSpec('workflow.definition.create'), settled);
+  expect(projectOutcome(publicFailure!)).toBe('partly');
+  const replayFailure = await definitions.create(input, undefined, caller).catch((error: unknown) => error);
+  expect(projectOutcome(normalizeWorkflowActionThrownError(replayFailure, undefined, false, 'workflow.definition.create'))).toBeUndefined();
   expect(publicFailure?.failureCause).toEqual({
     phase: 'workflow.definition.create', errorClass: 'Error', errorCode: 'automation_create_conflict', httpStatus: 409,
   });
@@ -287,6 +293,24 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
     assignments: [{ machineId: project.machineId, enabled: true }],
     triggers: [{ id: triggerId, enabled: true, schedule: trigger.schedule }],
   }]);
+});
+
+it.each([
+  ['trigger write transport', Object.assign(new Error('connection lost'), { code: 'workflow_outcome_unresolved' }), 'unknown'],
+  ['trigger write refusal', Object.assign(new Error('not admitted'), { status: 409, code: 'automation_create_conflict' }), undefined],
+  ['trigger preparation', Object.assign(new Error('connection lost'), { code: 'ECONNRESET' }), undefined],
+] as const)('projects the Session Allow receipt after %s', async (phase, failure, outcome) => {
+  const { deps } = fixture();
+  const actions = createWorkflowTriggerActions({
+    ...deps,
+    ...(phase === 'trigger preparation' ? { sealContext: async () => { throw failure; } } : {}),
+    automations: { ...deps.automations, create: async () => { throw failure; } },
+  });
+  const actionId = 'workflow.trigger.add';
+  const rejected = await actions.add({ workflow, project, trigger },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }).catch((error: unknown) => error);
+  const result = normalizeWorkflowActionThrownError(rejected, undefined, false, actionId);
+  expect(projectSessionAllowedOutcome(getActionSpec(actionId), result)).toBe(outcome);
 });
 
 it('schedules a Workflow whose title is longer than an Automation name', async () => {

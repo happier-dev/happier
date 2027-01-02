@@ -6761,7 +6761,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? existingAdmission ? existingAdmission.sessionAllowedAction : admitSessionAllowedActionHistory(ctx, admittedInput, history =>
         history.describeToolInput && ctx.approvalOrigin?.kind === 'transcript_tool_call'
           && ctx.approvalOrigin.sessionId === history.sessionId
-          ? buildApprovalPreviewSummary(spec, originalToolInput) : spec.title, deps.randomUUID)
+          ? buildApprovalPreviewSummary(spec, originalToolInput, { sessionHistory: true }) : spec.title, deps.randomUUID)
       : undefined;
     parentOwnsSessionAllowHistory = sessionAllowedAction !== undefined;
     if (parentOwnsSessionAllowHistory) ctx = omitChildSessionAllowedActionHistory(ctx);

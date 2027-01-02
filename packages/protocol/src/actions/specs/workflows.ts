@@ -4,7 +4,7 @@ import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValu
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { actionInputServerId, type ApprovalPresentationContext, type PreNormalizedActionSpec } from './definition.js';
 import { phrase } from './approvalPhrase.js';
-import type { ActionExecutorContext } from '../executor/types.js';
+import type { ActionExecuteFailure, ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import type { ActionInputHints } from '../actionInputHints.js';
 import { zodSchemaToJsonSchemaObject } from '../actionInputJsonSchema.js';
@@ -305,6 +305,16 @@ function projectSavedWorkflowTrigger(receipt: Pick<z.output<typeof WorkflowTrigg
     : 'done';
 }
 
+function projectUnconfirmedWorkflowCreate(result: ActionExecuteFailure): 'unknown' | undefined {
+  return result.effectAttempted === true && result.errorCode === 'workflow_outcome_unresolved' ? 'unknown' : undefined;
+}
+
+const projectWorkflowDefinitionCreated = sessionAllowedReceipt(
+  WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1], receipt => receipt.createdByRequest ? 'done' : undefined);
+const projectWorkflowTriggerAdded = sessionAllowedReceipt(
+  WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID], receipt =>
+    receipt.createdByRequest ? projectSavedWorkflowTrigger(receipt) : undefined);
+
 const workflowSessionAllowedOutcomes: Partial<Record<WorkflowActionIdV1, PreNormalizedActionSpec['sessionAllowedOutcome']>> = {
   [WORKFLOW_RUN_START_ACTION_ID_V1]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_RUN_START_ACTION_ID_V1], projectSessionAllowedWorkflowStart),
@@ -322,16 +332,16 @@ const workflowSessionAllowedOutcomes: Partial<Record<WorkflowActionIdV1, PreNorm
       if (receipt.intent !== 'cancelled' || ('run' in receipt && receipt.run.state !== 'cancelled')) return;
       return 'onStop' in receipt && receipt.onStop && receipt.onStop.status !== 'confirmed' ? 'partly' : 'done';
     }),
-  [WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1]: sessionAllowedReceipt(
-    WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1], receipt => receipt.createdByRequest ? 'done' : undefined),
+  [WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1]: (result, input) => result.ok
+    ? projectWorkflowDefinitionCreated(result, input)
+    : result.workflowScheduleRecovery?.createdByRequest ? 'partly' : projectUnconfirmedWorkflowCreate(result),
   [WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1], () => 'done'),
   'workflow.definition.edit': sessionAllowedReceipt(WorkflowActionOutputSchemasV1['workflow.definition.edit'], () => 'done'),
   [WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1], receipt => receipt.postWriteFailure ? 'partly' : 'done'),
-  [WORKFLOW_TRIGGER_ADD_ACTION_ID]: sessionAllowedReceipt(
-    WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID], receipt =>
-      receipt.createdByRequest ? projectSavedWorkflowTrigger(receipt) : undefined),
+  [WORKFLOW_TRIGGER_ADD_ACTION_ID]: (result, input) => result.ok
+    ? projectWorkflowTriggerAdded(result, input) : projectUnconfirmedWorkflowCreate(result),
   [WORKFLOW_TRIGGER_UPDATE_ACTION_ID]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_UPDATE_ACTION_ID], projectSavedWorkflowTrigger),
   [WORKFLOW_TRIGGER_REMOVE_ACTION_ID]: sessionAllowedReceipt(
@@ -499,6 +509,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       ...(actionId === 'workflow.run.read_state.set' ? { technicalInputPaths: ['revision'] } : {}),
       ...(isTriggerWrite ? {
         summary: (input: unknown, context) => {
+          if (context?.sessionHistory) return null;
           const request = readRecord(input);
           if (isPrivateSearchConsoleEnrollmentInputV1(actionId, input)) {
             return phrase(context, 'Approving allows the private Broker to sync the reviewed Search Console property on this schedule.');

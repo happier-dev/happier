@@ -78,23 +78,31 @@ export function readArtifactListCursorUpdatedAt(cursor: string): number | null {
     }
 }
 
+async function observeArtifactWriteReply<T>(request: (onIssued: () => void) => Promise<T>, message: string, signal?: AbortSignal): Promise<T> {
+    let issued = false;
+    try {
+        return await request(() => { issued = true; });
+    } catch (error) {
+        if (issued && !signal?.aborted && isTransientConnectivityError(error)) {
+            throw new HappyError(message, false, { code: 'outcome_unknown', cause: error });
+        }
+        throw error;
+    }
+}
+
 export async function uploadArtifactContent(credentials: AuthCredentials, destination: ArtifactUploadDestinationV1,
     content: ArtifactBlobStoredContentV1, opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'retry'> & ArtifactWriteAuthorityOptions): Promise<Response> {
     throwIfAborted(opts.signal);
     const upload = await createBinaryUploadBody(iterateArtifactUploadFrameV1(destination, content), { signal: opts.signal });
-    let issued = false;
     try {
-        return await (opts.request ?? serverFetch)(ARTIFACT_UPLOAD_PATH_V1, {
-        method: 'POST', body: upload.body,
-        headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
-            ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}) },
-        ...(opts.signal ? { signal: opts.signal } : {}),
-        }, { includeAuth: false, retry: 'none', ...(opts.retry === 'none' ? { onIssued: () => { issued = true; } } : {}) });
-    } catch (error) {
-        if (issued && !opts.signal?.aborted && isTransientConnectivityError(error)) {
-            throw new HappyError('Artifact upload acknowledgement is unavailable', false, { code: 'outcome_unknown', cause: error });
-        }
-        throw error;
+        const send = (onIssued?: () => void) => (opts.request ?? serverFetch)(ARTIFACT_UPLOAD_PATH_V1, {
+            method: 'POST', body: upload.body,
+            headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
+                ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}) },
+            ...(opts.signal ? { signal: opts.signal } : {}),
+        }, { includeAuth: false, retry: 'none', ...(onIssued ? { onIssued } : {}) });
+        return opts.retry === 'none'
+            ? await observeArtifactWriteReply(send, 'Artifact upload acknowledgement is unavailable', opts.signal) : await send();
     } finally { await upload.dispose(); }
 }
 
@@ -637,16 +645,10 @@ export async function acceptArtifactRevision(credentials: AuthCredentials, input
     throwIfAborted(opts.signal);
     const { method, path, body } = bindArtifactRevisionAcceptHttpRequestV1(input, actor);
     return artifactMutationAttempt(credentials, opts, async () => {
-        let issued = false;
-        const response = await (opts.request ?? serverFetch)(path, {
+        const response = await observeArtifactWriteReply(onIssued => (opts.request ?? serverFetch)(path, {
             method, body: JSON.stringify(body), signal: opts.signal,
             headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
-        }, { includeAuth: false, retry: 'none', onIssued: () => { issued = true; } }).catch((error: unknown) => {
-            if (issued && !opts.signal?.aborted && isTransientConnectivityError(error)) {
-                throw new HappyError('Artifact acceptance acknowledgement is unavailable', false, { code: 'outcome_unknown', cause: error });
-            }
-            throw error;
-        });
+        }, { includeAuth: false, retry: 'none', onIssued }), 'Artifact acceptance acknowledgement is unavailable', opts.signal);
         throwIfAborted(opts.signal);
         if (!response.ok) {
             const payload: unknown = await response.clone().json().catch(() => null);
@@ -1048,7 +1050,7 @@ export async function fetchTeamArtifactCreateRecipients(credentials: AuthCredent
 export async function createArtifact(
     credentials: AuthCredentials, 
     request: ArtifactCreateRequest,
-    opts: ArtifactApiOptions = {},
+    opts: ArtifactApiOptions & Readonly<{ includeCreationReceipt?: true }> = {},
 ): Promise<Artifact & Readonly<{ created?: boolean }>> {
     throwIfAborted(opts.signal);
     if (request.memoryDecisionSource && request.blob)
@@ -1060,7 +1062,7 @@ export async function createArtifact(
         return ((path, init, options) => focusedRequest(path, init, { includeAuth: false, ...options })) satisfies ServerFetch;
     })();
     const scopedOptions = { ...opts, request: artifactRequest };
-    const run = async () => {
+    const run = async (onIssued?: () => void) => {
         const path = request.memoryDecisionSource ? '/v1/artifacts/memory-decision/create'
             : request.blob ? '/v1/artifacts/content/binary' : '/v1/artifacts';
         const response = request.blob?.content
@@ -1071,14 +1073,11 @@ export async function createArtifact(
                 ...(request.owner ? { owner: request.owner } : {}), ...(request.recipientKeyEnvelopes ? { recipientKeyEnvelopes: request.recipientKeyEnvelopes } : {}),
                 expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint }, request.blob.content, scopedOptions)
             : await artifactRequest(path, {
-            method: 'POST',
-            ...(opts.signal ? { signal: opts.signal } : {}),
-            headers: {
-                'Authorization': `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(request)
-        });
+                method: 'POST',
+                ...(opts.signal ? { signal: opts.signal } : {}),
+                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(request),
+            }, onIssued ? { onIssued } : undefined);
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
@@ -1108,11 +1107,13 @@ export async function createArtifact(
         return { ...artifact, ...acknowledgement.data };
     };
 
-    if (opts.retry === 'none') {
-        return await artifactMutationAttempt(credentials, mutationOptions, run);
-    }
-
-    return await backoff(() => artifactMutationAttempt(credentials, mutationOptions, run), { signal: opts.signal });
+    const create = (onIssued?: () => void) => {
+        const attempt = () => artifactMutationAttempt(credentials, mutationOptions, () => run(onIssued));
+        return opts.retry === 'none' ? attempt() : backoff(attempt, { signal: opts.signal });
+    };
+    return opts.includeCreationReceipt && !request.blob?.content
+        ? await observeArtifactWriteReply(create, 'Artifact creation acknowledgement is unavailable', opts.signal)
+        : await create();
 }
 
 /**
