@@ -37,7 +37,9 @@ export function showScriptCheckSheet(props: ScriptCheckSheetProps): void {
 }
 
 export function ScriptCheckSheet(props: ScriptCheckSheetProps & CustomModalInjectedProps) {
-    const { source, once, existing, lifetime, onClose } = props;
+    // The form's own `source` is an Action's; the script stays here.
+    const { source, ...form } = props;
+    const { once, existing, lifetime, onClose } = form;
     const { measure, unit } = source.expectedReading;
     const machineId = existing?.check.machineId ?? source.workspace.machineId;
     const computer = useServerScopedMachineLabel(lifetime.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
@@ -59,7 +61,7 @@ export function ScriptCheckSheet(props: ScriptCheckSheetProps & CustomModalInjec
     const record = React.useMemo(() => existing ? { kind: 'window' as const, looker: 'computer' as const, set: existing.set,
         triggerId: existing.check.triggerId, machineId, value: scriptCheckDraft(existing.check.value) } : null, [existing, machineId]);
     return <>
-        <CheckForm {...props} artifactId="" name={`${measure} (${unit})`} record={record} read={read} retry={retry} sealed={false} canApprove={false}
+        <CheckForm {...form} artifactId="" name={`${measure} (${unit})`} record={record} read={read} retry={retry} sealed={false} canApprove={false}
             existing={existing ? { automationId: existing.set.automationId, triggerId: existing.check.triggerId, accountLifetime: lifetime } : undefined} />
         <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
             <Item testID="view-check.script" title={t(`${n}.scriptFrom`, { script: source.name })} showChevron={false}

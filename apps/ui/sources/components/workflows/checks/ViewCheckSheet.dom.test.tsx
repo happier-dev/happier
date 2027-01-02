@@ -763,6 +763,8 @@ it('sets a check from the one number a script reported, and opens that same chec
     expect(JSON.stringify(automations.creates[0])).toContain('["reading","value"]');
 
     const [id, saved] = [...automations.rows][0]!;
+    // The App's own list has it at once.
+    await app.until(() => id in storage.getState().automations);
     orders.answerSet(id);
     await act(() => openMonitoringMetricCheck({ ...checkSpecimen('kiln', 'Kiln temperature', [], []).row, automationId: id,
         triggerId: saved.triggers[0]!.id, destination: { kind: 'workflow_trigger' } }, lifetime));
