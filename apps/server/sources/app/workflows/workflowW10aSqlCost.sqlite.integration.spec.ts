@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { getWorkflowPublicationAudienceInTx } from "./workflowPublicationAudience";
@@ -112,14 +112,14 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
         expect(chunked.accountIds).toContain(ownerId);
     });
 
-    it.runIf(process.platform === "linux")("leaves the accepted program unread when listing answered reviews", async () => {
+    it("reads accepted programs only for addressed or summaryless Runs", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "test", metadataVersion: 1 } });
         const runId = randomUUID();
         const now = new Date();
         const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
             definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: "wait", id: "answer",
-                document: { text: "Answer ".repeat(1_000_000), references: [], attachments: [] }, result: { kind: "text" } }] },
+                document: { text: "Answer ".repeat(100_000), references: [], attachments: [] }, result: { kind: "text" } }] },
             context: { source: { kind: "inline" }, inputs: {}, machineId: machine.id, executionTarget: { kind: "session" },
                 workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
                 origin: { kind: "direct" }, authorization: { principal: { kind: "host" } } },
@@ -133,20 +133,54 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
         } });
         await db.automationRunAssignment.create({ data: { runId, machineId: machine.id, priority: 0 } });
 
-        let programReads = 0;
-        const stop = observeSqliteRequests({
-            before(request) {
-                if (request.model === "AutomationRun" && request.action === "findMany" && selectsField(request, "workflowAcceptedSnapshotEnvelope")) programReads++;
-            },
+        const summarylessRunId = randomUUID();
+        const summaryless = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: "plain", accountId: owner.id, runId: summarylessRunId, acceptedSnapshot: snapshot,
         });
+        await db.automationRun.create({ data: {
+            id: summarylessRunId, accountId: owner.id, originKind: "direct", causeKind: null, state: "succeeded", scheduledAt: now, dueAt: now,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: summaryless.acceptedEnvelope,
+        } });
+        await db.automationRunAssignment.create({ data: { runId: summarylessRunId, machineId: machine.id, priority: 0 } });
+
+        const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
         try {
-            const page = await listWorkflowRuns({ accountId: owner.id, limit: 1, includeAnsweredReviews: true, pageByteLimit: 1_000_000 });
-            expect(page.runs.map(run => run.id)).toEqual([runId]);
-            expect(page.acceptedEnvelopesByRunId?.[runId]).toBeUndefined();
-            expect(page.displayEnvelopesByRunId?.[runId]).toBe(displayEnvelope);
-            expect(programReads).toBe(0);
+            const readProgramSelects = () => {
+                const runSelects = prepare.mock.calls.map(([sql]) => sql).filter(sql =>
+                    /^\s*SELECT\b/i.test(sql) && /\bFROM [^\n]*?AutomationRun["`]/i.test(sql));
+                expect(runSelects.length).toBeGreaterThan(0);
+                return runSelects.filter(sql => /workflowAcceptedSnapshotEnvelope/i.test(sql.split(/\bFROM\b/i, 1)[0]!));
+            };
+            const request = { accountId: owner.id, pageByteLimit: 24_000_000, runIds: [runId] };
+            const variants = [
+                {},
+                { includeAnsweredReviews: true },
+                { invocationProvenance: [{ runId, invocationRecordIds: [randomUUID()] }] },
+            ] as const;
+            for (const variant of variants) {
+                prepare.mockClear();
+                const page = await listWorkflowRuns({ ...request, ...variant });
+                expect.soft(readProgramSelects()).toHaveLength(0);
+                expect.soft(page.runs.map(run => run.id)).toEqual([runId]);
+                expect.soft(Object.keys(page.acceptedEnvelopesByRunId)).toEqual([]);
+                expect.soft(page.displayEnvelopesByRunId?.[runId] === displayEnvelope).toBe(true);
+
+                prepare.mockClear();
+                const mixed = await listWorkflowRuns({ ...request, ...variant, runIds: [runId, summarylessRunId] });
+                expect.soft(readProgramSelects()).toHaveLength(1);
+                expect.soft(mixed.runs.map(run => run.id).sort()).toEqual([runId, summarylessRunId].sort());
+                expect.soft(Object.keys(mixed.acceptedEnvelopesByRunId)).toEqual([summarylessRunId]);
+                expect.soft(mixed.acceptedEnvelopesByRunId[summarylessRunId] === summaryless.acceptedEnvelope).toBe(true);
+                expect.soft(mixed.displayEnvelopesByRunId?.[runId] === displayEnvelope).toBe(true);
+            }
+
+            prepare.mockClear();
+            const addressed = await listWorkflowRuns({ ...request, addressedSummaries: true });
+            expect(readProgramSelects()).toHaveLength(1);
+            expect(addressed.runs.map(run => run.id)).toEqual([runId]);
+            expect(addressed.acceptedEnvelopesByRunId[runId] === acceptedEnvelope).toBe(true);
         } finally {
-            stop();
+            prepare.mockRestore();
         }
     });
 

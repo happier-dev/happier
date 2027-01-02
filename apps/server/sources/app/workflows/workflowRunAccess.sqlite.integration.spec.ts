@@ -8,6 +8,7 @@ import type { AutomationAccountCurrentnessWitnessV1, AvailableAutomationAccountE
 import { BinaryBlobAccountEncryptionStageV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { openAesGcmPayloadWebCrypto, sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { frameSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import { createHash } from "node:crypto";
 import * as privateFiles from "@/storage/blob/files";
@@ -1418,6 +1419,21 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const target = await createAccountPqMigrationRecipient('plain', selected ? 71 : 72);
         const report = await claimedReport(true, undefined, target.id);
         const { runId, invocationId, owner: { id: accountId } } = report;
+        const starterOrigin = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+        const title = 'Converted report Workflow';
+        const source = await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+            select: { workflowAcceptedSnapshotEnvelope: true } });
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(source.workflowAcceptedSnapshotEnvelope!) });
+        if (opened.kind !== 'available') throw new Error('Expected the source Workflow');
+        const project = opened.content.workspaceTarget?.project;
+        if (!project) throw new Error('Expected the source Workflow workspace');
+        const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId, runId,
+            acceptedSnapshot: { ...opened.content, metadata: { title },
+                authoredDefinition: { ...opened.content.authoredDefinition, starterOrigin } } });
+        await db.automationRun.update({ where: { id: runId }, data: { starterOrigin,
+            workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope } });
         await db.sessionGrant.deleteMany({ where: { accountId, sessionId: report.originSession!.id } });
         const original = Buffer.from('# Kept report\n\nSame bytes after switching encryption.\n');
         const upload = await report.upload(original);
@@ -1571,6 +1587,38 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 const historyPage = await actionOwner.execute({ actionId: 'workflow.run.invocations.list',
                     input: { runId, invocationId, includeContent: true }, context: { surface: 'ui', authority: 'present_user' } });
                 expect(historyPage).toMatchObject({ invocationDetails: [{ index: { id: invocationId }, progress: { reportOutcome: receipt } }] });
+                if (selected) {
+                    const stored = await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+                        select: { workflowDisplaySummaryEnvelope: true } });
+                    expect(stored.workflowDisplaySummaryEnvelope).toBeNull();
+                    const listed = await app.inject({ method: 'POST', headers, url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                        payload: { operation: 'list', request: { runIds: [runId] }, pageByteLimit: 1_000_000 } });
+                    expect(listed.statusCode, listed.body).toBe(200);
+                    const page = listed.json<{
+                        runs: Array<{ id: string; starterOrigin?: string }>;
+                        acceptedEnvelopesByRunId: Record<string, string>;
+                        displayEnvelopesByRunId?: Record<string, string>;
+                        keyCensusByRunId: Record<string, unknown>;
+                    }>();
+                    expect(page.runs).toMatchObject([{ id: runId, starterOrigin }]);
+                    expect(page.displayEnvelopesByRunId?.[runId]).toBeUndefined();
+                    const listedCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(page.keyCensusByRunId[runId]);
+                    const key = await resolveWorkflowRunDataKeyV1({
+                        census: listedCensus, encryption: encryptionFor(listedCensus.ownerAccountCurrentness),
+                    });
+                    if (key.kind !== 'available') throw new Error('Expected the converted Workflow key');
+                    const envelope = page.acceptedEnvelopesByRunId[runId];
+                    if (!envelope) throw new Error('Expected the converted Workflow program in the list');
+                    const listedProgram = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        ...key.encryption.runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+                        envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
+                    });
+                    expect(listedProgram).toMatchObject({ kind: 'available', content: {
+                        metadata: { title },
+                        workspaceTarget: { project: { machineId: project.machineId, directory: project.directory } },
+                        authoredDefinition: { starterOrigin },
+                    } });
+                }
 
                 const reopened = await download();
                 expect(reopened.statusCode, reopened.body).toBe(200);

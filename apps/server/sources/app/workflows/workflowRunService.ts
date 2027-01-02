@@ -62,7 +62,7 @@ import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionReci
     from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1, WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1,
+import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowActivityDisplayRunIdsV1, WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1,
     type WorkflowRunListRequestV1, type WorkflowRunSummariesResultV1, type WorkflowRunRepositorySummariesResultV1, type WorkflowRunRepositorySummariesRequestV1,
     type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1, type WorkflowRunCombinedSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
@@ -2586,9 +2586,6 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const addressed = params.addressedSummaries === true;
     const includeHeld = !addressed && !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
     const includeInvocationProgress = addressed || params.includeActiveWaits || params.invocationProvenance || params.includeAnsweredReviews;
-    // A row reads its sealed display summary; the frozen program travels only
-    // to pages that name authored steps, or for Runs admitted before summaries.
-    const programRequired = addressed || !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
     const { subjectIndex: subject } = params;
     if (publicSelection || params.repositoryWorkflowLookupKeys !== undefined || params.occurrences !== undefined || params.occurrenceKey !== undefined || params.includeAssignmentLinks) {
         const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
@@ -2711,7 +2708,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const readArm = (arm: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
             where: { ...where, ...arm, AND: [...pageConditions, callerScope] },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: scanSize + 1,
-            select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly,
+            select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: addressed, workflowDisplaySummaryEnvelope: !membershipOnly,
                 repositoryWorkflowLookupKey: repositoryWorkflowLookupKeys !== undefined },
         }) as Promise<WorkflowRunListCapturedRow[]>;
         // Merge disjoint Work indexes or occurrence chunks in the list's existing cursor order.
@@ -2738,8 +2735,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const isPrivateRow = (row: WorkflowRunListCapturedRow) => row.workflowCustodyState !== null
             && (displayIds === null || displayIds.has(row.id));
         const privateRows = workflowRows.filter(isPrivateRow);
-        // Runs admitted before display summaries list from their accepted snapshot.
-        const summaryless = membershipOnly || programRequired ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
+        // An Account encryption switch also clears the display summary, so keep the accepted snapshot for those Runs.
+        const summaryless = membershipOnly || addressed ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
         const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
             where: { id: { in: summaryless.map(row => row.id) } }, select: { id: true, workflowAcceptedSnapshotEnvelope: true },
         })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
@@ -2871,7 +2868,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         return Object.assign(candidate, {
                             assignmentResult: readable(assignmentResults.get(candidate.id) ?? null, "final_result"),
                             workflowAcceptedSnapshotEnvelope: readable(candidate.workflowAcceptedSnapshotEnvelope ?? null, "accepted_snapshot"),
-                            workflowDisplaySummaryEnvelope: readable(programRequired && candidate.starterOrigin === null
+                            workflowDisplaySummaryEnvelope: readable(addressed && candidate.starterOrigin === null
                                 ? null : candidate.workflowDisplaySummaryEnvelope ?? null, "display_summary"),
                             noPrivateContent, invocationAttentionRequired: attentionIds.has(candidate.id),
                             frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress,

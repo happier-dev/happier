@@ -7400,12 +7400,12 @@ describe("workflowRunService (integration)", () => {
         expect(Object.keys(page.acceptedEnvelopesByRunId)).toEqual([presummary]);
         expect(page.displayEnvelopesByRunId).toEqual(displayByRunId);
 
-        // A page that names authored steps still carries every frozen program.
         const named = await listWorkflowRuns({ accountId: seeded.accountId, runIds: [...summarized, presummary],
             invocationProvenance: [{ runId: summarized[0]!, invocationRecordIds: ["missing-step"] }],
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
-        expect(Object.keys(named.acceptedEnvelopesByRunId).sort()).toEqual([...summarized, presummary].sort());
-        expect(named.displayEnvelopesByRunId).toBeUndefined();
+        expect(named.runs.map(run => run.id)).toEqual(page.runs.map(run => run.id));
+        expect(Object.keys(named.acceptedEnvelopesByRunId)).toEqual([presummary]);
+        expect(named.displayEnvelopesByRunId).toEqual(displayByRunId);
     });
 
     it("lists an attention page by its display summaries and held progress, without the frozen program", async () => {
