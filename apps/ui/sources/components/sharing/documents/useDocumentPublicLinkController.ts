@@ -416,7 +416,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
             if (!current()) return;
             apply(publicShare);
         } catch (error) {
-            if (current() && isPublicLinkGone(error)) await reconcileWithdrawnPublication(active.id);
+            if (current()) {
+                if (isPublicLinkGone(error)) await reconcileWithdrawnPublication(active.id);
+                // A concurrent settings change may have committed even though this one was refused.
+                else if (publication.current?.id === active.id) void refreshRef.current();
+            }
             throw error;
         }
     }, [apply, cloudDestination, isCurrent, reconcileWithdrawnPublication, request]);

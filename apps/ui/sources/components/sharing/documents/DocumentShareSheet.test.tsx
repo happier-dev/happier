@@ -3741,6 +3741,39 @@ describe('DocumentShareSheet', () => {
         }, 2, {});
     });
 
+    it.each(['limit', 'comments'] as const)('shows a committed Design link %s change while another setting is refused', async first => {
+        await withCheckoutWorkLink({}, { commentMode: 'open', maxUses: 50, useCount: 2 }, async screen => {
+            const comments = 'document-share-public-link-comments:view_only';
+            const limit = 'session-public-link-uses:10';
+            const gate = createDeferred<void>();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-public-link-comments')).not.toBeNull());
+            expect(shownLimit(screen, 'uses')).toBe(t('shareSheet.publicLink.usesOfMax', { used: 2, max: 50 }));
+            const isViewOnly = () => screen.findHostByTestId(comments)?.props.accessibilityState.checked;
+            expect(isViewOnly()).toBe(false);
+            host.publicUpdateGate = gate.promise;
+            try {
+                await screen.pressByTestIdAsync(first === 'limit' ? limit : comments);
+                await waitForHomeGovernance(() => expect(host.publicShare).toMatchObject(first === 'limit'
+                    ? { maxUses: 10, commentMode: 'open' } : { maxUses: 50, commentMode: 'view_only' }));
+                host.publicUpdateError = 'public_share_unavailable';
+                await screen.pressByTestIdAsync(first === 'limit' ? comments : limit);
+                await flushHookEffects();
+                await act(async () => { gate.resolve(); });
+                await waitForHomeGovernance(() => {
+                    expect(shownLimit(screen, 'uses')).toBe(t('shareSheet.publicLink.usesOfMax', {
+                        used: 2, max: first === 'limit' ? 10 : 50,
+                    }));
+                    expect(isViewOnly()).toBe(first === 'comments');
+                    expect(host.publicShare?.commentMode).toBe(first === 'comments' ? 'view_only' : 'open');
+                });
+            } finally {
+                host.publicUpdateGate = null;
+                host.publicUpdateError = null;
+                gate.resolve();
+            }
+        });
+    });
+
     it('keeps the selected Work link when the previous link settings update answers late', async () => {
         await withCheckoutWorkLink({}, { commentMode: 'open' }, async screen => {
             const picker = 'document-share-public-link-select';
