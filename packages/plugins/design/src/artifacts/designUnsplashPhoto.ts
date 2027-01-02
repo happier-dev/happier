@@ -74,6 +74,13 @@ export function designCutoutAttribution(layer: Extract<DesignLayerV1, { kind: 'e
     }
 }
 
+export function matchesDesignCutoutAttribution(original: ElementLayer, current: ElementLayer): boolean {
+    const changes = current.assetId === undefined ? undefined : designCutoutAttribution(original, current.assetId);
+    if (!changes) return false;
+    const expected = { ...readDesignMediaAttribution(original), ...changes };
+    return DESIGN_MEDIA_CREDIT_ATTRIBUTES.every(name => (expected[name] ?? undefined) === current.attributes[name]);
+}
+
 type CreditPart = Readonly<{ text: string; href?: string }>;
 
 function designUnsplashCreditParts(credit: UnsplashPhotoCreditV1): readonly CreditPart[] {

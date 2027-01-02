@@ -1,4 +1,4 @@
-import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionPatch, designMediaCreditParts, readDesignUnsplashPhoto, writeDesignCopiedMediaAttribution, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { expect, it, vi } from 'vitest';
 import type { JsonValue, LocalInferenceService, PluginActionOperationContextV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -10,7 +10,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { serializeDesignMarkup } from '../artifacts/designCode.js';
 import { applyDesignParameters, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
-import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, editDesignWorkLayers, prepareDesignWorkAssetReplacement } from '../artifacts/designWorkV1.js';
 import { activate, activateAccount, manifest } from '../manifest.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 
@@ -118,7 +118,7 @@ async function fixture(
         },
         services: { actions, localInference },
     });
-    return { kit, run, writes, homes };
+    return { kit, run, writes, homes, work };
 }
 
 it('registers a daemon Action that saves the cutout and restores the original with its inverse edit', async () => {
@@ -329,6 +329,34 @@ it('credits the Unsplash photographer on the cutout without linking the original
         expect(subject.assetId).toBe(cutout.assetId);
         expect(readDesignUnsplashPhoto(subject)).toBeUndefined();
         expect(designMediaCreditParts(subject)).toContainEqual({ text: 'Ada', href: 'https://unsplash.com/@ada' });
+    } finally { await kit.dispose(); }
+});
+
+it.each([
+    { photographer: 'Bea', license: 'CC-BY 4.0' },
+    { photographer: 'Ada', license: 'CC-BY 3.0' },
+])('keeps a Library replacement credited to $photographer under $license during Fill', async ({ photographer, license }) => {
+    const { kit, work } = await fixture(undefined, 'owner', undefined, undefined, false, true);
+    try {
+        const subject = work.frames.frame!.layerTree.nodes.subject;
+        if (subject?.kind !== 'element') throw new Error('Expected the original picture');
+        const replacement = cutout;
+        const credit = writeDesignCopiedMediaAttribution({
+            credit: { text: photographer }, rights: { label: license },
+        }, replacement.assetId);
+        const replace = prepareDesignWorkAssetReplacement(work, 'frame', 'subject', 6);
+        const saved = replace(replacement.assetId, [original.assetId, replacement.assetId], designMediaAttributionPatch(subject, credit));
+        const packed = decodeDesignPackageV1(encodeDesignPackageV1({
+            snapshot: JSON.stringify(saved.work), assets: [original, replacement],
+        }));
+        const reopened = DesignWorkV1Schema.parse(JSON.parse(packed.snapshot));
+        expect(reopened.frames.frame!.layerTree.nodes.subject).toMatchObject({ assetId: replacement.assetId, attributes: credit });
+        const [filled] = applyDesignParameters(reopened, packed, { rows: [{ values: {} }] });
+        const tree = filled!.work.frames[filled!.frames[0]!.frameId]!.layerTree;
+        const picture = tree.nodes[tree.roots[0]!]!;
+        if (picture.kind !== 'element') throw new Error('Expected the filled picture');
+        expect.soft(picture).toMatchObject({ assetId: replacement.assetId, attributes: credit });
+        expect(designMediaCreditParts(picture)).toEqual([{ text: photographer }, { text: ' · ' }, { text: license }]);
     } finally { await kit.dispose(); }
 });
 

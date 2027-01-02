@@ -8,7 +8,7 @@ import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValu
 import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
-import { designCutoutAttribution, designMediaAttributionPatch, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
+import { designMediaAttributionPatch, matchesDesignCutoutAttribution, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
 import {
     collectDesignLayerSubtree, copyDesignLayerParameters, designImageBindingEdit, designLayerLocks, designPlacementScopedKey,
     isDesignLayerEditLocked, isDesignParameterRangeValue, remapDesignFrameParameter, remapDesignLayerCopy,
@@ -615,12 +615,10 @@ function planFrameFill(work: DesignWorkV1, frame: TemplateFramePlan, selection: 
             const node = source.layerTree.nodes[nodeId] as DesignElement;
             const canvas = readPlacementValue(source.layerTree, node, parameter, frame.locks) ?? fromStyle;
             const authored = baselines.get(nodeId);
-            // Library Fill has an existing restore path for credited derivatives of its original picture.
-            const restored = parameter.kind === 'image' && node.assetId !== undefined && authored?.kind === 'element'
+            const restoresOriginal = parameter.kind === 'image' && authored?.kind === 'element'
                 && authored.assetId === parameter.defaultAssetId && authored.assetId !== node.assetId
-                ? designCutoutAttribution(authored, node.assetId) : undefined;
-            const value = restored && Object.entries(restored).every(([key, attribute]) => node.attributes[key] === (attribute ?? undefined))
-                ? undefined : canvas;
+                && matchesDesignCutoutAttribution(authored, node);
+            const value = restoresOriginal ? undefined : canvas;
             if (value !== undefined) presentNodes.add(nodeId);
             if (isDesignLayerEditLocked(frame.locks.get(nodeId), isContentParameter(parameter))) continue;
             if (!hasPlacement) values.set(key, value ?? fallback);
