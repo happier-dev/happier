@@ -221,6 +221,43 @@ describe('sessionMessageReactions (E-R-02)', () => {
         await vi.waitFor(() => expect(actors()).toEqual(both.map(row => row.actorId)));
     });
 
+    it.each(['add', 'remove'] as const)('shows a confirmed %s when an overlapping page is old and the exact read cannot repair it', async operation => {
+        const sessionId = 'sess-overlap';
+        const messageId = 'msg-overlap';
+        const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+        const fact = (actorId: string): ReactionFactV1 => {
+            const target = { targetKind: 'session_message', targetId: messageId, actorId } as const;
+            return { ...target, equalityToken: deriveMessageReactionEqualityTokenV1(target, reaction, null),
+                encryptedPayload: { t: 'plain', v: reaction } };
+        };
+        const own = fact(scope.accountId);
+        const peer = fact('acct-2');
+        const sent = createDeferred<void>();
+        const held = createDeferred<Response>();
+        const accepted = mutateSessionMessageReaction({
+            sessionId, messageId, actorId: scope.accountId, accountLifetime, encryptionMode: 'plain', encryption: null,
+            change: operation === 'add' ? { operation, reaction } : { operation, equalityToken: own.equalityToken },
+            request: async (_path, init) => {
+                if (init?.method === 'GET') return operation === 'add'
+                    ? new Response(null, { status: 503 })
+                    : Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
+                sent.resolve();
+                return held.promise;
+            },
+        });
+        await sent.promise;
+        const publishPage = (reactions: ReactionFactV1[]) =>
+            publishSessionMessagePageReactions(accountLifetime, sessionId, [{ id: messageId, reactions }], null);
+        await publishPage(operation === 'add' ? [peer] : [own, peer]);
+        held.resolve(Response.json({ facts: operation === 'add' ? [own] : [] }));
+        expect((await accepted).kind).toBe('succeeded');
+        const actors = () => readSessionMessageReactions(scope, sessionId, messageId).map(row => row.actorId).sort();
+        expect.soft(actors()).toEqual(operation === 'add' ? [scope.accountId, peer.actorId] : [peer.actorId]);
+        const laterPeer = fact('acct-3');
+        await publishPage([laterPeer]);
+        expect(actors()).toEqual([laterPeer.actorId]);
+    });
+
     it('publishes server-projected reactions and clears the last removed chip when refresh omits or empties reactions', async () => {
         const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '🎉' };
         const token = deriveMessageReactionEqualityTokenV1(

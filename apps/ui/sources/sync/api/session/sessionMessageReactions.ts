@@ -406,17 +406,30 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             // The overlapping read and write may have snapshotted in either order.
             // Keep the published facts visible while the exact page settles.
             const page = registerSessionMessageReactionPage(accountLifetime, sessionId);
+            let needsOwnFacts = true;
             try {
                 const exact = await request(buildSessionMessagesPath({ sessionId, messageId, scope: 'all' }), { method: 'GET', signal });
                 if (exact.ok) {
                     const responsePage = sessionMessagesPageAnswer.safeParse(await exact.json());
                     const row = responsePage.success ? responsePage.data.messages.find(message => message.id === messageId) : undefined;
-                    if (row) await publishSessionMessagePageReactions(accountLifetime, sessionId, [row], contentEncryption, page);
-                }
+                    if (row) {
+                        needsOwnFacts = false;
+                        await publishSessionMessagePageReactions(accountLifetime, sessionId, [row], contentEncryption, page);
+                    }
+                } else if (exact.status < 500) needsOwnFacts = false;
             } catch {
-                // A failed refresh leaves the last projection and the accepted write intact.
+                // A failed refresh can still use the accepted write's own facts.
             } finally {
                 page.release();
+            }
+            if (needsOwnFacts && key !== null && !signal?.aborted) {
+                const own = await openSessionFacts(messageId, parsed.data.facts.filter(fact => fact.actorId === actorId),
+                    contentEncryption).catch(() => undefined);
+                const latest = reactionsByScope.get(serverAccountScopeKeySuffix(accountLifetime.scope))?.values.get(key);
+                if (own && latest && !signal?.aborted && Math.max(latest.order, pendingOpenings.get(key) ?? 0) < page.order) {
+                    const peers = latest.state.reactions.filter(reaction => reaction.actorId !== actorId);
+                    commitSessionMessageReactions(accountLifetime, key, [...peers, ...own], latest.state.availability, page.order, true);
+                }
             }
             opened = readOwnedSessionMessageReactions(accountLifetime, sessionId, messageId);
         }
