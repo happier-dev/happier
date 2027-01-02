@@ -4398,6 +4398,7 @@ export async function restoreDiscardedPendingMessageV2(params: {
     sessionId: string;
     pendingId: string;
     targetExecutionRunId?: string;
+    allowMissing?: true;
     encryption: PendingQueueUpdateEncryption | null;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     outboxScope: ServerAccountScope;
@@ -4408,6 +4409,9 @@ export async function restoreDiscardedPendingMessageV2(params: {
 
     const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/restore`, { method: 'POST' });
     if (!response.ok) {
+        // The Workflow can still observe delivery of this exact input after a
+        // previous Send again has removed it from Pending.
+        if (params.allowMissing && response.status === 404 && (await response.clone().json().catch(() => null))?.error === 'not-found') return;
         await assertPendingResponseOk(response, 'Failed to restore discarded message');
     }
     invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);

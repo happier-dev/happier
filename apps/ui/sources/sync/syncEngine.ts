@@ -8765,12 +8765,15 @@ class Sync {
         }, undefined, options?.serverId, options?.accountLifetime);
     }
 
-    async restoreDiscardedPendingMessage(sessionId: string, pendingId: string, options?: PendingQueueOwnerOptions & { targetExecutionRunId?: string }): Promise<void> {
+    async restoreDiscardedPendingMessage(sessionId: string, pendingId: string, options?: PendingQueueOwnerOptions & {
+        targetExecutionRunId?: string; allowMissing?: true;
+    }): Promise<void> {
         await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption }) => {
         await restoreDiscardedPendingMessageV2({
             sessionId,
             pendingId,
             targetExecutionRunId: options?.targetExecutionRunId,
+            allowMissing: options?.allowMissing,
             encryption,
             request,
             outboxScope,

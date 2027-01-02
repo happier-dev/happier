@@ -76,7 +76,7 @@ import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -1722,7 +1722,8 @@ it.each([
   const shared = await shareComputer('echo-user-text', undefined, { mode });
   const { fixture, owner, guest, agent, machine } = shared;
   const { baseUrl } = fixture.server;
-  const message = 'Summarize the changes.';
+
+  const message = `Summarize the changes ${randomUUID()}.`;
   const grant = { ...machine.target, level: 'view', principal: { kind: 'account', accountId: accountIdOf(guest) } };
   const hasSignIn = async (sessionId: string) => (await readdir(join(machine.homeDir, 'requester-session-credentials'),
     { recursive: true }).catch(() => [])).some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
@@ -1800,6 +1801,38 @@ it.each([
       const transcript = db.prepare('SELECT 1 FROM SessionMessage WHERE sessionId = ? AND localId = ?').get(sessionId, localId);
       expect(transcript).toBeUndefined();
       expect(finished.run.state).toBe('interrupted');
+      if (mode === 'plain') {
+        const failed = listed.invocationDetails?.find(detail => detail.progress.invocationPath.blockId === 'send-message');
+        if (!failed) throw new Error('Missing failed message step');
+        const { invocation } = WorkflowInvocationGetResultV1Schema.parse(await act('workflow.run.invocations.get', { runId: run.id, invocationId: failed.index.id }));
+        const availability = invocation.recoveryAvailability?.retry;
+        if (availability?.kind !== 'available') throw new Error('The failed message step cannot be retried');
+        expect(invocation.progress.result).toMatchObject({ status: 'failed', localId });
+        const opened = await execute('session.open', { sessionId, intent: 'resume' });
+        expect(opened).toMatchObject({ ok: true });
+        await waitFor(async () => (await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
+          { context: 'the person resumes the repaired Session before retrying the message' });
+        const retried = await act('workflow.run.invocations.retry', {
+          runId: run.id, expectedRevision: invocation.parentRevision, invocation: { recordId: failed.index.id },
+          causalInvocationIds: availability.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' },
+        });
+        expect(retried).toMatchObject({ disposition: 'accepted' });
+        const rerun = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+          runId: run.id, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+        }));
+        expect(db.prepare(`SELECT DISTINCT localId FROM (
+          SELECT localId FROM SessionMessage WHERE sessionId = ?
+          UNION ALL SELECT localId FROM SessionPendingMessage WHERE sessionId = ?
+        ) WHERE localId GLOB 'workflow-input-v2:*'`).all(sessionId, sessionId), 'Retry keeps the original input').toEqual([{ localId }]);
+        expect(rerun.run.state).toBe('succeeded');
+        await waitForFakeClaudeUserText(agent.logPath, value => value.includes(message));
+        expect(db.prepare('SELECT localId FROM SessionMessage WHERE sessionId = ? AND localId = ?').all(sessionId, localId))
+          .toEqual([{ localId }]);
+        const queue = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId });
+        expect(queue.data.pending?.filter(row => row.localId.startsWith('workflow-input-v2:')) ?? []).toEqual([]);
+        expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin'
+          && String(event.userText).includes(message))).toHaveLength(1);
+      }
     });
   } finally {
     db.close();

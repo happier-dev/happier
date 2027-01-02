@@ -26,12 +26,13 @@ import {
   isActionOutcomeUnknownErrorCodeV1,
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
-import { SessionMessageSendResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { deriveWorkflowSessionInputLocalIdV2, SessionMessageSendResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { readSpawnSessionRefusalCode } from '../sessions/spawnSession.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
 import { WORKFLOW_BROWSER_CHECK_NOT_MET } from './workflowOperationErrorCodeV1.js';
+import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 
 export type WorkflowActionOutputRefusalV1 = Readonly<{
@@ -114,6 +115,36 @@ function readTriageEntryDeliveryRejection(result: Readonly<Record<string, unknow
   if (typeof code !== 'string' || !code) return null;
   const failureCause = ActionFailureCauseV1Schema.safeParse(failure.failureCause);
   return { code, ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
+}
+
+type WorkflowActionExecution = Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>;
+
+export function readWorkflowDirectMessageSession(execution: WorkflowActionExecution): string | undefined {
+  const { sessionId, reply, recipient, kind } = execution.input;
+  if (execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && typeof sessionId === 'string' && sessionId
+    && (reply === undefined || reply === 'none')
+    && (recipient === undefined || readRecord(recipient).kind === 'session')
+    && (kind === undefined || kind === 'userText')) return sessionId;
+  return undefined;
+}
+
+/** A start refusal still owns the original message admitted to Pending. */
+export function readWorkflowRetainedRefusedMessage(progress: Pick<WorkflowProgressEnvelopeV1, 'execution' | 'result'>,
+  runId: string, invocationRecordId: string,
+): Readonly<{ sessionId: string; localId: string; execution: WorkflowActionExecution }> | undefined {
+  const { execution } = progress;
+  if (execution?.kind !== 'action') return undefined;
+  const sessionId = readWorkflowDirectMessageSession(execution);
+  if (!sessionId) return undefined;
+  const refusal = SessionMessageSendResultV1Schema.safeParse(progress.result).data;
+  const receipt = SessionMessageSendResultV1Schema.safeParse(execution.output).data;
+  if (refusal?.status !== 'failed' || refusal.code !== 'resume_failed' || refusal.localId !== refusal.admissionResult.localId) return undefined;
+  const { localId } = refusal;
+  // A retry can already carry the original receipt. A first attempt can return
+  // a refusal inline, without an observation checkpoint.
+  if (!((receipt?.status === 'accepted' || receipt?.status === 'alreadyAccepted') && receipt.localId === localId)
+    && localId !== deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId })) return undefined;
+  return { sessionId, localId, execution: { ...execution, output: refusal.admissionResult } };
 }
 
 export function isWorkflowExecutionRunStartAndWaitV1(actionId: string, input: unknown): boolean {

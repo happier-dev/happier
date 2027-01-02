@@ -72,7 +72,7 @@ import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { parseQualifiedPluginActionId, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { isWorkflowExecutionRunStartAndWaitV1, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { isWorkflowExecutionRunStartAndWaitV1, readWorkflowActionOutputRefusalV1, readWorkflowDirectMessageSession } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { deriveWorkflowSessionInputLocalIdV2, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
@@ -661,11 +661,8 @@ export function prepareWorkflowMessageDeliveryObservation(params: Readonly<{
   signal?: AbortSignal;
 }>) {
   const { execution } = params;
-  const { sessionId, reply, recipient, kind } = execution.input;
-  if (execution.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || typeof sessionId !== 'string'
-    || (reply !== undefined && reply !== 'none')
-    || (recipient !== undefined && readRecord(recipient).kind !== 'session')
-    || (kind !== undefined && kind !== 'userText')) return undefined;
+  const sessionId = readWorkflowDirectMessageSession(execution);
+  if (!sessionId) return undefined;
   const parsed = SessionMessageSendResultV1Schema.safeParse(execution.output);
   if (!parsed.success || (parsed.data.status !== 'accepted' && parsed.data.status !== 'alreadyAccepted')) return undefined;
   const receipt = parsed.data;

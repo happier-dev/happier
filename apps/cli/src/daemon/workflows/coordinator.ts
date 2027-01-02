@@ -126,7 +126,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createWorkflowCodeStepCommandInputV1, getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, readEmptyOptionalWorkflowCommandInputV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { isWorkflowExecutionRunStartAndWaitV1, PAID_AUTOMATIC_WORK_REQUIRES_PERSON, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { isWorkflowExecutionRunStartAndWaitV1, PAID_AUTOMATIC_WORK_REQUIRES_PERSON, readWorkflowActionOutputRefusalV1, readWorkflowRetainedRefusedMessage } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { runWorkflowCodeStep, type RunWorkflowCodeStepParams, type WorkflowCodeStepPlacement } from '@/codeMode/runWorkflowCodeStep';
 import type { ScriptToolConnection } from '@/codeMode/runCodeModeBroker';
@@ -5556,6 +5556,22 @@ async function executeActionBlock(
       ...(row.execution.awaitedWorkflows ? { awaitedWorkflows: row.execution.awaitedWorkflows } : {}) } : undefined;
   let observeMessageDelivery = row.execution?.kind === 'action'
     ? context.deps.action.observeMessageDelivery?.(row.execution, context.signal) : undefined;
+  // Action Retry retains its previous attempt without the Agent-step recovery selection.
+  if (row.lifecycle === 'pending' && row.recovery?.input.kind !== 'replacement'
+    && row.previousAttemptRecordId && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    const previous = await context.deps.store.readByLogicalInvocation(row.previousAttemptRecordId);
+    const retained = previous?.runId === row.runId
+      ? readWorkflowRetainedRefusedMessage(previous, row.runId, row.previousAttemptRecordId) : undefined;
+    if (retained && previous) {
+      // Retry observes the original admitted input. Only the person's App can
+      // renew their sign-in and put that exact message back on the Pending queue.
+      observeMessageDelivery = context.deps.action.observeMessageDelivery?.(retained.execution, context.signal);
+      assertWorkflowAbortSignal(context);
+      row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'running', execution: retained.execution });
+      if (!observeMessageDelivery) return await fail(previous.reason ?? 'resume_failed', 'failed', true,
+        previous.result, previous.failureCause, previous.reasonMessage);
+    }
+  }
   // Settling a Review round twice changes nothing: a finished round is returned as it is.
   const settlesRoundAgain = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
     && row.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && row.execution.output === undefined;

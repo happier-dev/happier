@@ -2357,6 +2357,14 @@ function deferActionPort<T>(create: () => T): () => T {
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
     resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
     homeDomainAction,
+    retryRefusedMessage: async (sessionId, localId, parent) => {
+      accountContext.assertCurrent();
+      parent.signal?.throwIfAborted();
+      await sync.restoreDiscardedPendingMessage(sessionId, localId, {
+        serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, allowMissing: true,
+      });
+      return undefined;
+    },
   })) : undefined;
   const readWorkflowAction = () => opts?.workflowAction ?? readOwnedWorkflowAction?.();
   const readProjectSourceTeamMove = deferActionPort(() => {

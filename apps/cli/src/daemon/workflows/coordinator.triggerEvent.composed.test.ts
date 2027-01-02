@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createRecoveredWorkflowInvocationProgress } from '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -7,7 +9,8 @@ import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowValueReference
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createWorkflowCoordinator } from './coordinator';
+import { createWorkflowCoordinator, type WorkflowActionExecutor } from './coordinator';
+import { prepareWorkflowMessageDeliveryObservation } from './invocationRecoveryObserver';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 
@@ -17,7 +20,11 @@ const setting = { kind: 'input', name: 'configuration', path: ['notSet'] } satis
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 
 async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whole' | 'optional' | 'configured' | 'configuredWhole' = 'text', nested = false,
-  sendResult: unknown = { status: 'accepted', localId: 'event-message' }, continueOnFailure = false, handlerResult?: unknown) {
+  sendResult: unknown = { status: 'accepted', localId: 'event-message' }, continueOnFailure = false, handlerResult?: unknown,
+  ownComputer?: Readonly<{
+    send: (localId: string) => unknown;
+    observeMessageDelivery: NonNullable<WorkflowActionExecutor['observeMessageDelivery']>;
+  }>) {
   const mention = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Pull request title' };
   const token = { ...mention, token: formatInlineReferenceTokenV1(mention) };
   const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'message', actionId: 'session.message.send', input: {
@@ -51,6 +58,14 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
   const messages: string[] = [];
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSendMessage: async request => {
     messages.push(request.message);
+    if (ownComputer) {
+      const input = request.context.workflowSessionInput;
+      if (!input || request.context.executionRunTargetMachineId !== workspace.machineId
+        || request.sessionId !== 'destination' || request.actionCaller?.kind !== 'workflowRun') {
+        throw new Error('Expected the owner Workflow to send to its own Session on its own computer');
+      }
+      return ownComputer.send(deriveWorkflowSessionInputLocalIdV2(input));
+    }
     return messages.length === 1 ? sendResult : handlerResult ?? sendResult;
   } });
   const store = createInMemoryWorkflowCoordinatorStore();
@@ -58,6 +73,7 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
     executeStep: async () => { throw new Error('Message does not run an Agent'); },
     resolveWorkspace: async () => ({ ok: true, workspace }),
     action: { executor, buildContext: async params => buildWorkflowActionContext(params),
+      ...(ownComputer ? { observeMessageDelivery: ownComputer.observeMessageDelivery } : {}),
       observeRun: async () => { throw new Error('Message does not observe a Run'); } } });
   const run = () => coordinator.run({ ...accepted.snapshot, runId: `event-${admission}-${binding}` });
   return { result: await run(), messages, store, run };
@@ -145,6 +161,59 @@ describe('Event-admitted workflow values through the coordinator', () => {
     await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
     expect(store.read(retry.key)).toMatchObject({ lifecycle: 'completed', previousAttemptRecordId: prior.recordId });
     expect(messages).toEqual(['Review this pull request', 'Review this pull request']);
+  });
+
+  it.each([false, true])("retries the owner’s refused message under its existing Session input ID (another refusal: %s)", async refuseAgain => {
+    const admitted: string[] = [];
+    let repaired = false;
+    const refusal = (localId: string) => ({
+      status: 'failed' as const, localId, code: 'resume_failed' as const,
+      admissionResult: { status: 'accepted' as const, localId },
+      errorDetail: { kind: 'launch_error' as const, code: 'SESSION_DIRECTORY_MISSING', message: 'Session directory missing' },
+    });
+    const { result, store, run } = await runMessage('manual', 'optional', false, undefined, false, undefined, {
+      send: localId => {
+        admitted.push(localId);
+        return repaired ? { status: 'accepted', localId } : refusal(localId);
+      },
+      observeMessageDelivery: (execution, signal) => prepareWorkflowMessageDeliveryObservation({
+        credentials: { token: 'owner', encryption: null }, machineId: workspace.machineId, execution, signal,
+        observeSession: async ({ localId, sessionId }) => ({
+          ok: true, sessionId, localId, result: { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' },
+          ...(repaired ? {} : { blockedSend: { ok: false as const, message: 'Session directory missing',
+            code: 'resume_failed' as const, settlementResult: refusal(localId) } }),
+        }),
+      }),
+    });
+    expect(result).toMatchObject({ state: 'interrupted' });
+    let prior = store.list().find(row => row.blockId === 'message');
+    const [originalId] = admitted;
+    if (!prior || !run || !originalId) throw new Error('Expected the owner’s original input');
+    expect(prior.result).toMatchObject(refusal(originalId));
+    const retryOriginal = async (previous: NonNullable<typeof prior>, recordId: string) => {
+      const bound = await store.readInvocationBindingRow(previous.recordId);
+      if (!bound) throw new Error('Expected the prior Action progress');
+      const progress = createRecoveredWorkflowInvocationProgress({
+        prior: bound.progress, priorRecordId: previous.recordId, attempt: String(previous.attempt + 1),
+        input: { kind: 'original' }, conversation: 'fresh_agent',
+      });
+      const { recovery: _recovery, ...row } = await store.admitReplacement({ kind: 'retry', prior: previous, recordId });
+      const replacement = progress.recovery ? { ...row, recovery: progress.recovery } : row;
+      store.records.set(replacement.key, replacement);
+      return replacement;
+    };
+    if (refuseAgain) {
+      const retry = await retryOriginal(prior, 'refused-again');
+      await expect(run()).resolves.toMatchObject({ state: 'interrupted' });
+      prior = store.read(retry.key);
+      if (!prior) throw new Error('Expected the refused Retry');
+      expect(prior.result).toMatchObject(refusal(originalId));
+    }
+    repaired = true;
+    const recovered = await retryOriginal(prior, 'repaired');
+    await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
+    expect(admitted).toEqual([originalId]);
+    expect(store.read(recovered.key)?.result).toMatchObject({ status: 'accepted', localId: originalId });
   });
 
   it('takes the failure branch and continues with the next step', async () => {

@@ -16,7 +16,8 @@ import { ExecutionRunGetResponseAnswerSchema } from '@happier-dev/protocol/execu
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunStartRequestV1Schema, parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowRetainedRefusedMessage } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { WorkflowActionOutputSchemasV1, WorkflowInvocationGetResultV1Schema, WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunStartRequestV1Schema, parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { ManagedBrokerRentalJobV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
 import { prepareUiBrokerRentalStart } from '@/sync/api/machines/brokerRentalAccountStart';
@@ -64,7 +65,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 import { projectWorkflowHomeDisabledActionFailureV1, WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { ActionExecuteFailureAnswerSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, type ActionExecuteFailure, type ActionExecuteResult, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
@@ -279,6 +280,8 @@ type UiWorkflowActionInput = Readonly<{
     /** The ordinary Session start's own default Agent on this Machine. */
     resolveDefaultAgentTarget?: (machineId: string) => Promise<AgentExecutionTargetV1 | undefined>;
     homeDomainAction?: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+    retryRefusedMessage?: (sessionId: string, localId: string,
+        context: WorkflowActionExecuteArgs['context']) => Promise<Extract<ActionExecuteResult, { ok: false }> | undefined>;
 }>;
 
 export function deferUiWorkflowActionAutomationChecks(
@@ -1432,19 +1435,43 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
             const target = args.context.externalActionTarget;
             const editingCapacity = args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1;
+            const retryingOriginalInput = args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1
+                && args.input.input.kind === 'original' && params.retryRefusedMessage !== undefined
+                && isPresentUserHostInvocation(args.context);
+            let retryingOwnRun = false;
             if (ordinaryAccountCredential && !restrictedResource && coordinatorRunId !== undefined
-                && (editingCapacity || target === undefined)) {
+                && (editingCapacity || target === undefined || retryingOriginalInput)) {
                 // The retained Run binds its coordinator and lead on the same Account read.
                 const run = await readRunSummary(coordinatorRunId, args.signal ?? args.context.signal);
                 if (run.machineId === null || (target?.kind === 'machine' && target.machineId !== run.machineId)) {
                     targetUnavailable();
                 }
+                retryingOwnRun = retryingOriginalInput && run.ownerAccountId === account.accountId;
                 if (editingCapacity) {
                     if (run.ownerAccountId !== account.accountId || !run.origin.originSessionId) targetUnavailable();
                     capacityOriginSessionId = run.origin.originSessionId;
                 }
                 if (target === undefined) relayArgs = { ...args, context: { ...args.context,
                     externalActionTarget: { kind: 'machine', machineId: run.machineId } } };
+            }
+            if (args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 && retryingOwnRun && params.retryRefusedMessage) {
+                const signal = args.signal ?? args.context.signal;
+                const read = await execute({ actionId: 'workflow.run.invocations.get',
+                    input: { runId: args.input.runId, invocationId: args.input.invocation.recordId },
+                    context: relayArgs.context, signal });
+                const invocation = WorkflowInvocationGetResultV1Schema.safeParse(read).data?.invocation;
+                if (invocation?.index.id === args.input.invocation.recordId && invocation.index.lifecycle === 'failed'
+                    && invocation.parentRevision === args.input.expectedRevision
+                    && !invocation.progress.uncertainPriorEffects
+                    && invocation.recoveryAvailability?.retry.kind === 'available'
+                    && invocation.recoveryAvailability.retry.causalInvocationIds.length === args.input.causalInvocationIds.length
+                    && invocation.recoveryAvailability.retry.causalInvocationIds.every((id, index) => id === args.input.causalInvocationIds[index])) {
+                    const retained = readWorkflowRetainedRefusedMessage(invocation.progress, args.input.runId, invocation.index.id);
+                    if (retained) {
+                        const failure = await params.retryRefusedMessage(retained.sessionId, retained.localId, { ...args.context, signal });
+                        if (failure) return failure;
+                    }
+                }
             }
             if (ordinaryAccountCredential && !restrictedResource && directMachineInvocationGet) {
                 // Target Machine is already known: route directly to the Machine and fall back to Account
