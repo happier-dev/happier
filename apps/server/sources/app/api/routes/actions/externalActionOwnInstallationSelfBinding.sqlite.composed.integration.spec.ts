@@ -4,7 +4,6 @@ import { expect, it, onTestFinished } from 'vitest';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import {
-    EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1,
     ExternalActionExecutionAuthorizationV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -143,26 +142,9 @@ it('returns installationKeySelfBindingV1 on execution-authorization installation
         randomBytes: tweetnacl.randomBytes,
     });
 
-    // Older clients without the opt-in Accept media offer must NOT receive installationKeySelfBindingV1
-    // because pre-opt-in Apps parse ExternalActionInstallationRecipientV1Schema as z.strictObject.
-    const olderOwnerMintRes = await fetch(`${home.baseUrl}${mintPath}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ v: 1, machineId: machine.id, envelope: ownerEnvelope }),
-    });
-    expect(olderOwnerMintRes.status).toBe(200);
-    const olderOwnerAuth = ExternalActionExecutionAuthorizationV1Schema.parse(await olderOwnerMintRes.json());
-    expect(olderOwnerAuth.installationRecipient).toBeDefined();
-    expect(olderOwnerAuth.installationRecipient?.installationKeySelfBindingV1).toBeUndefined();
-
-    // Newer clients opt in explicitly via Accept and receive the own-machine self-binding.
     const ownerMintRes = await fetch(`${home.baseUrl}${mintPath}`, {
         method: 'POST',
-        headers: {
-            authorization: `Bearer ${ownerToken}`,
-            'content-type': 'application/json',
-            accept: EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1,
-        },
+        headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
         body: JSON.stringify({ v: 1, machineId: machine.id, envelope: ownerEnvelope }),
     });
     expect(ownerMintRes.status).toBe(200);
@@ -271,14 +253,9 @@ it('returns installationKeySelfBindingV1 on execution-authorization installation
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         randomBytes: tweetnacl.randomBytes,
     });
-    // Guest must never receive installationKeySelfBindingV1 even if it sends the opt-in Accept header.
     const guestMintRes = await fetch(`${home.baseUrl}${mintPath}`, {
         method: 'POST',
-        headers: {
-            authorization: `Bearer ${guestToken}`,
-            'content-type': 'application/json',
-            accept: EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1,
-        },
+        headers: { authorization: `Bearer ${guestToken}`, 'content-type': 'application/json' },
         body: JSON.stringify({ v: 1, machineId: machine.id, envelope: guestEnvelope }),
     });
     expect(guestMintRes.status).toBe(200);

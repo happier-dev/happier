@@ -142,14 +142,8 @@ import { readDeferredDeclarationDescriptor } from '../plugins/contributions/defe
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
-import {
-  EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1,
-  ExternalActionInstallationRecipientV1Schema,
-} from './externalActionInstallationRecipientV1.js';
-export {
-  EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1,
-  ExternalActionInstallationRecipientV1Schema,
-};
+import { ExternalActionInstallationRecipientV1Schema } from './externalActionInstallationRecipientV1.js';
+export { ExternalActionInstallationRecipientV1Schema };
 export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
 import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../projects/projectAccountRowsV1.js';
