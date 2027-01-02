@@ -143,6 +143,35 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         }), 'base64');
         const metadata = await cipher.encryptRaw({ v: 1 });
         const authorizations: string[] = [];
+        const { buildAgentEventLocalId } = await import('@happier-dev/protocol/sessions/messages/transcriptRawRecordV1');
+        const hiddenKinds = ['allowed-action'] as const;
+        const privateEvent = async (type: typeof hiddenKinds[number], seq: number) => {
+            const id = 'private-' + seq;
+            const envelope = { role: 'agent', content: { type: 'event', id, data: {
+                type, v: 1, actionId: 'session.edit', title: 'Private edit', settledAtMs: seq, outcome: 'done',
+            } } };
+            const position = { id, seq, messageRole: 'event' as const, createdAt: seq, updatedAt: seq };
+            return {
+                sealed: { ...position, localId: buildAgentEventLocalId(type, [id]),
+                    content: { t: 'encrypted' as const, c: await cipher.encryptRaw(envelope) } },
+                projected: { ...position, localId: null, content: { t: 'plain' as const, v: { role: 'agent',
+                    content: { type: 'event', id: '', data: { type: 'message', message: '' } } } } },
+            };
+        };
+        const ordinary = async (seq: number) => ({
+            id: 'ordinary-' + seq, seq, messageRole: 'user' as const, localId: null, createdAt: seq, updatedAt: seq,
+            content: { t: 'encrypted' as const, c: await cipher.encryptRaw({ role: 'user', content: { type: 'text', text: 'Message ' + seq } }) },
+        });
+        const oldest = await Promise.all(hiddenKinds.map((kind, index) => privateEvent(kind, index + 1)));
+        const middleSeq = oldest.length + 1;
+        const middle = await ordinary(middleSeq);
+        const hiddenPage = await Promise.all(hiddenKinds.map((kind, index) => privateEvent(kind, middleSeq + index + 1)));
+        const tailSeq = middleSeq + hiddenPage.length + 1;
+        const tail = await ordinary(tailSeq);
+        const olderReads: number[] = [];
+        const laterReads: string[] = [];
+        let observePush = false;
+        let pushed: Awaited<ReturnType<typeof privateEvent>> | undefined;
         const plaintextAction = vi.fn(() => jsonResponse({ v: 1, actionId: 'session.message.send',
             execution: { ok: false, errorCode: 'client_required', error: 'client_required' } }));
         const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
@@ -187,7 +216,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                 case '/v2/cursor': return jsonResponse({ cursor: 9, changesFloor: 0 });
                 case '/v2/changes': return jsonResponse({ changes: [], nextCursor: 9 });
                 case '/v2/sessions/embed': return jsonResponse({ session: {
-                    id: sessionId, createdAt: 1, updatedAt: 1, seq: 0, active: true, activeAt: Date.now(),
+                    id: sessionId, createdAt: 1, updatedAt: 1, seq: tailSeq, active: true, activeAt: Date.now(),
                     encryptionMode: 'e2ee', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
                     metadata, agentStateVersion: 0, agentState: null, pendingCount: 0, pendingVersion: 1,
                     share: { accessLevel: 'edit', canApprovePermissions: false },
@@ -196,7 +225,25 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                         capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'edit' }) },
                 } });
                 case '/v1/sessions/embed/turns': return jsonResponse({ v: 1, sessionId, updatedAt: 1, turns: [] });
-                case '/v1/sessions/embed/messages': return jsonResponse({ messages: [], nextAfterSeq: null });
+                case '/v1/sessions/embed/messages': {
+                    const before = Number(url.searchParams.get('beforeSeq'));
+                    const after = url.searchParams.get('afterSeq');
+                    if (before) {
+                        olderReads.push(before);
+                        if (before === tailSeq) return jsonResponse({ messages: hiddenPage.map(row => row.projected),
+                            hasMore: true, nextBeforeSeq: middleSeq + 1 });
+                        if (before === middleSeq + 1) return jsonResponse({ messages: [middle], hasMore: true, nextBeforeSeq: middleSeq });
+                        if (before === middleSeq) return jsonResponse({ messages: oldest.map(row => row.projected),
+                            hasMore: false, nextBeforeSeq: null });
+                        throw new Error('Unexpected older cursor ' + before);
+                    }
+                    if (observePush) laterReads.push(after ?? 'latest');
+                    if (after !== null) {
+                        const messages = pushed && Number(after) < pushed.projected.seq ? [pushed.projected] : [];
+                        return jsonResponse({ messages, hasMore: false, nextAfterSeq: null });
+                    }
+                    return jsonResponse({ messages: [tail], hasMore: true, nextBeforeSeq: tailSeq });
+                }
                 case '/v2/sessions/embed/pending': {
                     if (init?.method !== 'POST') return jsonResponse({ pending: [], pendingVersion: 1 });
                     const write = JSON.parse(String(init.body));
@@ -213,10 +260,13 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                 default: throw new Error(`Request escaped the frame: ${url.pathname}`);
             }
         });
-        vi.stubGlobal('fetch', fetchHome);
-        setRuntimeFetch(fetchHome);
+        const requestHome = createSessionReadBatchFetchBoundary(fetchHome);
+        vi.stubGlobal('fetch', requestHome);
+        setRuntimeFetch(requestHome);
         const auth = await renderHook(() => null, { wrapper: ({ children }) => createElement(InjectedAuthProvider,
             { credentials: { token }, children }) });
+        const { markSessionSurfaceVisible, markSessionSurfaceHidden } = await import('./domains/session/sessionSurfaceVisibility');
+        let visibleHome: string | null | undefined;
         try {
             const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
             Object.defineProperty(globalThis, 'localStorage', {
@@ -235,6 +285,64 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             })).toBe('ready');
             const session = storage.getState().sessions[sessionId];
             if (!session) throw new Error('Expected the frame Session');
+            const frameReader = frame.encryption.getSessionEncryption(sessionId);
+            if (!frameReader) throw new Error('Expected the visitor Session key');
+            const { openNamedSessionMessages, readStoredSessionMessage } = await import('./runtime/readStoredSessionContent');
+            for (const { sealed, projected } of [...oldest, ...hiddenPage]) {
+                expect((await frameReader.decryptMessages([sealed]))[0]?.content).not.toBeNull();
+                expect((await frameReader.decryptMessages([projected]))[0]?.content).toBeNull();
+                expect((await openNamedSessionMessages({ mode: 'e2ee', encryption: frameReader }, [projected]))[0]?.status).not.toBe('ready');
+                await expect(readStoredSessionMessage({ message: projected, sessionEncryptionMode: 'e2ee',
+                    decryptMessage: row => frameReader.decryptMessage(row) })).resolves.toBeNull();
+            }
+
+            const transcript = () => storage.getState().sessionMessages[sessionId];
+            const messages = () => Object.values(transcript()?.messagesById ?? {});
+            const ids = () => messages().map(message => message.realID);
+            const texts = () => messages().flatMap(message => message.kind === 'user-text' ? [message.text] : []);
+            const errorLog = vi.spyOn(console, 'error');
+            visibleHome = session.serverId ?? null;
+            markSessionSurfaceVisible(sessionId, visibleHome);
+            sync.onSessionVisible(sessionId);
+            await vi.waitFor(() => expect(ids(), JSON.stringify({
+                requests: fetchHome.mock.calls.map(([url]) => String(url)),
+                issue: storage.getState().getSessionTranscriptLoadIssue(sessionId),
+            })).toContain(tail.id));
+            await expect(sync.loadOlderMessages(sessionId, { limit: hiddenKinds.length }))
+                .resolves.toEqual({ loaded: 0, hasMore: true, status: 'loaded' });
+            await expect(sync.loadOlderMessages(sessionId, { limit: hiddenKinds.length }))
+                .resolves.toEqual({ loaded: 1, hasMore: true, status: 'loaded' });
+            await expect(sync.loadOlderMessages(sessionId, { limit: hiddenKinds.length }))
+                .resolves.toEqual({ loaded: 0, hasMore: false, status: 'no_more' });
+            await expect(sync.loadOlderMessages(sessionId)).resolves.toEqual({ loaded: 0, hasMore: false, status: 'no_more' });
+            expect(olderReads).toEqual([tailSeq, middleSeq + 1, middleSeq]);
+            expect(texts()).toEqual(expect.arrayContaining(['Message ' + middleSeq, 'Message ' + tailSeq]));
+            for (const { projected } of [...oldest, ...hiddenPage]) expect(ids()).not.toContain(projected.id);
+            expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
+            expect(errorLog.mock.calls.flat().join(' ')).not.toMatch(/couldn.t be opened|failed to load older messages|decrypt/i);
+
+            const deliver = sockets.at(-1)?.listenersAny()[0];
+            if (!deliver) throw new Error('Expected the frame update listener');
+            const send = (row: unknown, seq: number, type: 'new-message' | 'message-updated' = 'new-message') =>
+                deliver('update', { id: 'update-' + seq + '-' + type, seq, createdAt: seq, body: {
+                    t: type, sid: sessionId, id: sessionId, delivery: 'full', message: row,
+                } });
+            observePush = true;
+            let seq = tailSeq;
+            for (const kind of hiddenKinds) {
+                laterReads.length = 0;
+                pushed = await privateEvent(kind, ++seq);
+                send(pushed.projected, seq);
+                const following = await ordinary(++seq);
+                // Catch-up may already have covered the event. The following full message
+                // still has to appear in the same frame and must not ask for it again.
+                await vi.waitFor(() => expect(laterReads).toEqual([String(seq - 2)]));
+                send(following, seq);
+                await vi.waitFor(() => expect(texts()).toContain('Message ' + seq));
+                expect(ids()).not.toContain(pushed.projected.id);
+                expect(laterReads).toEqual([String(seq - 2)]);
+            }
+            errorLog.mockRestore();
             const receipt = await submitUiSessionMessage(createSyncBackedSubmitPort(sync), {
                 sessionId, session, text: message, configuredMode: 'agent_queue', forceImmediate: true,
                 resumeCapabilityOptions: {}, inheritSessionExecutionOptions: true, localId: 'embed-first-send',
@@ -257,6 +365,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             expect(fetchHome.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain('/v1/actions/session.user_action.answer');
             expect(new Set(authorizations)).toEqual(new Set([`Bearer ${token}`]));
         } finally {
+            if (visibleHome !== undefined) markSessionSurfaceHidden(sessionId, visibleHome);
             await auth.unmount();
             runtime.dispose();
             resetRuntimeFetch();

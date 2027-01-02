@@ -33,7 +33,7 @@ import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
 import type { RestrictedSessionBirthPublished } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import type { forwardRpcCall, RpcForwardResult } from '@/app/api/socket/rpc/forwardRpcCall';
 import { cancelRpcTarget } from '@/app/api/socket/rpc/cancelRpcTarget';
-import { classifyLiveSessionDelivery, projectSessionDeliveryForSocket, socketConsumesSessionDelivery } from './sessionDeliveryProjection';
+import { classifyLiveSessionDelivery, isAllowedActionDeliveryMessage, projectSessionDeliveryForSocket, socketConsumesSessionDelivery } from './sessionDeliveryProjection';
 import { admitLiveSessionDelivery, withdrawSessionConsumption } from '@/app/api/socket/sessionConsumption';
 import { MACHINE_ACCESS_LOSS_EVENT, type MachineAccessLoss } from './machineAccessLoss';
 import { ACCOUNT_SIGN_IN_REVOKED_EVENT, SIGN_IN_POLICY_CHANGED_EVENT } from './signInPolicyChange';
@@ -478,13 +478,18 @@ export class EventRouter {
             return this.emitAccountChangeWake({ userId: params.userId, fromCursor: params.accountChangeFromCursor,
                 rows: params.accountChangeRows, payload: params.payload, recipientFilter: params.recipientFilter });
         }
+        const { body } = params.payload;
+        // The Allowed Action marker is disclosed at delivery. Its recipient must
+        // still be able to read the Session if the writer's access snapshot is older.
+        const allowedAction = (body.t === 'new-message' || body.t === 'message-updated')
+            && isAllowedActionDeliveryMessage(body.message);
         return this.emit({
             userId: params.userId,
             eventName: 'update',
             payload: params.payload,
             recipientFilter: params.recipientFilter || { type: 'all-user-authenticated-connections' },
             skipSenderConnection: params.skipSenderConnection,
-            committedAccess: params.deliveryAccess?.get(params.userId),
+            committedAccess: allowedAction ? undefined : params.deliveryAccess?.get(params.userId),
         });
     }
 

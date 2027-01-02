@@ -3224,6 +3224,8 @@ export {
   SessionMessageAttentionImpactSchema,
   agentEventAttentionImpact,
   agentEventLocalIdAttentionImpact,
+  SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX,
+  isSessionAllowedActionEventLocalId,
   buildAgentEventLocalId,
   createTranscriptRawRecordV1Schema,
   type SessionMessageAttentionImpact,

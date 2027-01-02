@@ -77,6 +77,8 @@ import { changesRoutes } from '../changes/changesRoutes';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
 import { registerSessionDataKeyEnvelopeRoutes } from '../session/registerSessionDataKeyEnvelopeRoutes';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
+import { registerSessionReadBatchRoute } from '../session/registerSessionReadBatchRoute';
+import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
 import { registerAccountApiTokenManagementRoutes } from './registerAccountApiTokenManagementRoutes';
 
@@ -180,6 +182,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
     it('recovers current Session delivery beyond change retention, opens and renews the Embed and refuses outside scope', async () => {
         const app = createTestApp();
         registerSessionMessageRoutes(app);
+        registerSessionReadBatchRoute(app);
         registerAccountEncryptionRoutes(app);
         changesRoutes(app);
         sessionPendingRoutes(app);
@@ -543,6 +546,69 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             } finally {
                 await runner.close();
             }
+            const eventTypes = ['allowed-action'] as const;
+            const existing = await db.session.findUniqueOrThrow({ where: { id: current }, select: { seq: true } });
+            const encryptedRows = await Promise.all(eventTypes.map(async (type, index) => {
+                const localId = buildAgentEventLocalId(type, [randomUUID()]);
+                const c = await createSessionContentEncryption(sessionDataKey).encryptRaw({
+                    role: 'agent', content: { type: 'event', id: localId, data: {
+                        type, v: 1, actionId: 'session.edit', title: 'Private edit', settledAtMs: 1, outcome: 'done',
+                    } },
+                });
+                const row = await db.sessionMessage.create({ data: { sessionId: current, localId,
+                    seq: existing.seq + index + 1, messageRole: 'event', content: { t: 'encrypted', c } } });
+                return { row, c, localId };
+            }));
+            await db.session.update({ where: { id: current }, data: { seq: existing.seq + encryptedRows.length } });
+            const [teamMember, sharedPerson] = await Promise.all(Array.from({ length: 2 }, () =>
+                db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } })));
+            const team = await db.team.create({ data: { name: 'Transcript readers', memberships: {
+                create: { accountId: teamMember!.id, role: 'member' },
+            } } });
+            await db.sessionGrant.createMany({ data: [
+                { sessionId: current, principalKind: 'team', teamId: team.id, accessLevel: 'view', effectiveAt: new Date(0), createdByAccountId: accountId },
+                { sessionId: current, principalKind: 'account', accountId: sharedPerson!.id, accessLevel: 'view', createdByAccountId: accountId },
+            ] });
+            const visitorHeaders = { ...bearer(credential.token), ...contentHeaders, origin: 'https://embed.test' };
+            for (const payload of [
+                { sessionIds: [current], includeSnapshot: false, includeMessages: true },
+                { sessionIds: [current], includeSnapshot: false, allowedActions: {} },
+            ]) {
+                const batch = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
+                    headers: visitorHeaders, payload });
+                expect(batch.statusCode, batch.body).toBe(403);
+                expect(batch.json()).toEqual({ error: 'present_user_required' });
+            }
+            const personTokens = [signed, ...await Promise.all([teamMember!, sharedPerson!].map(person =>
+                auth.createToken(person.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })))];
+            for (const [token, visitor] of [[credential.token, true], ...personTokens.map(token => [token, false] as const)] as const) {
+                const headers = { ...bearer(token), ...contentHeaders, ...(visitor ? { origin: 'https://embed.test' } : {}) };
+                const list = await app.inject({ method: 'GET', url: `/v1/sessions/${current}/messages?afterSeq=${existing.seq}`, headers });
+                expect.soft(list.statusCode, list.body).toBe(200);
+                for (const { row, c, localId } of encryptedRows) {
+                    const exact = await app.inject({ method: 'GET',
+                        url: `/v2/sessions/${current}/messages/by-local-id/${encodeURIComponent(localId)}`, headers });
+                    expect.soft(exact.statusCode, exact.body).toBe(200);
+                    const listRows = list.json().messages ?? [];
+                    for (const [bytes, result] of [[list.body, listRows.find((value: { id: string }) => value.id === row.id)],
+                        [exact.body, exact.json().message]] as const) {
+                        if (visitor) {
+                            expect.soft(bytes).not.toContain(c);
+                            expect.soft(result).toMatchObject({ id: row.id, seq: row.seq, localId: null,
+                                content: { t: 'plain', v: { content: { data: { type: 'message', message: '' } } } } });
+                        } else {
+                            expect.soft(bytes).toContain(c);
+                            expect.soft(result).toMatchObject({ id: row.id, seq: row.seq, localId, content: { t: 'encrypted', c } });
+                        }
+                    }
+                }
+            }
+
+            await db.sessionGrant.deleteMany({ where: { sessionId: current, OR: [
+                { teamId: team.id },
+                { accountId: sharedPerson!.id },
+            ] } });
+
             const fullFormatTokenId = randomUUID();
             const encryptionAccess = wrapApiTokenEncryptionAccessV1({ wrappingSecret: randomBytes(32), randomBytes, contentPrivateKey: retiredContent.secretKey,
                 context: { tokenId: fullFormatTokenId, accountId, serverIdentityId, contentPublicKey: encodeBase64(retiredContent.publicKey, 'base64') } });

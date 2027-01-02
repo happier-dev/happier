@@ -4,6 +4,7 @@ import { Server } from 'socket.io';
 import { io as connect, type Socket as ClientSocket } from 'socket.io-client';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
 import { db } from '@/storage/db';
@@ -56,7 +57,8 @@ describe('committed delivery access (SQLite)', () => {
         io = new Server(http, { path: '/v1/updates' });
         io.on('connection', socket => {
             const userId = socket.handshake.auth.userId as string;
-            Object.assign(socket.data, { userId, clientType: 'user-scoped', authAuthority: 'present_user', authTokenAuthenticationEvidence: [] });
+            Object.assign(socket.data, { userId, clientType: 'user-scoped', authTokenKind: 'account', authAuthority: 'present_user',
+                authTokenLegacy: false, authTokenAuthenticationEvidence: [] });
             writeAccountStoredContentCompatibilityForSocket(socket, evaluateAccountStoredContentSocketCompatibility(socket.handshake.auth));
             void socket.join([`user-scoped:${userId}`, `user:${userId}`]);
         });
@@ -133,6 +135,40 @@ describe('committed delivery access (SQLite)', () => {
         expect(f.viewerUpdates).toEqual([expect.objectContaining({ body: expect.objectContaining({ t: 'new-message' }) })]);
         // RED (HEAD 3ba6310f489): 3 — fan-out access reads per recipient Account.
         expect(published.sessionReads).toBe(0);
+    });
+
+    it('shares an Allowed Action hint only while the signed-in viewer can read the Session', async () => {
+        const f = await sharedSessionWithClients();
+        const write = async () => {
+            const localId = buildAgentEventLocalId('allowed-action', [randomUUID()]);
+            const written = await createSessionMessage({ inputAdmission: 'authenticatedAccount', actorUserId: f.owner.id, authentication,
+                sessionId: f.session.id, localId, messageRole: 'event',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId, data: {
+                    type: 'allowed-action', v: 1, actionId: 'discussion.post', title: 'Private text', settledAtMs: 1, outcome: 'done',
+                } } } } });
+            if (!written.ok || !written.didWrite) throw new Error('Expected the event to be written');
+            return { localId, publish: async () => {
+                await Promise.all([f.owner.id, f.viewer.id].map(accountId =>
+                    eventRouter.emitUpdate({ userId: accountId,
+                        payload: buildNewMessageUpdate({ ...written.message, accountActor: null }, f.session.id, 1, randomUUID()),
+                        recipientFilter: { type: 'all-interested-in-session', sessionId: f.session.id },
+                        deliveryAccess: written.deliveryAccess })));
+            } };
+        };
+        const before = await write();
+        await before.publish();
+        await until(() => f.ownerUpdates.length > 0 && f.viewerUpdates.length > 0);
+        const first = { body: { delivery: 'hint', message: { localId: before.localId } } };
+        expect.soft(f.ownerUpdates[0]).toMatchObject(first);
+        expect.soft(f.viewerUpdates[0]).toMatchObject(first);
+
+        const after = await write();
+        expect(after.localId).not.toBe(before.localId);
+        await db.sessionGrant.delete({ where: { id: f.grant.id } });
+        await after.publish();
+        await until(() => f.ownerUpdates.length > 1);
+        expect.soft(f.ownerUpdates[1]).toMatchObject({ body: { delivery: 'hint', message: { localId: after.localId } } });
+        expect(f.viewerUpdates).toHaveLength(1);
     });
 
     it('delivers nothing to a recipient whose access was revoked before the write committed', async () => {

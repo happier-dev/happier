@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { buildAgentEventLocalId, SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { encodeBase64 } from 'privacy-kit';
 import type { Socket } from 'socket.io';
 import { z } from 'zod/mini';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -75,6 +78,38 @@ describe('W49-A Server Flame Killer Cost & Parity Contracts', () => {
         expect(projected2).toBe(payload);
         // Zero rest-destructuring (`const { append, ...fullBody } = body`) when append is absent and delivery is full!
         expect(bodyOwnKeysCalls).toBe(0);
+    });
+
+    it('sends only the opaque Allowed Action marker to a signed-in reader', async () => {
+        const raw = { role: 'agent', content: { type: 'event', id: 'a', data: {
+            type: 'allowed-action', v: 1, actionId: 'session.edit', title: 'Private edit', settledAtMs: 100, outcome: 'done',
+        } } };
+        const cipher = encodeBase64(await sealSessionDataKeyBundleV0(raw, new Uint8Array(32).fill(17)));
+        const localId = buildAgentEventLocalId('allowed-action', ['7af375d1-ec7e-4450-9218-0a6e74922e50']);
+        const message = {
+            id: 'msg-1', seq: 1, localId, messageRole: 'event' as const,
+            content: { t: 'encrypted' as const, c: cipher }, createdAt: new Date(100), updatedAt: new Date(100),
+        };
+        const socket = makeCurrentV4SocketData({ authTokenKind: 'account', authAuthority: 'present_user', authTokenLegacy: false });
+        const automation = makeCurrentV4SocketData({ authTokenKind: 'account', authAuthority: 'account_automation', authTokenLegacy: false });
+        for (const build of [buildNewMessageUpdate, buildMessageUpdatedUpdate]) {
+            const payload = build(message, 'sess-1', 1, 'upd-1', {
+                append: { content: message.content, base: { updatedAt: 99, length: 0 } },
+            });
+            const projected = projectSessionDeliveryForSocket(socket, 'sess-1', 'update', payload, true, 1);
+            expect.soft(projected).toEqual({ ...payload, body: {
+                t: payload.body.t, sid: 'sess-1', id: 'sess-1', delivery: 'hint', message: {
+                    id: 'msg-1', seq: 1, localId, messageRole: 'event', createdAt: 100, updatedAt: 100,
+                    attentionImpact: SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT,
+                },
+            } });
+            const wire = JSON.stringify(projected);
+            for (const hidden of [cipher, 'session.edit', 'Private edit']) expect.soft(wire).not.toContain(hidden);
+            expect.soft(JSON.stringify(projectSessionDeliveryForSocket(automation, 'sess-1', 'update', payload, true, 1))).not.toContain(localId);
+        }
+        const invalid = buildNewMessageUpdate({ ...message, localId: localId + ':session.edit:Private edit' }, 'sess-1', 1, 'invalid');
+        const invalidWire = JSON.stringify(projectSessionDeliveryForSocket(socket, 'sess-1', 'update', invalid, true, 1));
+        expect(invalidWire).not.toMatch(/session\.edit|Private edit/);
     });
 
     it('projectSessionDeliveryForSocket clones metadata body at most once per delivery across N hint sockets', () => {

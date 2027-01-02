@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { serializeTranscript } from './serializeTranscript';
@@ -21,6 +23,17 @@ it.each(['happier', 'happierMedia'])('exports stored image references under %s',
         { name: 'kept.png', path: '.happier/uploads/kept.png' },
         { name: 'gone.png' },
     ]);
+});
+
+it('omits Allowed Actions from chat normalization and from both export formats', () => {
+    const event = { type: 'allowed-action', v: 1, actionId: 'session.edit', title: 'Private edit', settledAtMs: 1, outcome: 'done' } as const;
+    const localId = buildAgentEventLocalId('allowed-action', ['a']);
+    const raw = { role: 'agent', content: { type: 'event', id: 'a', data: event } };
+    expect(normalizeRawMessage('a', localId, 1, raw)).toBeNull();
+    const action = { kind: 'agent-event', id: 'a', localId, createdAt: 1, event } satisfies Message;
+    const answer = { kind: 'agent-text', id: 'answer', localId: null, createdAt: 2, text: 'Kept answer.' } satisfies Message;
+    expect(serializeTranscript([action, answer], 'json')).toBe(serializeTranscript([answer], 'json'));
+    expect(serializeTranscript([action, answer], 'markdown')).toBe(serializeTranscript([answer], 'markdown'));
 });
 
 it('skips withdrawn replies at the top level and in subagent output', () => {

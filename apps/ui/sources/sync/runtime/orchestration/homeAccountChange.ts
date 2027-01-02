@@ -9,6 +9,7 @@ import { decodeArtifactKindV1, deriveArtifactTeamResourceKindV1, type ArtifactTe
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { TurnTerminalStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isSessionAllowedActionEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -107,6 +108,7 @@ export type HomeAccountChangeEvent = Readonly<{
         >;
     }>;
     sessionWorkTimeline?: Readonly<{ accountId: string; sessionId: string }>;
+    sessionAllowedActionChange?: Readonly<{ accountId: string; sessionId: string; kind: 'message' | 'access' }>;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     /** Account carried by the connected socket; absent for endpoint-only readiness. */
@@ -397,6 +399,7 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     projectAccountRows?: true;
     sessionRecordHistory?: true;
     sessionWorkTimeline?: true;
+    sessionAllowedActionChange?: true;
 }>>();
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
@@ -749,6 +752,7 @@ export function subscribeHomeAccountChange(
         sessionRecordHistory?: true;
         /** The mounted reader consumes changes to retained Work Timeline history. */
         sessionWorkTimeline?: true;
+        sessionAllowedActionChange?: true;
         /** This observer's primary-reconnect class; omitted means its data is covered by the changes catch-up. */
         reconnect?: HomeAccountReconnectClass;
     }>,
@@ -765,6 +769,7 @@ export function subscribeHomeAccountChange(
         ...(options?.projectAccountRows ? { projectAccountRows: true as const } : {}),
         ...(options?.sessionRecordHistory ? { sessionRecordHistory: true as const } : {}),
         ...(options?.sessionWorkTimeline ? { sessionWorkTimeline: true as const } : {}),
+        ...(options?.sessionAllowedActionChange ? { sessionAllowedActionChange: true as const } : {}),
     };
     homeAccountChangeObservers.set(observer, subscription);
     if (subscription.serverIds.length > 0) {
@@ -794,15 +799,38 @@ export function publishSessionRecordHistorySocketUpdate(serverId: string, accoun
         : body.t === 'delete-session' ? { kind: 'deleted' as const, sessionId: body.sid } : null;
     if (change) publishSessionRecordHistoryChange(serverId, accountId, change, 'socket');
 
-    const sessionId = readSessionWorkTimelineChangedSession(body);
-    if (!sessionId) return;
-    for (const [observer, { serverIds, sessionWorkTimeline }] of homeAccountChangeObservers) {
-        if (!sessionWorkTimeline || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
+    const timelineId = readSessionWorkTimelineChangedSession(body);
+    const allowedActionChange = readSessionAllowedActionChange(body);
+    if (!timelineId && !allowedActionChange) return;
+    for (const [observer, { serverIds, sessionWorkTimeline, sessionAllowedActionChange }] of homeAccountChangeObservers) {
+        const timeline = sessionWorkTimeline && timelineId;
+        const change = sessionAllowedActionChange && allowedActionChange;
+        if ((!timeline && !change) || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
         try {
-            observer({ serverId, source: 'socket', sessionWorkTimeline: { accountId, sessionId } });
+            observer({ serverId, source: 'socket',
+                ...(timeline ? { sessionWorkTimeline: { accountId, sessionId: timeline } } : {}),
+                ...(change ? { sessionAllowedActionChange: { accountId, ...change } } : {}),
+            });
         } catch (error) {
-            log.log(`[home-account-change] Work Timeline observer failed reason=${error instanceof Error ? error.name : typeof error}`);
+            log.log(`[home-account-change] Session history observer failed reason=${error instanceof Error ? error.name : typeof error}`);
         }
+    }
+}
+
+function readSessionAllowedActionChange(body: UpdateBody): Readonly<{ sessionId: string; kind: 'message' | 'access' }> | null {
+    switch (body.t) {
+        case 'new-message':
+        case 'message-updated':
+            return body.message.messageRole === 'event' && isSessionAllowedActionEventLocalId(body.message.localId ?? null)
+                ? { sessionId: body.sid, kind: 'message' } : null;
+        case 'session-shared':
+        case 'session-share-updated':
+        case 'session-share-revoked':
+            return { sessionId: body.sessionId, kind: 'access' };
+        case 'delete-session':
+            return { sessionId: body.sid, kind: 'access' };
+        default:
+            return null;
     }
 }
 

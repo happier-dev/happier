@@ -4,6 +4,7 @@ import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSc
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
+import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '../messages/sessionTranscriptPageLimits.js';
 import { SessionMessageV1Schema, SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
 import { SessionRuntimeIssueV1Schema, SessionRuntimeIssueSourceV1Schema, type SessionRuntimeIssueSourceV1 } from '../control/runtimeIssueV1.js';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1, type SessionTurnV1 } from '../turns/sessionTurnV1.js';
@@ -21,6 +22,44 @@ const SessionQuestionCorrectionInputV1Schema = lazyZodSchema(() => z.extend(Sess
 }));
 export type SessionQuestionCorrectionInputV1 = z.infer<typeof SessionQuestionCorrectionInputV1Schema>;
 
+const allowedActionTime = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(),
+  z.refine(value => Number.isFinite(new Date(value).getTime()))));
+
+const AllowedActionCursorV1Schema = lazyZodSchema(() => z.strictObject({
+  createdAtMs: allowedActionTime,
+  rowId: z.string().check(z.minLength(1)),
+}));
+export type AllowedActionCursorV1 = z.infer<typeof AllowedActionCursorV1Schema>;
+
+const AllowedActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  before: z.optional(AllowedActionCursorV1Schema),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1))),
+}));
+
+const AllowedActionReadRowV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string().check(z.minLength(1)),
+  id: z.string().check(z.minLength(1)),
+  seq: z.number().check(z.int(), z.nonnegative()),
+  localId: z.string().check(z.minLength(1)),
+  createdAt: allowedActionTime,
+  updatedAt: allowedActionTime,
+  encryptionMode: z.enum(['plain', 'e2ee']),
+  // The key is addressed to this admitted viewer, just as on a Session snapshot.
+  opening: z.optional(z.strictObject({
+    viewerRole: z.enum(['owner', 'recipient']),
+    dataEncryptionKey: z.nullable(z.string()),
+  })),
+  // Invalid envelopes still advance the cursor. Only the Session opener admits content.
+  content: z.unknown(),
+}));
+export type AllowedActionReadRowV1 = z.infer<typeof AllowedActionReadRowV1Schema>;
+
+const AllowedActionPageV1Schema = lazyZodSchema(() => z.strictObject({
+  rows: z.array(AllowedActionReadRowV1Schema),
+  nextCursor: z.nullable(AllowedActionCursorV1Schema),
+}));
+export type AllowedActionPageV1 = z.infer<typeof AllowedActionPageV1Schema>;
+
 export type SessionReadBatchRequestV1 = {
   sessionIds: string[];
   accessProjectionVersion?: 1;
@@ -34,6 +73,7 @@ export type SessionReadBatchRequestV1 = {
   latestMessageOnly?: true;
   /** Positional forward frontier for each Session in a messages-only batch. */
   messageAfterSeqs?: number[];
+  allowedActions?: z.infer<typeof AllowedActionRequestV1Schema>;
 };
 
 /** The application HTTP body limit owns request size; there is no competing id cap. */
@@ -48,8 +88,12 @@ export const SessionReadBatchRequestV1Schema: z.ZodMiniType<SessionReadBatchRequ
   includeMessages: z._default(z.boolean(), false),
   latestMessageOnly: z.optional(z.literal(true)),
   messageAfterSeqs: z.optional(z.array(z.number().check(z.int(), z.minimum(0)))),
-}).check(z.refine(value => value.includeSnapshot || value.includeMessages, {
+  allowedActions: z.optional(AllowedActionRequestV1Schema),
+}).check(z.refine(value => value.includeSnapshot || value.includeMessages || value.allowedActions !== undefined, {
   message: 'At least one Session read part is required',
+})).check(z.refine(value => value.allowedActions === undefined
+  || (!value.includeSnapshot && !value.includeMessages && value.underSessionId === undefined), {
+  message: 'Allowed Actions require a dedicated batch projection',
 })).check(z.refine(value => value.includeTurns !== true || value.includeSnapshot, {
   message: 'Session turns require a snapshot demand',
 })).check(z.refine(value => value.turnIds === undefined || (value.includeSnapshot && value.includeTurns !== false), {
@@ -119,7 +163,7 @@ export type SessionReadBatchResultV1 = {
   messages?: SessionReadBatchMessagesV1;
   questionCorrections?: SessionQuestionCorrectionInputV1[];
 };
-export type SessionReadBatchResponseV1 = { results: SessionReadBatchResultV1[] };
+export type SessionReadBatchResponseV1 = { results: SessionReadBatchResultV1[]; allowedActions?: AllowedActionPageV1 };
 
 /** Components retain single-read admission failures; clients open their normal envelopes. */
 // Bound declaration emission while preserving object identity for safeExtend consumers.
@@ -138,8 +182,10 @@ export const SessionReadBatchResultV1Schema: z.ZodMiniObject<{
 })) satisfies z.ZodMiniType<SessionReadBatchResultV1>;
 export const SessionReadBatchResponseV1Schema: z.ZodMiniObject<{
   results: z.ZodMiniArray<typeof SessionReadBatchResultV1Schema>;
+  allowedActions: z.ZodMiniOptional<typeof AllowedActionPageV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   results: z.array(SessionReadBatchResultV1Schema),
+  allowedActions: z.optional(AllowedActionPageV1Schema),
 })) satisfies z.ZodMiniType<SessionReadBatchResponseV1>;
 
 export function sessionWorkTimelinePathV1(sessionId: string): string {

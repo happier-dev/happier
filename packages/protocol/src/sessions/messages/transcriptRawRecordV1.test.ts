@@ -6,6 +6,9 @@ import {
   agentEventLocalIdAttentionImpact,
   buildAgentEventLocalId,
   getPublicLinkOmittedAgentEventKinds,
+  isPublicLinkOmittedSessionEventLocalId,
+  isSessionAllowedActionEventLocalId,
+  SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX,
   TranscriptRawAgentEventV1Schema,
   TranscriptRawRecordV1Schema,
   createTranscriptRawRecordV1Schema,
@@ -49,6 +52,26 @@ describe('TranscriptRawRecordV1Schema', () => {
     const kinds = getPublicLinkOmittedAgentEventKinds();
     expect(kinds.size).toBeGreaterThan(0);
     expect(kinds.has('limit-reached')).toBe(true);
+  });
+
+  it('keeps allowed Action history in a private, non-attention Session event', () => {
+    const data = {
+      type: 'allowed-action', v: 1, actionId: 'discussion.post',
+      title: 'Post in Discussion', settledAtMs: 1_798_900_000_000, outcome: 'done',
+    };
+    const record = { role: 'agent', content: { type: 'event', id: 'event', data } };
+    expect(TranscriptRawRecordV1Schema.parse(record)).toEqual(record);
+    expect(TranscriptRawAgentEventV1Schema.safeParse({ ...data, outcome: 'accepted' }).success).toBe(false);
+    expect(TranscriptRawAgentEventV1Schema.safeParse({ ...data, input: { title: 'private' } }).success).toBe(false);
+
+    const localId = 'allowed-action:7af375d1-ec7e-4450-9218-0a6e74922e50';
+    expect(isPublicLinkOmittedSessionEventLocalId(localId)).toBe(true);
+    expect(isSessionAllowedActionEventLocalId(localId)).toBe(true);
+    expect(isSessionAllowedActionEventLocalId(SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX)).toBe(false);
+    expect(isSessionAllowedActionEventLocalId(`worker-report:${localId}`)).toBe(false);
+    const noAttention = { affectsUnread: false, affectsMeaningfulActivity: false };
+    expect(agentEventLocalIdAttentionImpact(localId)).toEqual(noAttention);
+    expect(agentEventAttentionImpact(data)).toEqual(noAttention);
   });
 
   it('accepts strict host WorkerUpdate and worker-report events without user input', () => {

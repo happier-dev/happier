@@ -161,6 +161,7 @@ const BODY_CONTENT_FIELDS = {
 /** Agent-authored fields of every Session event type, keyed the same way. */
 const EVENT_CONTENT_FIELDS = {
     message: ['message'],
+    'allowed-action': ['title'],
     'runtime-config-outcome': ['message'],
     'terminal-composer-draft-blocked': ['message'],
     'context-compaction': ['sanitizedErrorPreview'],

@@ -33,6 +33,8 @@ import { projectDefaultFollowRelevance } from '@/app/session/personal/projection
 import { parseProjectedSessionBatchDetail } from './sessionRecordResponse';
 import { readCommittedQuestionCorrectionInputsInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { registerSessionWorkTimelineRoute } from './registerSessionWorkTimelineRoute';
+import { isVerifiedPresentPersonRequest, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
+import { readSessionAllowedActionPage } from './readSessionAllowedActionPage';
 
 // The page producer already decodes and admits stored content. Keep canonical
 // admission for every other batch field, including the retained row identity.
@@ -60,7 +62,7 @@ const admittedTurnsProjection = z.readonly(z.safeExtend(SessionTurnsProjectionV1
 /** Each demanded kind reads one admitted set; projection preserves per-id outcomes. */
 export function registerSessionReadBatchRoute(app: Fastify) {
     registerSessionWorkTimelineRoute(app);
-    app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1 | Buffer;
+    app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1 | Buffer | { error: string };
         Querystring: { initialTranscript?: unknown; projection?: unknown } }>('/v2/sessions/read-batch', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.detail'),
@@ -69,6 +71,22 @@ export function registerSessionReadBatchRoute(app: Fastify) {
         schema: { body: SessionReadBatchRequestV1Schema, response: { 200: SessionReadBatchResponseV1Schema } },
     }, async (request, reply) => {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const { allowedActions } = request.body;
+        if (allowedActions !== undefined) {
+            reply.header('Cache-Control', 'no-store');
+            if (!isVerifiedPresentPersonRequest(request) || request.apiTokenPrincipal || authentication.contentDisclosureSessionId) {
+                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+            }
+            try {
+                const page = await readSessionAllowedActionPage({
+                    accountId: request.userId, authentication, sessionIds: request.body.sessionIds, ...allowedActions,
+                });
+                return reply.send({ results: [], allowedActions: page });
+            } catch (error) {
+                // Stored bodies and selection parameters never belong in the error report.
+                return reply.code(503).send({ error: readDatabaseErrorCode(error) ?? 'session_read_unavailable' });
+            }
+        }
         const storedContentCompatibility = readAccountStoredContentCompatibilityForHttpRequest(request);
         const ownerMetadataOnly = request.query.projection === SESSION_READ_BATCH_OWNER_METADATA_PROJECTION
             && request.body.includeTurns === false && !request.body.includeMessages && request.body.underSessionId === undefined;

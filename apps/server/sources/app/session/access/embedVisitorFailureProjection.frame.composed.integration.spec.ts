@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { encodeBase64 } from 'privacy-kit';
+import { buildMessageUpdatedUpdate, buildNewMessageUpdate } from '@/app/events/eventRouter';
+import { projectSessionDeliveryForSocket } from '@/app/events/sessionDeliveryProjection';
+import type { Socket } from 'socket.io';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { applyTranscriptObservationMetadata, readTranscriptAccountActorMetadata } from '@happier-dev/session-core/messages';
@@ -34,6 +40,45 @@ const eventMessage = (data: unknown, seq = 1) => ({
     id: 'm' + seq, localId: null, createdAt: seq, seq,
     content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'event-' + seq, data } } },
 });
+
+async function sealEvent(data: { type: string }, localId: string, seq: number, messageRole: 'event' | 'agent' = 'event') {
+    const row = eventMessage(data, seq);
+    return { ...row, messageRole, localId, updatedAt: seq,
+        content: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(row.content.v, new Uint8Array(32).fill(17))) } };
+}
+
+const emptyVisitorEvent = { t: 'plain', v: { role: 'agent', content: { type: 'event', id: '', data: { type: 'message', message: '' } } } };
+const visitorSocket = { authTokenKind: 'api_token', apiTokenPrincipal: request.apiTokenPrincipal,
+    clientType: 'session-scoped', clientPurpose: 'sync', sessionId: 's1' } as Socket['data'];
+
+function checkSealedVisitorEvent(row: Awaited<ReturnType<typeof sealEvent>>, revised: Awaited<ReturnType<typeof sealEvent>>) {
+    const matchesPosition = { id: row.id, seq: row.seq, createdAt: row.createdAt, localId: null, content: emptyVisitorEvent };
+    for (const [answer, readRows] of [
+        [{ messages: [row] }, (answer: unknown) => (answer as { messages: unknown[] }).messages],
+        [{ message: row }, (answer: unknown) => [(answer as { message: unknown }).message]],
+    ] as const) {
+        const bytes = JSON.stringify(projectHttpAnswerForRequester(request, answer));
+        expect.soft(bytes).not.toContain(row.content.c);
+        expect.soft(readRows(JSON.parse(bytes))).toMatchObject([matchesPosition]);
+        expect.soft(projectHttpAnswerForRequester({}, answer)).toEqual(answer);
+        expect.soft(projectHttpAnswerForRequester({ ...request, apiTokenPrincipal: {
+            ...request.apiTokenPrincipal!, parentTokenId: null,
+        } }, answer)).toEqual(answer);
+    }
+
+    const asUpdateInput = (input: typeof row) => ({ ...input, createdAt: new Date(input.createdAt), updatedAt: new Date(input.updatedAt) });
+    const newMessage = buildNewMessageUpdate(asUpdateInput(row), 's1', row.seq, 'first');
+    const changedMessage = buildMessageUpdatedUpdate(asUpdateInput(revised), 's1', revised.seq, 'revision', {
+        append: { content: revised.content, base: { updatedAt: row.updatedAt, length: 0 } },
+    });
+    for (const update of [newMessage, changedMessage]) {
+        const bytes = JSON.stringify(projectSessionDeliveryForSocket(visitorSocket, 's1', 'update', update, false, 1));
+        expect.soft(bytes).not.toContain(row.content.c);
+        expect.soft(bytes).not.toContain(revised.content.c);
+        expect.soft(bytes).not.toContain(row.localId);
+        expect.soft(JSON.parse(bytes)).toMatchObject({ body: { message: matchesPosition } });
+    }
+}
 
 function readTranscript(messages: readonly ReturnType<typeof eventMessage>[]) {
     return reducer(createReducer(), messages.map(row => {
@@ -133,6 +178,17 @@ describe("what the frame knows from a visitor's reduced answer", () => {
             hasOtherNamedCollaborator: true,
         })?.name);
         expect(bylines).toEqual(['You', 'Riley']);
+    });
+
+    it('sends an empty position for an encrypted private event and its replacement', async () => {
+        const localId = buildAgentEventLocalId('allowed-action', ['private-action']);
+        const first = await sealEvent({ type: 'allowed-action', ...{ v: 1, actionId: 'session.edit',
+            title: 'Private edit', settledAtMs: 1, outcome: 'done' } }, localId, 8);
+        const revised = await sealEvent({ type: 'allowed-action', ...{ v: 1, actionId: 'session.edit',
+            title: 'Private revision', settledAtMs: 2, outcome: 'done' } }, localId, 8);
+        checkSealedVisitorEvent(first, { ...revised, updatedAt: 9 });
+        const ordinary = await sealEvent({ type: 'message', ...{ message: 'Keep this' } }, localId, 9, 'agent');
+        expect(projectHttpAnswerForRequester(request, { messages: [ordinary] })).toEqual({ messages: [ordinary] });
     });
 
     it('keeps the stopped turn in the visitor transcript', () => {

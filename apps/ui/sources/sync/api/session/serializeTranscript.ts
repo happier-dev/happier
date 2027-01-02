@@ -30,8 +30,12 @@ export type TranscriptExportOptions = Readonly<{
     requestedToolOutput?: true;
 }>;
 
+function isExportableTranscriptMessage(message: Message): boolean {
+    return !isWithdrawnAssistantRow(message) && (message.kind !== 'agent-event' || message.event.type !== 'allowed-action');
+}
+
 function transcriptChildren(message: Message, includeSubagents: boolean): readonly Message[] {
-    return includeSubagents && message.kind === 'tool-call' ? message.children.filter(child => !isWithdrawnAssistantRow(child)) : [];
+    return includeSubagents && message.kind === 'tool-call' ? message.children.filter(isExportableTranscriptMessage) : [];
 }
 
 function transcriptRecord(
@@ -92,7 +96,7 @@ export function serializeTranscript(
     options: TranscriptExportOptions = {},
 ): string {
     const includeSubagents = options.includeSubagents !== false;
-    const records = sortTranscriptMessagesOldestFirst(messages.filter(message => !isWithdrawnAssistantRow(message)))
+    const records = sortTranscriptMessagesOldestFirst(messages.filter(isExportableTranscriptMessage))
         .map(message => transcriptRecord(message, includeSubagents, options.requestedToolOutput === true, format));
     return format === 'json'
         ? `${JSON.stringify(records, null, 2)}\n`

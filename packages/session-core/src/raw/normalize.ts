@@ -15,7 +15,7 @@ import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machine
 import { readMultiProviderPoolSwitchV1, readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
-import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { isSessionAllowedActionEventLocalId, TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
 import { CHANGED_PLAN_OPENING, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -600,6 +600,8 @@ function normalizeRawMessageFromRaw(
     const seq = typeof opts?.seq === 'number' && Number.isFinite(opts.seq) ? Math.trunc(opts.seq) : undefined;
     const sidechainId = normalizeExplicitSidechainId(opts?.sidechainId);
 
+    if (isSessionAllowedActionEventLocalId(localId)) return null;
+
     // Zod transform handles normalization during validation
     const parsed = rawRecordSchema.safeParse(rawInput);
     if (!parsed.success) {
@@ -663,6 +665,7 @@ function normalizeParsedRawRecord(
     sidechainId: string | undefined,
     opts?: RawMessageNormalizationOptions,
 ): NormalizedMessage | null {
+    if (isSessionAllowedActionEventLocalId(localId)) return null;
     const event = readExplicitAgentEvent(raw);
     if (event) {
         if (!event.parsed.success) {
@@ -670,6 +673,7 @@ function normalizeParsedRawRecord(
             return unparsedRawMessage({ id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
                 role: 'agent', meta: raw.meta });
         }
+        if (event.parsed.data.type === 'allowed-action') return null;
         return {
             id,
             ...(seq !== undefined ? { seq } : {}),

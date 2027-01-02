@@ -653,7 +653,24 @@ export const WorkerUpdateFollowMatchV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type WorkerUpdateFollowMatchV1 = z.infer<typeof WorkerUpdateFollowMatchV1Schema>;
 
+const SESSION_ALLOWED_ACTION_EVENT_KIND = 'allowed-action';
+export const SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX = `${SESSION_ALLOWED_ACTION_EVENT_KIND}:`;
+
+export function isSessionAllowedActionEventLocalId(localId: string | null): boolean {
+  return localId !== null
+    && localId.startsWith(SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX)
+    && localId.length > SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX.length;
+}
+
 const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal(SESSION_ALLOWED_ACTION_EVENT_KIND),
+    v: z.literal(1),
+    actionId: z.string().check(z.minLength(1)),
+    title: z.string().check(z.minLength(1)),
+    settledAtMs: z.number().check(z.int(), z.nonnegative()),
+    outcome: z.enum(['done', 'partly', 'unknown']),
+  }),
   z.strictObject({ type: z.literal('mcp-binding-usage'), usage: UsageMcpBindingUsageSchema }),
   z.strictObject({ type: z.literal('prompt-composition'), composition: UsagePromptCompositionSchema }),
   z.looseObject({ type: z.literal('switch'), mode: z.enum(['local', 'remote']) }),
@@ -1092,6 +1109,7 @@ export const SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT: SessionMessageAttentionIm
 });
 
 const AGENT_EVENT_TYPES_WITHOUT_USER_ATTENTION = new Set<TranscriptRawAgentEventV1['type']>([
+  SESSION_ALLOWED_ACTION_EVENT_KIND,
   'mcp-binding-usage',
   'prompt-composition',
   'connected-service-account-switch',

@@ -3,7 +3,7 @@ import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/s
 import { SessionWorkEventV1Schema, SESSION_WORK_EVENT_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { buildSessionStopTranscriptEventV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { getPublicLinkOmittedAgentEventKinds, type TranscriptRawAgentRecordV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildAgentEventLocalId, getPublicLinkOmittedAgentEventKinds, type TranscriptRawAgentRecordV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
 import { isPublicLinkSessionMessageVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { get as httpGet } from 'node:http';
@@ -2281,7 +2281,12 @@ describe("stored-content public share owner (real SQLite)", () => {
                 return { value, role };
             }),
         ].flatMap(({ value, role }) => [{ value, role, withheld: false }, { value, role: null, withheld: false }]);
+        const allowedActionId = buildAgentEventLocalId('allowed-action', [crypto.randomUUID()]);
+        const allowedAction = acpRow('event', { data: {
+            type: 'allowed-action', v: 1, actionId: 'session.edit', title: 'Private edit', settledAtMs: 1, outcome: 'done',
+        } });
         const markedNotices = [
+            [allowedActionId, allowedAction],
             ["session-notice:runtime", acpRow("event", { data: {
                 type: "runtime-config-outcome", runtime: "opencode-server", status: "unsupported", message: "Configuration unavailable.",
             } })],
@@ -2292,7 +2297,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             [`capability-notice:${crypto.randomUUID()}`, directEvent],
         ] as const;
         const markedFixtures = markedNotices.map(([localId, value]) => ({
-            value: mode === "plain" ? notice : value,
+            value: mode === "plain" && localId !== allowedActionId ? notice : value,
             role: "event" as const, withheld: true, localId,
         }));
         const historicalNotices = [...getPublicLinkOmittedAgentEventKinds()].map(kind => ({
@@ -2369,6 +2374,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                     const query = beforeSeq === undefined ? "" : `&beforeSeq=${beforeSeq}`;
                     const response = await app.inject({ method: "GET", url: url + "?limit=" + pageSize + query, headers });
                     expect(response.statusCode, response.body).toBe(200);
+                    expect.soft(response.body, kind).not.toContain(allowedActionId);
                     const body = response.json();
                     if (stored) headers["x-public-share-messages-access-token"] = body.messagesAccessToken;
                     const page = stored ? body.content : body;
@@ -2431,7 +2437,9 @@ describe("stored-content public share owner (real SQLite)", () => {
         const unpublished = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 4, content: await envelope({ text: 'Not published' }), surfaceItemReference: reference } });
         const sidechain = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 5, sidechainId: 'private', content: await envelope({ text: 'Private branch' }), surfaceItemReference: reference } });
         const thinking = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, messageRole: 'event', content: await envelope(acpRow('thinking', acpRowFields.thinking)) } });
-        const event = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'event', localId: 'session-notice:visual', content: await envelope(acpRow('message', { message: 'A notice' })), surfaceItemReference: reference } });
+        const event = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'event', localId: buildAgentEventLocalId('allowed-action', ['visual']), content: await envelope(acpRow('event', { data: {
+            type: 'allowed-action', v: 1, actionId: 'session.edit', title: 'Private edit', settledAtMs: 1, outcome: 'done',
+        } })), surfaceItemReference: reference } });
         const lookupId = crypto.randomUUID();
         const previousDomain = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
         const previousOptIn = process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH;

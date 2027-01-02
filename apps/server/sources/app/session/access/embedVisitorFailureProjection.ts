@@ -13,7 +13,7 @@ import {
     classifyVisitorTranscriptEvent, isRawTranscriptEventRecord, readStoredRawTranscriptEvent, type AgentEvent,
 } from '@happier-dev/session-core/raw';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { isPublicLinkOmittedSessionEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { isPublicLinkOmittedSessionEventLocalId, isSessionAllowedActionEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import {
     readSessionTransitionDivider, SESSION_AGENT_TRANSITION_DIVIDER_LOCAL_ID_PREFIX, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
     SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY, SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
@@ -230,7 +230,7 @@ function readTranscriptEventProjection(raw: Parameters<typeof readStoredRawTrans
     return { data, visibility, raw: { role: 'agent', content: { type: 'event', id: '', data } } };
 }
 
-function projectTranscriptEvent(message: Row, event: NonNullable<ReturnType<typeof readPlainTranscriptEvent>>): Row {
+function projectTranscriptEvent(message: Row, event: NonNullable<ReturnType<typeof readVisitorTranscriptEvent>>): Row {
     const { data, raw: projectedRaw } = readTranscriptEventProjection(event.raw, event.localId);
     const divider = SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY in data;
     const wake = data.type === 'message' && data.message === SESSION_FOLLOW_WAKE_EVENT_MESSAGE;
@@ -243,10 +243,15 @@ function projectTranscriptEvent(message: Row, event: NonNullable<ReturnType<type
     };
 }
 
-function readPlainTranscriptEvent(message: Row) {
+function readVisitorTranscriptEvent(message: Row) {
     const { content } = message;
-    if (!isRow(content) || content.t !== 'plain') return null;
+    if (!isRow(content)) return null;
     const localId = typeof message.localId === 'string' ? message.localId : null;
+    if (content.t === 'encrypted') {
+        return message.messageRole === 'event' && isSessionAllowedActionEventLocalId(localId)
+            ? { raw: null, localId } : null;
+    }
+    if (content.t !== 'plain') return null;
     if (isRawTranscriptEventRecord(content.v)) return { raw: content.v, localId };
     // A recorded notice can still carry an older or unfamiliar body. For readable
     // events, use the visitor decision above so that waits and dividers still show.
@@ -294,12 +299,12 @@ function projectOrdinaryVisitorMessage(message: Row): Row {
 }
 
 function projectVisitorMessage(message: Row): Row {
-    const event = readPlainTranscriptEvent(message);
+    const event = readVisitorTranscriptEvent(message);
     return event ? projectTranscriptEvent(message, event) : projectOrdinaryVisitorMessage(message);
 }
 
 export function needsFullVisitorTranscriptMessage(message: unknown): boolean {
-    return isRow(message) && readPlainTranscriptEvent(message) !== null;
+    return isRow(message) && readVisitorTranscriptEvent(message) !== null;
 }
 
 function projectPlainMessageContent(row: Row, projectRaw: (record: Row) => Row): Row {
@@ -402,7 +407,7 @@ function projectTranscriptReadItems(items: unknown): unknown {
     if (!Array.isArray(items)) return items;
     return items.flatMap(item => {
         if (!isRow(item)) return [item];
-        const event = readPlainTranscriptEvent(item);
+        const event = readVisitorTranscriptEvent(item);
         if (event) return [projectTranscriptEvent(item, event)];
         if (isRawTranscriptEventRecord(item.raw)) {
             const projected = readTranscriptEventProjection(item.raw, null);

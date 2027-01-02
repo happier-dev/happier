@@ -1,12 +1,15 @@
 import { projectSessionDiagnosticContentForRecipient, projectSessionNotDeliveredForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { Socket } from 'socket.io';
+import { z } from 'zod/mini';
 import { isSessionListPreviewMessage } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageObservationFactsV1';
+import { isSessionAllowedActionEventLocalId, SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX, SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { classifySessionEventDelivery } from '@happier-dev/protocol/sessions/sessionEventDelivery';
 import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
+import { isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
 import { readAccountStoredContentCompatibilityForSocketData } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { needsFullVisitorTranscriptMessage, projectExecutionRunUpdateForVisitor, projectSessionUpdateBodyForVisitor, readVisitorChoicesKey } from '@/app/session/access/embedVisitorFailureProjection';
@@ -17,6 +20,7 @@ import type { SocketRoomEventName } from './socketRoomEmitter';
 // Each entry lives only as long as its delivery payload, so sockets that receive the same
 // projection share one object and Socket.IO encodes it once.
 const hintProjectionByDelivery = new WeakMap<object, unknown>();
+const identifiedAllowedActionHintByDelivery = new WeakMap<object, unknown>();
 const omittedMetadataProjectionByDelivery = new WeakMap<object, unknown>();
 const deltaProjectionByDelivery = new WeakMap<object, unknown>();
 const strippedAppendProjectionByDelivery = new WeakMap<object, unknown>();
@@ -154,6 +158,14 @@ export function socketConsumesSessionDelivery(data: Socket['data'], eventName: S
     return true;
 }
 
+const allowedActionInvocationId = z.uuid({ version: 'v4' });
+
+export function isAllowedActionDeliveryMessage(message: Readonly<{ messageRole?: unknown; localId?: unknown }> | undefined):
+    message is { messageRole: 'event'; localId: string } {
+    return message?.messageRole === 'event' && typeof message.localId === 'string'
+        && isSessionAllowedActionEventLocalId(message.localId);
+}
+
 /** Project content demand using the same current Session snapshot as delivery admission. */
 export function projectSessionDeliveryForSocket(
     data: Socket['data'],
@@ -188,6 +200,25 @@ export function projectSessionDeliveryForSocket(
             if (body.delivery !== 'full' && body.delivery !== 'hint') {
                 log({ module: 'websocket', level: 'warn', sessionId }, 'Session message delivery discriminant unavailable');
                 return null;
+            }
+            const message = body.message as SessionMessageV1 | undefined;
+            if (isAllowedActionDeliveryMessage(message) && !readEmbedVisitorSender(data.apiTokenPrincipal)) {
+                if (data.apiTokenPrincipal) return null;
+                const invocationId = message.localId.slice(SESSION_ALLOWED_ACTION_EVENT_LOCAL_ID_PREFIX.length);
+                const localId = isVerifiedPresentPersonRequest(data) && allowedActionInvocationId.safeParse(invocationId).success
+                    ? message.localId : null;
+                const projections = localId === null ? hintProjectionByDelivery : identifiedAllowedActionHintByDelivery;
+                return projectOncePerDelivery(projections, record, () => ({
+                    id: record.id, seq: record.seq, createdAt: record.createdAt,
+                    body: {
+                        t: body.t, sid: body.sid, id: body.id, delivery: 'hint',
+                        message: {
+                            id: message.id, seq: message.seq, localId, messageRole: message.messageRole,
+                            createdAt: message.createdAt, updatedAt: message.updatedAt ?? message.createdAt,
+                            attentionImpact: SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT,
+                        },
+                    },
+                }));
             }
             if (!isSessionOwner && body.delivery === 'full') {
                 record = projectOncePerDelivery(sharedMessageProjectionByDelivery, record, () => {
