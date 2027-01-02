@@ -66,10 +66,14 @@ function readPresetManagedBySomebodyElse(preset: PresetOrigin, controllerShared:
         { controllerShared, managesPool });
 }
 
-/** Explains a Full access refusal using the currently selected Preset and Account. */
-export async function readStartsWithoutAccountKey(scope: ServerAccountScope, preset: PresetOrigin, signal: AbortSignal): Promise<boolean> {
+export function isPresetControllerForeign(scope: ServerAccountScope, preset: PresetOrigin): boolean {
     const state = storage.getState();
     const managesPool = state.machinePoolListByServerId[scope.serverId]?.find(({ pool }) => pool.id === preset.controllerPoolId)?.access?.canManage === true;
     const controllerShared = preset.controller && resolveServerScopedMachine(state, scope.serverId, preset.controller.machineId)?.isShared;
-    return readPresetManagedBySomebodyElse(preset, controllerShared, managesPool) && !await isPlainAccount(scope, signal).catch(() => true);
+    return readPresetManagedBySomebodyElse(preset, controllerShared, managesPool);
+}
+
+/** Explains a Full access refusal using the currently selected Preset and Account. */
+export async function readStartsWithoutAccountKey(scope: ServerAccountScope, preset: PresetOrigin, signal: AbortSignal): Promise<boolean> {
+    return isPresetControllerForeign(scope, preset) && !await isPlainAccount(scope, signal).catch(() => true);
 }

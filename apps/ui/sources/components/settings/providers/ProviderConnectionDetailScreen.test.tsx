@@ -1287,6 +1287,48 @@ describe('ProviderConnectionDetailScreen', () => {
         });
     });
 
+    it('records the fresh own Session computer in the ordinary Machine switch only for the first start', async () => {
+        const { enableFirstSessionProviderOnNewMachine } = await import('@/components/sessions/new/hooks/enableFirstSessionProviderOnNewMachine');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { mutateProviderConnection } = await import('@/providers/actions/client');
+        const { buildProviderConnectionEnableMutation } = await import('@/providers/connection/enableMutation');
+        const stored = installDetailCatalog();
+        const machineId = 'new-session-computer';
+        await account.publishMachines(account.serverId, [createMachineFixture({ id: machineId, accessClass: 'restricted' })]);
+        const signal = new AbortController().signal;
+        const context = await captureLazyActionAccountContext(account.serverId, signal);
+        try {
+            const scope = { serverId: account.serverId, accountId: context.accountId };
+            const input = {
+                account: context, approval: { scope, signal, onApprovalPending: () => { throw new Error('Unexpected approval'); } },
+                connectionId: stored.catalog.connections[0]!.id,
+                freshCreationRequestId: 'made-for-send',
+                machine: { creationRequestId: 'made-for-send', enrolledMachineId: machineId, custodianAccountId: context.accountId },
+            };
+            await enableFirstSessionProviderOnNewMachine({ ...input, machine: { ...input.machine, creationRequestId: 'previous-send' } });
+            await enableFirstSessionProviderOnNewMachine({ ...input, machine: { ...input.machine, custodianAccountId: 'somebody-else' } });
+            expect(stored.writes).toBe(0);
+            await enableFirstSessionProviderOnNewMachine(input);
+            expect(stored.catalog.machineGrants).toMatchObject([{ connectionId: input.connectionId, machineId }]);
+            expect(stored.catalog.accountGrants).toEqual([]);
+            await enableFirstSessionProviderOnNewMachine(input);
+            expect(stored.writes).toBe(1);
+            await mutateProviderConnection({ serverId: scope.serverId, request: buildProviderConnectionEnableMutation({
+                connectionId: input.connectionId, access: 'machine', machineId, enabled: false,
+            }) }, { ...input.approval, confirmed: true });
+            await enableFirstSessionProviderOnNewMachine({ ...input, freshCreationRequestId: undefined });
+            expect(stored.catalog.machineGrants).toEqual([]);
+            expect(stored.writes).toBe(2);
+
+            await enableDetailAccountConnection(stored);
+            await enableFirstSessionProviderOnNewMachine(input);
+            expect(stored.catalog.machineGrants).toEqual([]);
+            expect(stored.writes).toBe(3);
+        } finally {
+            context.dispose();
+        }
+    });
+
     it('explains why a Restricted Machine cannot check the saved connection', async () => {
         const template = buildCustomProviderTemplate({
             ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',

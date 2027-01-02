@@ -13,7 +13,7 @@ import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createOwnAgentVersionSourceV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { type WorkflowOwnAgentPresetCheckV1, prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1, type NewOwnRunProviderPlacementCheckV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { createPoolWithoutAccountRefusalV1, POOL_WITHOUT_ACCOUNT, createRestrictedWorkflowUnsealedAccountRefusalV1, lendRunConnectedAccountV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, readRestrictedWorkflowSignInChoicesV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type LentRunConnectedAccountV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
@@ -195,15 +195,19 @@ export async function readPlainDetachedStartProviderSignInsInContext(account: La
  */
 export async function readHeldSignInChoicesInContext(account: LazyActionAccountContext,
     needs: SignInChoiceNeeds,
-    signal?: AbortSignal) {
+    signal?: AbortSignal, checkPlacement?: NewOwnRunProviderPlacementCheckV1) {
     const chosen = await readSignInChoicesInContext(account, needs, '', signal);
-    const { providerConnectionIds } = needs;
-    const providers = providerConnectionIds.size > 0 ? readRunProvidersV1(providerConnectionIds, { snapshot: await readProviderCatalogInContext(account, signal),
-        definitions: readAccountProviderDeclarations({ kind: 'account' }), computer: { kind: 'new-own' } }) : undefined;
+    const providers = await readNewOwnRunProvidersInContext(account, needs.providerConnectionIds, signal, checkPlacement);
     if (!chosen && !providers) return undefined;
     const signIns: Pick<WorkflowRunSignInsV1, 'defaultsByAgentTargetKey' | 'pools' | 'providers'> = {
         defaultsByAgentTargetKey: {}, ...chosen?.signIns, ...(providers ? { providers } : {}) };
     return { accounts: chosen?.accounts ?? [], signIns, providerKeyRefs: listRunProviderKeyRefsV1(providers ?? [], { machineId: 'new', own: true }) };
+}
+
+export async function readNewOwnRunProvidersInContext(account: LazyActionAccountContext, connectionIds: WorkflowSignInNeeds['providerConnectionIds'],
+    signal?: AbortSignal, checkPlacement?: NewOwnRunProviderPlacementCheckV1) {
+    return connectionIds.size > 0 ? readRunProvidersV1(connectionIds, { snapshot: await readProviderCatalogInContext(account, signal),
+        definitions: readAccountProviderDeclarations({ kind: 'account' }), computer: { kind: 'new-own', checkPlacement } }) : undefined;
 }
 
 /** The Home reads only the person's own keys that are saved here: not one linked to a vault, nor one somebody else shared. */

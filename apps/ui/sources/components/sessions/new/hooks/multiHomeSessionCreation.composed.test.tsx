@@ -1426,8 +1426,14 @@ describe('multi-Home Session creation composition', () => {
         'home-preset-renamed', 'home-preset-resized', 'home-preset-setup-changed', 'preset-read-pending', 'preset-read-pending-changed',
         'preset-read-superseded', 'preset-read-superseded-changed', 'preset-read-cancelled', 'workflow-preset-renamed', 'workflow-preset-renamed-after-ended', 'session-preset-renamed-after-ended', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay', 'encrypted-project-preset',
-        'encrypted-personal-preset-renamed',
+        'encrypted-personal-preset-renamed', 'provider-all-machines', 'provider-first-send',
+        'provider-retry-before-home', 'provider-retry-write', 'provider-off-after-write',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
+        const ownProvider = intent.startsWith('provider-');
+        const allMachines = intent === 'provider-all-machines';
+        const providerRetryBeforeHome = intent === 'provider-retry-before-home';
+        const providerRetryWrite = intent === 'provider-retry-write';
+        const providerOffAfterWrite = intent === 'provider-off-after-write';
         const withInstructions = intent.startsWith('instructions-');
         const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
         const encryptedProjectPreset = intent === 'encrypted-project-preset';
@@ -1444,7 +1450,7 @@ describe('multi-Home Session creation composition', () => {
         const homePreset = intent.startsWith('home-preset-');
         const reopenedBeforeRead = intent.startsWith('preset-read-');
         const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment || presetRenamed || presetEdited
-            || replays || homePreset || reopenedBeforeRead || encryptedProjectPreset;
+            || replays || homePreset || reopenedBeforeRead || encryptedProjectPreset || ownProvider;
         const cancelsBeforeAcquisition = intent === 'instructions-cancel';
         const secret = appStartsAfterEnrollment || encryptedPreset || encryptedProjectPreset ? new Uint8Array(32).fill(17) : null;
         const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -1516,8 +1522,32 @@ describe('multi-Home Session creation composition', () => {
         if (!draftId) throw new Error('Expected captured managed draft');
         const seeded = readNewSessionDraftFromRepository({ scope, draftId });
         if (!seeded) throw new Error('Expected retained managed draft');
+        const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+            ProviderConnectionsRowMutationV1Schema } = await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+        const providerConnectionId = 'pc_01J00000000000000000000000';
+        const { SessionModelSelectionV1Schema } = await import('@happier-dev/protocol/providers/selection/v1');
+        const { buildCustomProviderTemplate, createCustomProviderDraft } = await import('@/providers/authoring/state');
+        const { ProviderConnectionV1Schema } = await import('@happier-dev/protocol/providers/connections/v1');
+        const providerConnection = ownProvider ? ProviderConnectionV1Schema.parse({
+            v: 1, id: providerConnectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',
+                requiresApiKey: false, catalog: 'manual',
+            }) }, role: 'named', displayName: 'Acme', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+        }) : null;
+        let providerCatalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: providerConnection ? [providerConnection] : [],
+            accountGrants: allMachines ? [{ v: 1 as const, connectionId: providerConnectionId,
+                connectionSecurityFingerprint: 'account-security', confirmedAt: 1 }] : [],
+        };
+        let providerRevision = 1;
+        const providerEffects: string[] = [];
+        const personalModel = ownProvider ? SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 123, ref: {
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'gateway/only',
+        } }) : undefined;
         writeNewSessionDraftToRepository({ scope, draftId,
             draft: { ...seeded, organizationPlacement: { folderId: null, tagIds: ['ordinary-managed-label'] },
+                ...(personalModel ? { agentType: 'codex', modelSelection: personalModel,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } : {}),
                 ...(intent === 'home-handed-back' ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } } : {}) } });
         const organization = SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
             schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], orderEntries: [], labels: [], tagAssignments: [],
@@ -1544,6 +1574,7 @@ describe('multi-Home Session creation composition', () => {
         const losesPrewarmResponse = intent === 'prewarm-response-lost';
         const prewarms = intent === 'prewarm-send' || losesPrewarmResponse;
         let acquireRequestId: string | undefined;
+        let unavailableHome = providerRetryBeforeHome;
         const refusesManagedStart = intent === 'start-refused-project-open';
         const operationId = 'FIX30-acquire';
         const recoveryRequestIds: string[] = [];
@@ -1623,7 +1654,8 @@ describe('multi-Home Session creation composition', () => {
                 retentionCapabilities: { supportedIntents: ['delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
             archiveEffect: 'keep',
         });
-        const guest = createMachineFixture({ id: 'FIX30-guest', activeAt: Date.now(), metadata: {
+        const guest = createMachineFixture({ id: 'FIX30-guest', activeAt: Date.now(),
+            ...(ownProvider ? { accessClass: 'restricted' as const } : {}), metadata: {
             ...createMachineFixture().metadata!, homeDir: '/guest', host: 'FIX30-guest',
         } });
         const spawned: unknown[] = [];
@@ -1631,11 +1663,20 @@ describe('multi-Home Session creation composition', () => {
         const spawnHttp = await createExternalActionAccountHttpBoundary({
             serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: 'account-a',
             machineId: guest.id, machine: guest, installationId: 'FIX30-guest-installation', actionId: 'session.spawn_new', tokenEpoch: 1,
+            ...(ownProvider ? { accessClass: 'restricted' as const } : {}),
             ...(encryption ? { encryption } : {}),
             requesterInvocation: 'optional',
             execute: (input, context) => {
                 spawned.push(input);
                 spawnRequestIds.push(context.requestId);
+                if (ownProvider) {
+                    providerEffects.push('start');
+                    if (providerOffAfterWrite && spawned.length === 1) {
+                        providerCatalog = { ...providerCatalog, machineGrants: [] };
+                        providerRevision += 1;
+                        return { type: 'error', code: 'target_unavailable', retryable: false };
+                    }
+                }
                 if (!refusesManagedStart && intent.startsWith('start-refused') && spawned.length <= 2) {
                     return { type: 'error', code: 'target_unavailable', retryable: false };
                 }
@@ -1681,6 +1722,18 @@ describe('multi-Home Session creation composition', () => {
         }) : null;
         sessionHttpBoundary = async (url, init) => {
             const path = new URL(url).pathname;
+            if (ownProvider && path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+                if (init?.method !== 'POST') return Response.json({ status: 'present', revision: providerRevision,
+                    content: { t: 'plain', v: providerCatalog } });
+                providerEffects.push('write');
+                if (providerRetryWrite && providerEffects.length === 1) return new Response(null, { status: 403 });
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+                if (mutation.content?.t !== 'plain') throw new Error('Expected a plain catalog write');
+                expect(mutation.content.v.machineGrants).toMatchObject([{ connectionId: providerConnectionId, machineId: guest.id }]);
+                providerCatalog = mutation.content.v;
+                providerRevision += 1;
+                return Response.json({ status: 'updated', revision: providerRevision, cursor: providerRevision });
+            }
             const accountResponse = await fixtureHttp(url, init);
             if (accountResponse) return accountResponse;
             if (path === '/v1/machines/presets/get' && savedPreset) {
@@ -1722,6 +1775,7 @@ describe('multi-Home Session creation composition', () => {
             if (path === '/v2/session-organization') return Response.json(organization);
             if (path === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: [] });
             if (path.startsWith('/v1/actions/machines.managed.acquire')) {
+                if (unavailableHome && path === '/v1/actions/machines.managed.acquire') return new Response(null, { status: 503 });
                 const response = await acquireHttp.handle(new URL(url), init);
                 if ((losesPrewarmResponse || replays) && path === '/v1/actions/machines.managed.acquire' && acquisitions.length === 1) {
                     return new Response(null, { status: 502 });
@@ -1738,6 +1792,7 @@ describe('multi-Home Session creation composition', () => {
                 const target = JSON.parse(String(init?.body));
                 if (typeof target.creationRequestId === 'string') {
                     if (cancelsBeforeAcquisition) return Response.json({ code: 'managed_not_found' }, { status: 404 });
+                    if (ownProvider && !acquireRequestId) return Response.json({ code: 'managed_not_found' }, { status: 404 });
                     recoveryRequestIds.push(target.creationRequestId);
                     expect(target.creationRequestId).toBe(acquireRequestId);
                     if (replays) return Response.json({ ...managed, homeCreation: { pending: true } });
@@ -1751,7 +1806,7 @@ describe('multi-Home Session creation composition', () => {
                     }));
                 }
                 await joined.promise;
-                return Response.json(managed);
+                return Response.json(ownProvider ? { ...managed, creationRequestId: acquireRequestId } : managed);
             }
             if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
                 return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [managed] }));
@@ -1973,7 +2028,7 @@ describe('multi-Home Session creation composition', () => {
             }
             if (needsReview) modalBoundary.show.mockClear();
             if (refusedRead) await act(async () => { releasePresetRead.resolve(); await flushHookEffects(); });
-            if (intent === 'manual-send' || handedBack || withInstructions || presetRenamed || needsReview || homePreset || reopenedBeforeRead) {
+            if (intent === 'manual-send' || handedBack || withInstructions || presetRenamed || needsReview || homePreset || reopenedBeforeRead || ownProvider) {
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
             }
             if (reopenedBeforeRead && !refusedRead) {
@@ -2060,6 +2115,12 @@ describe('multi-Home Session creation composition', () => {
                 if (intent === 'use') expect(selectedComposer.simpleProps.machineName).toBe('FIX30 guest');
                 return;
             }
+            if (providerRetryBeforeHome) {
+                await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'failed' }));
+                expect(acquisitions).toEqual([]);
+                unavailableHome = false;
+                await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+            }
             await vi.waitFor(() => {
                 const current = hook.getCurrent();
                 expect(acquisitions.length, JSON.stringify({
@@ -2112,6 +2173,46 @@ describe('multi-Home Session creation composition', () => {
                 expect(recoveryRequestIds).toEqual([acquisitions[0]?.requestId]);
                 expect(instructionWrites).toHaveLength(1);
                 expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(edited);
+                return;
+            }
+            if (ownProvider) {
+                await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
+                if (allMachines) {
+                    expect(acquisitions[0]?.input).toHaveProperty('agentStart.modelSelection', personalModel);
+                    expect(providerEffects).toEqual([]);
+                    return;
+                }
+                expect(acquisitions[0]?.input).not.toHaveProperty('agentStart');
+                await act(async () => {
+                    machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, [guest]);
+                    await sync.refreshMachinesThrottled({ staleMs: 0 });
+                    joined.resolve();
+                });
+                if (providerRetryWrite || providerOffAfterWrite) {
+                    await vi.waitFor(() => expect(providerEffects, JSON.stringify(hook.getCurrent().managedMachineDraft?.progress))
+                        .toEqual(providerRetryWrite ? ['write'] : ['write', 'start']));
+                    await vi.waitFor(() => {
+                        if (providerRetryWrite) expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'failed' });
+                        else expect(readStartFailure(hook.getCurrent())).not.toBeNull();
+                    });
+                    if (providerRetryWrite) {
+                        const pendingProvider = { connectionId: providerConnectionId, machineSwitchDecided: false };
+                        expect(readNewSessionDraftFromRepository({ scope, draftId })?.managedMachineAcquisition)
+                            .toMatchObject({ managedId: managed.id, firstSessionProvider: pendingProvider });
+                        await hook.unmount();
+                        const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                        resetSessionDraftRepositoryForTests();
+                        hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, draftId });
+                        await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.acquisition)
+                            .toMatchObject({ managedId: managed.id, firstSessionProvider: pendingProvider }));
+                    }
+                    await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+                }
+                await vi.waitFor(() => expect(providerEffects.filter(effect => effect === 'start'))
+                    .toHaveLength(providerOffAfterWrite ? 2 : 1));
+                expect(providerEffects).toEqual(providerRetryWrite ? ['write', 'write', 'start']
+                    : providerOffAfterWrite ? ['write', 'start', 'start'] : ['write', 'start']);
+                expect(acquisitions).toHaveLength(1);
                 return;
             }
             if (appStartsAfterEnrollment) {

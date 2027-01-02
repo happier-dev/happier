@@ -195,6 +195,8 @@ import { bindManagedAgentStartV1, type ManagedAcquireAgentStartV1 } from '@happi
 import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import type { NewSessionConnectedServicesResult } from '../modules/useNewSessionConnectedServices';
+import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/projection';
+import { enableFirstSessionProviderOnNewMachine, firstSessionProviderNeedsMachineGrant } from './enableFirstSessionProviderOnNewMachine';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import { hasElapsedOnceSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import {
@@ -267,7 +269,7 @@ import { flushSessionDraftLocally, getSessionComposerDraftSnapshot, getSessionDr
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { managedCreationThrownFailure, matchesManagedCreationRequest, readManagedHomeCreationProgress, runManagedMachineCreation, settleEarlierManagedCreation, usesManagedHomeCreationRow, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
-import { readStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
+import { isPresetControllerForeign, readStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
 import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -1946,7 +1948,7 @@ export function useCreateNewSession(params: Readonly<{
                         if (lastSent?.requestId !== retained.requestId) retained = { ...retained, managedId: earlier.managedId };
                     }
                 }
-                const acquisition = retained && !replacesSent ? retained : {
+                let acquisition: ManagedMachineAcquisitionDraft = retained && !replacesSent ? retained : {
                     requestId: launchUserAttemptIdForCurrentIntentRef.current ?? createNewSessionLaunchAttempt({
                         prompt: opts.inputTextOverride ?? '', displayText: opts.inputTextOverride ?? '',
                         scopeKey: admittedIntent.signature, configurationUpdatedAtMs: nowServerMs(),
@@ -1979,10 +1981,26 @@ export function useCreateNewSession(params: Readonly<{
                 // The person makes this computer for this Agent, so making it is the yes to installing it there.
                 if (!createsMachineOnly && readVendorRecipeAgent()) agentInstallConsent = { vendorRecipe: true };
                 const canPrepareStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
-                // The member's App sends Start after this computer signs in without the Account key.
-                const appStartsAfterEnrollment = canPrepareStart && (beforeFirstMessage || (managedDraft.presetOrigin !== undefined
-                    && (managedDraft.presetOrigin.homeFunding !== undefined
-                        || await readStartsWithoutAccountKey(scope, managedDraft.presetOrigin, cancellation.signal))));
+                const modelSelection = submitted.authoringDraft?.modelSelection;
+                const providerConnectionId = modelSelection && readSessionModelSelectionProviderConnectionId(modelSelection);
+                // The App can set the person's ordinary Machine switch after enrollment and before sending Start.
+                const presetOrigin = managedDraft.presetOrigin;
+                const ownPresetProvider = presetOrigin && providerConnectionId && !presetOrigin.teamAcquireDelegated
+                    && !isPresetControllerForeign(scope, presetOrigin) ? providerConnectionId : null;
+                const usesJustWarmedMachine = acquisition === warmed?.acquisition;
+                const providerNeedsMachineGrant = !opts.managedMachineSetupRecovery && (canPrepareStart
+                    || usesJustWarmedMachine && !cancels && !createsMachineOnly) && ownPresetProvider !== null
+                    && await firstSessionProviderNeedsMachineGrant(account, ownPresetProvider, cancellation.signal);
+                if (!isCurrent()) return;
+                const appStartsAfterEnrollment = canPrepareStart && (beforeFirstMessage || (presetOrigin !== undefined
+                    && (providerNeedsMachineGrant || presetOrigin.homeFunding !== undefined
+                        || await readStartsWithoutAccountKey(scope, presetOrigin, cancellation.signal))));
+                if ((appStartsAfterEnrollment || usesJustWarmedMachine) && providerNeedsMachineGrant && ownPresetProvider
+                    && !acquisition.firstSessionProvider) {
+                    acquisition = { ...acquisition, firstSessionProvider: { connectionId: ownPresetProvider, machineSwitchDecided: false } };
+                    managedAcquisitionRef.current = acquisition;
+                    current.onManagedMachineAcquisitionChange(acquisition);
+                }
                 const preparesStart = canPrepareStart && !appStartsAfterEnrollment;
                 const preparedOrganizationPlacement = preparesStart ? await prepareNewSessionSpaceMembership({
                     spaceMembership: submitted.spaceMembership,
@@ -2041,7 +2059,7 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== admittedIntent.signature;
                 // Creation can outlive the App. Save the draft and acquisition before sending the request.
-                if ((agentStart || appStartsAfterEnrollment) && !keepsEditedDraft && submitted.draftScope && submitted.draftId) {
+                if ((agentStart || appStartsAfterEnrollment || usesJustWarmedMachine && acquisition.firstSessionProvider) && !keepsEditedDraft && submitted.draftScope && submitted.draftId) {
                     submitted.flushComposerInput?.();
                     submitted.flushAuthoringDraft?.();
                     if (agentStart) {
@@ -2118,7 +2136,7 @@ export function useCreateNewSession(params: Readonly<{
                 managedAgentUpdate = result.agentUpdate;
                 managedChildSessionId = result.childSessionId;
                 // A computer prepared before Send was never asked for a Session.
-                if (startsOnly && !startsOnly.refused && !warmed && !managedChildSessionId && !createsMachineOnly) {
+                if (startsOnly && !startsOnly.refused && !usesJustWarmedMachine && !managedChildSessionId && !createsMachineOnly) {
                     managedChildSessionId = await findManualSessionCreation(account, acquisition.requestId) ?? undefined;
                     if (!isCurrent()) return;
                 }
@@ -2154,6 +2172,24 @@ export function useCreateNewSession(params: Readonly<{
                     progress({ kind: 'failed', code: 'enrolled_target_not_ready' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
+                }
+                const firstSessionProvider = acquisition.firstSessionProvider;
+                if (!opts.managedMachineSetupRecovery && !hasSession && firstSessionProvider
+                    && firstSessionProvider.connectionId === ownPresetProvider && !firstSessionProvider.machineSwitchDecided) {
+                    const decided = await enableFirstSessionProviderOnNewMachine({
+                        account, approval: { scope, signal: cancellation.signal, onApprovalPending },
+                        connectionId: firstSessionProvider.connectionId, freshCreationRequestId: acquisition.requestId, machine: result.machine,
+                    });
+                    if (!isCurrent()) return;
+                    const accepted = managedAcquisitionRef.current;
+                    if (decided && accepted?.requestId === acquisition.requestId) {
+                        const next = { ...accepted, firstSessionProvider: { ...firstSessionProvider, machineSwitchDecided: true } };
+                        managedAcquisitionRef.current = next;
+                        submitted.onManagedMachineAcquisitionChange?.(next);
+                        if (submitted.draftScope && submitted.draftId) await flushSessionDraftLocally({ scope: submitted.draftScope,
+                            address: { kind: 'newSession', draftId: submitted.draftId } }).catch(() => {});
+                        if (!isCurrent()) return;
+                    }
                 }
                 // Not ready: the Home looks at it and wakes it for this start, or says why it can't.
                 if (!hasSession && (asleep || away)) progress({ kind: 'idle' });

@@ -6,7 +6,7 @@ import {
     readHostedArmedWorkflowProjectFilesCopySourceOperandV1,
     type ProjectArmedWorkflowRunMaterialV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { readRunProviderRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { assertNewOwnRunProviderPlacementV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -413,14 +413,14 @@ export async function prepareHostedWorkflowAutomationArmV1(
     assertCurrent();
     if (!wake) return null;
     const { readHeldSignInChoicesInContext, readKeysHomeCannotHoldInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+    const workflow = material.workflowCopy?.target?.definition ?? material.definition.content.inlineDefinition;
+    const workflows = [...(workflow ? [workflow] : []), ...Object.values(material.workflowCopy?.children ?? {}).map(child => child.definition)];
     const steps = await readHeldSignInChoicesInContext(account,
-        readArmedWorkflowSignInNeedsV1({ definition: material.definition.content, workflowCopy: material.workflowCopy, roles: material.roles }), signal);
-    if (!renewal && steps?.signIns.providers) {
-        const workflow = material.workflowCopy?.target?.definition ?? material.definition.content.inlineDefinition;
-        const refused = readRunProviderRefusalV1(steps.signIns.providers, [...(workflow ? [workflow] : []),
-            ...Object.values(material.workflowCopy?.children ?? {}).map(child => child.definition)],
-        await readKeysHomeCannotHoldInContext(account, steps.providerKeyRefs, signal));
-        if (refused) throw Object.assign(new Error(refused.code), { code: refused.code, ...(refused.blockId ? { details: refused } : {}) });
+        readArmedWorkflowSignInNeedsV1({ definition: material.definition.content, workflowCopy: material.workflowCopy, roles: material.roles }),
+        signal, renewal ? undefined : { kind: 'arming', workflows });
+    if (!renewal && steps?.providerKeyRefs.length) {
+        assertNewOwnRunProviderPlacementV1(steps.signIns, workflows,
+            await readKeysHomeCannotHoldInContext(account, steps.providerKeyRefs, signal));
     }
     assertCurrent();
 

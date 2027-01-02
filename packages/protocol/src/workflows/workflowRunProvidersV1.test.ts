@@ -111,6 +111,16 @@ it('refuses a gateway that is on for every computer only where the computer is m
   const read = (computer: Parameters<typeof readRunProvidersV1>[1]['computer']) =>
     readRunProvidersV1(['gateway'], { snapshot: { status: 'ready', revision: 1, catalog }, definitions: gateways, computer })[0]!.content;
   expect(read({ kind: 'new-own' })).toEqual({ refusal: 'placement_cannot_use_provider', label: 'My gateway' });
+  expect(catalog.accountGrants).toMatchObject([{ connectionId: 'gateway' }]);
+  const checkPlacement = () => readRunProvidersV1(['gateway'], {
+    snapshot: { status: 'ready', revision: 1, catalog }, definitions: gateways,
+    computer: { kind: 'new-own', checkPlacement: { kind: 'switch', workflows: [workflow('gateway')] } },
+  });
+  expect(checkPlacement).toThrow(expect.objectContaining({ code: 'placement_cannot_use_provider',
+    message: 'placement_cannot_use_provider', details: { connectionId: 'gateway', label: 'My gateway', blockId: 'step-gateway' } }));
+  catalog = { ...catalog, accountGrants: [] };
+  expect(checkPlacement).toThrow(expect.objectContaining({ code: 'placement_cannot_use_provider',
+    message: expect.stringContaining('Turn on All machines for My gateway') }));
   expect(read({ kind: 'machine', machineId: 'friend' })).toMatchObject({ catalog: { connections: [{ id: 'gateway' }] } });
 });
 

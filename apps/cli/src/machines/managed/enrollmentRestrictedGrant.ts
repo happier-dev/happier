@@ -1,4 +1,5 @@
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeAccountPqBindingDigest, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { sealRestrictedWorkflowRunDeliveryV1, type RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readDueStartSignIns } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
@@ -133,8 +134,13 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
       const signer = { delegation, delegateSigningSeed, randomBytes, scope };
       const installationBinding = await signMachineInstallationBindingV2(signer);
       if (!installationBinding) throw new ManagedMachineControllerError('automation_rearm_required');
-      const [signIns, launchFacts] = await Promise.all([
-        readDueStartSignIns({ ...input.lender, accountMode: 'e2ee' }, start, placement.machineId), readDueLaunchFacts(input.lender.credentials, start)]);
+      const signInsAtDueStart = readDueStartSignIns({ ...input.lender, accountMode: 'e2ee' }, start, placement.machineId)
+        .catch(error => {
+          const refusal = parseActionExecuteFailure(error);
+          if (!refusal) throw error;
+          throw new ManagedMachineControllerError(refusal.errorCode, undefined, undefined, refusal.failureCause, refusal);
+        });
+      const [signIns, launchFacts] = await Promise.all([signInsAtDueStart, readDueLaunchFacts(input.lender.credentials, start)]);
       const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: {
         ...start, launchFacts, stepApprovalAccountMlDsa65Pk: input.accountBinding.binding.mlDsa65Pk,
         ...(signIns ? { signIns } : {}),

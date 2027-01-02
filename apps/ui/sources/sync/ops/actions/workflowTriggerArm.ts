@@ -188,10 +188,15 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         if (input.armingCustody === 'device') {
             const { controller } = found.preset;
             if (!controller) return null;
-            const { readSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-            // The computer that starts it reads the Provider connections itself when the start is due, so the arm names none.
-            const steps = await readSignInChoicesInContext(account,
-                readArmedWorkflowSignInNeedsV1({ definition: input.context, workflowCopy: input.workflowCopy, roles: input.roles }), '', signal);
+            const { readNewOwnRunProvidersInContext, readSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+            const needs = readArmedWorkflowSignInNeedsV1({ definition: input.context, workflowCopy: input.workflowCopy, roles: input.roles });
+            if (!renewal && needs.providerConnectionIds.size > 0) {
+                const workflow = input.workflowCopy.target?.definition ?? input.context.inlineDefinition;
+                const workflows = [...(workflow ? [workflow] : []), ...Object.values(input.workflowCopy.children).map(child => child.definition)];
+                await readNewOwnRunProvidersInContext(account, needs.providerConnectionIds, signal, { kind: 'arming', workflows });
+            }
+            // The device reads the current Provider connection again when the Run is due.
+            const steps = await readSignInChoicesInContext(account, needs, '', signal);
             const projected = projectArmedWorkflowRunMaterialV1({ ...material, preset: found.preset, signIns: steps?.signIns });
             if (!projected) return null;
             const prepared = await account.prepareAutomationArmingGrant({

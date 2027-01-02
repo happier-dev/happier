@@ -11,7 +11,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_R
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef, type ReviewedConnectedAccountV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { type WorkflowOwnAgentPresetCheckV1, prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1, type NewOwnRunProviderPlacementCheckV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { createPoolWithoutAccountRefusalV1, POOL_WITHOUT_ACCOUNT, createRestrictedWorkflowUnsealedAccountRefusalV1, lendRunConnectedAccountV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, readRestrictedWorkflowSignInChoicesV1, readWorkflowLentBrokeredModelsV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type LentRunConnectedAccountV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -101,7 +101,7 @@ type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean>;
   /** Whose computer it is. Without it only the person's own saved secrets go along. */
   custodianAccountId?: string }>;
 /** What the Run starts on: somebody else's computer, which the lender names the owner of, or one of this person's own that is only made for it. */
-type RunComputer = Readonly<{ kind: 'new-own'; machineId?: string }> | Readonly<{ kind: 'machine'; machineId: string }>;
+type RunComputer = Readonly<{ kind: 'new-own'; machineId?: string; checkPlacement?: NewOwnRunProviderPlacementCheckV1 }> | Readonly<{ kind: 'machine'; machineId: string }>;
 
 type ProviderSignIns = Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>;
 
@@ -286,7 +286,10 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
  */
 export async function readDueStartSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId?: string): Promise<WorkflowRunSignInsV1 | undefined> {
-  return (await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start), { kind: 'new-own', machineId })).signIns;
+  const primary = start.workflowCopy?.target?.definition ?? start.definition.inlineDefinition;
+  const workflows = [...(primary ? [primary] : []), ...Object.values(start.workflowCopy?.children ?? {}).map(child => child.definition)];
+  return (await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start),
+    { kind: 'new-own', machineId, checkPlacement: { kind: 'switch', workflows } })).signIns;
 }
 
 /** The same for a start another person's computer keeps, and which version of each that is. */

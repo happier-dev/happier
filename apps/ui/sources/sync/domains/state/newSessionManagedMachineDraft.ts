@@ -155,12 +155,16 @@ export function managedMachineCreationIntent(
         ...(draft.presetOrigin ? { presetOrigin: draft.presetOrigin } : {}) };
 }
 
-/** The ordinary draft retains only replay identity and the canonical managed reference. */
+/** Replay identity, the managed reference, and the first Start's Machine switch decision. */
 export const ManagedMachineAcquisitionDraftSchema = z.strictObject({
     requestId: z.string().check(z.trim(), z.minLength(1)),
     selection: ManagedCreationSelectionV1Schema,
     managedId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     operation: z.optional(ActionOperationGetV1RequestSchema),
+    firstSessionProvider: z.optional(z.strictObject({
+        connectionId: z.string().check(z.trim(), z.minLength(1)),
+        machineSwitchDecided: z.boolean(),
+    })),
 }).check(z.refine(value => value.operation === undefined || value.managedId !== undefined));
 export const ManagedMachineAcquisitionDraftReadSchema = createStoredReadSchema(ManagedMachineAcquisitionDraftSchema);
 export type ManagedMachineAcquisitionDraft = z.infer<typeof ManagedMachineAcquisitionDraftSchema>;

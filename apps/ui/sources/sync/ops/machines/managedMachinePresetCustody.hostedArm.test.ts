@@ -2,8 +2,13 @@ import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+    sealProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { writeAgentConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -206,6 +211,28 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             await expect(custody.prepareHostedWorkflowAutomationArmV1(input)).resolves.toBeNull();
             expect(prepareArm).not.toHaveBeenCalled();
             answerConsent([consent]);
+            const providerConnectionId = ProviderConnectionIdSchema.parse('arm-provider');
+            const refusedDefinition = { ...input.material.definition.content.inlineDefinition, defaults: {
+                ...input.material.definition.content.inlineDefinition.defaults,
+                modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'account_provider_connection' as const,
+                    providerConnectionId, modelId: 'claude-sonnet', agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent }) } },
+            } };
+            const providerCatalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
+                v: 1 as const, id: providerConnectionId, source: { kind: 'contribution' as const, contributionKey: 'happier.provider.anthropic/anthropic' },
+                role: 'default' as const, displayName: 'Workflow Provider', displayNameMode: 'custom' as const,
+                deployment: { kind: 'external' as const }, revision: 1, createdAt: 1, updatedAt: 1,
+            }] };
+            harness.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+                content: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog: providerCatalog,
+                    material: { type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) } });
+            await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input, material: { ...input.material,
+                definition: { ...input.material.definition, content: { ...input.material.definition.content, inlineDefinition: refusedDefinition } },
+            } })).rejects.toMatchObject({ code: 'placement_cannot_use_provider',
+                message: expect.stringContaining('All machines'),
+                details: { connectionId: providerConnectionId, label: 'Workflow Provider', blockId: 'check' } });
+            expect(prepareArm).not.toHaveBeenCalled();
+
             const sealedForBroker = await sealPreset(contentForBroker);
             const brokerInput = {
                 ...input,

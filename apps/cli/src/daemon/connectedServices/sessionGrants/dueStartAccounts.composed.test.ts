@@ -322,10 +322,11 @@ it('brings the person\'s own Provider with the key as it is when the Run is due,
   const definitions = [...readCurrentContributionRegistry().providersByContributionKey]
     .map(([contributionKey, { definition, provenance }]) => ({ contributionKey, definition, provenance }));
   let catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, revision = 1, key = 'fixture-old-key', keyOwner = 'person';
+  let keyAvailable = true;
   const change = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10, readDefinitions: async () => definitions,
     readCatalog: async () => ({ status: 'ready', revision, catalog }), writeCatalog: async input => { catalog = input.catalog; revision++; return { status: 'updated' }; } });
   for (const id of ['mine', 'other']) expect(await change(parseProviderActionRequestV1('providers.connections.create_contribution', { action: 'createContribution',
-    connectionId: id, contributionKey: 'happier.provider.deepseek/deepseek', displayName: `My ${id}`, savedSecretId: formatSharedSavedSecretRefV1(`${id}-key`), enable: true }), {}))
+    connectionId: id, contributionKey: 'happier.provider.deepseek/deepseek', displayName: `My ${id}`, savedSecretId: formatSharedSavedSecretRefV1(`${id}-key`), enable: id === 'other' }), {}))
     .toMatchObject({ ok: true });
   const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
   const asked: string[] = [];
@@ -338,7 +339,7 @@ it('brings the person\'s own Provider with the key as it is when the Run is due,
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint) }) };
     if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
     if (!pathname.endsWith('/saved-secrets/resources/materials')) throw new Error(`Unexpected Home read ${url}`);
-    return { status: 200, data: { resources: searchParams.getAll('resourceIds').map(resourceId => {
+    return { status: 200, data: { resources: keyAvailable ? searchParams.getAll('resourceIds').map(resourceId => {
       asked.push(resourceId);
       const resourceDataKey = new Uint8Array(randomBytes(32));
       return { resourceId, encryptionMode: 'e2ee', recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey, recipientContentPublicKey, randomBytes }),
@@ -347,21 +348,45 @@ it('brings the person\'s own Provider with the key as it is when the Run is due,
           homeCopy: { consent: { service: 'always_on', purpose: 'cloud_session' }, value: 'key-of-the-home' } },
         entry: { ref: formatSharedSavedSecretRefV1(resourceId), name: resourceId, source: 'shared_resource', relationship: keyOwner === 'person' ? 'owner' : 'recipient', kind: 'apiKey', ownerAccountId: keyOwner, revision: 1,
           materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
-    }) } };
+    }) : [] } };
   });
   onTestFinished(() => home.mockRestore());
   const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', providerConnectionId: 'mine', modelId: 'deepseek-chat',
     agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } });
-  const select = async () => selectWorkflowStepProviderV1(await readAtDueTime({ modelSelection }), modelSelection, { machineId: 'made-for-the-run', own: true });
+  const machineId = 'made-for-the-run';
+  const select = async () => selectWorkflowStepProviderV1(
+    await readDueStartSignIns(lender, startWith({ modelSelection }), machineId), modelSelection, { machineId, own: true },
+  );
 
-  expect(await select()).toMatchObject({ ok: true, provider: { catalog: { connections: [{ id: 'mine' }] } }, keys: { HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-old-key' } });
+  const setAccountEnabled = (enabled: boolean) => change(parseProviderActionRequestV1('providers.connections.enabled.set',
+    { action: 'setEnabled', scope: 'account', connectionId: 'mine', enabled }), {});
+  await expect(select()).rejects.toMatchObject({
+    code: 'placement_cannot_use_provider',
+    message: expect.stringContaining('All machines'),
+    details: { connectionId: 'mine', label: 'My mine' },
+  });
+  expect(asked).toEqual([]);
+
+  expect(await setAccountEnabled(true)).toMatchObject({ ok: true, result: { status: 'success' } });
+  expect(await select()).toMatchObject({ ok: true, provider: { catalog: {
+    connections: [{ id: 'mine' }], accountGrants: [{ connectionId: 'mine' }], machineGrants: [],
+  } }, keys: { HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-old-key' } });
+  keyAvailable = false;
+  await expect(select()).resolves.toMatchObject({ ok: false, code: 'provider_secret_unavailable' });
+  keyAvailable = true;
   key = 'fixture-new-key';
   const chosen = await select();
   expect(chosen).toMatchObject({ ok: true, keys: { HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-new-key' } });
   expect(JSON.stringify(chosen)).not.toMatch(/key-of-the-home|My other/u);
   expect(new Set(asked)).toEqual(new Set(['mine-key']));
   // On a friend's computer it must be turned on by itself. A key somebody else shared goes there only if the friend may have it.
-  catalog = { ...catalog, machineGrants: [{ ...catalog.accountGrants[0]!, machineId: 'computer-of-friend', endpointSetFingerprint: 'address' }] };
+  const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === 'mine');
+  if (!accountGrant) throw new Error('Expected the Account switch to cover mine');
+  expect((await readKeptWorkflowSignIns({ ...lender, custodianAccountId: 'friend' },
+    startWith({ modelSelection }), 'computer-of-friend', false)).signIns?.providers).toEqual([
+    { connectionId: 'mine', content: { refusal: 'provider_not_enabled_on_machine', label: 'My mine' } },
+  ]);
+  catalog = { ...catalog, machineGrants: [{ ...accountGrant, machineId: 'computer-of-friend', endpointSetFingerprint: 'address' }] };
   const keptByFriend = async () => (await readKeptWorkflowSignIns({ ...lender, custodianAccountId: 'friend' }, startWith({ modelSelection }), 'computer-of-friend', false)).signIns?.providerKeys;
   const ref = formatSharedSavedSecretRefV1('mine-key');
   expect(await keptByFriend()).toEqual([{ ref, content: { value: 'fixture-new-key' } }]);
@@ -371,8 +396,12 @@ it('brings the person\'s own Provider with the key as it is when the Run is due,
   expect(await keptByFriend()).toEqual([{ ref, content: { value: 'fixture-new-key' } }]);
   keyOwner = 'person';
   // Turned off, then gone: the step stops and says which one.
-  catalog = { ...catalog, accountGrants: [], machineGrants: [] };
-  expect(await select()).toEqual({ ok: false, code: 'placement_cannot_use_provider', label: 'My mine' });
+  expect(await setAccountEnabled(false)).toMatchObject({ ok: true, result: { status: 'success' } });
+  await expect(select()).rejects.toMatchObject({
+    code: 'placement_cannot_use_provider',
+    message: expect.stringContaining('All machines'),
+    details: { connectionId: 'mine', label: 'My mine' },
+  });
   expect(await change(parseProviderActionRequestV1('providers.connections.delete', { action: 'delete', connectionId: 'mine' }), {})).toMatchObject({ ok: true });
-  expect(await select()).toMatchObject({ ok: false, code: 'provider_connection_not_found' });
+  await expect(select()).resolves.toMatchObject({ ok: false, code: 'provider_connection_not_found' });
 });

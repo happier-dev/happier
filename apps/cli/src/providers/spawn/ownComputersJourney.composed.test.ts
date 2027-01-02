@@ -49,16 +49,27 @@ const provider = () => {
 
 /** The App's own save. Only the Home row and the call to a computer are stand-ins; nobody writes a grant by hand. */
 const save = (actionId: 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.update' | 'providers.connections.enabled.set',
-  input: Record<string, unknown>, context: Parameters<ReturnType<typeof createProviderActionExecuteV1>>[1] = presentPerson) =>
-  createProviderActionExecuteV1({
+  input: Record<string, unknown>, context: Parameters<ReturnType<typeof createProviderActionExecuteV1>>[1] = presentPerson) => {
+  const account = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10 + revision,
+    readCatalog: async () => ({ status: 'ready', revision, catalog }),
+    readDefinitions: async () => [{ contributionKey, definition: provider().definition, provenance: 'first_party' }],
+    writeCatalog: async next => { catalog = next.catalog; revision += 1; return { status: 'updated' }; } });
+  return createProviderActionExecuteV1({
     assertCurrent() {},
-    rpc: async ({ machineId, method }) => { machineCalls.push(`${machineId} ${method}`); throw new Error('This computer is off'); },
+    rpc: async ({ machineId, method, request, context }) => {
+      if (request.actionId === 'providers.connections.enabled.set' && request.input.scope === 'machine') {
+        // The authenticated Home boundary identifies this as the Account's own Restricted Machine.
+        const result = await account(request, context, { machineId, ownRestricted: true });
+        if (!result.ok) throw new Error(result.errorCode);
+        return result.result;
+      }
+      machineCalls.push(`${machineId} ${method}`);
+      throw new Error('This computer is off');
+    },
     setDefault: async () => ({ status: 'applied' }),
-    account: createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10 + revision,
-      readCatalog: async () => ({ status: 'ready', revision, catalog }),
-      readDefinitions: async () => [{ contributionKey, definition: provider().definition, provenance: 'first_party' }],
-      writeCatalog: async next => { catalog = next.catalog; revision += 1; return { status: 'updated' }; } }),
+    account,
   })(parseProviderActionRequestV1(actionId, input), context);
+};
 
 type OnTheirComputer = NonNullable<ActiveAccountSettingsSnapshot['requiresMachineGrant']>;
 const snapshot = (requiresMachineGrant?: OnTheirComputer) => ({ source: 'network' as const, scopeKey: 'own-computers',
@@ -83,7 +94,8 @@ async function start(machineId: string, accountSettingsSnapshot: ActiveAccountSe
       // An encrypted person's sign-ins stay off somebody else's computer.
       ...(accountSettingsSnapshot.requiresMachineGrant === 'without_account_sign_in' ? {}
         : { resolveManagedPurposeBindingIntent: async ({ purpose, target }) => ({ purpose, target }) }),
-      pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
+      pluginRuntimeLease: { currentRegistry: runtime.registry, projectRefusals: undefined,
+        acquire: async () => runtime.lease, release: async () => {} },
       launchResourceScope: scope,
     });
     if (prepared.ok) await inspectLaunch?.(prepared);
@@ -130,17 +142,27 @@ it('starts on both own computers after creating the gateway, and goes on after i
   expect(machineCalls).toEqual([]);
 });
 
-it('materializes a Claude launch after the App saves an address-only connection', async () => {
+it('uses the ordinary machine switch for an address-only connection', async () => {
   const baseUrl = 'https://gateway.example.test/anthropic';
   const template = normalizeCustomProviderTemplateV1({
     name: 'Custom Anthropic gateway', protocol: 'anthropic', baseUrl, catalog: 'manual',
   });
   expect(await save('providers.connections.create_custom', {
-    action: 'createCustom', connectionId, template, savedSecretId: null, enable: true,
+    action: 'createCustom', connectionId, template, savedSecretId: null, enable: false,
     manualModels: [{ id: selection.ref.modelId }],
   })).toMatchObject({ ok: true, result: { status: 'success' } });
 
-  expect(await start('computer-a', snapshot(), async ({ attempt }) => {
+  const freshMachineId = 'made-for-the-session';
+  const setMachineEnabled = (machineId: string, enabled: boolean) => save('providers.connections.enabled.set',
+    { action: 'setEnabled', scope: 'machine', connectionId, machineId, enabled });
+
+  expect(await setMachineEnabled('already-enabled', true)).toMatchObject({ ok: true, result: { status: 'success' } });
+  expect(await start(freshMachineId)).toMatchObject(refused('provider_connection_disabled'));
+  expect(await setMachineEnabled(freshMachineId, true)).toMatchObject({ ok: true, result: { status: 'success' } });
+  expect(catalog).toMatchObject({ accountGrants: [], machineGrants: [
+    { connectionId, machineId: 'already-enabled' }, { connectionId, machineId: freshMachineId },
+  ] });
+  expect(await start(freshMachineId, snapshot(), async ({ attempt }) => {
     if (!attempt || !('materializeAfterHooks' in attempt)) throw new Error('Expected Claude launch materialization');
     expect(await attempt.materializeAfterHooks()).toMatchObject({
       ok: true,
@@ -154,6 +176,17 @@ it('materializes a Claude launch after the App saves an address-only connection'
       },
     });
   })).toMatchObject(started);
+  expect(await start(freshMachineId)).toMatchObject(started);
+  expect(await start('never-enabled')).toMatchObject(refused('provider_connection_disabled'));
+  expect(await start('their-computer', snapshot(true))).toMatchObject(refused('provider_not_enabled_on_machine'));
+  expect(await setMachineEnabled(freshMachineId, false)).toMatchObject({ ok: true, result: { status: 'success' } });
+  expect(await start(freshMachineId)).toMatchObject(refused('provider_connection_disabled'));
+  expect(await start('already-enabled')).toMatchObject(started);
+
+  expect(await save('providers.connections.enabled.set', { action: 'setEnabled', scope: 'account', connectionId, enabled: true }))
+    .toMatchObject({ ok: true, result: { status: 'success' } });
+  expect(await start('another-new-own-computer')).toMatchObject(started);
+  expect(await start('their-computer', snapshot(true))).toMatchObject(refused('provider_not_enabled_on_machine'));
 });
 
 /** The two requests a person's App sends to somebody else's computer about their own connection. */
