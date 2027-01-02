@@ -17,6 +17,8 @@ import {
   AutomationTriggerRevisionProtocolSchema,
 } from './automationTriggerIdentity.js';
 
+export const HOME_AUTOMATION_HISTORY_GAP_RESET_PATH_V1 = '/v3/automations/triggers/history-gap-reset';
+
 /**
  * One canonical strict Action declaration contract. Its executable Zod
  * counterpart retains the incumbent branded identity projections below.

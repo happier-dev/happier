@@ -119,6 +119,7 @@ export function attachAutomationDefinitionDetail(
             triggers.push({
                 ...detailTrigger,
                 ...summaryTrigger,
+                webhookDeliveryAttention: summaryTrigger.webhookDeliveryAttention,
                 triggerDefinitionEnvelope: detailTrigger.triggerDefinitionEnvelope,
             });
         } else if (detailTrigger.kind === 'schedule' && summaryTrigger.kind === 'schedule') {

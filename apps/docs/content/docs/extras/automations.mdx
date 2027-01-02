@@ -1573,10 +1573,11 @@ every trigger that uses that webhook. If the subscription ends, History shows
 **Webhook subscription ended**.
 In 0.3 development source,
 resuming a trigger with an expired subscription tries to renew it from the
-saved position. History also shows a provider-reported webhook history gap. If a
-provider ends the subscription, the Automations list and trigger History
-show the reason when Happier recognizes it. Deliveries from before the provider’s replay window
-remain unavailable.
+saved position. History shows when the provider reports missed webhook events.
+Choose **Done** to dismiss that notice. New deliveries continue from the saved
+position. Deliveries missed in the gap remain unavailable. If a provider ends
+the subscription, the Automations list and trigger History show the reason
+when Happier recognizes it.
 
 #### Database sampling events in 0.3 development source
 

@@ -1,3 +1,4 @@
+import type { PluginEventAutomationHistoryGapResetActionInputV1 } from "@happier-dev/protocol/automations/event-history-gap-reset-action";
 import { StoredPrivateWebhookBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import {
     AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1,
@@ -90,6 +91,9 @@ export function sep3415RoutingPolicySql() {
         if (dialect === "mysql") return sql`JSON_REMOVE(${source}, ${path})`;
         return sql`json_remove(${source}, ${path})`;
     };
+    const withoutDeliveryAttention = dialect === "postgres" ? sql`${policy} - 'sep3415DeliveryAttention'`
+        : dialect === "mysql" ? sql`JSON_REMOVE(${policy}, '$.sep3415DeliveryAttention')`
+            : sql`json_remove(${policy}, '$.sep3415DeliveryAttention')`;
     const activeGrant = sql`COALESCE(${readPolicyText("sep3415DeliveryAttention")}, '') <> 'terminated'`;
     const dueGrant = (now: Date, leadMs?: number) => {
         const expiry = readPolicyText("sep3415Subscription", "expiresAt");
@@ -122,7 +126,7 @@ export function sep3415RoutingPolicySql() {
     const jsonAsText = (value: Prisma.Sql) => dialect === "sqlite" ? sql`json(${value})`
         : dialect === "mysql" ? sql`CAST(${value} AS CHAR)` : sql`CAST(${value} AS TEXT)`;
     return { sql, join, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant, dueGrant,
-        servesEnabledTrigger, policyAsText: jsonAsText(policy), jsonAsText };
+        servesEnabledTrigger, withoutDeliveryAttention, policyAsText: jsonAsText(policy), jsonAsText };
 }
 
 /** Select finite, due grants in storage before paging or opening policy and credentials. */
@@ -268,6 +272,38 @@ export async function writeSep3415WebhookControlTx(tx: Tx, params: Readonly<{
             AND ${identifier("releasedAt")} IS NULL
             AND ${readPolicyText("sep3415Subscription", "subscriptionId")} = ${params.subscriptionId}
             AND ${activeGrant}
+    `);
+    return changed > 0;
+}
+
+/** Dismiss attention on the selected Trigger's live grant without changing its replay cursor. */
+export async function dismissSep3415HistoryGapTx(
+    tx: Tx,
+    params: PluginEventAutomationHistoryGapResetActionInputV1 & Readonly<{ accountId: string; now: Date }>,
+): Promise<boolean> {
+    const { sql, identifier, withoutDeliveryAttention, dueGrant, readPolicyText } = sep3415RoutingPolicySql();
+    const { accountId, automationId, triggerId, triggerRevision, sourceSelectorId, now } = params;
+    const changed = await tx.$executeRaw(sql`
+        UPDATE ${identifier("PluginWebhookEndpoint")}
+        SET ${identifier("routingPolicy")} = ${withoutDeliveryAttention}
+        WHERE ${identifier("accountId")} = ${accountId}
+            AND ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}
+            AND ${identifier("enabled")} = TRUE
+            AND ${identifier("revokedAt")} IS NULL
+            AND ${identifier("releasedAt")} IS NULL
+            AND ${readPolicyText("sep3415Subscription", "subscriptionId")} IS NOT NULL
+            AND NOT COALESCE(${dueGrant(now, 0)}, FALSE)
+            AND ${readPolicyText("sep3415DeliveryAttention")} = 'historyGap'
+            AND ${identifier("id")} IN (
+                SELECT t.${identifier("webhookEndpointId")} FROM ${identifier("AutomationTrigger")} t
+                JOIN ${identifier("Automation")} a ON a.${identifier("id")} = t.${identifier("automationId")}
+                WHERE a.${identifier("id")} = ${automationId} AND a.${identifier("accountId")} = ${accountId}
+                    AND a.${identifier("enabled")} = TRUE AND a.${identifier("deletedAt")} IS NULL
+                    AND t.${identifier("id")} = ${triggerId} AND t.${identifier("revision")} = ${triggerRevision}
+                    AND t.${identifier("enabled")} = TRUE AND t.${identifier("deletedAt")} IS NULL
+                    AND t.${identifier("sourceSelectorId")} = ${sourceSelectorId}
+                    AND t.${identifier("observationTransport")} = 'durablePush'
+            )
     `);
     return changed > 0;
 }

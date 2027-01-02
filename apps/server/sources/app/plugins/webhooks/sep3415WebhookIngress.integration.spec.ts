@@ -118,6 +118,19 @@ async function readWebhookTriggerFromAutomationList(
 }
 
 
+async function resetWebhookHistoryGap(
+    app: ReturnType<typeof createAuthenticatedTestApp>,
+    fixture: Awaited<ReturnType<typeof seedOfflineAutomationTriggerFixture>>,
+    { accountId = fixture.account.id, authTokenKind = "account", triggerRevision = 1 } = {},
+) {
+    return await app.inject({
+        method: "POST",
+        url: "/v3/automations/triggers/history-gap-reset",
+        headers: { "x-test-user-id": accountId, "x-test-auth-token-kind": authTokenKind },
+        payload: { automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision, sourceSelectorId: fixture.sourceSelectorId },
+    });
+}
+
 async function setupShortGrant(
     fixture: Awaited<ReturnType<typeof seedOfflineAutomationTriggerFixture>>,
     expiry: Date,
@@ -1926,12 +1939,17 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 expect(await readTrigger()).toHaveProperty("webhookDeliveryAttention", "historyGap");
                 vi.setSystemTime(expiry);
                 expect(await readTrigger()).toHaveProperty("webhookDeliveryAttention", "terminated");
+                const lapsed = await resetWebhookHistoryGap(app, fixture);
+                expect(lapsed.statusCode, lapsed.body).toBe(200);
+                expect(lapsed.json()).toEqual({ kind: "stale" });
                 await sweepSep3415WebhookSubscriptionRenewalsV1({
                     now: new Date(), batchSize: 1 + await db.pluginWebhookEndpoint.count(),
                     renewSubscription: async ({ endpointId }) => endpointId === endpoint.endpointId
                         ? { expiresAt: new Date(expiry + 300_000).toISOString() } : { skipped: true },
                 });
                 expect(await readTrigger()).toHaveProperty("webhookDeliveryAttention", "historyGap");
+                expect((await resetWebhookHistoryGap(app, fixture)).json()).toEqual({ kind: "baselined" });
+                expect(await readTrigger()).not.toHaveProperty("webhookDeliveryAttention");
             });
             await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).resolves.toMatchObject({
                 routingPolicy: { sep3415ReplayCursor: "gap-cursor" },
@@ -1956,6 +1974,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 }),
             });
             expect(await readWebhookTriggerFromAutomationList(app, fixture)).toHaveProperty("webhookDeliveryAttention", "historyGap");
+            const reset = await resetWebhookHistoryGap(app, fixture);
+            expect(reset.statusCode, reset.body).toBe(200);
+            expect(reset.json()).toEqual({ kind: "baselined" });
+            expect((await resetWebhookHistoryGap(app, fixture)).json()).toEqual({ kind: "stale" });
+            expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
             await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).resolves.toMatchObject({
                 routingPolicy: { sep3415ReplayCursor: "setup-cursor" },
             });
@@ -2522,6 +2545,18 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect((await post(gap, "msg_gap_round_two")).statusCode).toBe(202);
             expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
                 .toHaveProperty("sep3415ReplayCursor", "provider-baseline");
+            await readTrigger("historyGap");
+            const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            expect((await resetWebhookHistoryGap(app, fixture, { accountId: other.id })).statusCode).toBe(404);
+            expect((await resetWebhookHistoryGap(app, fixture, { authTokenKind: "api_token" })).statusCode).toBe(403);
+            expect((await resetWebhookHistoryGap(app, fixture, { triggerRevision: 2 })).json()).toEqual({ kind: "stale" });
+            await readTrigger("historyGap");
+            const reset = await resetWebhookHistoryGap(app, fixture);
+            expect(reset.statusCode, reset.body).toBe(200);
+            expect(reset.json()).toEqual({ kind: "baselined" });
+            expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
+                .toHaveProperty("sep3415ReplayCursor", "provider-baseline");
             const laterGap = { type: "gap", cursor: "later-provider-baseline" };
             expect((await post(laterGap, "msg_gap_round_two_later")).statusCode).toBe(202);
             expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
@@ -2548,6 +2583,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await expect(sweep()).resolves.toEqual({ examined: 0, renewed: 0, warned: 0 });
             expect(renewSubscription).not.toHaveBeenCalled();
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+            expect((await resetWebhookHistoryGap(app, fixture)).json()).toEqual({ kind: "stale" });
             await readTrigger("terminated", attention === "terminated" ? undefined : attention);
         } finally {
             vi.useRealTimers();

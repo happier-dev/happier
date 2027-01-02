@@ -1,3 +1,11 @@
+import {
+    HOME_AUTOMATION_HISTORY_GAP_RESET_PATH_V1,
+    PluginEventAutomationHistoryGapResetActionInputV1Schema,
+    PluginEventAutomationHistoryGapResetActionResultV1Schema,
+} from '@happier-dev/protocol/automations/event-history-gap-reset-action';
+import { admitAutomationTriggerMutationInTx } from '@/app/automations/automationDeploymentEnvironment';
+import { publishAutomationSourceStatusChangeTx } from '@/app/automations/automationChangePublisher';
+import { dismissSep3415HistoryGapTx } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
@@ -828,6 +836,33 @@ export function registerAutomationV3Routes(
         const result = await startHomeViewCheckResponse({ accountId: request.userId, trigger: request.params, input: request.body,
             authentication: sessionAccessAuthenticationFromTeamOperation(readTeamOperationAuthenticationFromRequest(request)) });
         return result === null ? reply.code(404).send({ error: 'check_response_not_found' }) : reply.code(200).send(result);
+    });
+
+    app.post(HOME_AUTOMATION_HISTORY_GAP_RESET_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: {
+            body: PluginEventAutomationHistoryGapResetActionInputV1Schema,
+            response: { 200: PluginEventAutomationHistoryGapResetActionResultV1Schema, 403: AccountRouteAuthenticationForbiddenResponseSchema,
+                404: z.strictObject({ error: z.literal('automation_not_found') }) },
+        },
+    }, async (request, reply) => {
+        if (!isVerifiedPresentPersonRequest(request)) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        const { userId: accountId, body } = request;
+        try {
+            const result = await inTx(async tx => {
+                const admitted = await admitAutomationTriggerMutationInTx(tx, {
+                    automationId: body.automationId, accountId, triggerId: body.triggerId,
+                    authentication: readTeamOperationAuthenticationFromRequest(request),
+                });
+                if (!admitted) return null;
+                const changed = await dismissSep3415HistoryGapTx(tx, { ...body, accountId, now: new Date() });
+                if (changed) await publishAutomationSourceStatusChangeTx(tx, accountId);
+                return { kind: changed ? 'baselined' : 'stale' } as const;
+            });
+            return result === null ? reply.code(404).send({ error: "automation_not_found" }) : reply.code(200).send(result);
+        } catch (error) {
+            return sendAutomationDefinitionSaveRefusal(reply, error);
+        }
     });
 
     app.post("/v3/automations/:id/triggers", {

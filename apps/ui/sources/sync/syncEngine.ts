@@ -1,3 +1,4 @@
+import type { PluginEventAutomationHistoryGapResetActionInputV1 } from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import type { PrepareComposerAttachmentsForDispatch } from '@/sync/ops/pendingMessageComposerAdmission';
 import { isHomeSessionPictureUploadRequest } from '@/sync/api/homeSessionInputPictures';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -473,6 +474,7 @@ import {
     getAutomationSettings,
     isAutomationApiErrorCode,
     replaceAutomationDefinitionAssignments,
+    resetHomeAutomationHistoryGap,
     type AutomationRequestContext,
 } from './api/automations/apiAutomations';
 import { FeedItem } from './domains/social/feedTypes';
@@ -12109,6 +12111,24 @@ class Sync {
             throw new Error('Automation server-account scope changed');
         }
         storage.getState().removeAutomation(automationId, deleted.removedRevision);
+    }
+
+    public async resetHomeAutomationHistoryGap(
+        input: PluginEventAutomationHistoryGapResetActionInputV1,
+        accountLifetime: ServerAccountScopeLifetime,
+        signal: AbortSignal,
+    ) {
+        throwIfAborted(signal);
+        const execution = await this.prepareAutomationRouteExecution({ accountLifetime });
+        try {
+            throwIfAborted(signal);
+            if (!execution.shouldContinue()) throw new Error('Automation server-account scope changed');
+            return await resetHomeAutomationHistoryGap(execution.credentials, input, {
+                ...execution.requestContext, accountLifetime,
+            }, signal);
+        } finally {
+            execution.dispose();
+        }
     }
 
     /** Route-owned Automation reads may target a saved Home without changing active Sync custody. */

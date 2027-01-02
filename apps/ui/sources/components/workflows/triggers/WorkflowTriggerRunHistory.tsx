@@ -11,7 +11,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
@@ -31,6 +31,11 @@ import { useActiveServerAccountScope, useAutomation, useMachineDisplayNamesById 
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { sync } from '@/sync/sync';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import {
+    PluginEventAutomationHistoryGapResetActionInputV1Schema,
+    type PluginEventAutomationHistoryGapResetActionInputV1,
+} from '@happier-dev/protocol/automations/event-history-gap-reset-action';
+import { useAsyncCommand } from '@/hooks/ui/useAsyncCommand';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationSourceStatusCode, formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
@@ -79,6 +84,45 @@ function HistoryRunRows(props: React.PropsWithChildren) {
 /** Two sentences of one note, the cause first. */
 function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
+}
+
+function WebhookHistoryGapNotice({ notice, input, accountLifetime, rereadAutomationStatus }: Readonly<{
+    notice: React.ComponentProps<typeof SurfaceFreshnessLine>;
+    input: PluginEventAutomationHistoryGapResetActionInputV1;
+    accountLifetime: ServerAccountScopeLifetime;
+    rereadAutomationStatus: (signal: AbortSignal) => Promise<void>;
+}>) {
+    const pending = React.useRef<AbortController | null>(null);
+    const [failed, setFailed] = React.useState(false);
+    React.useEffect(() => () => pending.current?.abort(), [accountLifetime]);
+    const [busy, dismiss] = useAsyncCommand(async () => {
+        if (!accountLifetime.isCurrent()) return;
+        const operation = new AbortController();
+        pending.current = operation;
+        const isCurrent = () => !operation.signal.aborted && accountLifetime.isCurrent();
+        setFailed(false);
+        try {
+            const result = await sync.resetHomeAutomationHistoryGap(input, accountLifetime, operation.signal);
+            if (!isCurrent()) return;
+            await rereadAutomationStatus(operation.signal);
+            if (isCurrent()) setFailed(result.kind === 'stale');
+        } catch {
+            if (isCurrent()) setFailed(true);
+        } finally {
+            pending.current = null;
+        }
+    });
+    const recovery: SurfaceFreshnessAction = {
+        label: t(failed ? 'common.retry' : 'common.done'),
+        onPress: dismiss,
+        testID: 'automation-history-gap-recovery-run',
+        look: 'button',
+        busy,
+        disabled: busy,
+    };
+    return <SurfaceFreshnessLine {...notice}
+        reason={failed ? joinSentences(notice.reason, t('settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody')) : notice.reason}
+        actions={notice.action ? [recovery, notice.action] : [recovery]} />;
 }
 
 function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run: WorkflowRunSummaryV1 | undefined, machineLabel?: string): string | undefined {
@@ -826,13 +870,19 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         if (holdingRunId !== null) router.push(createWorkflowRunRoute({ kind: 'occurrence', automationId: props.automationId,
             runId: holdingRunId }, serverId) as never);
     });
-    return <View testID={`session-work-trigger-history:${props.automationId}`}
-        onLayout={event => { if (event.nativeEvent.layout.width > 0) setOwnWidth(event.nativeEvent.layout.width); }}>
-        {automation && accountLifetime ? <AutomationHistoryGapRecoveryAction
-            automation={automation} triggerId={props.triggerId} accountLifetime={accountLifetime}
-            addressed={addressedLifetime !== null} isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
-        {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
-            tone="warning" reason={observationWarning} action={offersMcpSettings && mcpSource && otherMcpHomeId ? {
+    const webhookGap =
+        automation?.enabled && eventTrigger?.enabled && observation?.kind === 'durablePush'
+            && eventTrigger.webhookDeliveryAttention === 'historyGap' && !eventTrigger.sourceSetupRequired
+            ? PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse({
+                automationId: automation.id, triggerId: eventTrigger.id, triggerRevision: eventTrigger.revision,
+                sourceSelectorId: eventTrigger.sourceSelectorId,
+            })
+            : null;
+    const observationNotice: React.ComponentProps<typeof SurfaceFreshnessLine> | null = observationWarning ? {
+        testID: `session-work-trigger-history:${props.automationId}-observation`,
+        tone: 'warning',
+        reason: observationWarning,
+        action: offersMcpSettings && mcpSource && otherMcpHomeId ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push(mcpServerRoute(mcpSource.serverId, { homeId: otherMcpHomeId }) as never); },
             } : offersMcpSettings && mcpSettingsAvailable && mcpSource !== undefined && (mcpSource !== null || !renewalMachineId) ? {
@@ -844,7 +894,17 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                     if (isCurrentRoute()) router.push(machinePageHref({ door: 'rail',
                         target: { machineId: sourceMachineId, serverId: sourceHomeId } }) as never);
                 },
-            } : undefined} /> : null}
+            } : undefined,
+    } : null;
+    return <View testID={`session-work-trigger-history:${props.automationId}`}
+        onLayout={event => { if (event.nativeEvent.layout.width > 0) setOwnWidth(event.nativeEvent.layout.width); }}>
+        {automation && accountLifetime ? <AutomationHistoryGapRecoveryAction
+            automation={automation} triggerId={props.triggerId} accountLifetime={accountLifetime}
+            addressed={addressedLifetime !== null} isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
+        {observationNotice ? webhookGap?.success && accountLifetime
+            ? <WebhookHistoryGapNotice key={JSON.stringify(webhookGap.data)} notice={observationNotice} input={webhookGap.data}
+                accountLifetime={accountLifetime} rereadAutomationStatus={rereadAutomationStatus} />
+            : <SurfaceFreshnessLine {...observationNotice} /> : null}
         {props.pause}
         {/* The hold says why in full: it wraps, and Open run moves beneath it when the row is narrow (R11 M8). */}
         {held ? <Item testID={`session-work-trigger-history:${props.automationId}-held`} title={held.text} mode="info"

@@ -1189,8 +1189,48 @@ describe('AutomationHistoryGapRecoveryAction', () => {
         );
     });
 
+    it('dismisses the Home webhook history notice and shows a later gap at the same Trigger revision', async () => {
+        const { t } = await import('@/text');
+        const path = '/v3/automations/triggers/history-gap-reset';
+        const noticeId = `session-work-trigger-history:${AUTOMATION_ID}-observation`;
+        const buttonId = 'automation-history-gap-recovery-run';
+        const publishWebhookDefinition = (historyGap: boolean) => {
+            const trigger = eventTrigger({
+                observation: { kind: 'durablePush', webhookEndpointId: 'home-mcp-webhook', endpointMaterializationRef: null, observationStartsAt: 1 },
+                sourceStatus: null,
+                ...(historyGap ? { webhookDeliveryAttention: 'historyGap' } : {}),
+            });
+            const definition = automation({ updatedAt: 2, triggers: [trigger] });
+            home.answer(SERVER_ID, AUTOMATIONS_PATH, { body: { automations: [definition], nextCursor: null } });
+            answerDefinition(definition);
+        };
+        publishWebhookDefinition(true);
+        await sync.refreshAutomations();
+        const screen = await renderTriggerHistory();
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
+            expect(screen.findByTestId(noticeId)).not.toBeNull();
+            expect(screen.findByTestId(buttonId)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('common.done'));
+            home.answer(SERVER_ID, `POST ${path}`, { body: { kind: 'baselined' } });
+            publishWebhookDefinition(false);
+            await screen.pressByTestIdAsync(buttonId);
+            await waitForHomeGovernance(() => expect(home.requestsFor(path)).toHaveLength(1));
+            expect(home.requestsFor(path)[0]?.input).toEqual({
+                automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, sourceSelectorId: SOURCE_SELECTOR_ID,
+            });
+            await waitForHomeGovernance(() => expect(screen.findByTestId(noticeId)).toBeNull());
+
+            publishWebhookDefinition(true);
+            await sync.refreshAutomations();
+            await waitForHomeGovernance(() => expect(screen.findByTestId(buttonId)).not.toBeNull());
+            expect(actionRequests).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([
-        ['historyGap', 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle', undefined],
         ['terminated', 'automations.detail.event.webhookTerminated', undefined],
         ['terminated', 'settingsPlugins.eventAutomationComposer.sourceStatusCode.access_denied', 'access_denied'],
     ] as const)('shows Home webhook delivery attention %s in Workflow trigger History (%s)', async (attention, reason, terminationReason) => {

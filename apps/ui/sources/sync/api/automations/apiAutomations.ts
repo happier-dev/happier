@@ -1,4 +1,9 @@
 import {
+    HOME_AUTOMATION_HISTORY_GAP_RESET_PATH_V1,
+    PluginEventAutomationHistoryGapResetActionResultV1Schema,
+    type PluginEventAutomationHistoryGapResetActionInputV1,
+} from '@happier-dev/protocol/automations/event-history-gap-reset-action';
+import {
     startHomeViewCheckResponsePathV1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
     type StartHomeViewCheckResponseInputV1, type StartHomeViewCheckResponseResultV1,
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
@@ -438,6 +443,20 @@ export async function readSharedChartCheckConsent(
     } catch (error) {
         return readSharedChartCheckConsentRefusal(error);
     }
+}
+
+export async function resetHomeAutomationHistoryGap(
+    credentials: AuthCredentials,
+    input: PluginEventAutomationHistoryGapResetActionInputV1,
+    context: AutomationRequestContext,
+    signal: AbortSignal,
+) {
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, HOME_AUTOMATION_HISTORY_GAP_RESET_PATH_V1, {
+        method: 'POST',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(input),
+        signal,
+    }), raw => PluginEventAutomationHistoryGapResetActionResultV1Schema.parse(raw));
 }
 
 export async function startHomeViewCheckResponse(
