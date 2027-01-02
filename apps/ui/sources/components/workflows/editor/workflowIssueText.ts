@@ -153,13 +153,14 @@ function readDraftReferences(draft: WorkflowEditorDraft, path: string): readonly
     return condition === undefined ? [] : collectWorkflowConditionValueReferences(condition);
 }
 
-/** Why the condition at the issue's path cannot be compared, when a fixed value no longer fits its source's type. */
+/** Why the condition at the issue's path cannot be compared, when its values no longer fit each other's type. */
 function readComparisonMismatch(draft: WorkflowEditorDraft, issue: Parameters<typeof resolveWorkflowIssueBlockId>[1]): string | null {
     const blockId = resolveWorkflowIssueBlockId(draft, issue);
     const consumer = blockId === null ? undefined : { blockId, continuation: issue.path.includes('/stopWhen') };
     const read = (condition: WorkflowCondition): string | null => {
         switch (condition.kind) {
-            case 'compare': return formatWorkflowComparisonMismatch(draft, condition, resolveWorkflowConditionValueFacts(draft, condition.left, undefined, consumer));
+            case 'compare': return formatWorkflowComparisonMismatch(draft, condition,
+                reference => resolveWorkflowConditionValueFacts(draft, reference, undefined, consumer));
             case 'not': return read(condition.condition);
             case 'all':
             case 'any':

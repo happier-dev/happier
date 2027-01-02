@@ -27604,6 +27604,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source} ora è Sì o no, quindi ${value} non va più bene. Scegli Sì o No.`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source} ora è un numero, quindi ${value} non va più bene. Inserisci un numero.`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source} ora è testo, quindi ${value} non va più bene. Inserisci il testo con cui confrontare.`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `Non si può dire quale sia maggiore, ${source} o ${value}. Confronta due numeri o due testi.`,
         unsetSentence: '… scegli un valore',
         setUpTriggerForValues: 'Configura il trigger per usarne i valori.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} o ${last}`,

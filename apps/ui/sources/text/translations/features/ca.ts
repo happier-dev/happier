@@ -27621,6 +27621,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source} ara és Sí o no, per això ${value} ja no encaixa. Tria Sí o No.`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source} ara és un número, per això ${value} ja no encaixa. Introdueix un número.`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source} ara és text, per això ${value} ja no encaixa. Introdueix el text amb què s’ha de comparar.`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `No es pot dir quin és més gran, ${source} o ${value}. Compara dos nombres o dos textos.`,
         unsetSentence: '… tria un valor',
         setUpTriggerForValues: "Configura l'activador per fer servir els seus valors.",
         listOr: ({ list, last }: { list: string; last: string }) => `${list} o ${last}`,

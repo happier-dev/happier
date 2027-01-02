@@ -27501,6 +27501,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source}現在是「是或否」，${value}不再適用。請選擇「是」或「否」。`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source}現在是數字，${value}不再適用。請輸入數字。`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source}現在是文字，${value}不再適用。請輸入要比較的文字。`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `${source}和${value}無法比較大小。請比較兩個數字或兩段文字。`,
         unsetSentence: '… 選擇一個值',
         setUpTriggerForValues: '設定觸發器後即可使用它的值。',
         listOr: ({ list, last }: { list: string; last: string }) => `${list}或${last}`,

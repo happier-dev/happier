@@ -27643,6 +27643,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source} теперь — «Да или нет», поэтому ${value} больше не подходит. Выберите «Да» или «Нет».`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source} теперь — число, поэтому ${value} больше не подходит. Введите число.`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source} теперь — текст, поэтому ${value} больше не подходит. Введите текст для сравнения.`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `Нельзя сказать, что больше: ${source} или ${value}. Сравните два числа или два текста.`,
         unsetSentence: '… выберите значение',
         setUpTriggerForValues: 'Настройте триггер, чтобы использовать его значения.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} или ${last}`,

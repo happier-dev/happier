@@ -7395,6 +7395,91 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect([boundary.updates.length, boundary.automationCreates.length]).toEqual([1, 1]);
         await screen.unmount();
     });
+    it('refuses to save a retyped comparison input, then saves and reopens the repaired condition', async () => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { WorkflowConditionEditor } = await import('../editor/WorkflowConditionEditor');
+        const { evaluateWorkflowCondition } = await import('../../../../../cli/src/daemon/workflows/input');
+        const left = { kind: 'input', name: 'count' } as const;
+        const right = { kind: 'input', name: 'threshold' } as const;
+        const gate = { kind: 'if', id: 'check', when: { kind: 'compare', operator: 'gt', left,
+            right: { kind: 'literal', value: 5 } }, then: [{
+                kind: 'wait', id: 'continue', document: { text: 'Continue', references: [], attachments: [] },
+            }], otherwise: [] } satisfies WorkflowEditorDraft['blocks'][number];
+        const boundary = await serveMountedDraftActionHome(createWorkflowDefinitionFixture({
+            blocks: [gate],
+            inputs: [
+                { name: 'count', valueType: 'number', required: false, default: 6 },
+                { name: 'threshold', valueType: 'number', required: false, default: 5 },
+            ],
+        }));
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const open = async () => {
+            const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+            await act(async () => readBodyProps()!.onChangeView('flow'));
+            return screen;
+        };
+        const openCondition = async (screen: Awaited<ReturnType<typeof open>>) => {
+            await screen.pressByTestIdAsync('workflow-editor-flow-node-check');
+            const editor = () => screen.findAllByType(WorkflowConditionEditor).find(node => node.props.consumerBlockId === gate.id);
+            await vi.waitFor(() => expect(editor()).toBeDefined());
+            return editor()!.props.testIDPrefix as string;
+        };
+        const changeThresholdType = async (screen: Awaited<ReturnType<typeof open>>, type: 'string' | 'number') => {
+            const options = screen.findAll(node => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0];
+            const settings = (options?.props.actions as readonly { id: string; onSelect: () => void }[]).find(action => action.id === 'workflow-settings');
+            expect(settings).toBeDefined();
+            await act(async () => settings!.onSelect());
+            await screen.pressByTestIdAsync('workflow-editor-settings-drawer-tabs:inputs');
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflow-editor-settings-drawer-input-1-type');
+            expect(menu?.props.items).toContainEqual(expect.objectContaining({ id: type }));
+            await act(async () => menu!.props.onSelect(type));
+            const close = screen.findByTestId('workflow-editor-settings-drawer-header.close')
+                ? 'workflow-editor-settings-drawer-header.close' : 'workflow-editor-settings-drawer-header.back';
+            await screen.pressByTestIdAsync(close);
+        };
+
+        const screen = await open();
+        const condition = await openCondition(screen);
+        await screen.pressByTestIdAsync(`${condition}-right-swap-trigger`);
+        const compareTo = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${condition}-right-swap`);
+        expect(compareTo?.props.items).toContainEqual(expect.objectContaining({ id: JSON.stringify(right) }));
+        await act(async () => compareTo!.props.onSelect(JSON.stringify(right)));
+        expect(readBodyProps()?.draftStore.get().blocks[0]).toMatchObject({ when: { ...gate.when, right } });
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        await changeThresholdType(screen, 'string');
+        expect(readBodyProps()?.draftStore.get().inputs[1]).toMatchObject({ valueType: 'string', default: '5' });
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => {
+            expect(boundary.updates.length > 0 || screen.findByTestId('workflow-editor-save-reason') !== null).toBe(true);
+        });
+        expect.soft(boundary.updates).toHaveLength(0);
+        const invalid = await openCondition(screen);
+        expect(screen.findByTestId(`${invalid}-type-hint`)?.props.children).toBe(t('workflows.condition.mismatchOrder', {
+            source: t('workflows.input.workflowInput', { name: 'Count' }), value: t('workflows.input.workflowInput', { name: 'Threshold' }),
+        }));
+
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        await changeThresholdType(screen, 'number');
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        expect(boundary.updates).toHaveLength(1);
+        await screen.unmount();
+
+        const reopened = await open();
+        await openCondition(reopened);
+        const saved = readBodyProps()?.draftStore.get().blocks[0];
+        expect(saved).toMatchObject({ when: { ...gate.when, right } });
+        if (saved?.kind !== 'if') throw new Error('Expected the saved If');
+        const evaluate = (count: number) => evaluateWorkflowCondition(saved.when, {
+            inputs: { count, threshold: 5 },
+            resolveResult: async () => { throw new Error('Unexpected result'); },
+            resolveWorkspace: async () => { throw new Error('Unexpected Workspace'); },
+        });
+        await expect(evaluate(6)).resolves.toBe(true);
+        await expect(evaluate(4)).resolves.toBe(false);
+    });
+
     it.each([
         { kind: 'parallel', input: '1x', reopenedText: '' },
         { kind: 'parallel', input: '1.5', reopenedText: '1.5' },

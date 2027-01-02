@@ -286,8 +286,9 @@ function ConditionRule(props: RuleContext & Readonly<{
     const rule = readWorkflowConditionRule(props.condition);
     const unset = isWorkflowConditionUnset(props.condition);
     const left = rule?.left ?? null;
-    const facts = left === null || unset ? { type: 'unknown' as const } : resolveWorkflowConditionValueFacts(props.draft, left, valueContext,
+    const readFacts = (reference: WorkflowValueReference) => resolveWorkflowConditionValueFacts(props.draft, reference, valueContext,
         { blockId: props.consumerBlockId, continuation: props.continuation });
+    const facts = left === null || unset ? { type: 'unknown' as const } : readFacts(left);
     const remove = props.onRemove === undefined ? null : (
         <IconButton testID={`${props.testIDPrefix}-remove`} variant="plain" iconName="x"
             accessibilityLabel={t('workflows.condition.removeCondition')} tooltip={t('workflows.condition.removeCondition')} onPress={props.onRemove} />
@@ -336,7 +337,7 @@ function ConditionRule(props: RuleContext & Readonly<{
         </View>;
     }
     if (rule === null) return <ConditionNested {...props} />;
-    const mismatch = unset || rule.right === undefined ? null : formatWorkflowComparisonMismatch(props.draft, { left: rule.left, right: rule.right }, facts);
+    const mismatch = unset || props.condition.kind !== 'compare' ? null : formatWorkflowComparisonMismatch(props.draft, props.condition, readFacts);
     return (
         <View testID={props.testIDPrefix}>
             <View style={workflowEditorStyles.conditionRule}>

@@ -713,14 +713,30 @@ function validateValueReference(
   }
 }
 
-function readComparisonOperandType(state: WalkState, reference: WorkflowValueReference): 'number' | 'boolean' | 'string' | undefined {
+function readComparisonOperandType(
+  state: WalkState,
+  reference: WorkflowValueReference,
+  usage: 'fixed-value' | 'ordering',
+): 'number' | 'boolean' | 'string' | 'object' | undefined {
+  // Frozen definitions keep the operand types their ordering check has always recognized.
+  if (usage === 'ordering' && !state.forAuthoring
+    && reference.kind !== 'literal' && reference.kind !== 'loop_trailing_count' && reference.kind !== 'session_context_field') {
+    return undefined;
+  }
   switch (reference.kind) {
-    case 'literal':
-      return typeof reference.value === 'number' ? 'number' : undefined;
+    case 'literal': {
+      const type = typeof reference.value;
+      if (type === 'number' || type === 'string' || type === 'boolean') {
+        return usage === 'ordering' || type === 'number' ? type : undefined;
+      }
+      return usage === 'ordering' ? 'object' : undefined;
+    }
     case 'loop_trailing_count':
       return readWorkflowAuthoredComparisonField(reference)?.type === 'number' ? 'number' : undefined;
-    case 'session_context_field':
-      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number' ? 'number' : undefined;
+    case 'session_context_field': {
+      const type = WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field];
+      return usage === 'ordering' || type === 'number' ? type : undefined;
+    }
     case 'input': {
       const type = readWorkflowAuthoredInputType(state.workflowInputByName.get(reference.name), reference.path);
       if (type === 'number') return type;
@@ -785,8 +801,11 @@ function validateCondition(
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
     } else if (current.kind === 'compare') {
+      const fixedLeftType = current.right.kind === 'literal'
+        ? readComparisonOperandType(state, current.left, 'fixed-value')
+        : undefined;
       if (current.right.kind === 'literal') {
-        const type = readComparisonOperandType(state, current.left);
+        const type = fixedLeftType;
         const rightType = typeof current.right.value;
         if (type === 'number' && typeof current.right.value === 'string') {
           const unfinished = /^[\s.-]*$/u.test(current.right.value);
@@ -800,15 +819,9 @@ function validateCondition(
         }
       }
       if (current.operator === 'eq' || current.operator === 'neq') continue;
-      const left = current.left;
-      const right = current.right;
-      const operandType = (reference: WorkflowValueReference) => {
-        if (reference.kind === 'loop_trailing_count') return readWorkflowAuthoredComparisonField(reference)?.type;
-        if (reference.kind === 'session_context_field') return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field];
-        return reference.kind === 'literal' ? typeof reference.value : undefined;
-      };
-      const leftType = operandType(left);
-      const rightType = operandType(right);
+      const leftType = (state.forAuthoring ? fixedLeftType : undefined)
+        ?? readComparisonOperandType(state, current.left, 'ordering');
+      const rightType = readComparisonOperandType(state, current.right, 'ordering');
       if (leftType !== undefined && rightType !== undefined) {
         const comparable = leftType === rightType && (leftType === 'number' || leftType === 'string');
         if (!comparable) {

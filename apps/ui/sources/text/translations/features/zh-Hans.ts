@@ -27480,6 +27480,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source}现在是“是或否”，${value}不再适用。请选择“是”或“否”。`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source}现在是数字，${value}不再适用。请输入数字。`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source}现在是文本，${value}不再适用。请输入要比较的文本。`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `${source}和${value}无法比较大小。请比较两个数字或两段文本。`,
         unsetSentence: '… 选择一个值',
         setUpTriggerForValues: '设置触发器后即可使用它的值。',
         listOr: ({ list, last }: { list: string; last: string }) => `${list}或${last}`,

@@ -27112,6 +27112,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source} ist jetzt Ja oder nein, darum passt ${value} nicht mehr. Wähle Ja oder Nein.`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source} ist jetzt eine Zahl, darum passt ${value} nicht mehr. Gib eine Zahl ein.`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source} ist jetzt Text, darum passt ${value} nicht mehr. Gib den Text zum Vergleichen ein.`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `${source} und ${value} lassen sich nicht der Größe nach vergleichen. Vergleiche zwei Zahlen oder zwei Texte.`,
         unsetSentence: '… Wert auswählen',
         setUpTriggerForValues: 'Richte den Auslöser ein, um seine Werte zu verwenden.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} oder ${last}`,

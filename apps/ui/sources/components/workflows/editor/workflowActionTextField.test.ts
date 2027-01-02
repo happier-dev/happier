@@ -260,6 +260,22 @@ describe('Action text field seam', () => {
     expect(formatWorkflowIssueText(issue!, draft)).toBe(t(key, { source, value }));
   });
 
+  it.each([
+    ['string', 'gt', true],
+    ['boolean', 'lte', true],
+    ['string', 'eq', false],
+    ['number', 'gt', false],
+  ] as const)('says that a number and a %s input cannot be compared by size (%s)', (valueType, operator, refused) => {
+    const compare = { kind: 'compare', operator, left: { kind: 'input', name: 'count' }, right: { kind: 'input', name: 'threshold' } };
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'retyped', blocks: [
+      { kind: 'if', id: 'check', when: compare, then: [analysis], otherwise: [] } as never,
+    ] }), inputs: [{ name: 'count', valueType: 'number' as const, required: false }, { name: 'threshold', valueType, required: false }] };
+    const issue = validateWorkflowEditorDraft(draft).issues.find(({ code }) => code === 'invalid_condition');
+    expect(issue && formatWorkflowIssueText(issue, draft)).toBe(refused ? t('workflows.condition.mismatchOrder', {
+      source: t('workflows.input.workflowInput', { name: 'Count' }), value: t('workflows.input.workflowInput', { name: 'Threshold' }),
+    }) : undefined);
+  });
+
   it("says a value is missing without naming the condition's place as a field", () => {
     const plain = formatWorkflowIssueText({ code: 'missing_required_input', path: '' });
     for (const place of ['when', 'onlyWhen', 'repetition/stopWhen']) {

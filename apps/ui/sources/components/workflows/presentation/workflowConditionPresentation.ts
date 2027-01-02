@@ -6,7 +6,7 @@ import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/wor
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 import { lowerTriggerSentenceStart } from '../triggers/lowerTriggerSentenceStart';
-import { isWorkflowConditionUnset, workflowComparisonFitsType, type WorkflowConditionValueFacts } from './workflowConditionRules';
+import { isWorkflowConditionUnset, workflowComparisonFitsType, workflowValuesCompareBySize, type WorkflowConditionValueFacts } from './workflowConditionRules';
 import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from './workflowValuePresentation';
 
 export const WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS = {
@@ -107,18 +107,21 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
 }
 
 /**
- * Why a fixed value cannot be compared after its source changed type, and what to do: the one
- * sentence the condition itself and its issue both say. `null` while the value fits, or while a
+ * Why two values cannot be compared after one of them changed type, and what to do: the one
+ * sentence the condition itself and its issue both say. `null` while the values fit, or while a
  * number is still being typed.
  */
 export function formatWorkflowComparisonMismatch(
     draft: WorkflowValuePresentationContext,
-    comparison: Readonly<{ left: WorkflowValueReference; right: WorkflowValueReference }>,
-    facts: WorkflowConditionValueFacts,
+    comparison: Pick<Extract<WorkflowCondition, { kind: 'compare' }>, 'operator' | 'left' | 'right'>,
+    readFacts: (reference: WorkflowValueReference) => WorkflowConditionValueFacts,
 ): string | null {
-    const { left, right } = comparison;
-    if (right.kind !== 'literal' || workflowComparisonFitsType(right, facts)) return null;
+    const { left, right, operator } = comparison;
+    const facts = readFacts(left);
+    const ordered = operator !== 'eq' && operator !== 'neq';
+    if (right.kind !== 'literal' ? !ordered || workflowValuesCompareBySize(facts, readFacts(right)) : workflowComparisonFitsType(right, facts)) return null;
     const named = { source: formatWorkflowValueReference(draft, left), value: formatWorkflowValueReference(draft, right) };
+    if (right.kind !== 'literal') return t('workflows.condition.mismatchOrder', named);
     switch (facts.type) {
         case 'boolean': return t('workflows.condition.mismatchYesNo', named);
         case 'number': return typeof right.value === 'string' && /^[\s.-]*$/u.test(right.value) ? null : t('workflows.condition.mismatchNumber', named);

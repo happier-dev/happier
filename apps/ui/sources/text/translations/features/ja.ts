@@ -27540,6 +27540,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source}は「はい / いいえ」に変わったため、${value}は使えません。「はい」か「いいえ」を選んでください。`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source}は数値に変わったため、${value}は使えません。数値を入力してください。`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source}はテキストに変わったため、${value}は使えません。比較するテキストを入力してください。`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `${source}と${value}は大小を比べられません。数値どうし、またはテキストどうしを比較してください。`,
         unsetSentence: '… 値を選択',
         setUpTriggerForValues: 'トリガーを設定すると、その値を使えます。',
         listOr: ({ list, last }: { list: string; last: string }) => `${list}または${last}`,

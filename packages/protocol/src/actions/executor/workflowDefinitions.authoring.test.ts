@@ -55,6 +55,28 @@ describe('Workflow authoring content persistence', () => {
     },
   );
 
+  it('refuses to edit an ordering into a comparison between number and text inputs', async () => {
+    const original = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {},
+      inputs: [
+        { name: 'count', valueType: 'number', required: false, default: 6 },
+        { name: 'threshold', valueType: 'number', required: false, default: 5 },
+      ],
+      blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] },
+        onlyWhen: { kind: 'compare', operator: 'gt', left: { kind: 'input', name: 'count' },
+          right: { kind: 'input', name: 'threshold' } } }],
+    });
+    const kit = harness(original);
+    const next = { ...original, inputs: original.inputs.map(input =>
+      input.name === 'threshold' ? { ...input, valueType: 'string' as const, default: '5' } : input) };
+    await expect(kit.owner.update({ definitionId, expectedRevision: revision, metadata, definition: next }, undefined, { surface: 'ui' }))
+      .rejects.toMatchObject({ code: 'invalid_input', details: { issues: [
+        expect.objectContaining({ code: 'invalid_condition', blockId: 'review', path: '/blocks/0/onlyWhen' }),
+      ] } });
+    expect(kit.update).not.toHaveBeenCalled();
+    expect(kit.stored()).toBe(original);
+  });
+
   it('keeps ordinary object, schema keyword and literal default key reordering as a no-op', async () => {
     const original = definition({ type: 'object', properties: first,
       default: { properties: { issues: 'one', commits: 'two' } } });

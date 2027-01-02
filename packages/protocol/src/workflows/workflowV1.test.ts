@@ -1450,6 +1450,40 @@ describe('workflow container policies', () => {
     expect(codesOf(result)).toContain('missing_required_input');
   });
 
+  it.each(['count', 'threshold'])('rejects a retained ordering when the %s input changes from number to text', changed => {
+    const definition = {
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      inputs: ['count', 'threshold'].map(name => ({ name, valueType: 'number', required: true })),
+      blocks: [{ kind: 'if', id: 'check', when: {
+        kind: 'compare', operator: 'gt', left: { kind: 'input', name: 'count' }, right: { kind: 'input', name: 'threshold' },
+      }, then: [textStep('work', 'Work')], otherwise: [] }],
+    };
+    expect(validateWorkflowDefinition(definition, { forAuthoring: true }).issues).toEqual([]);
+    const revised = { ...definition, inputs: definition.inputs.map(input =>
+      input.name === changed ? { ...input, valueType: 'string' } : input) };
+    expect(validateWorkflowDefinition(revised, { forAuthoring: false }).issues).toEqual([]);
+    expect(validateWorkflowDefinition(revised, { forAuthoring: true }).issues).toEqual([
+      expect.objectContaining({ code: 'invalid_condition', blockId: 'check', path: '/blocks/0/when' }),
+    ]);
+  });
+
+  it.each(['gt', 'eq', 'neq'])('validates a declared text step result against an input with %s', operator => {
+    const source = textStep('source', 'Report', { result: buildWorkflowResultFieldsContract([
+      { name: 'date', type: 'text', required: true },
+    ]) });
+    const check = (valueType: string) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      inputs: [{ name: 'date', valueType, required: true }],
+      blocks: [source, textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator, left: { kind: 'result', producer: { blockId: source.id }, path: ['date'] },
+        right: { kind: 'input', name: 'date' },
+      } })],
+    }, { forAuthoring: true });
+    expect(check('string').issues).toEqual([]);
+    expect(check('json').issues).toEqual([]);
+    expect(codesOf(check('number'))).toEqual(operator === 'gt' ? ['invalid_condition'] : []);
+  });
+
   it('accepts an ordering comparison between homogeneous string literals', () => {
     const result = validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET },

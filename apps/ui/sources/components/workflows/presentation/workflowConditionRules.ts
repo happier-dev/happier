@@ -113,6 +113,13 @@ function defaultTest(
   return facts.type === 'list' || facts.type === 'unknown' ? 'exists' : 'eq';
 }
 
+/** Whether two values of known types have an order: two numbers or two texts. An unknown type is left to the Run. */
+export function workflowValuesCompareBySize(left: WorkflowConditionValueFacts, right: WorkflowConditionValueFacts): boolean {
+  if (left.type === 'unknown' || right.type === 'unknown') return true;
+  const isText = (facts: WorkflowConditionValueFacts) => facts.type === 'text' || facts.type === 'choice';
+  return (left.type === 'number' && right.type === 'number') || (isText(left) && isText(right));
+}
+
 /** Whether a fixed value is one the value beside it can be compared with. */
 export function workflowComparisonFitsType(
   right: WorkflowValueReference,

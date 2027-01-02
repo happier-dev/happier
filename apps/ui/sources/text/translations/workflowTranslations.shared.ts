@@ -878,6 +878,7 @@ export const en = {
         mismatchYesNo: ({ source, value }: { source: string; value: string }) => `${source} is now Yes or no, so ${value} no longer fits. Choose Yes or No.`,
         mismatchNumber: ({ source, value }: { source: string; value: string }) => `${source} is now a number, so ${value} no longer fits. Enter a number.`,
         mismatchText: ({ source, value }: { source: string; value: string }) => `${source} is now text, so ${value} no longer fits. Enter the text to compare with.`,
+        mismatchOrder: ({ source, value }: { source: string; value: string }) => `${source} and ${value} can’t be compared by size. Compare two numbers or two texts.`,
         unsetSentence: '… choose a value',
         setUpTriggerForValues: 'Set up the trigger to use its values.',
         ...anomalyConditionCopy,
