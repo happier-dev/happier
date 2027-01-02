@@ -9,6 +9,11 @@ import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowMaterializedLeafV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { rewriteWorkflowBlockReferences, rewriteWorkflowBlocks } from './workflowDefinitionEditV1.js';
+import {
+  encodeWorkflowRunDefinitionRevisionV1, isTerminalWorkflowInvocationLifecycleV1,
+  type WorkflowRunInvocationIndexV1,
+  type WorkflowRunSequenceCursorV1,
+} from './workflowProgressV1.js';
 import type { WorkflowRunRevisionRangeV1 } from './workflowRunStorageV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { selectWorkflowLexicalScope, type WorkflowAuthoredProducerRef, WorkflowBlockIdSchema, WorkflowValueReferenceSchema } from './workflowReferenceV1.js';
@@ -117,11 +122,170 @@ export type WorkflowRunSequenceMemberV1 = Readonly<{
 }>;
 
 type WorkflowRunSequenceEditV1 = Readonly<{ revision: number; sequence: WorkflowRunSequenceRevisionV1 }>;
+
+function retainedSequenceOrder(previous: readonly string[], target: readonly string[]) {
+  const prior = new Set(previous);
+  const next = new Set(target);
+  return { before: previous.filter(id => next.has(id)), after: target.filter(id => prior.has(id)) };
+}
+
+function reordersSequence(previous: readonly string[], target: readonly string[]): boolean {
+  const { before, after } = retainedSequenceOrder(previous, target);
+  return before.some((id, index) => id !== after[index]);
+}
+
+/** Find the longest unchanged subsequence, preferring the earlier prior positions on ties. */
+function unchangedSequenceMembers(previous: readonly string[], target: readonly string[]): ReadonlySet<string> {
+  const { before, after } = retainedSequenceOrder(previous, target);
+  if (before.every((id, index) => id === after[index])) return new Set(after);
+  const positions = new Map(before.map((id, index) => [id, index]));
+  const tails: number[] = [];
+  const predecessors = new Map<number, number>();
+  for (const id of after) {
+    const position = positions.get(id)!;
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (tails[middle]! < position) low = middle + 1;
+      else high = middle;
+    }
+    predecessors.set(position, tails[low - 1] ?? -1);
+    tails[low] = position;
+  }
+  const unchanged = new Set<string>();
+  for (let position = tails.at(-1) ?? -1; position >= 0; position = predecessors.get(position)!) {
+    unchanged.add(before[position]!);
+  }
+  return unchanged;
+}
 export type WorkflowRunEditedSequenceV1 = Readonly<{
   revision: number;
   members: readonly WorkflowRunSequenceMemberV1[];
   edits: readonly WorkflowRunSequenceEditV1[];
+  firstMove?: number;
+  baseIds: readonly string[];
 }>;
+
+function workflowBlockProducers(block: WorkflowBlock): WorkflowAuthoredProducerRef[] {
+  const producers: WorkflowAuthoredProducerRef[] = [];
+  rewriteWorkflowBlockReferences(block, {
+    producer: producer => { producers.push(producer); return producer; },
+    reference: reference => reference, inputName: name => name, child: child => child,
+  });
+  return producers;
+}
+function sequenceDependencyChanges(sequence: WorkflowRunSequenceRevisionV1) {
+  return [
+    ...(sequence.appendedInputs ?? []).map(({ blockId, inputs }) => ({ blockId,
+      producers: inputs.flatMap(input => 'producer' in input ? [input.producer] : []) })),
+    ...(sequence.inserted ?? []).map(block => ({ blockId: block.id, producers: workflowBlockProducers(block) })),
+  ];
+}
+
+type SequenceRows = ReadonlyMap<number, Pick<WorkflowRunInvocationIndexV1, 'attempt' | 'lifecycle'>>;
+
+export function readWorkflowRunLegacySequenceBoundaryV1(
+  members: readonly WorkflowRunSequenceMemberV1[], retained: SequenceRows, nextSlot: number,
+  previousSlot?: number,
+): number {
+  // A step that just returned establishes the boundary even when an edit has
+  // inserted another member before the next checkpoint slot in the meantime.
+  if (previousSlot !== undefined) return members.findIndex(member => member.slot === previousSlot);
+  // Retry can reset the checkpoint slot to the start while reopening a later row.
+  let passed = -1;
+  let reachedNextSlot = false;
+  for (const [position, { slot }] of members.entries()) {
+    const row = retained.get(slot);
+    if (row && !isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) return position - 1;
+    if (slot === nextSlot) reachedNextSlot = true;
+    if (!reachedNextSlot && row) passed = position;
+  }
+  return passed;
+}
+
+function readWorkflowRunSequenceOrderV1(edited: WorkflowRunEditedSequenceV1, revision: number): readonly string[] {
+  for (let index = edited.edits.length - 1; index >= 0; index--) {
+    const edit = edited.edits[index]!;
+    if (edit.revision <= revision) return edit.sequence.members.map(member => member.blockId);
+  }
+  return edited.baseIds;
+}
+
+/** Start the cursor in the legacy order at the first unhandled slot. */
+export function initializeWorkflowRunSequenceCursorV1(
+  edited: WorkflowRunEditedSequenceV1, retained: SequenceRows, held: ReadonlySet<number>, nextSlot: number, previousSlot?: number,
+): WorkflowRunSequenceCursorV1 {
+  const beforeMove = edited.firstMove! - 1;
+  const legacy = edited.members.filter(member => member.introducedAt <= beforeMove);
+  const boundary = readWorkflowRunLegacySequenceBoundaryV1(legacy, retained, nextSlot, previousSlot);
+  const settled = new Map([...retained].filter(([, row]) => isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)));
+  const { revision } = selectWorkflowRunSequenceRevisionV1({ ...edited, revision: beforeMove, members: legacy }, boundary, settled);
+  const active = new Set(readWorkflowRunSequenceOrderV1(edited, revision));
+  const participates = (member: WorkflowRunSequenceMemberV1) => {
+    const row = settled.get(member.slot);
+    return active.has(member.block.id) || held.has(member.slot) || row !== undefined && row.lifecycle !== 'skipped';
+  };
+  return {
+    revision: encodeWorkflowRunDefinitionRevisionV1(revision),
+    passed: legacy.slice(0, boundary + 1).filter(member => member.introducedAt <= revision && settled.has(member.slot) && participates(member))
+      .map(member => member.block.id),
+    ahead: legacy.slice(boundary + 1).filter(participates).map(member => member.block.id),
+  };
+}
+
+/** Reconcile edits against this piece's persisted execution order. */
+export function selectWorkflowRunSequenceCursorV1(
+  edited: WorkflowRunEditedSequenceV1, { cursor, retained, held }: Readonly<{
+    cursor: WorkflowRunSequenceCursorV1; retained: SequenceRows; held: ReadonlySet<number>;
+  }>,
+): Readonly<{ revision: number; passed: string[]; ahead: string[]; reopened: string[] }> {
+  const { edits, members } = edited;
+  const byId = new Map(members.map(member => [member.block.id, member]));
+  let revision = Number(cursor.revision);
+  const { passed } = cursor;
+  let { ahead } = cursor;
+  const reopened = passed.filter(id => {
+    const row = retained.get(byId.get(id)!.slot);
+    return row && row.attempt !== '0' && !isTerminalWorkflowInvocationLifecycleV1(row.lifecycle);
+  });
+  if (revision === edited.revision) return { revision, passed, ahead, reopened };
+  let previous = readWorkflowRunSequenceOrderV1(edited, revision);
+  const isHeld = (id: string) => {
+    const { slot } = byId.get(id)!;
+    const row = retained.get(slot);
+    return held.has(slot) || row !== undefined && isTerminalWorkflowInvocationLifecycleV1(row.lifecycle);
+  };
+  for (const [editIndex, edit] of edits.entries()) {
+    if (edit.revision <= revision) continue;
+    const target = edit.sequence.members.map(member => member.blockId);
+    const pinned = ahead.filter(isHeld);
+    const pending = new Set(ahead.filter(id => !isHeld(id)));
+    const firstPending = target.findIndex(id => pending.has(id));
+    const previousIds = new Set(previous);
+    const added = new Set(target.filter(id => !previousIds.has(id)));
+    const unchanged = added.size > 0 ? unchangedSequenceMembers(previous, target) : undefined;
+    // The boundary only governs new members. Pending members remain eligible wherever moved.
+    const boundary = unchanged && (pinned.filter(id => unchanged.has(id)).at(-1) ?? passed.filter(id => unchanged.has(id)).at(-1));
+    const passedPosition = boundary === undefined ? -1 : target.indexOf(boundary);
+    const next = [...pinned, ...target.filter((id, position) => pending.has(id) || added.has(id)
+      && (position > passedPosition || firstPending >= 0 && firstPending < position))];
+    const available = new Set([...passed, ...next]);
+    const upcoming = new Set(next);
+    const lexicalScope = [{ blocks: target.map(id => byId.get(id)!.block) }];
+    const unavailable = edits.slice(0, editIndex + 1).some(({ sequence }) =>
+      sequenceDependencyChanges(sequence).some(({ blockId, producers }) =>
+        upcoming.has(blockId) && !isHeld(blockId) && producers.some(producer =>
+          selectWorkflowLexicalScope(lexicalScope, producer.scope).kind === 'current'
+          && !available.has(producer.blockId))));
+    if (unavailable) continue;
+    ahead = next;
+    revision = edit.revision;
+    previous = target;
+  }
+  const lastStructural = edits.at(-1)?.revision;
+  return { revision: lastStructural !== undefined && revision >= lastStructural ? edited.revision : revision, passed, ahead, reopened };
+}
 
 /** An edit is usable until it requires a producer inserted into this piece's passed prefix. */
 export function selectWorkflowRunSequenceRevisionV1(
@@ -136,23 +300,10 @@ export function selectWorkflowRunSequenceRevisionV1(
   if (passed < 0) return { revision: usable, omitted };
   const positionsById = new Map(members.map((member, position) => [member.block.id, position]));
   const lexicalScope = [{ blocks: members.map(member => member.block) }];
-  const producersOf = (block: WorkflowBlock): WorkflowAuthoredProducerRef[] => {
-    const producers: WorkflowAuthoredProducerRef[] = [];
-    rewriteWorkflowBlockReferences(block, {
-      producer: producer => { producers.push(producer); return producer; },
-      reference: reference => reference, inputName: name => name, child: child => child,
-    });
-    return producers;
-  };
   for (let index = edits.length - 1; index >= 0; index--) {
     const { revision, sequence } = edits[index]!;
     if (revision > usable) continue;
-    const inputsThatNeedAProducer = [
-      ...(sequence.appendedInputs ?? []).map(({ blockId, inputs }) => ({ blockId,
-        producers: inputs.flatMap(input => 'producer' in input ? [input.producer] : []) })),
-      ...(sequence.inserted ?? []).map(block => ({ blockId: block.id, producers: producersOf(block) })),
-    ];
-    const unmet = inputsThatNeedAProducer.some(({ blockId, producers }) => {
+    const unmet = sequenceDependencyChanges(sequence).some(({ blockId, producers }) => {
       const consumer = positionsById.get(blockId);
       if (consumer === undefined || consumer <= passed) return false;
       const { slot } = members[consumer]!;
@@ -210,7 +361,7 @@ export function createWorkflowRunRevisionHistoryV1(
     }
     return history;
   };
-  const readSequenceOrder = (revision: number, key: string, base: readonly WorkflowBlock[], offset = 0) => {
+  const readSequenceCatalog = (revision: number, key: string, base: readonly WorkflowBlock[], offset = 0) => {
     const members: WorkflowRunSequenceMemberV1[] = base.map((block, index) => ({
       block, slot: index + offset, introducedAt: 0,
     }));
@@ -292,28 +443,61 @@ export function createWorkflowRunRevisionHistoryV1(
     },
     readChanges,
     readOmissions,
-    readSequenceOrder,
+    readSequenceCatalog,
     readEditedSequence(revision: number, key: string, base: readonly WorkflowBlock[], offset = 0): WorkflowRunEditedSequenceV1 | undefined {
       const edits = readSequenceEdits(revision, key);
-      if (edits.some(({ sequence }) => sequence.inserted?.length)) {
-        return { revision, edits, members: readSequenceOrder(revision, key, base, offset) };
+      const baseIds = base.map(block => block.id);
+      let previous = baseIds;
+      let firstMove: number | undefined;
+      for (const edit of edits) {
+        const target = edit.sequence.members.map(member => member.blockId);
+        if (reordersSequence(previous, target)) {
+          firstMove = edit.revision;
+          break;
+        }
+        previous = target;
+      }
+      if (firstMove !== undefined || edits.some(({ sequence }) => sequence.inserted?.length)) {
+        return { revision, edits, members: readSequenceCatalog(revision, key, base, offset), baseIds, firstMove };
       }
     },
     readStructures(revision: number): readonly WorkflowRunSequenceRevisionV1[] {
       return records(revision).flatMap(record => record.structure ?? []);
     },
-    projectHistory(throughRevision: number): z.infer<typeof WorkflowRunRevisionHistoryEntryV1Schema>[] {
+    hasReorderedStructure(throughRevision: number, definition: WorkflowDefinitionV1): boolean {
+      const previous = new Map<string, readonly string[]>();
+      rewriteWorkflowBlocks(definition, block => block, (list, key) => {
+        previous.set(key, list.map(block => block.id));
+        return list;
+      });
+      return records(throughRevision).some(record => record.structure?.some(sequence => {
+        const order = sequence.members.map(member => member.blockId);
+        const moved = reordersSequence(previous.get(sequence.key) ?? [], order);
+        previous.set(sequence.key, order);
+        return moved;
+      }));
+    },
+    projectHistory(throughRevision: number, definition: WorkflowDefinitionV1): z.infer<typeof WorkflowRunRevisionHistoryEntryV1Schema>[] {
+      const sequences = new Map<string, readonly string[]>();
+      rewriteWorkflowBlocks(definition, block => block, (list, key) => {
+        sequences.set(key, list.map(block => block.id));
+        return list;
+      });
       const history = [];
       for (let revision = 1; revision <= throughRevision; revision++) {
         const record = revisions.get(revision);
         if (!record) throw new Error('workflow_storage_response_invalid');
         const omittedBlockIds = record.structure?.flatMap(sequence => sequence.omitted.map(member => member.blockId)) ?? [];
-        history.push({ revision, blockIds: [
-          ...record.settings.map(settings => settings.blockId),
-          ...record.structure?.flatMap(sequence => [
-            ...sequence.omitted.map(member => member.blockId), ...sequence.inserted?.map(block => block.id) ?? [],
-          ]) ?? [],
-        ],
+        const changed = record.structure?.flatMap(sequence => {
+          const order = sequence.members.map(member => member.blockId);
+          const before = sequences.get(sequence.key) ?? [];
+          const unchanged = unchangedSequenceMembers(before, order);
+          const retained = new Set(before);
+          const moved = order.filter(id => retained.has(id) && !unchanged.has(id));
+          sequences.set(sequence.key, order);
+          return [...sequence.omitted.map(member => member.blockId), ...sequence.inserted?.map(block => block.id) ?? [], ...moved];
+        });
+        history.push({ revision, blockIds: [...new Set([...record.settings.map(settings => settings.blockId), ...changed ?? []])],
           ...(omittedBlockIds.length === 0 ? {} : { omittedBlockIds }),
           ...(record.attribution === undefined ? {} : { attribution: record.attribution }) });
       }
@@ -538,11 +722,13 @@ export function compareWorkflowRunDefinitionRevisionV1(
       : owner?.kind === 'loop'
         ? field === 'body' && owner.repetition.kind !== 'evaluate'
         : owner?.kind === 'if' && (field === 'then' || field === 'otherwise' && list.length > 0);
-    if ((added.length > 0 && !supportsInsertion)
+    const previousIds = list.map(block => block.id);
+    const previous = new Set(previousIds);
+    const orderChanged = reordersSequence(previousIds, target.map(block => block.id));
+    if (((added.length > 0 || orderChanged) && !supportsInsertion)
+      || target.some(block => !inserted.has(block.id) && !previous.has(block.id))
       || added.some(block => (block.kind !== 'wait' && block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') || block.onFailure?.steps?.length || historicalIds.has(block.id))
-      || omitted.some(block => block.kind === 'group' || block.kind === 'parallel' || block.kind === 'loop' || block.kind === 'if')
-      || !sameStrictJsonValue(list.filter(block => retained.has(block.id)).map(block => block.id),
-        target.filter(block => !inserted.has(block.id)).map(block => block.id))) {
+      || omitted.some(block => block.kind === 'group' || block.kind === 'parallel' || block.kind === 'loop' || block.kind === 'if')) {
       unsupported = true;
       return list;
     }
@@ -557,7 +743,7 @@ export function compareWorkflowRunDefinitionRevisionV1(
           && added.some(producer => producer.id === input.producer.blockId))
         ? [{ blockId: block.id, inputs: addedInputs }] : [];
     });
-    if (omitted.length || added.length || appendedInputs.length) {
+    if (omitted.length || added.length || appendedInputs.length || orderChanged) {
       const host = hostKey(key);
       const members = target.map(block => {
         let slot = slots.get(key)?.get(block.id);

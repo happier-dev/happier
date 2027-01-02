@@ -684,9 +684,17 @@ export const WorkflowLoopSourceSelectionV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type WorkflowLoopSourceSelectionV1 = z.infer<typeof WorkflowLoopSourceSelectionV1Schema>;
 
+const WorkflowRunSequenceCursorV1Schema = lazyZodSchema(() => z.strictObject({
+  revision: WorkflowRunDefinitionRevisionV1Schema,
+  passed: z.array(WorkflowBlockIdSchema),
+  ahead: z.array(WorkflowBlockIdSchema),
+}));
+export type WorkflowRunSequenceCursorV1 = z.infer<typeof WorkflowRunSequenceCursorV1Schema>;
+
 const WorkflowContainerBodyProgressV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('body'),
   nextBlockOrdinal: WorkflowDecimalV1Schema,
+  sequenceCursor: z.optional(WorkflowRunSequenceCursorV1Schema),
   /** Inline Workflow admission binds once, including live context references. */
   frameInputs: zMini.optional(WorkflowResolvedInputsV1Schema),
   /** Selected project is distinct from the inline child's lazy default workspace. */
@@ -702,6 +710,7 @@ const WorkflowContainerIfProgressV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('if'),
   selected: z.enum(['then', 'otherwise']),
   nextBlockOrdinal: WorkflowDecimalV1Schema,
+  sequenceCursor: z.optional(WorkflowRunSequenceCursorV1Schema),
   closing: z.optional(WorkflowContainerClosingV1Schema),
 }));
 const WorkflowContainerLoopBaseV1Schema = lazyZodSchema(() => z.object({
@@ -1456,6 +1465,7 @@ export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictOb
   nextSequence: WorkflowDecimalV1Schema,
   frontier: z.strictObject({
     nextBlockOrdinal: z.number().check(z.int(), z.nonnegative(), z.int()),
+    sequenceCursor: z.optional(WorkflowRunSequenceCursorV1Schema),
     paused: z.boolean(),
     interruption: z.optional(z.string().check(z.minLength(1))),
   }),

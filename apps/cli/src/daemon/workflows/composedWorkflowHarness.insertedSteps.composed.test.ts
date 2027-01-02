@@ -502,7 +502,7 @@ it('leaves the preceding Agent result intact when an inserted child Workflow is 
     inputs: [{ name: 'prepared', valueType: 'string', required: true }],
   };
   const run = await startRunForOmissionRepair(omissionDefinition([source]), { sessionInput: held.input },
-    async () => ({ definition: child }));
+    async () => ({ definition: child, sourceKey: call.workflowRef }));
   const running = run.coordinate(0);
   void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
   try {
@@ -676,4 +676,110 @@ it('retries the result consumer on its admitted revision after inserting two que
   expect(input.enqueue.mock.calls.filter(([call]) => leafLabel(call.text) === 'target').map(([call]) => call.text))
     .toEqual([expect.stringContaining('answer retained for retry'), expect.stringContaining('answer retained for retry')]);
   expect(rowFor(run.storage, secondQuestion.id)?.lifecycle).toBe('waiting_for_review');
+});
+
+it.each([
+  ['root', false], ['if', false], ['loop', false],
+  ['root', true], ['if', true], ['loop', true],
+] as const)('keeps additions on the correct side of a retried %s step (restart: %s)', async (kind, restart) => {
+  const a = step('a');
+  const b = step('b');
+  const resultFrom = (id: string) => ({
+    ...insertedAgentInput, producer: { ...insertedAgentInput.producer, blockId: id }, path: [],
+  });
+  const c = step('c', { input: [resultFrom(b.id)] });
+  const before = step('before-c');
+  const after = step('after-c', { input: [resultFrom(c.id)] });
+  const yes = { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true },
+    right: { kind: 'literal', value: true } } as const;
+  type Blocks = WorkflowDefinitionV1['blocks'];
+  const definition = (body: Blocks) => {
+    const containers = {
+      if: { kind: 'if', id: 'body', when: yes, then: body, otherwise: [] },
+      loop: { kind: 'loop', id: 'body', repetition: { kind: 'count', count: { kind: 'literal', value: 1 } }, body },
+    } satisfies Record<Exclude<typeof kind, 'root'>, Blocks[number]>;
+    return omissionDefinition(kind === 'root' ? body : [containers[kind]]);
+  };
+  const reachedC = Promise.withResolvers<void>();
+  const letCFail = Promise.withResolvers<void>();
+  const resumedValue = 'Produced by the retried Agent';
+  const predecessorValue = 'Produced by the second Agent';
+  const input = sessionInputBoundary({
+    [b.id]: { kind: 'final_text', text: predecessorValue },
+    [c.id]: 'failed',
+    'c-retry': { kind: 'final_text', text: resumedValue },
+  }, { onObserve: async id => {
+    if (id === c.id) {
+      reachedC.resolve();
+      await letCFail.promise;
+    }
+  } });
+  const enqueue = input.enqueue.getMockImplementation()!;
+  input.enqueue.mockImplementation(async request => {
+    const reply = await enqueue(request);
+    const count = input.enqueue.mock.calls.filter(([call]) => leafLabel(call.text) === c.id).length;
+    return reply.localId === c.id && count > 1 ? { ...reply, localId: 'c-retry' } : reply;
+  });
+  const prompts = () => input.enqueue.mock.calls.map(([call]) => call.text);
+  const run = await startRunForOmissionRepair(definition([a, b, c]), { sessionInput: input },
+    undefined, undefined, async () => ({ activity: 'not_active', canReattach: true, canContinueConversation: true }));
+  let lostDaemon = false;
+  if (restart) {
+    const execute = run.storage.execute;
+    vi.spyOn(run.storage, 'execute').mockImplementation(async operation => {
+      if (!lostDaemon && operation.operation === 'transition' && operation.state === 'interrupted') {
+        expect(rowFor(run.storage, c.id)?.lifecycle).toBe('failed');
+        lostDaemon = true;
+        throw new WorkflowRuntimeInterruption();
+      }
+      return execute(operation);
+    });
+  }
+  const reclaim = async (attempt: number) => run.storage.execute({ operation: 'transition', runId: run.runId,
+    parentAttempt: attempt, expectedRevision: run.storage.run().revision, state: 'claimed', checkpointEnvelope: run.storage.checkpointEnvelope()! });
+  const first = run.coordinate(0);
+  void first.then(() => reachedC.reject(new Error('The third Agent did not start')), reachedC.reject);
+  try {
+    await reachedC.promise;
+    expect(prompts()[2]).toContain(predecessorValue);
+    await expect(run.edit(0, definition([a, before, b, c, after])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+    await expect(run.read()).resolves.toMatchObject({ ok: true, result: { editor: {
+      steps: expect.arrayContaining([expect.objectContaining({ blockId: before.id, remainingPieces: 0 })]),
+    } } });
+  } finally { letCFail.resolve(); }
+  if (restart) {
+    await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    expect(lostDaemon).toBe(true);
+    await reclaim(1);
+    await expect(run.coordinate(1)).resolves.toMatchObject({ state: 'interrupted' });
+  } else {
+    await expect(first).resolves.toMatchObject({ state: 'interrupted' });
+  }
+  expect(prompts().map(leafLabel)).toEqual([a.id, b.id, c.id]);
+  expect(rowFor(run.storage, before.id)).toBeUndefined();
+  expect(rowFor(run.storage, after.id)).toBeUndefined();
+  const prior = rowFor(run.storage, c.id)!;
+  const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await run.owner.execute({
+    actionId: 'workflow.run.invocations.get', input: { runId: run.runId, invocationId: prior.id }, context: run.context,
+  }));
+  const retry = details.invocation.recoveryAvailability?.retry;
+  if (retry?.kind !== 'available') throw new Error('Expected Retry on the third Agent');
+  vi.mocked(axios.get).mockImplementation(async url =>
+    new URL(url, 'http://workflow-home.test').pathname === `/v2/sessions/${sessionId}/pending`
+      ? { status: 200, data: { pending: [] } } : readSessionReadiness(url));
+  vi.mocked(axios.post).mockImplementation(async (url, body) =>
+    new URL(url, 'http://workflow-home.test').pathname === `/v2/sessions/${sessionId}/pending/${c.id}/withdraw`
+      ? { status: 200, data: { outcome: 'already_delivered' } } : writeSessionReadiness(url, body));
+  await expect(run.owner.execute({ actionId: 'workflow.run.invocations.retry', context: run.context, input: {
+    runId: run.runId, expectedRevision: run.storage.run().revision, invocation: { recordId: prior.id },
+    causalInvocationIds: retry.causalInvocationIds, conversation: 'same_conversation', input: { kind: 'original' },
+  } })).resolves.toMatchObject({ disposition: 'accepted' });
+  const attempt = restart ? 2 : 1;
+  await reclaim(attempt);
+  await run.coordinate(attempt);
+  expect(prompts().map(leafLabel)).toEqual([a.id, b.id, c.id, c.id, after.id]);
+  expect(prompts().at(-1)).toContain(resumedValue);
+  expect(rowFor(run.storage, before.id)).toBeUndefined();
+  expect(rowFor(run.storage, after.id)?.lifecycle).toBe('completed');
 });

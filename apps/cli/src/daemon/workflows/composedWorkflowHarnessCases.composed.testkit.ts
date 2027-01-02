@@ -13,7 +13,7 @@ import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ActionIdSchema, type WorkflowAcceptedAuthorizationV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
+import { ActionIdSchema, type ActionExecuteResult, type ActionExecutorContext, type WorkflowAcceptedAuthorizationV1, type WorkflowDefinitionV1, type WorkflowValueReference } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
@@ -27,6 +27,7 @@ import { deliverSessionTargetLaunch, type SessionTargetAgentCatalog } from '../s
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
 import { toWorkflowClaimForCoordination } from './worker';
+import { doesWorkflowImmediateEligibleStepTargetSession } from './coordinator';
 
 export const nativeLaunchBoundary = readNativeLaunchBoundary();
 
@@ -96,7 +97,7 @@ INSTALLER
   const cleanup: Array<() => Promise<void>> = [];
   const exec = (command: string) => new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
     // Match the managed target carrier: its command bytes run on stdin under sh -s.
-    const child = spawn('/bin/sh', ['-s'], { env: { PATH: tools }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('/bin/sh', ['-s'], { env: { NODE_ENV: 'test', PATH: tools }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
@@ -215,7 +216,7 @@ export async function startWorkflowWithSelectedFreshSession(input: Readonly<{
     if (input.offline) return await createWorkflowRemoteSessionStartup({
       cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: requester,
-      dispatch: async () => ({ ok: false, errorCode: 'machine_offline', effectAttempted: false }),
+      dispatch: async () => ({ ok: false, errorCode: 'machine_offline', error: 'Machine is offline', effectAttempted: false }),
       observe: async () => { throw new Error('unexpected_start_observation'); },
       discover: async () => { throw new Error('unexpected_start_discovery'); },
     })(request);
@@ -253,14 +254,26 @@ export const omissionDefinition = (blocks: WorkflowDefinitionV1['blocks']): Work
   version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks,
 });
 
+type OmissionRepairRun = Readonly<{
+  runId: string;
+  storage: WorkflowRunStorageTestkit;
+  coordinate: (attempt: number, signal?: AbortSignal) => ReturnType<ReturnType<typeof workflowDaemonProcess>>;
+  owner: ReturnType<typeof createWorkflowRunActionOwner>;
+  context: ActionExecutorContext;
+  executor: ReturnType<typeof createActionExecutor>;
+  edit: (expectedRevision: number, next: WorkflowDefinitionV1) => Promise<ActionExecuteResult>;
+  read: () => Promise<ActionExecuteResult>;
+}>;
+
 export async function startRunForOmissionRepair(
   definition: WorkflowDefinitionV1,
   options: Pick<Parameters<typeof workflowDaemonProcess>[0], 'sessionInput' | 'action' | 'readLaunchProfile' | 'sessionStartup'>,
   readWorkflowDefinition?: Parameters<typeof sealDirectAccepted>[0]['readWorkflowDefinition'],
-  afterStore?: (operation: Parameters<WorkflowRunStorageTestkit['execute']>[0]) => void,
+  afterStore?: (operation: Parameters<WorkflowRunStorageTestkit['execute']>[0]) => void | Promise<void>,
   observeRecovery?: Parameters<typeof createWorkflowRunActionOwner>[0]['observeRecovery'],
   accounts?: Readonly<{ starter: string; editor: string }>,
-) {
+  hasCleanup?: true,
+): Promise<OmissionRepairRun> {
   const runId = randomUUID();
   const directory = await projectDirectory();
   const starter = accounts?.starter ?? accountId;
@@ -268,7 +281,7 @@ export async function startRunForOmissionRepair(
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, readWorkflowDefinition, accountId: starter,
     ...(accounts ? { authenticatedStarterV1: { requestRef: 'initial-workflow-start', requester: { serverId: 'server-1', accountId: starter } } } : {}),
   });
-  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: starter, origin: { kind: 'direct' }, acceptedEnvelope });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: starter, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup });
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const host = { ...storage, execute: async (...args: Parameters<typeof storage.execute>) => {
     if (args[0].operation === 'run-revisions.submit') {
@@ -278,12 +291,13 @@ export async function startRunForOmissionRepair(
       return await submitRevision({ ...request, editedAtMs: 42, editorAccountId: editor });
     }
     const result = await storage.execute(...args);
-    afterStore?.(args[0]);
+    await afterStore?.(args[0]);
     return result;
   } };
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId, storage: host, definitions: unexpectedWorkflowDefinitions(),
     resolveEncryption: async () => ({ kind: 'available', witness: currentness }), observeRecovery,
+    doesImmediateEligibleStepTargetSession: doesWorkflowImmediateEligibleStepTargetSession,
   });
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
@@ -318,6 +332,8 @@ export function holdOmissionTurn(id: string, failures: Parameters<typeof session
   } }) };
 }
 
-export const insertedAgentInput = { kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [] } as const;
+export const insertedAgentInput = {
+  kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [],
+} satisfies WorkflowValueReference;
 
 export const heldRoleCase = { engineKind: 'Role' as const, clearModel: false, donorHasModel: false, startedWithoutModel: false };

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from './workflowV1.js';
+import { createRecoveredWorkflowInvocationProgress } from '../actions/executor/workflowInvocationRecoveryProgress.js';
+import { workflowSequenceKeyV1 } from './workflowDefinitionEditV1.js';
 import { WorkflowMaterializedLeafV1Schema } from './workflowDefinitionV1.js';
-import { compareWorkflowRunDefinitionRevisionV1, projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, WorkflowRunRevisionV1Schema } from './workflowRunRevisionV1.js';
+import { readWorkflowRunRemainingPiecesV1, type WorkflowInvocationBindingRowV1 } from './workflowInvocationStructureV1.js';
+import { encodeWorkflowRunDefinitionRevisionV1, type WorkflowCheckpointEnvelopeV1, type WorkflowRunSequenceCursorV1 } from './workflowProgressV1.js';
+import { compareWorkflowRunDefinitionRevisionV1, createWorkflowRunRevisionHistoryV1, initializeWorkflowRunSequenceCursorV1, readWorkflowRunLegacySequenceBoundaryV1, selectWorkflowRunSequenceCursorV1, selectWorkflowRunSequenceRevisionV1, projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, WorkflowRunRevisionV1Schema } from './workflowRunRevisionV1.js';
 
 const accepted = WorkflowDefinitionV1Schema.parse({
   version: 1,
@@ -50,10 +54,14 @@ describe('accepted Workflow Run settings revisions', () => {
     expect(projectWorkflowRunDefinitionRevisionV1(accepted, delta.steps)).toEqual(definition);
   });
 
-  it('refuses moving a step, changing a repetition source and changing original step inputs', () => {
+  it('keeps stable slots on a move and refuses changes to a repetition source or to original inputs', () => {
     const { block, step } = loopFixture();
     expect(compareWorkflowRunDefinitionRevisionV1(accepted, { ...accepted,
-      blocks: [{ ...block, body: [...block.body].reverse() }] })).toEqual({ kind: 'unsupported_change' });
+      blocks: [{ ...block, body: [...block.body].reverse() }] })).toMatchObject({ kind: 'settings',
+      structure: [{ members: [{ blockId: 'second', slot: 1 }, { blockId: 'first', slot: 0 }] }],
+    });
+    expect(compareWorkflowRunDefinitionRevisionV1(accepted, { ...accepted,
+      blocks: [{ ...block, body: [block.body[1]!] }, step] })).toEqual({ kind: 'unsupported_change' });
     expect(compareWorkflowRunDefinitionRevisionV1(accepted, { ...accepted,
       blocks: [{ ...block, body: [{ ...step, input: [] }, block.body[1]!] }] })).toEqual({ kind: 'unsupported_change' });
     if (block.repetition.kind !== 'items') throw new Error('Expected an item loop');
@@ -62,7 +70,7 @@ describe('accepted Workflow Run settings revisions', () => {
       .toEqual({ kind: 'unsupported_change' });
   });
 
-  it('rewords a Run that holds a Saved Secret, but never adds or moves a secret, trigger or step', () => {
+  it('rewords a Run that holds a Saved Secret while preserving its secret and trigger bindings', () => {
     const { block, step } = loopFixture();
     const secret = { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:key', revision: 1 } } };
     const at = (first: object, ...added: object[]) => WorkflowDefinitionV1Schema.parse({ ...accepted,
@@ -128,3 +136,205 @@ describe('accepted Workflow Run settings revisions', () => {
       steps: [{ kind: 'action', blockId: 'send', timeoutMs: 60_000, maxAttempts: undefined }] });
   });
 });
+
+type Order = readonly string[];
+type Cursor = WorkflowRunSequenceCursorV1;
+const modelKey = workflowSequenceKeyV1('$root', 'body');
+const modelBlock = (id: string) => ({
+  kind: 'step' as const, id, input: [], document: { text: id, references: [], attachments: [] }, result: { kind: 'text' as const },
+});
+const modelDefinition = (order: Order): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {}, blocks: order.map(modelBlock) });
+
+function modelEdits(order: Order, inserted: string): Order[] {
+  const targets = new Map<string, Order>();
+  const addTarget = (target: Order) => targets.set(target.join(','), target);
+  for (let at = 0; at <= order.length; at++) addTarget([...order.slice(0, at), inserted, ...order.slice(at)]);
+  for (const [from, id] of order.entries()) {
+    const rest = order.filter(member => member !== id);
+    addTarget(rest);
+    for (let to = 0; to < order.length; to++) {
+      if (from !== to) addTarget([...rest.slice(0, to), id, ...rest.slice(to)]);
+    }
+  }
+  return [...targets.values()];
+}
+
+function modelHistory(original: Order, changes: readonly Order[], wrap = modelDefinition) {
+  const definition = wrap(original);
+  const history = createWorkflowRunRevisionHistoryV1(async () => { throw new Error('Unexpected revision load'); });
+  const slots = new Map(original.map((id, slot) => [id, slot]));
+  let previous = definition;
+  for (const [index, order] of changes.entries()) {
+    const target = wrap(order);
+    const change = compareWorkflowRunDefinitionRevisionV1(previous, target, history.readStructures(index), definition);
+    if (change.kind !== 'settings' || !change.structure) throw new Error('Expected a structural Run edit');
+    history.remember(index + 1, { requestDigest: 'a'.repeat(43), settings: [], materializedLeaves: [], structure: change.structure });
+    for (const member of change.structure[0]!.members) slots.set(member.blockId, member.slot);
+    previous = target;
+  }
+  return { definition, history, slots, changes, original };
+}
+
+function modelApply(before: Order, target: Order, passed: Order, ahead: Order, held: string | undefined) {
+  // For a one-member addition all retained members are unchanged. Moves and
+  // omissions introduce no IDs, so newly eligible members need no move inference.
+  const pinned = held === undefined ? [] : [held];
+  const pending = ahead.filter(id => id !== held && target.includes(id));
+  const lastHandled = [...passed, ...pinned].filter(id => target.includes(id)).at(-1);
+  const boundary = lastHandled === undefined ? -1 : target.indexOf(lastHandled);
+  return [...pinned, ...target.filter((id, index) => pending.includes(id) || !before.includes(id)
+    && (index > boundary || target.slice(0, index).some(prior => pending.includes(prior))))];
+}
+
+function modelRows(slots: ReadonlyMap<string, number>, completed: Order, held?: string, retry?: string, skipped?: string) {
+  const rows = new Map<number, WorkflowInvocationBindingRowV1>();
+  for (const id of new Set([...completed, ...(held ? [held] : [])])) {
+    const slot = slots.get(id)!;
+    const lifecycle = id === retry || id === held && !completed.includes(id) ? 'running' : id === skipped ? 'skipped' : 'completed';
+    const attempt = id === retry ? '1' : '0';
+    rows.set(slot, {
+      index: { id, runId: 'run', parentRecordId: 'root', memberOrdinal: String(slot), attempt, sequence: String(slot + 1),
+        lifecycle, contentRevision: '0', createdAt: '', updatedAt: '' },
+      progress: { kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: id, attempt,
+        invocationPath: { blockId: id, scope: [] }, blockKind: 'step', definitionRevision: encodeWorkflowRunDefinitionRevisionV1(0) },
+    });
+  }
+  return rows;
+}
+
+function modelSelect(model: ReturnType<typeof modelHistory>, through: number, rows: ReturnType<typeof modelRows>,
+  nextSlot: number, cursor: Cursor | undefined) {
+  const edited = model.history.readEditedSequence(through, modelKey, model.definition.blocks);
+  if (!edited) throw new Error('Expected an edited order');
+  const retained = new Map([...rows].map(([slot, row]) => [slot, row.index]));
+  const held = new Set([...rows].filter(([slot, row]) => row.index.lifecycle === 'running' || slot === nextSlot).map(([slot]) => slot));
+  return selectWorkflowRunSequenceCursorV1(edited, {
+    cursor: cursor ?? initializeWorkflowRunSequenceCursorV1(edited, retained, held, nextSlot), retained, held,
+  });
+}
+
+it('leaves a skipped omitted member out of the first cursor', () => {
+  const model = modelHistory(['b', 'a', 'h', 'd', 'e'], [['b', 'h', 'd', 'e'], ['b', 'h', 'e', 'd']]);
+  const rows = modelRows(model.slots, ['b', 'a'], 'h', undefined, 'a');
+  const selected = modelSelect(model, 2, rows, model.slots.get('h')!, undefined);
+  expect(selected).toMatchObject({ passed: ['b'], ahead: ['h', 'e', 'd'] });
+});
+
+it('enumerates edit arrivals, retry and restart in short Workflow sequences', async () => {
+  const failures = new Map<string, unknown>();
+  const fail = (kind: string, context: unknown) => {
+    if (!failures.has(kind)) failures.set(kind, context);
+  };
+  const same = (left: Order, right: Order) => left.join(',') === right.join(',');
+  for (const original of [['a', 'b', 'c'], ['a', 'b', 'c', 'd']]) {
+    for (const first of modelEdits(original, 'x')) {
+      for (const second of [undefined, ...modelEdits(first, 'y')]) {
+        const changes = second ? [first, second] : [first];
+        const model = modelHistory(original, changes);
+        for (let firstAt = 0; firstAt <= original.length; firstAt++) {
+          const firstPassed = original.slice(0, firstAt);
+          for (const firstHeld of [undefined, original[firstAt]]) {
+            const firstAhead = modelApply(original, first, firstPassed, original.slice(firstAt), firstHeld);
+            const firstEdited = model.history.readEditedSequence(1, modelKey, model.definition.blocks);
+            const firstSelected = second && firstEdited?.firstMove !== undefined
+              ? modelSelect(model, 1, modelRows(model.slots, firstPassed, firstHeld), firstAt, undefined)
+              : undefined;
+            if (firstSelected && (!same(firstSelected.passed, firstPassed) || !same(firstSelected.ahead, firstAhead))) {
+              fail('first order', { original, first, firstAt, firstHeld, firstPassed, firstAhead, firstSelected });
+            }
+            for (let secondAt = 0; secondAt <= (second ? firstAhead.length : 0); secondAt++) {
+              const passed = [...firstPassed, ...firstAhead.slice(0, secondAt)];
+              const before = firstAhead.slice(secondAt);
+              for (const held of second && !(firstHeld && secondAt === 0) ? [undefined, before[0]] : [firstHeld]) {
+                const expected = second ? modelApply(first, second, passed, before, held) : firstAhead;
+                const edit = model.history.readEditedSequence(changes.length, modelKey, model.definition.blocks);
+                if (edit?.firstMove === undefined) continue;
+                const saved = firstSelected ? {
+                  revision: encodeWorkflowRunDefinitionRevisionV1(firstSelected.revision),
+                  passed: [...firstSelected.passed, ...firstSelected.ahead.slice(0, secondAt)],
+                  ahead: firstSelected.ahead.slice(secondAt),
+                } : undefined;
+                const slot = before[0] === undefined ? model.slots.size : model.slots.get(before[0])!;
+                const rows = modelRows(model.slots, passed, held);
+                const selected = modelSelect(model, changes.length, rows, slot, saved);
+                const context = { original, changes, passed, held, slot, expected, selected };
+                if (!same(selected.passed, passed) || !same(selected.ahead, expected)) fail('order', context);
+                const cursor = { revision: encodeWorkflowRunDefinitionRevisionV1(selected.revision), passed: selected.passed, ahead: selected.ahead };
+                for (let at = 0; at <= expected.length; at++) {
+                  const done = [...passed, ...expected.slice(0, at)];
+                  const remaining = expected.slice(at);
+                  const lastWritten = { ...cursor, passed: [...cursor.passed, ...cursor.ahead.slice(0, at)], ahead: cursor.ahead.slice(at) };
+                  for (const retry of [undefined, ...done]) {
+                    // In the window between the row and cursor writes, the
+                    // completed head remains ahead and must be replayed.
+                    for (const headFinished of remaining.length ? [false, true] : [false]) {
+                      const persistedRows = modelRows(model.slots, headFinished ? [...done, remaining[0]!] : done, retry, retry);
+                      const restored = modelSelect(model, changes.length, persistedRows, 0,
+                        JSON.parse(JSON.stringify(lastWritten)) as Cursor);
+                      if (!same(restored.ahead, remaining) || !same(restored.reopened, retry ? [retry] : [])) {
+                        fail('restart and retry', { ...context, at, retry, headFinished, restored });
+                      }
+                    }
+                  }
+                }
+                const checkpoint = {
+                  rootRecordId: 'root', frontier: { nextBlockOrdinal: slot, paused: false, ...(saved && { sequenceCursor: saved }) },
+                } as WorkflowCheckpointEnvelopeV1;
+                const counts = await readWorkflowRunRemainingPiecesV1({
+                  definition: model.definition, checkpoint, structureRevision: changes.length,
+                  readEditedSequence: model.history.readEditedSequence, insertedIds: new Set(model.slots.keys()),
+                  inputs: {}, readMember: async () => undefined,
+                  listMembers: async () => [...rows.values()].map(row => row.index),
+                  readInvocation: async id => [...rows.values()].find(row => row.index.id === id),
+                });
+                for (const [id, count] of counts) {
+                  if (count !== Number(id !== held && expected.includes(id))) fail('editor', { ...context, id, count });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const original of [['a', 'b', 'c'], ['a', 'b', 'c', 'd']]) {
+    const body = (order: Order): WorkflowDefinitionV1 => ({ ...modelDefinition(order), blocks: [{
+      kind: 'if', id: 'body', when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true },
+        right: { kind: 'literal', value: true } }, then: order.map(modelBlock), otherwise: [],
+    }] });
+    for (const wrap of [modelDefinition, body]) {
+      const inBody = wrap === body;
+      const key = inBody ? workflowSequenceKeyV1('body', 'then') : modelKey;
+      for (const [retryAt, retry] of original.entries()) {
+        for (let at = 0; at <= original.length; at++) {
+          const order = [...original.slice(0, at), 'x', ...original.slice(at)];
+          const model = modelHistory(original, [order], wrap);
+          const edited = model.history.readEditedSequence(1, key, original.map(modelBlock));
+          if (!edited || edited.firstMove !== undefined) throw new Error('Expected only an addition');
+          const completed = original.slice(0, retryAt);
+          const frame = createRecoveredWorkflowInvocationProgress({
+            prior: {
+              kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: 'body', attempt: '0',
+              invocationPath: { blockId: 'body', scope: [] }, blockKind: 'if',
+              container: { kind: 'if', selected: 'then', nextBlockOrdinal: String(retryAt) },
+            },
+            priorRecordId: 'body', attempt: '1', conversation: 'same_conversation', input: { kind: 'original' },
+          });
+          const nextSlot = inBody && frame.container?.kind === 'if' ? Number(frame.container.nextBlockOrdinal) : retryAt;
+          const rows = modelRows(model.slots, completed, retry, retry);
+          const retained = new Map([...rows].map(([slot, row]) => [slot, row.index]));
+          const boundary = readWorkflowRunLegacySequenceBoundaryV1(edited.members, retained, nextSlot);
+          const { revision } = selectWorkflowRunSequenceRevisionV1(edited, boundary, retained);
+          const remaining = edited.members.slice(boundary + 1)
+            .filter(member => member.introducedAt <= revision && retained.get(member.slot)?.lifecycle !== 'completed')
+            .map(member => member.block.id);
+          // In the legacy Run an addition before the Agent already in flight
+          // has been passed. Reopening its row leaves it first, then its suffix.
+          const expected = order.slice(order.indexOf(retry));
+          if (!same(remaining, expected)) fail('retry after insertion', { inBody, original, order, retry, nextSlot, remaining, expected });
+        }
+      }
+    }
+  }
+  expect([...failures]).toEqual([]);
+}, 20_000);

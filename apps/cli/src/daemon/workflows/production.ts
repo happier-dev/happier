@@ -1149,6 +1149,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const singleSkipped = fresh.length === 1 && fresh[0]!.lifecycle === 'skipped'
       && fresh[0]!.advanceFrontierTo !== undefined
       && prepared[0]!.row.parentRecordId === this.params.rootRecordId
+      && !this.params.checkpoint.frontier.sequenceCursor
       && this.params.checkpoint.frontier.nextBlockOrdinal === fresh[0]!.advanceFrontierTo - 1
       && !this.params.checkpoint.frontier.paused
       ? fresh[0]!.advanceFrontierTo : undefined;
@@ -1512,6 +1513,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const frontierCheckpoint = !this.checkpointUnconfirmed && advanceFrontierTo !== undefined
         && (fact.lifecycle === 'completed' || fact.lifecycle === 'skipped')
         && index.parentRecordId === this.params.rootRecordId
+        && !this.params.checkpoint.frontier.sequenceCursor
         && this.params.checkpoint.frontier.nextBlockOrdinal === advanceFrontierTo - 1 && !this.params.checkpoint.frontier.paused
         ? WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint,
           frontier: { ...this.params.checkpoint.frontier, nextBlockOrdinal: advanceFrontierTo } })
@@ -2318,12 +2320,14 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   readFrontier = () => this.params.checkpoint.frontier;
 
-  commitFrontier = async ({ nextBlockOrdinal, ordered }: Readonly<{ nextBlockOrdinal: number; ordered?: true }>): Promise<void> => {
-    const reached = (current: number) => current === nextBlockOrdinal
-      || (!ordered && current > nextBlockOrdinal);
-    if (reached(this.params.checkpoint.frontier.nextBlockOrdinal)) return;
+  commitFrontier: WorkflowCoordinatorStore['commitFrontier'] = async ({ nextBlockOrdinal, ordered, sequenceCursor }) => {
+    const reached = (frontier: WorkflowCheckpointEnvelopeV1['frontier']) =>
+      sameStrictJsonValue(frontier.sequenceCursor, sequenceCursor)
+      && (sequenceCursor !== undefined || frontier.nextBlockOrdinal === nextBlockOrdinal
+        || !ordered && frontier.nextBlockOrdinal > nextBlockOrdinal);
+    if (reached(this.params.checkpoint.frontier)) return;
     await this.serialized(async () => {
-      if (reached(this.params.checkpoint.frontier.nextBlockOrdinal)) return;
+      if (reached(this.params.checkpoint.frontier)) return;
       // A completed leaf may have advanced our parent token after Pause was
       // requested. That fresh token authorizes checkpoint progress, not Resume.
       const control = await this.readControl();
@@ -2331,6 +2335,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
         ...this.params.checkpoint,
         frontier: { ...this.params.checkpoint.frontier, nextBlockOrdinal,
+          ...(sequenceCursor && { sequenceCursor }),
           ...(control === 'pause_requested' ? { paused: true } : {}) },
       });
       const checkpointEnvelope = this.serializeCheckpoint(checkpoint);
@@ -2347,12 +2352,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (!confirmed) throw error;
         const { snapshot, checkpoint: current } = confirmed;
         await this.adoptCheckpointSnapshot(snapshot);
-        if (reached(current.frontier.nextBlockOrdinal)) return;
+        if (reached(current.frontier)) return;
         if (snapshot.run.state === 'cancelled') throw new WorkflowControlBoundary('cancelled');
         if (snapshot.run.state !== 'pause_requested') throw error;
         const pausedCheckpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
           ...current,
-          frontier: { ...current.frontier, nextBlockOrdinal, paused: true },
+          frontier: { ...current.frontier, nextBlockOrdinal, paused: true, ...(sequenceCursor && { sequenceCursor }) },
         });
         const run = WorkflowRunSummaryV1Reader.parse(await this.params.storage.execute({
           operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
@@ -2712,7 +2717,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   resolveAdmittedStep = (accepted: Parameters<typeof readAcceptedWorkflowStep>[0]['accepted'], creationKey: string, actionId?: string) =>
     readAcceptedWorkflowStep({ runId: this.params.runId, creationKey, actionId, accepted,
-      revisions: this.definitionRevisions, readRecordedStep: this.readCommittedBindingRow,
+      revisions: this.definitionRevisions, rootSequenceCursor: this.params.checkpoint.frontier.sequenceCursor,
+      readRecordedStep: this.readCommittedBindingRow,
       readInvocation: this.readInvocationBindingRow });
 
   acceptDefinitionRevision = async (

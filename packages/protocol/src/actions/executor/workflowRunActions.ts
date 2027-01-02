@@ -75,7 +75,7 @@ import { WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } fro
 import { listWorkflowAcceptedLeafSelectionsV1, prepareWorkflowAcceptedStepSelectionV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
-import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
+import { walkWorkflowBlocks, workflowSequenceKeyV1 } from '../../workflows/workflowDefinitionEditV1.js';
 import { readInputPath } from '../../inputs/inputPredicates.js';
 import { SessionInputHandoffSendResultV1Schema } from '../../sessions/messages/sessionInputHandoffV1.js';
 import { isMorningDigestWorkflowV1 } from '../../workflows/builtins/morningDigest.js';
@@ -1996,11 +1996,26 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         enc: opened.enc,
         ...(args.context.signal ? { signal: args.context.signal } : {}),
       });
+      let { definition, materializedLeaves } = opened.accepted;
+      const frontier = checkpoint?.frontier;
+      const cursor = frontier?.sequenceCursor;
+      const nextBlockId = cursor?.ahead[0];
+      if (!frontier?.paused && cursor && nextBlockId && !definition.blocks.some(block => block.id === nextBlockId)) {
+        const revision = Number(cursor.revision);
+        const history = await readDefinitionHistory(opened, revision, args.context.signal);
+        const inserted = history.readEditedSequence(revision, workflowSequenceKeyV1('$root', 'body'), definition.blocks)
+          ?.members.find(member => member.block.id === nextBlockId)?.block;
+        const { insertedLeaf } = history.readChanges(revision, '$root', nextBlockId);
+        if (inserted && insertedLeaf) {
+          definition = { ...definition, blocks: [...definition.blocks, inserted] };
+          materializedLeaves = [...materializedLeaves, insertedLeaf];
+        }
+      }
       if (deps.doesImmediateEligibleStepTargetSession({
-        definition: opened.accepted.definition,
+        definition,
         checkpoint,
         executionTarget: opened.accepted.executionTarget,
-        materializedLeaves: opened.accepted.materializedLeaves,
+        materializedLeaves,
         inputs: opened.accepted.inputs,
         ...(opened.accepted.origin?.originSessionId ? { originSessionId: opened.accepted.origin.originSessionId } : {}),
         sessionId,
@@ -2761,9 +2776,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         checkpointEnvelope: source.snapshot.checkpointEnvelope, enc: source.enc });
       const revision = Number(sourceCheckpoint?.definitionRevision ?? 0);
       const history = revision === 0 ? undefined : await readDefinitionHistory(source, revision, args.context.signal);
-      // Seed cuts compare retained ordinals in birth order. Inserted slots no longer
-      // sort in execution order, so opening the cut could silently drop earlier work.
-      if (history?.readStructures(revision).some(sequence => sequence.inserted?.length)) {
+      // Seed cuts compare retained ordinals in birth order. Inserted or moved
+      // slots can cross the cut, omitting pending work or repeating completed work.
+      if (history && (history.readStructures(revision).some(sequence => sequence.inserted?.length)
+        || history.hasReorderedStructure(revision, source.accepted.authoredDefinition))) {
         throw workflowError('workflow_seed_cut_invalid');
       }
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
@@ -4662,8 +4678,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   ): Promise<WorkflowRetainedSessionRecoverySelection | undefined> => {
     const revision = Number(readWorkflowInvocationDefinitionPinV1(prior.progress, prior.index.lifecycle) ?? 0);
     const revisions = await readDefinitionHistory(opened, revision, signal);
+    const checkpoint = openSnapshotCheckpoint({ ...opened, runId: prior.index.runId, checkpointEnvelope: opened.snapshot.checkpointEnvelope, signal });
     const resolved = await resolveWorkflowRunAdmittedLeafV1({
       ...opened.accepted, definition: opened.accepted.authoredDefinition, invocation: prior, revisions, keyOfInvocation: row => row.index.id,
+      rootSequenceCursor: checkpoint?.frontier.sequenceCursor,
       readInvocation: id => readPriorProgress(prior.index.runId, id, opened, signal),
     });
     if (resolved?.leaf.kind !== 'step' || !resolved.materializedLeaf) return;
@@ -5681,9 +5699,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
   const reviewStructure = async (opened: OpenedRun, row: OpenedRow, signal?: AbortSignal) => {
     const revision = Number(readWorkflowInvocationDefinitionPinV1(row.progress, row.index.lifecycle) ?? 0);
-    const history = revision ? await readDefinitionHistory(opened, revision, signal) : undefined;
+    const checkpoint = openSnapshotCheckpoint({ ...opened, runId: row.index.runId, checkpointEnvelope: opened.snapshot.checkpointEnvelope, signal });
+    const through = Math.max(revision, Number(checkpoint?.definitionRevision ?? 0));
+    const history = through ? await readDefinitionHistory(opened, through, signal) : undefined;
     const structure = await resolveWorkflowInvocationStructureV1({ definition: opened.accepted.definition,
-      readSequence: history?.readSequenceOrder, structureRevision: revision,
+      revisions: history, structureRevision: revision, rootSequenceCursor: checkpoint?.frontier.sequenceCursor,
       frozenChildren: opened.accepted.frozenChildren, invocation: row,
       keyOfInvocation: invocation => invocation.index.id,
       readInvocation: id => readPriorProgress(row.index.runId, id, opened, signal) });
@@ -6990,12 +7010,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (historyOnly) {
           editRead = { editor: { kind: 'unavailable', reason: 'run_access_denied' } };
         } else if (history) {
-          const definitionRevisionHistory = history.projectHistory(revision);
+          const definitionRevisionHistory = history.projectHistory(revision, accepted.authoredDefinition);
           const editor = await readRunEditor(opened, callerAccess, args, checkpoint, revision, history, definitionRevisionHistory);
           editRead = { editor, definitionRevisionHistory };
         }
       }
-      const revisedDefinition = history?.readStructures(revision).some(sequence => sequence.inserted?.length)
+      const revisedDefinition = history && (history.readStructures(revision).some(sequence => sequence.inserted?.length)
+        || history.hasReorderedStructure(revision, accepted.authoredDefinition))
         ? history.projectDefinition(revision, accepted.definition) : undefined;
       const insertedStepLeaves = revisedDefinition && history
         ? [...history.readInsertedLeaves(revision)].filter(leaf => leaf.kind === 'step').map(projectInsertedStepLeaf)
@@ -7298,7 +7319,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             const checkpoint = openSnapshotCheckpoint({ runId: input.runId, accountId: opened.accountId, enc: opened.enc,
               checkpointEnvelope: opened.snapshot.checkpointEnvelope });
             const revision = Number(checkpoint?.definitionRevision ?? 0);
-            definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision);
+            definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision, opened.accepted.authoredDefinition);
           }
         }
         const result = readWorkflowHomeAction[args.actionId].parse({

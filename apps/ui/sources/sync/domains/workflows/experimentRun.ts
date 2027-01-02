@@ -307,18 +307,28 @@ function orderedReports(rows: CurrentInvocation[]) {
 
 function hasCompleteUsage(frame: CurrentInvocation | undefined, rows: readonly CurrentInvocation[]): boolean {
     if (!frame) return false;
-    const childCounts = new Map<string, number>();
-    for (const { index } of rows) {
-        const parent = index.parentRecordId;
-        if (parent) childCounts.set(parent, (childCounts.get(parent) ?? 0) + 1);
+    const childrenByParent = new Map<string, CurrentInvocation[]>();
+    for (const row of rows) {
+        const parent = row.index.parentRecordId;
+        if (!parent) continue;
+        const siblings = childrenByParent.get(parent);
+        if (siblings) siblings.push(row);
+        else childrenByParent.set(parent, [row]);
     }
     return [frame, ...rows].every(({ index, progress }) => {
         const { container } = progress;
         if (!container) return progress.blockKind === 'step';
         if (!isTerminalWorkflowInvocationLifecycleV1(index.lifecycle)) return false;
+        const children = childrenByParent.get(index.id) ?? [];
+        if (container.kind === 'body' && container.sequenceCursor) {
+            const passed = new Set(container.sequenceCursor.passed);
+            const present = new Set(children.map(row => row.progress.invocationPath.blockId));
+            return container.sequenceCursor.passed.every(id => present.has(id))
+                && children.every(row => passed.has(row.progress.invocationPath.blockId) || row.index.lifecycle === 'skipped');
+        }
         const expected = container.kind === 'body' ? container.nextBlockOrdinal
             : container.kind === 'loop' ? container.nextMemberIndex : undefined;
-        return expected === String(childCounts.get(index.id) ?? 0);
+        return expected === String(children.length);
     });
 }
 

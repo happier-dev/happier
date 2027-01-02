@@ -264,7 +264,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       envelope: parseWorkflowStoredContentEnvelopeV1(body.checkpointEnvelope) });
     return opened.kind === 'available' ? opened.content : undefined;
   };
-  let acceptedSnapshot: Promise<{ snapshot: WorkflowAcceptedSnapshotV1; latestDefinitionRevision: number } | undefined> | undefined;
+  let acceptedSnapshot: Promise<{ snapshot: WorkflowAcceptedSnapshotV1; checkpoint: ReturnType<typeof openCheckpoint> } | undefined> | undefined;
   const readAcceptedRun = async () => {
     acceptedSnapshot ??= (async () => {
       const body = await readRunBody();
@@ -277,7 +277,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...openMode(params.encryption),
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: params.run.id }, envelope });
       return opened.kind === 'available'
-        ? { snapshot: opened.content, latestDefinitionRevision: Number(openCheckpoint(body)?.definitionRevision ?? 0) } : undefined;
+        ? { snapshot: opened.content, checkpoint: openCheckpoint(body) } : undefined;
     })();
     return await acceptedSnapshot;
   };
@@ -382,8 +382,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   });
   const resolveFrozenLeaf = async (invocation: OpenedInvocationRow) => {
     const accepted = await readAcceptedRun();
-    if (!accepted || !await revisions.loadThrough(accepted.latestDefinitionRevision)) return;
+    if (!accepted || !await revisions.loadThrough(Number(accepted.checkpoint?.definitionRevision ?? 0))) return;
     return await resolveWorkflowRunAdmittedLeafV1({ ...accepted.snapshot, invocation, readInvocation, revisions,
+      rootSequenceCursor: accepted.checkpoint?.frontier.sequenceCursor,
       ...(params.requireActiveCustody ? { isAncestryCurrent: (row: WorkflowInvocationBindingRowV1) =>
         row.index.lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) } : {}),
       keyOfInvocation: row => row.index.id });

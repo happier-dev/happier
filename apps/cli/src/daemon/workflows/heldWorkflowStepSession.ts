@@ -63,6 +63,7 @@ export async function readAcceptedWorkflowStep(input: Readonly<{
   actionId?: string;
   accepted: Pick<WorkflowRunAcceptedContentV1, 'definition' | 'inputs' | 'frozenChildren' | 'materializedLeaves'>;
   revisions: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['revisions'];
+  rootSequenceCursor?: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['rootSequenceCursor'];
   readRecordedStep: (recordId: string) => WorkflowInvocationBindingRowV1 | undefined;
   readInvocation: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['readInvocation'];
 }>) {
@@ -71,7 +72,8 @@ export async function readAcceptedWorkflowStep(input: Readonly<{
   const invocation = input.readRecordedStep(input.creationKey.slice(prefix.length));
   if (!invocation || (invocation.progress.blockKind !== 'step' && invocation.progress.blockKind !== 'action')) return undefined;
   const admitted = await resolveWorkflowRunAdmittedLeafV1({ ...input.accepted, invocation,
-    readInvocation: input.readInvocation, revisions: input.revisions, keyOfInvocation: row => row.index.id });
+    readInvocation: input.readInvocation, revisions: input.revisions, rootSequenceCursor: input.rootSequenceCursor,
+    keyOfInvocation: row => row.index.id });
   if (!admitted?.materializedLeaf || admitted.definitionRevision === undefined) return undefined;
   const { leaf } = admitted;
   const actionId = input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1;

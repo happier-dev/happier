@@ -28,7 +28,7 @@ import {
 import { workflowActionOnStop } from './workflowActionOnStop';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
 import {
-  projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, selectWorkflowRunSequenceRevisionV1, type WorkflowRunEditedLeafV1, type WorkflowRunStepSettingsV1, type WorkflowRunEditedSequenceV1,
+  projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, initializeWorkflowRunSequenceCursorV1, readWorkflowRunLegacySequenceBoundaryV1, selectWorkflowRunSequenceCursorV1, selectWorkflowRunSequenceRevisionV1, type WorkflowRunEditedLeafV1, type WorkflowRunStepSettingsV1, type WorkflowRunEditedSequenceV1,
 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/actions/specs/browser';
@@ -76,7 +76,7 @@ import {
 import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { readSessionWorkSuggestionRecipeV1, workSuggestionSourceReadV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
-import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowRunSequenceCursorV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -178,7 +178,7 @@ import {
   type WorkflowJsonValue,
   type WorkflowValueResolutionRuntime,
 } from './input';
-import { readWorkflowSequenceMemberV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readWorkflowMemberPositionV1, readWorkflowMemberSlotV1, readWorkflowSequenceMemberV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { findWorkflowStepById } from './workflowDefinitionTraversal';
 import { projectWorkflowPaidWorkResult, WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 import { WorkflowPaidWorkSourceOutputV1Schema, type WorkflowPaidWorkSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -377,7 +377,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     replacesExecution?: WorkflowProgressEnvelopeV1['execution'];
   }>) => Promise<void>;
   readFrontier: () => WorkflowCheckpointEnvelopeV1['frontier'] | Promise<WorkflowCheckpointEnvelopeV1['frontier']>;
-  commitFrontier: (params: Readonly<{ nextBlockOrdinal: number; ordered?: true }>) => Promise<void>;
+  commitFrontier: (params: Readonly<{ nextBlockOrdinal: number; ordered?: true; sequenceCursor?: WorkflowRunSequenceCursorV1 }>) => Promise<void>;
   readControl: (runId: string) => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
   /** Returns false when this store created the Run fresh and has observed zero failed invocations. */
   hasRecordedFailure?: () => boolean | undefined | Promise<boolean | undefined>;
@@ -866,8 +866,11 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
   originSessionId?: string;
   sessionId: string;
 }>): boolean {
-  if (input.checkpoint?.frontier.paused) return false;
-  const block = input.definition.blocks[input.checkpoint?.frontier.nextBlockOrdinal ?? 0];
+  const frontier = input.checkpoint?.frontier;
+  if (frontier?.paused) return false;
+  const cursor = frontier?.sequenceCursor;
+  const block = cursor ? input.definition.blocks.find(candidate => candidate.id === cursor.ahead[0])
+    : input.definition.blocks[frontier?.nextBlockOrdinal ?? 0];
   if (!block || block.kind !== 'step' || block.onlyWhen || block.runWhen === 'failure') return false;
   const leaf = prepareEffectiveLeaf({ ...input, authoredDefinition: input.definition }, block)?.select();
   if (!leaf || leaf.executionTarget.kind !== 'session') return false;
@@ -2003,6 +2006,11 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           : undefined;
         const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined && observationProducer === undefined;
         const observationProducerIndex = findWorkflowRootReferenceCompletionIndex(definition.blocks, observationFingerprintRef);
+        const observationProducerId = definition.blocks[observationProducerIndex]?.id;
+        const cursor = frontier.sequenceCursor;
+        const producerPosition = observationProducerId === undefined ? -1 : cursor
+          ? cursor.passed.indexOf(observationProducerId) : observationProducerIndex;
+        const producerAlreadyPassed = producerPosition >= 0 && (cursor !== undefined || producerPosition < frontier.nextBlockOrdinal);
         const evaluateObservationFingerprint = async (): Promise<void> => {
           const reference = observationFingerprintRef;
           if (reference === undefined || resolvedObservationFingerprint !== undefined) return;
@@ -2010,11 +2018,13 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           // failures through the producer, since later work may already have run.
           if (observationProducerIndex >= 0) {
             if (root.collectedFailures) return;
-            if (observationProducerIndex < frontier.nextBlockOrdinal) {
+            if (producerAlreadyPassed) {
               const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, frozenChildren);
+              const throughProducer = cursor && new Set(cursor.passed.slice(0, producerPosition + 1));
               if (await hasCurrentWorkflowFailure(runId, deps.store, path => {
                 const rootOrdinal = locate(path)?.order[0];
-                return rootOrdinal !== undefined && rootOrdinal <= observationProducerIndex;
+                if (rootOrdinal === undefined) return false;
+                return throughProducer ? throughProducer.has(definition.blocks[rootOrdinal]?.id ?? '') : rootOrdinal <= producerPosition;
               })) return;
             }
           }
@@ -2044,16 +2054,16 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
         };
         await executeWorkflowBody(root, runContext, async () => {
-          if (observationEvaluatesBeforeBody
-            || (observationProducerIndex !== -1 && observationProducerIndex < frontier.nextBlockOrdinal)) {
+          if (observationEvaluatesBeforeBody || producerAlreadyPassed) {
             await evaluateObservationFingerprint();
           }
           await executeOrderedWorkflowSequence({
-            blocks: definition.blocks, start: frontier.nextBlockOrdinal, scope: [], frame: root, context: runContext,
+            blocks: definition.blocks, start: cursor ? 0 : frontier.nextBlockOrdinal, scope: [], frame: root, context: runContext,
             key: workflowSequenceKeyV1('$root', 'body'),
-            advance: async (nextBlockOrdinal, _last, block, ordered) => {
-              await runContext.deps.store.commitFrontier({ nextBlockOrdinal, ordered });
-              if (block.id === definition.blocks[observationProducerIndex]?.id) await evaluateObservationFingerprint();
+            cursor,
+            advance: async (nextBlockOrdinal, _last, block, ordered, sequenceCursor) => {
+              await runContext.deps.store.commitFrontier({ nextBlockOrdinal, ordered, sequenceCursor });
+              if (block && block.id === observationProducerId) await evaluateObservationFingerprint();
             },
           });
           assertWorkflowAbortSignal(runContext);
@@ -2063,7 +2073,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
         if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
-        const deferFilmSettlement = frontier.nextBlockOrdinal === 0 && observesRunFromStart !== false
+        const deferFilmSettlement = (cursor ? cursor.passed.length === 0 : frontier.nextBlockOrdinal === 0) && observesRunFromStart !== false
           && !seed && !definition.finalOutput && canDeferTestFilmSettlement(browserRun, deps);
         const browserFailure = deferFilmSettlement ? undefined : await settlePreparedBrowsers(browserRun);
         const failure = settlePurposeFailure ? await settlePurposeFailure({ browserFailure }) : browserFailure;
@@ -2914,16 +2924,22 @@ async function executeBodyFrame(params: Readonly<{
   await params.onFrameStarted?.(key);
   let finalContainer: WorkflowContainerProgressV1 | undefined;
   try {
-    const nextBlockOrdinal = existing?.container?.kind === 'body' ? Number(existing.container.nextBlockOrdinal) : 0;
+    const body = existing?.container?.kind === 'body' ? existing.container : undefined;
+    const nextBlockOrdinal = body && !body.sequenceCursor ? Number(body.nextBlockOrdinal) : 0;
     await executeOrderedWorkflowSequence({
       blocks: params.blocks, start: nextBlockOrdinal, scope: params.scope, frame: params.frame, context: params.context, parentKey: key,
       key: params.source.kind === 'branch' ? workflowSequenceKeyV1(params.owner.id, 'branch', params.source.branchId)
         : workflowSequenceKeyV1(params.owner.id, 'body'),
       trailing: params.frame.blocks.slice(params.blocks.length),
-      advance: async (next, last) => {
-        const container: WorkflowContainerProgressV1 = { kind: 'body', nextBlockOrdinal: String(next) };
+      cursor: body?.sequenceCursor,
+      advance: async (next, last, _block, _ordered, sequenceCursor) => {
+        const container: WorkflowContainerProgressV1 = { kind: 'body', nextBlockOrdinal: String(next),
+          ...(sequenceCursor && { sequenceCursor }) };
         if (!params.afterBlocks && last) finalContainer = container;
-        else await params.context.deps.store.commitFact({ key, lifecycle: 'running', container });
+        else {
+          await params.context.deps.store.commitFact({ key, lifecycle: 'running', container });
+          finalContainer = undefined;
+        }
       },
     });
     await params.afterBlocks?.(key);
@@ -3213,14 +3229,16 @@ async function executeWorkflowHandlerBlocks(
 
 async function executeWorkflowBody(frame: Frame, context: ExecutionContext, body: () => Promise<void>) {
   const { definition } = context;
-  const alwaysStart = workflowRootHandlerStartV1(definition, 'alwaysAtEnd');
+  const failureStart = () => readWorkflowMemberPositionV1(frame, workflowRootHandlerStartV1(definition, 'onRunFailure'));
+  const alwaysStart = () => definition.alwaysAtEnd?.length
+    ? readWorkflowMemberPositionV1(frame, workflowRootHandlerStartV1(definition, 'alwaysAtEnd')) : frame.blocks.length;
   await executeWorkflowHandlers({
     body, context,
     ...(definition.purpose ? { onAlwaysFailure: () => { frame.collectedFailures = true; } } : {}),
     ...(definition.onRunFailure?.length ? { onFailure: () =>
-      executeWorkflowHandlerBlocks(frame.blocks, workflowRootHandlerStartV1(definition, 'onRunFailure'), alwaysStart, frame, context, frame.structuralKey) } : {}),
+      executeWorkflowHandlerBlocks(frame.blocks, failureStart(), alwaysStart(), frame, context, frame.structuralKey) } : {}),
     ...(definition.alwaysAtEnd?.length ? { always: (handlerContext) =>
-      executeWorkflowHandlerBlocks(frame.blocks, alwaysStart, frame.blocks.length, frame, handlerContext, frame.structuralKey) } : {}),
+      executeWorkflowHandlerBlocks(frame.blocks, alwaysStart(), frame.blocks.length, frame, handlerContext, frame.structuralKey) } : {}),
   });
 }
 
@@ -3306,11 +3324,24 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
     }
   };
 
+  const withCursor = (frame: Frame, context: ExecutionContext, key: string, cursor: WorkflowRunSequenceCursorV1 | undefined,
+    bodyLength = frame.blocks.length): Frame => {
+    if (!cursor) return frame;
+    const edited = context.deps.store.readEditedSequence?.(key, frame.blocks.slice(0, bodyLength), 0);
+    if (!edited) throw new Error('workflow_storage_response_invalid');
+    const byId = new Map(edited.members.map(member => [member.block.id, member]));
+    const ordered = [...cursor.passed, ...cursor.ahead].map(id => byId.get(id)!);
+    const trailing = frame.blocks.slice(bodyLength);
+    return { ...frame, blocks: [...ordered.map(member => member.block), ...trailing],
+      memberSlots: [...ordered.map(member => member.slot), ...trailing.map((_, index) => bodyLength + index)] };
+  };
+
   const visit = async (blocks: readonly WorkflowBlock[], start: number, end: number, frame: Frame, context: ExecutionContext) => {
     for (let index = start; index < end; index++) {
       const block = blocks[index]!;
+      const slot = readWorkflowMemberSlotV1(frame, index);
       const row = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id,
-        scope: frame.scope, parentKey: frame.structuralKey, memberOrdinal: String(index) });
+        scope: frame.scope, parentKey: frame.structuralKey, memberOrdinal: String(slot) });
       if (!row || row.lifecycle === 'skipped' || row.lifecycle === 'completed') continue;
       if (row.lifecycle === 'failed') originalFailure ??= row.reason ?? 'failed';
       if (row.lifecycle === 'cancel_requested' && row.execution?.kind === 'action'
@@ -3322,14 +3353,16 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
         }
       }
 
-      const nested = { ...childFrame(frame, index), structuralKey: row.key };
+      const nested = { ...childFrame(frame, slot), structuralKey: row.key };
       if (block.kind === 'group') {
         nested.blocks = workflowGroupInvocationBlocksV1(block);
         await visit(nested.blocks, 0, block.body.length, nested, context);
         await runCleanup(() => executeWorkflowHandlerBlocks(nested.blocks, block.body.length, nested.blocks.length, nested, context, row.key));
       } else if (block.kind === 'if' && row.container?.kind === 'if') {
-        nested.blocks = row.container.selected === 'then' ? block.then : block.otherwise;
-        await visit(nested.blocks, 0, nested.blocks.length, nested, context);
+        const { selected, sequenceCursor } = row.container;
+        nested.blocks = block[selected];
+        const selectedFrame = withCursor(nested, context, workflowSequenceKeyV1(block.id, selected), sequenceCursor);
+        await visit(selectedFrame.blocks, 0, selectedFrame.blocks.length, selectedFrame, context);
       } else if (block.kind === 'parallel' || block.kind === 'loop') {
         const members = await context.deps.store.listCurrentMembers(row.key);
         const loop = row.container?.kind === 'loop' ? row.container : undefined;
@@ -3340,14 +3373,21 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
           const body = await context.deps.store.readByLogicalInvocation(member.id);
           if (!body?.frame || body.container?.kind !== 'body') continue;
           const ordinal = Number(member.memberOrdinal);
-          const bodyFrame = childFrame(frame, index);
+          const bodyFrame = childFrame(frame, slot);
           bodyFrame.scope = body.path.scope;
           bodyFrame.structuralKey = body.key;
           if (workflowBodyOwnsConversation(block)) bodyFrame.conversationOwnerKey = body.recordId;
+          let sequenceKey: string;
+          let bodyLength: number;
           if (block.kind === 'parallel') {
-            bodyFrame.blocks = blocksOf(block.branches[ordinal]!);
+            const branch = block.branches[ordinal]!;
+            bodyFrame.blocks = blocksOf(branch);
+            sequenceKey = workflowSequenceKeyV1(block.id, 'branch', branch.id);
+            bodyLength = bodyFrame.blocks.length;
           } else {
             const repetition = block.repetition;
+            sequenceKey = workflowSequenceKeyV1(block.id, 'body');
+            bodyLength = block.body.length;
             const count = loop?.mode === 'items' ? Number(loop.itemCount) : loop?.mode === 'count' ? Number(loop.count)
               : Number(repetition.kind === 'evaluate' ? repetition.maxIterations : 0);
             bodyFrame.iteration = { index: ordinal, position: ordinal + 1, count, stopReason: null };
@@ -3357,7 +3397,8 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
               : { blockId: block.id, kind: repetition.kind, ownerKey: row.key, index: ordinal };
             bodyFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
           }
-          await visit(bodyFrame.blocks, 0, bodyFrame.blocks.length, bodyFrame, context);
+          const selectedFrame = withCursor(bodyFrame, context, sequenceKey, body.container.sequenceCursor, bodyLength);
+          await visit(selectedFrame.blocks, 0, selectedFrame.blocks.length, selectedFrame, context);
         }
       } else if (block.kind === 'workflow' && row.container?.kind === 'body') {
         const childRef = context.materializedLeaves.find(leaf => leaf.kind === 'workflow'
@@ -3379,16 +3420,19 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
       }
       if ('onFailure' in block && block.onFailure?.steps?.length) {
         const handlers = block.onFailure.steps;
-        await visit(handlers, 0, handlers.length, { ...stepFailureHandlerFrame(frame, index, row, handlers), readsPriorOutcomes: true }, context);
+        await visit(handlers, 0, handlers.length, { ...stepFailureHandlerFrame(frame, slot, row, handlers), readsPriorOutcomes: true }, context);
       }
     }
   };
 
   async function visitWorkflow(frame: Frame, context: ExecutionContext) {
     const { definition } = context;
-    const failureEnd = definition.blocks.length + (definition.onRunFailure?.length ?? 0);
-    await visit(frame.blocks, 0, failureEnd, frame, context);
-    await runCleanup(() => executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, context, frame.structuralKey));
+    const cursor = context.sourceKey === '$root' ? (await context.deps.store.readFrontier()).sequenceCursor : undefined;
+    const selectedFrame = withCursor(frame, context, workflowSequenceKeyV1('$root', 'body'), cursor, definition.blocks.length);
+    const failureEnd = selectedFrame.blocks.length - (definition.alwaysAtEnd?.length ?? 0);
+    await visit(selectedFrame.blocks, 0, failureEnd, selectedFrame, context);
+    await runCleanup(() => executeWorkflowHandlerBlocks(selectedFrame.blocks, failureEnd, selectedFrame.blocks.length,
+      selectedFrame, context, selectedFrame.structuralKey));
   }
 
   await visitWorkflow(frame, createCancelCleanupContext(context));
@@ -3519,7 +3563,7 @@ function isWorkflowTestExcluded(blockId: string, scope: WorkflowInvocationPath['
   return selectedScopes ? !selectedScopes.some(selected => sameStrictJsonValue(selected, scope)) : false;
 }
 
-/** The retained members, together with the live position, determine which insertion gaps are still ahead. */
+/** The frame advances its saved order after each member returns. */
 async function executeOrderedWorkflowSequence(params: Readonly<{
   blocks: readonly WorkflowBlock[];
   start: number;
@@ -3529,11 +3573,13 @@ async function executeOrderedWorkflowSequence(params: Readonly<{
   context: ExecutionContext;
   parentKey?: string;
   trailing?: readonly WorkflowBlock[];
-  advance: (next: number, last: boolean, block: WorkflowBlock, ordered?: true) => Promise<void>;
+  cursor?: WorkflowRunSequenceCursorV1;
+  advance: (next: number, last: boolean, block?: WorkflowBlock, ordered?: true, cursor?: WorkflowRunSequenceCursorV1) => Promise<void>;
 }>) {
   const { blocks, scope, frame, context, parentKey } = params;
   let next = params.start;
-  let passedSlot: number | undefined;
+  let legacyPassedSlot: number | undefined;
+  let cursor = params.cursor;
   const readEdited = () => context.sourceKey === '$root' && !context.seed
     ? context.deps.store.readEditedSequence?.(params.key, blocks, 0) : undefined;
   for (;;) {
@@ -3548,60 +3594,110 @@ async function executeOrderedWorkflowSequence(params: Readonly<{
         if (error instanceof WorkflowStepRevisionChanged && hasNewOrder()) continue;
         throw error;
       }
-      passedSlot = next;
+      legacyPassedSlot = next;
       next++;
       await params.advance(next, next === blocks.length, block);
       continue;
     }
     const { members, edits } = edited;
     const owner = parentKey ?? workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 });
-    const retained = new Map((await context.deps.store.listCurrentMembers(owner)).map(row => [Number(row.memberOrdinal), row]));
-    let passed = passedSlot === undefined ? -1 : members.findIndex(member => member.slot === passedSlot);
-    if (passedSlot === undefined) {
-      for (const [position, member] of members.entries()) {
-        const row = retained.get(member.slot);
-        if (!row) continue;
-        const settled = isTerminalWorkflowInvocationLifecycleV1(row.lifecycle);
-        if (settled && member.slot !== params.start) passed = position;
-        else passed = position - 1;
+    const retained = new Map((await context.deps.store.listCurrentMembers(owner))
+      .map(row => [Number(row.memberOrdinal), row]));
+    let usable: number;
+    let visible;
+    let index: number;
+    let reopened = false;
+    if (edited.firstMove !== undefined) {
+      const byId = new Map(members.map(member => [member.block.id, member]));
+      const held = new Set<number>();
+      if (!cursor || Number(cursor.revision) !== edited.revision) {
+        for (const [slot, row] of retained) {
+          if (isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) continue;
+          const member = members.find(candidate => candidate.slot === slot);
+          if (!member) continue;
+          const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: member.block.id,
+            scope, parentKey, memberOrdinal: String(slot) });
+          if (current && (current.attempt > 0 || !isWorkflowBlockUnstarted(current)
+            || readPinnedWorkflowStepRevision(current) !== undefined)) held.add(slot);
+        }
       }
+      const selected = selectWorkflowRunSequenceCursorV1(edited, {
+        cursor: cursor ?? initializeWorkflowRunSequenceCursorV1(edited, retained, held, next, legacyPassedSlot), retained, held,
+      });
+      const updated = { revision: encodeWorkflowRunDefinitionRevisionV1(selected.revision),
+        passed: selected.passed, ahead: selected.ahead };
+      if (!sameStrictJsonValue(cursor, updated)) {
+        const omissionContext = { ...context, structuralSequence: {
+          revision: updated.revision, expectedDefinitionRevision: encodeWorkflowRunDefinitionRevisionV1(edited.revision),
+        } };
+        for (const edit of edits) {
+          if (edit.revision <= Number(cursor?.revision ?? 0) || edit.revision > selected.revision) continue;
+          for (const omitted of edit.sequence.omitted) {
+            const index = retained.get(omitted.slot);
+            if (!index || isTerminalWorkflowInvocationLifecycleV1(index.lifecycle)) continue;
+            const block = byId.get(omitted.blockId)!.block;
+            const memberOrdinal = String(omitted.slot);
+            const row = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, parentKey, memberOrdinal });
+            if (row) await skipOmittedWorkflowMember(block, scope, omissionContext, parentKey, memberOrdinal, row, { omitted: true });
+          }
+        }
+        await params.advance(next, false, undefined, true, updated);
+        cursor = updated;
+      }
+      usable = selected.revision;
+      const retry = selected.reopened[0];
+      reopened = retry !== undefined;
+      index = retry === undefined ? selected.passed.length : selected.passed.indexOf(retry);
+      visible = [...selected.passed, ...selected.ahead].map(id => byId.get(id)!);
+    } else {
+      const passed = readWorkflowRunLegacySequenceBoundaryV1(members, retained, next, legacyPassedSlot);
+      usable = selectWorkflowRunSequenceRevisionV1(edited, passed, retained).revision;
+      visible = members.filter((member, position) => retained.has(member.slot)
+        || position > passed && member.introducedAt <= usable);
+      const positions = new Map(members.map((member, position) => [member.slot, position]));
+      index = visible.findIndex(member => positions.get(member.slot)! > passed);
     }
-    const { revision: usable } = selectWorkflowRunSequenceRevisionV1(edited, passed, retained);
-    const visible = members.filter((member, position) => retained.has(member.slot)
-      ? position <= passed || !isTerminalWorkflowInvocationLifecycleV1(retained.get(member.slot)!.lifecycle) || member.slot === next
-      : position > passed && member.introducedAt <= usable);
-    const positions = new Map(members.map((member, position) => [member.slot, position]));
-    const index = visible.findIndex(member => positions.get(member.slot)! > passed);
-    if (index < 0) return;
-    const selected = visible[index]!;
     const slots = visible.map(member => member.slot);
     const sequence = visible.map(member => member.block);
+    const oldExtras = params.trailing ?? (parentKey === undefined
+      ? workflowDefinitionInvocationBlocksV1(context.definition).slice(blocks.length) : []);
+    const frameBlocks = [...sequence, ...oldExtras];
+    frame.blocks = frameBlocks;
+    frame.memberSlots = [...slots, ...oldExtras.map((_, position) => blocks.length + position)];
+    const selected = visible[index];
+    if (!selected) return;
     if (selected.block.kind === 'step' || selected.block.kind === 'wait') {
       const row = retained.has(selected.slot) ? await context.deps.store.readCurrent({ runId: context.runId,
         blockId: selected.block.id, scope, parentKey, memberOrdinal: String(selected.slot) }) : undefined;
       const revision = Number(readPinnedWorkflowStepRevision(row) ?? usable);
       const append = edits.filter(edit => edit.revision <= revision).flatMap(({ sequence }) =>
         sequence.appendedInputs?.find(change => change.blockId === selected.block.id)?.inputs ?? []);
-      if (append.length) sequence[index] = { ...selected.block, input: [...selected.block.input ?? [], ...append] };
+      if (append.length) {
+        const block = { ...selected.block, input: [...selected.block.input ?? [], ...append] };
+        sequence[index] = block;
+        frameBlocks[index] = block;
+      }
     }
-    const oldExtras = params.trailing ?? (parentKey === undefined
-      ? workflowDefinitionInvocationBlocksV1(context.definition).slice(blocks.length) : []);
-    frame.blocks = [...sequence, ...oldExtras];
-    frame.memberSlots = [...slots, ...oldExtras.map((_, position) => blocks.length + position)];
     try {
       await executeSequenceBlock(sequence, index, scope, frame, {
         ...context, structuralSequence: {
           revision: encodeWorkflowRunDefinitionRevisionV1(usable),
           expectedDefinitionRevision: encodeWorkflowRunDefinitionRevisionV1(edited.revision),
         },
-      }, parentKey, undefined, undefined, hasNewOrder);
+      }, parentKey, undefined, undefined, hasNewOrder, cursor && (reopened ? 'reopened' : 'cursor'));
     } catch (error) {
       if (error instanceof WorkflowStepRevisionChanged) continue;
       throw error;
     }
-    passedSlot = selected.slot;
-    next = slots[index + 1] ?? Math.max(blocks.length, ...members.map(member => member.slot + 1));
-    await params.advance(next, index === sequence.length - 1, selected.block, true);
+    if (reopened) continue;
+    if (cursor) {
+      cursor = { ...cursor, passed: [...cursor.passed, selected.block.id], ahead: cursor.ahead.slice(1) };
+      next = selected.slot + 1;
+    } else {
+      legacyPassedSlot = selected.slot;
+      next = slots[index + 1] ?? Math.max(blocks.length, ...members.map(member => member.slot + 1));
+    }
+    await params.advance(next, index === sequence.length - 1, selected.block, true, cursor);
   }
 }
 
@@ -3616,10 +3712,11 @@ async function executeSequenceBlock(
   readSupplementalInputValues?: () => Promise<readonly WorkflowJsonValue[]>,
   excludedTest?: boolean,
   hasNewOrder?: () => boolean,
+  order?: 'cursor' | 'reopened',
 ): Promise<void> {
   if (classifyWorkflowAbort(context.alwaysAdmissionSignal) === 'cancelled') throw new WorkflowAlwaysHandoff();
   const block = readWorkflowSequenceMemberV1(blocks, index)!;
-  const slot = (position: number) => String(context.structuralSequence ? frame.memberSlots?.[position] ?? position : position);
+  const slot = (position: number) => String(frame.memberSlots?.[position] ?? position);
   const path = { blockId: block.id, scope };
   const reused = context.seed !== undefined && !context.seed.shouldExecute(path);
   let restoresOutcome = false;
@@ -3649,7 +3746,7 @@ async function executeSequenceBlock(
   const markOmitted = () => { omitted = true; };
   const outcomes = context.seed?.kind === 'replay' && !context.inCancelCleanup ? context.seed.results : context.deps.store;
   const readNeighbor = async (position: number, direction: -1 | 1) => {
-    const select = context.sourceKey === '$root' ? context.deps.store.selectDefinitionRevision : undefined;
+    const select = !order && context.sourceKey === '$root' ? context.deps.store.selectDefinitionRevision : undefined;
     for (let ordinal = position + direction; ; ordinal += direction) {
       const member = readWorkflowSequenceMemberV1(blocks, ordinal);
       if (!member) return undefined;
@@ -3673,7 +3770,7 @@ async function executeSequenceBlock(
     assertWorkflowAbortSignal(context);
     return;
   }
-  if (!omitted && !isSelectedTest && isWorkflowBlockUnstarted(current)) {
+  if (!omitted && !isSelectedTest && order !== 'reopened' && isWorkflowBlockUnstarted(current)) {
     const runWhen = block.runWhen ?? 'success';
     // Sequence advancement already proves success/skipped for an ordinary
     // successor: the catch below propagates failure unless the next block is
@@ -4478,19 +4575,25 @@ async function executeBlockBody(
       branchFrame.structuralKey = key;
       branchFrame.blocks = selectedBlocks;
       const row = await context.deps.store.read(key);
-      const nextBlockOrdinal = row?.container?.kind === 'if' ? Number(row.container.nextBlockOrdinal) : 0;
+      const branch = row?.container?.kind === 'if' ? row.container : undefined;
+      const nextBlockOrdinal = branch && !branch.sequenceCursor ? Number(branch.nextBlockOrdinal) : 0;
       let finalContainer: WorkflowContainerProgressV1 | undefined;
       await executeOrderedWorkflowSequence({
         blocks: selectedBlocks, start: nextBlockOrdinal, scope, frame: branchFrame, context, parentKey: key,
         key: workflowSequenceKeyV1(block.id, selected),
-        advance: async (next, last) => {
-          const container: WorkflowContainerProgressV1 = { kind: 'if', selected, nextBlockOrdinal: String(next) };
+        cursor: branch?.sequenceCursor,
+        advance: async (next, last, _block, _ordered, sequenceCursor) => {
+          const container: WorkflowContainerProgressV1 = { kind: 'if', selected, nextBlockOrdinal: String(next),
+            ...(sequenceCursor && { sequenceCursor }) };
           if (last) finalContainer = container;
-          else await context.deps.store.commitFact({ key, lifecycle: 'running', container });
+          else {
+            await context.deps.store.commitFact({ key, lifecycle: 'running', container });
+            finalContainer = undefined;
+          }
         },
       });
       return finalContainer;
-    }, { kind: 'if', selected, nextBlockOrdinal: '0' });
+    }, existing?.container?.kind === 'if' ? existing.container : { kind: 'if', selected, nextBlockOrdinal: '0' });
     return;
   }
   if (block.kind === 'parallel') {
@@ -8253,7 +8356,8 @@ async function executeLoop(
             blockId: repetition.evaluator.id, scope: iterationScope,
           }))
           ? (iterationFrameKey) => executeSequenceBlock(
-            iterationFrame.blocks, block.body.length, iterationScope, iterationFrame, context, iterationFrameKey,
+            iterationFrame.blocks, readWorkflowMemberPositionV1(iterationFrame, block.body.length),
+            iterationScope, iterationFrame, context, iterationFrameKey,
             async () => {
               if (evaluatorOutcomes === undefined) {
                 evaluatorOutcomes = [];

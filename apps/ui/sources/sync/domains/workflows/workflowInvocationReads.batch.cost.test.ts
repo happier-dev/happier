@@ -372,7 +372,7 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
         const { accountId } = accountLifetime.scope;
         const signal = new AbortController().signal;
 
-        const reopen = async (count: number) => {
+        const reopen = async (count: number, moved: boolean) => {
             const runId = `experiment-${count}`;
             const settled = count - 2;
             const best = { runId, invocationRecordId: `measure-${settled}`, invocationAttempt: '0' };
@@ -388,7 +388,8 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
                         progress: {
                             blockKind: 'loop', invocationPath: { blockId: 'trials', scope },
                             frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(iteration) } },
-                            container: { kind: 'body', nextBlockOrdinal: isQueued ? '0' : '2' },
+                            container: { kind: 'body', nextBlockOrdinal: isQueued ? '0' : moved ? '1' : '2',
+                                ...(moved && !isQueued && { sequenceCursor: { revision: 1, passed: ['evaluate', 'measure'], ahead: [] } }) },
                         },
                     });
                     if (isQueued) return [frame];
@@ -435,8 +436,8 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
             return projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId }), invocations);
         };
 
-        for (const count of [2, 20]) {
-            const result = await reopen(count);
+        for (const [count, moved] of [[2, false], [20, true]] as const) {
+            const result = await reopen(count, moved);
             expect(result.attempts).toHaveLength(count);
             expect(result.attempts.at(-2)).toMatchObject({ measurement: { result: { readings: [7] } },
                 usage: { costUsd: 2 }, usageCoverage: 'complete' });
