@@ -153,6 +153,8 @@ function readPrismaRuntimeActivityFingerprint(schemaPath: string): PrismaFieldFi
       const trimmed = line.trim();
       if (!trimmed.startsWith('runtimeActivity')) return null;
       const [name, rawType] = trimmed.split(/\s+/);
+      // The scheduled wake is persisted separately from the V1 activity projection.
+      if (name === 'runtimeActivityScheduledWake') return null;
       const defaultMatch = trimmed.match(/@default\(([^)]+)\)/);
       return {
         name,
