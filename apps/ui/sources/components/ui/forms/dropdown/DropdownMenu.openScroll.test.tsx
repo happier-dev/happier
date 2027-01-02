@@ -69,10 +69,10 @@ describe('DropdownMenu opening scroll position', () => {
         expect(scrollTo).toHaveBeenCalled();
     });
 
-    it('follows the highlight once the user moves it with the keys', async () => {
+    it('follows the highlight at once when the user moves it with the keys', async () => {
         const { screen, scrollTo } = await openMenu(null);
         await act(async () => { screen.findByTestId('row:c:scroll-frame')!.props.onKeyDownCapture({ nativeEvent: { key: 'ArrowDown' }, preventDefault() {}, stopPropagation() {} }); });
-        expect(scrollTo).toHaveBeenCalled();
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: expect.any(Number), animated: false });
     });
 
     it('shows what a search found from its top, however far the list was scrolled', async () => {

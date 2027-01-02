@@ -26,7 +26,6 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
-import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -733,7 +732,6 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     } = hostProps;
     // Keycaps name a key: with no hardware keyboard they only take width from the row.
     const hasHardwareKeyboard = useHardwareKeyboard();
-    const reducedMotion = useReducedMotionPreference();
     const phone = useDeviceType() === 'phone';
     const phoneField = fieldAnchored && phone && props.popoverPhonePresentation === undefined;
     // Rows that end in a state, or a closing note, need room to read on one line (STATED_FIELD_MENU_MIN_WIDTH_PX).
@@ -1020,7 +1018,9 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     const resultScroll = useScrollRectIntoViewRegistry({
         activeKey: scrollTargetId,
         padding: theme.space.s8,
-        animated: !reducedMotion,
+        // The row the keys reach is there at once: gliding through a list of hundreds takes seconds, in which Enter
+        // would pick a row nobody sees.
+        animated: false,
         // Revealed once per highlighted row: a long menu mounts rows as the person scrolls, and those layouts must
         // not pull them back to a highlight they scrolled away from.
         once: true,
