@@ -1,17 +1,17 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
-import { ApprovalRequestV1Schema } from '@happier-dev/protocol';
+import { ApprovalRequestV1Schema, deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import {
-  createArtifactViaApi,
-  decodeArtifactJsonBase64,
+  createEncryptedArtifactViaApi,
+  decodeEncryptedArtifactJsonBase64ForCliAccessKey,
   fetchArtifactViaApi,
   listArtifactsViaApi,
-  updateArtifactViaApi,
+  updateEncryptedArtifactViaApi,
 } from '../../src/testkit/artifactApi';
 import { FailureArtifacts } from '../../src/testkit/failureArtifacts';
 import { envFlag } from '../../src/testkit/env';
@@ -34,6 +34,17 @@ describe('core e2e: approvals artifact roundtrip', () => {
 
     server = await startServerLight({ testDir });
     const auth = await createTestAuth(server.baseUrl);
+    const cliAccessKey = {
+      token: auth.token,
+      encryption: {
+        publicKey: Buffer.from(deriveBoxPublicKeyFromSeed(auth.accountMachineKey)).toString('base64'),
+        machineKey: Buffer.from(auth.accountMachineKey).toString('base64'),
+      },
+    };
+    const openArtifactJson = (encryptedJsonBase64: string, dataEncryptionKeyBase64: string) =>
+      decodeEncryptedArtifactJsonBase64ForCliAccessKey<unknown>({
+        encryptedJsonBase64, dataEncryptionKeyBase64, cliAccessKey,
+      });
 
     writeTestManifestForServer({
       testDir,
@@ -90,10 +101,11 @@ describe('core e2e: approvals artifact roundtrip', () => {
 
     let passed = false;
     try {
-      const created = await createArtifactViaApi({
+      const created = await createEncryptedArtifactViaApi({
         baseUrl: server.baseUrl,
         token: auth.token,
         artifactId,
+        cliAccessKey,
         headerJson: openHeader,
         bodyJson: openBody,
       });
@@ -104,16 +116,15 @@ describe('core e2e: approvals artifact roundtrip', () => {
       artifacts.json('approval.list.before.json', () => listBefore);
       const before = listBefore.find((item) => item.id === artifactId);
       expect(before).toBeTruthy();
-      expect((decodeArtifactJsonBase64<Record<string, unknown>>(before!.header)).approvalStatus).toBe('open');
+      expect(openArtifactJson(before!.header, before!.dataEncryptionKey)).toMatchObject({ approvalStatus: 'open' });
 
-      const updateResult = await updateArtifactViaApi({
+      const updateResult = await updateEncryptedArtifactViaApi({
         baseUrl: server.baseUrl,
         token: auth.token,
-        artifactId,
+        artifact: created,
+        cliAccessKey,
         headerJson: rejectedHeader,
-        expectedHeaderVersion: created.headerVersion,
         bodyJson: rejectedBody,
-        expectedBodyVersion: created.bodyVersion,
       });
       artifacts.json('approval.update.result.json', () => updateResult);
       expect(updateResult.success).toBe(true);
@@ -124,7 +135,7 @@ describe('core e2e: approvals artifact roundtrip', () => {
 
       const fetched = await fetchArtifactViaApi({ baseUrl: server.baseUrl, token: auth.token, artifactId });
       artifacts.json('approval.fetched.after.json', () => fetched);
-      const parsed = ApprovalRequestV1Schema.parse(decodeArtifactJsonBase64<unknown>(fetched.body));
+      const parsed = ApprovalRequestV1Schema.parse(openArtifactJson(fetched.body, fetched.dataEncryptionKey));
       expect(parsed.status).toBe('rejected');
       expect(parsed.decision?.kind).toBe('reject');
 
@@ -132,7 +143,7 @@ describe('core e2e: approvals artifact roundtrip', () => {
       artifacts.json('approval.list.after.json', () => listAfter);
       const after = listAfter.find((item) => item.id === artifactId);
       expect(after).toBeTruthy();
-      expect((decodeArtifactJsonBase64<Record<string, unknown>>(after!.header)).approvalStatus).toBe('rejected');
+      expect(openArtifactJson(after!.header, after!.dataEncryptionKey)).toMatchObject({ approvalStatus: 'rejected' });
 
       passed = true;
     } finally {
